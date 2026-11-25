@@ -1,0 +1,243 @@
+using System.Buffers.Binary;
+using System.Net;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed class SessionTests
+    {
+        [Fact]
+        public async Task PublicApiGatesChatOnPeerConfirmationsAndMaintainsTheIdleCircuit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var seedRequested = NewSignal();
+            var grantSeed = NewSignal();
+            using var http = new GridHttp(new StubHttpHandler(async (request, cancellation) =>
+            {
+                if (request.RequestUri == GridFixture.Seed)
+                {
+                    seedRequested.SetResult();
+                    await grantSeed.Task.WaitAsync(cancellation);
+                    return GridFixture.Ok("<llsd><map /></llsd>");
+                }
+
+                return GridFixture.Ok(GridFixture.LoginResponse());
+            }));
+            var simulator = new SimulatorFixture();
+            var clock = new ManualClock();
+            await using var client = new SecondLifeClient(new SessionServices(http.LoginAsync, http.GrantSeedAsync, _ => simulator, clock));
+            await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+
+            try
+            {
+                var connect = client.ConnectAsync("Example", "abc", cancellationToken: token);
+                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.LoginAccepted);
+                await seedRequested.Task.WaitAsync(token);
+                Assert.False(connect.IsCompleted);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendNearbyChatAsync("premature", token));
+
+                grantSeed.SetResult();
+                var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                simulator.Inject(Convert.FromHexString("80000000050000"));
+                simulator.Inject(Convert.FromHexString("000000000600FF7F"));
+                simulator.Ack(100, opener.Sequence);
+                await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                Assert.False(connect.IsCompleted);
+
+                simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                var handshake = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(Guid.Empty));
+                simulator.Send(MessageId.StartPingCheck, 103, [42, 0, 0, 0, 0], PacketFlags.None);
+                Assert.Equal("*"u8.ToArray(), (await simulator.ExpectAsync(MessageId.CompletePingCheck, token)).Body);
+                simulator.Ack(104, handshake.Sequence);
+                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.RegionHandshakeAcknowledged);
+                Assert.False(connect.IsCompleted);
+
+                simulator.Send(MessageId.AgentMovementComplete, 105, MovementBody(GridFixture.Agent));
+                await connect.WaitAsync(token);
+                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.RegionEntered);
+                await simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                var inboundChat = Convert.FromHexString(
+                    "045061740000112233445566778899AABBCCDDEEFFFFEEDDCCBBAA998877665544332211000101010000000000000000000000000300486900");
+                simulator.Send(MessageId.ChatFromSimulator, 106, inboundChat);
+                var chat = await ExpectEventAsync<NearbyChatEvent>(events, _ => true);
+                Assert.Equal(new NearbyChatEvent("Pat", GridFixture.Agent, GridFixture.Session, ChatSource.Agent,
+                    NearbyChatKind.Normal, ChatAudibility.Fully, "Hi"), chat);
+
+                await client.SendNearbyChatAsync("Hello", token);
+                var outbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                Assert.True(outbound.Flags.HasFlag(PacketFlags.Reliable));
+                Assert.Equal(Convert.FromHexString("060048656C6C6F000100000000"), outbound.Body[32..]);
+                simulator.Ack(107, outbound.Sequence);
+
+                clock.Advance(TimeSpan.FromSeconds(5));
+                var idlePing = await simulator.ExpectAsync(MessageId.StartPingCheck, token);
+                simulator.Send(MessageId.CompletePingCheck, 108, [idlePing.Body[0]], PacketFlags.None);
+                await simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                simulator.Send(MessageId.StartPingCheck, 109, [77, 0, 0, 0, 0], PacketFlags.None);
+                Assert.Equal("M"u8.ToArray(), (await simulator.ExpectAsync(MessageId.CompletePingCheck, token)).Body);
+
+                var logout = client.DisconnectAsync(token);
+                var request = await simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                simulator.Ack(110, request.Sequence);
+                simulator.Send(MessageId.StartPingCheck, 111, [78, 0, 0, 0, 0], PacketFlags.None);
+                await simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.False(logout.IsCompleted);
+
+                simulator.Send(MessageId.LogoutReply, 112, LogoutBody());
+                Assert.Equal(LogoutOutcome.PeerConfirmed, await logout);
+                var logoutAck = await simulator.ExpectAsync(MessageId.PacketAck, token);
+                Assert.Equal(Convert.FromHexString("0170000000"), logoutAck.Body);
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task StartupCancellationIsolatesASeedCompletionFromTheNextConnection()
+        {
+            using var deadline = Watchdog();
+            using var firstCancellation = new CancellationTokenSource();
+            using var secondCancellation = new CancellationTokenSource();
+            var token = deadline.Token;
+            var firstSeedStarted = NewSignal();
+            var secondSeedStarted = NewSignal();
+            var oldSeed = new TaskCompletionSource();
+            var currentSeed = NewSignal();
+            var simulator = new SimulatorFixture();
+            var grants = 0;
+            var openings = 0;
+            var services = new SessionServices(
+                (_, _, _, _) => Task.FromResult(GridFixture.Login()),
+                (_, _) =>
+                {
+                    if (Interlocked.Increment(ref grants) == 1)
+                    {
+                        firstSeedStarted.SetResult();
+                        return oldSeed.Task;
+                    }
+
+                    secondSeedStarted.SetResult();
+                    return currentSeed.Task;
+                },
+                _ =>
+                {
+                    Interlocked.Increment(ref openings);
+                    return simulator;
+                },
+                TimeProvider.System);
+            await using var client = new SecondLifeClient(services);
+            await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+
+            try
+            {
+                var first = client.ConnectAsync("Example", "abc", cancellationToken: firstCancellation.Token);
+                await firstSeedStarted.Task.WaitAsync(token);
+                firstCancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(token));
+                Assert.Equal(LogoutOutcome.TransportClosed, await client.DisconnectAsync(token));
+                await ExpectEventAsync<LogoutEvent>(events, _ => true);
+
+                var second = client.ConnectAsync("Example", "abc", cancellationToken: secondCancellation.Token);
+                await secondSeedStarted.Task.WaitAsync(token);
+                // Complete the ignored HTTP operation only after the next session has started its own seed request.
+                await Task.Run(() => oldSeed.SetResult(), token);
+                Assert.Equal(0, Volatile.Read(ref openings));
+                Assert.False(second.IsCompleted);
+
+                currentSeed.SetResult();
+                await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                Assert.Equal(1, Volatile.Read(ref openings));
+                secondCancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(token));
+                await simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                simulator.Send(MessageId.LogoutReply, 100, LogoutBody());
+                Assert.Equal(LogoutOutcome.PeerConfirmed, await client.DisconnectAsync(token));
+            }
+            finally
+            {
+                oldSeed.TrySetResult();
+                currentSeed.TrySetResult();
+                simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MissingLogoutReplyTimesOutUnderSimulatedTime()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var clock = new ManualClock();
+            var simulator = new SimulatorFixture();
+            await using var client = new SecondLifeClient(new SessionServices(
+                (_, _, _, _) => Task.FromResult(GridFixture.Login()), (_, _) => Task.CompletedTask, _ => simulator, clock));
+
+            try
+            {
+                var connect = client.ConnectAsync("Example", "abc", cancellationToken: token);
+                await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                var logout = client.DisconnectAsync(token);
+                await simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                var failure = await Assert.ThrowsAsync<ConnectionException>(() => connect.WaitAsync(token));
+                Assert.Equal("DisconnectedDuringStartup", failure.Code);
+
+                clock.Advance(TimeSpan.FromSeconds(6));
+
+                Assert.Equal(LogoutOutcome.TimedOut, await logout);
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        private static TaskCompletionSource NewSignal()
+        {
+            return new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private static CancellationTokenSource Watchdog()
+        {
+            var watchdog = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            watchdog.CancelAfter(TimeSpan.FromSeconds(10));
+            return watchdog;
+        }
+
+        private static async Task<T> ExpectEventAsync<T>(IAsyncEnumerator<ClientEvent> events, Predicate<T> match) where T : ClientEvent
+        {
+            while (await events.MoveNextAsync())
+            {
+                if (events.Current is T update && match(update))
+                {
+                    return update;
+                }
+            }
+
+            throw new Xunit.Sdk.XunitException($"The event stream closed before the expected {typeof(T).Name}.");
+        }
+
+        private static byte[] MovementBody(Guid agent)
+        {
+            var body = new byte[70];
+            agent.TryWriteBytes(body, bigEndian: true, out _);
+            GridFixture.Session.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(56), GridFixture.RegionHandle);
+            return body;
+        }
+
+        private static byte[] LogoutBody()
+        {
+            var body = new byte[49];
+            GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
+            GridFixture.Session.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+            body[32] = 1;
+            return body;
+        }
+    }
+}

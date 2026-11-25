@@ -1,0 +1,306 @@
+using System.Buffers.Binary;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Protocol.Udp
+{
+    /// <summary>
+    /// Single-owner LLUDP state. Use monotonically increasing elapsed time and drain the output and expiration queues.
+    /// </summary>
+    /// <remarks>
+    /// The send window holds 256 reliable packets, including undrained expirations. Each packet can be retried
+    /// three times before expiring: at five-second intervals for the startup exchanges, one second otherwise.
+    /// The receive history remembers the last 4096 distinct
+    /// reliable packets. Up to 4096 distinct ACKs and 1024 outgoing datagrams can be queued; application sends
+    /// are limited to the first 768 output slots to leave room for protocol traffic. An overloaded ACK queue
+    /// leaves new packets unacknowledged so the sender can retry. Send throws when its window or queue is full.
+    /// </remarks>
+    public sealed class ReliableCircuit
+    {
+        private const uint SequenceMask = 0x00FF_FFFF;
+        private const int ReliableWindowSize = 256;
+        private const int ReceiveHistorySize = 4096;
+        private const int AckQueueSize = 4096;
+        private const int OutputQueueSize = 1024;
+        private const int ApplicationQueueSize = 768;
+        private const int MaxAcksPerPacket = 250;
+        private const int AckMtu = 1200;
+        private const int MaxRetries = 3;
+        private static readonly TimeSpan s_retryInterval = TimeSpan.FromSeconds(1);
+        private static readonly TimeSpan s_startupRetryInterval = TimeSpan.FromSeconds(5);
+
+        private readonly Dictionary<uint, LinkedListNode<PendingSend>> _pending = [];
+        private readonly LinkedList<PendingSend> _sendOrder = new();
+        private readonly Queue<Outgoing> _output = new();
+        private readonly Queue<uint> _expired = new();
+
+        private readonly Queue<uint> _receivedOrder = new();
+        private readonly HashSet<uint> _received = [];
+        private readonly Queue<uint> _ackQueue = new();
+        private readonly HashSet<uint> _queuedAcks = [];
+
+        private uint _sequence;
+
+        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now)
+        {
+            ArgumentNullException.ThrowIfNull(body);
+            if (_output.Count >= ApplicationQueueSize)
+            {
+                throw new InvalidOperationException("The UDP output queue is full.");
+            }
+            if (reliable && _pending.Count + _expired.Count >= ReliableWindowSize)
+            {
+                throw new InvalidOperationException("The reliable UDP send window is full.");
+            }
+
+            var sequence = NextSequence();
+            var flags = reliable ? PacketFlags.Reliable : PacketFlags.None;
+            var datagram = PacketCodec.Encode(message, sequence, body, flags, zeroCode);
+            PendingSend? pending = null;
+            if (reliable)
+            {
+                var interval = message is MessageId.UseCircuitCode or MessageId.RegionHandshakeReply or MessageId.CompleteAgentMovement
+                    ? s_startupRetryInterval
+                    : s_retryInterval;
+                pending = new PendingSend(sequence, datagram, now, interval);
+                _pending.Add(sequence, _sendOrder.AddLast(pending));
+            }
+
+            _sequence = sequence;
+            QueueDatagram(datagram, pending, appendAcks: message != MessageId.PacketAck);
+            return sequence;
+        }
+
+        public bool Receive(byte[] datagram, out Packet packet)
+        {
+            if (!PacketCodec.TryDecode(datagram, out packet) || !HasValidControlBody(packet))
+            {
+                packet = null!;
+                return false;
+            }
+
+            // Even a duplicate reliable packet can carry new piggybacked ACKs.
+            foreach (var ack in packet.Acks)
+            {
+                Acknowledge(ack);
+            }
+
+            if ((packet.Flags & PacketFlags.Reliable) != 0)
+            {
+                QueueAck(packet.Sequence);
+                if (!_received.Add(packet.Sequence))
+                {
+                    packet = null!;
+                    return false;
+                }
+
+                _receivedOrder.Enqueue(packet.Sequence);
+                if (_receivedOrder.Count > ReceiveHistorySize)
+                {
+                    _received.Remove(_receivedOrder.Dequeue());
+                }
+            }
+
+            switch (packet.Message)
+            {
+                case MessageId.PacketAck:
+                    for (var i = 0; i < packet.Body[0]; i++)
+                    {
+                        Acknowledge(BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(1 + i * sizeof(uint))));
+                    }
+                    break;
+                case MessageId.StartPingCheck:
+                    if (_output.Count < OutputQueueSize)
+                    {
+                        SendControl(MessageId.CompletePingCheck, packet.Body.AsSpan(0, 1));
+                    }
+                    break;
+            }
+
+            return true;
+        }
+
+        public bool IsPending(uint sequence)
+        {
+            return _pending.ContainsKey(sequence);
+        }
+
+        public void Ping(byte pingId, TimeSpan now)
+        {
+            var body = new byte[5];
+            body[0] = pingId;
+            var oldest = _sendOrder.First?.Value.Sequence ?? _sequence;
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(1), oldest);
+            Send(MessageId.StartPingCheck, body, reliable: false, zeroCode: false, now);
+        }
+
+        public void FlushAcks()
+        {
+            Span<byte> body = stackalloc byte[1 + MaxAcksPerPacket * sizeof(uint)];
+            while (_ackQueue.Count > 0 && _output.Count < OutputQueueSize)
+            {
+                var count = Math.Min(_ackQueue.Count, MaxAcksPerPacket);
+                body[0] = (byte)count;
+                for (var i = 0; i < count; i++)
+                {
+                    BinaryPrimitives.WriteUInt32LittleEndian(body[(1 + i * sizeof(uint))..], DequeueAck());
+                }
+
+                SendControl(MessageId.PacketAck, body[..(1 + count * sizeof(uint))]);
+            }
+        }
+
+        public void Tick(TimeSpan now)
+        {
+            FlushAcks();
+
+            for (var node = _sendOrder.First; node is not null;)
+            {
+                var pending = node.Value;
+                node = node.Next;
+                if (now - pending.LastQueued < pending.RetryAfter)
+                {
+                    continue;
+                }
+                if (pending.Retries == MaxRetries)
+                {
+                    Acknowledge(pending.Sequence);
+                    _expired.Enqueue(pending.Sequence);
+                    continue;
+                }
+                if (pending.Queued || _output.Count >= OutputQueueSize)
+                {
+                    continue;
+                }
+
+                var datagram = (byte[])pending.Datagram.Clone();
+                datagram[0] |= (byte)PacketFlags.Resent;
+                pending.Retries++;
+                pending.LastQueued = now;
+                QueueDatagram(datagram, pending, appendAcks: false);
+            }
+        }
+
+        public bool TryDequeue(out byte[] datagram)
+        {
+            while (_output.TryDequeue(out var outgoing))
+            {
+                if (outgoing.Pending is PendingSend pending)
+                {
+                    pending.Queued = false;
+                    if (!outgoing.HasAppendedAcks &&
+                        (!_pending.TryGetValue(pending.Sequence, out var node) || node.Value != pending))
+                    {
+                        continue;
+                    }
+                }
+
+                datagram = outgoing.Datagram;
+                return true;
+            }
+
+            datagram = null!;
+            return false;
+        }
+
+        public bool TryGetExpired(out uint sequence)
+        {
+            return _expired.TryDequeue(out sequence);
+        }
+
+        private static bool HasValidControlBody(Packet packet)
+        {
+            return packet.Message switch
+            {
+                MessageId.PacketAck => packet.Body.Length >= 1 && packet.Body.Length == 1 + packet.Body[0] * sizeof(uint),
+                MessageId.StartPingCheck => packet.Body.Length == 5,
+                MessageId.CompletePingCheck => packet.Body.Length == 1,
+                MessageId.CloseCircuit => packet.Body.Length == 0,
+                _ => true,
+            };
+        }
+
+        private uint NextSequence()
+        {
+            var sequence = (_sequence + 1) & SequenceMask;
+            while (_pending.ContainsKey(sequence))
+            {
+                sequence = (sequence + 1) & SequenceMask;
+            }
+
+            return sequence;
+        }
+
+        private void Acknowledge(uint sequence)
+        {
+            if (_pending.Remove(sequence, out var node))
+            {
+                _sendOrder.Remove(node);
+            }
+        }
+
+        private void QueueAck(uint sequence)
+        {
+            if (_ackQueue.Count < AckQueueSize && _queuedAcks.Add(sequence))
+            {
+                _ackQueue.Enqueue(sequence);
+            }
+        }
+
+        private uint DequeueAck()
+        {
+            var sequence = _ackQueue.Dequeue();
+            _queuedAcks.Remove(sequence);
+            return sequence;
+        }
+
+        private void SendControl(MessageId message, ReadOnlySpan<byte> body)
+        {
+            _sequence = NextSequence();
+            var datagram = PacketCodec.Encode(message, _sequence, body);
+            QueueDatagram(datagram, pending: null, appendAcks: message != MessageId.PacketAck);
+        }
+
+        private void QueueDatagram(byte[] datagram, PendingSend? pending, bool appendAcks)
+        {
+            var ackCount = 0;
+            if (appendAcks && _ackQueue.Count > 0 && datagram.Length < AckMtu)
+            {
+                var space = (AckMtu - datagram.Length - 1) / sizeof(uint);
+                ackCount = Math.Min(Math.Min(space, MaxAcksPerPacket), _ackQueue.Count);
+                if (ackCount > 0)
+                {
+                    Span<uint> acks = stackalloc uint[ackCount];
+                    for (var i = 0; i < acks.Length; i++)
+                    {
+                        acks[i] = DequeueAck();
+                    }
+
+                    datagram = PacketCodec.AppendAcks(datagram, acks);
+                }
+            }
+
+            if (pending is not null)
+            {
+                pending.Queued = true;
+                if (ReferenceEquals(datagram, pending.Datagram))
+                {
+                    datagram = (byte[])datagram.Clone();
+                }
+            }
+
+            _output.Enqueue(new Outgoing(datagram, pending, ackCount > 0));
+        }
+
+        private readonly record struct Outgoing(byte[] Datagram, PendingSend? Pending, bool HasAppendedAcks);
+
+        private sealed class PendingSend(uint sequence, byte[] datagram, TimeSpan now, TimeSpan retryAfter)
+        {
+            public uint Sequence { get; } = sequence;
+            public byte[] Datagram { get; } = datagram;
+            public TimeSpan RetryAfter { get; } = retryAfter;
+            public TimeSpan LastQueued { get; set; } = now;
+            public int Retries { get; set; }
+            public bool Queued { get; set; }
+        }
+    }
+}

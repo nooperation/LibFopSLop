@@ -1,0 +1,675 @@
+using System.Net.Sockets;
+using System.Threading.Channels;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Udp;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    internal sealed class ClientSession
+    {
+        private static readonly TimeSpan s_tickInterval = TimeSpan.FromMilliseconds(100);
+        private static readonly TimeSpan s_startupTimeout = TimeSpan.FromSeconds(55);
+        private static readonly TimeSpan s_logoutTimeout = TimeSpan.FromSeconds(6);
+        private static readonly TimeSpan s_pingInterval = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan s_idleTimeout = TimeSpan.FromSeconds(60);
+        private const int ChatLimit = 32;
+
+        private readonly SessionServices _services;
+        private readonly ChannelWriter<ClientEvent> _events;
+        private readonly bool _receiveNearbyChat;
+        private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(
+            new UnboundedChannelOptions { SingleReader = true });
+        private readonly Channel<Output> _outbox = Channel.CreateBounded<Output>(
+            new BoundedChannelOptions(256)
+            {
+                SingleReader = true,
+                SingleWriter = true,
+            });
+        private readonly CancellationTokenSource _stop = new();
+        private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ReliableCircuit _circuit = new();
+        private readonly HashSet<uint> _chatInFlight = [];
+        private readonly HashSet<byte> _pingsInFlight = [];
+        private readonly CancellationToken _connectCancellation;
+        private readonly long _started;
+
+        private IDatagramTransport? _transport;
+        private LoginData? _login;
+        private ConnectionStage _stage = ConnectionStage.Authenticating;
+        private uint? _useCircuit;
+        private uint? _handshake;
+        private uint? _movementRequest;
+        private Movement? _movement;
+        private bool _circuitConfirmed;
+        private bool _handshakeConfirmed;
+        private bool _ready;
+        private bool _closing;
+        private bool _logoutReply;
+        private LogoutOutcome? _outcome;
+        private TimeSpan _logoutDeadline;
+        private TimeSpan _nextPing;
+        private TimeSpan _nextAgentUpdate;
+        private TimeSpan _lastPingReply;
+        private byte _pingId;
+
+        private int _tickQueued;
+        private int _disconnectQueued;
+        private int _queuedChat;
+
+        public ClientSession(
+            SessionServices services,
+            ChannelWriter<ClientEvent> events,
+            bool receiveNearbyChat,
+            string username,
+            string password,
+            string start,
+            CancellationToken cancellationToken)
+        {
+            _services = services;
+            _events = events;
+            _receiveNearbyChat = receiveNearbyChat;
+            _connectCancellation = cancellationToken;
+            _started = services.Time.GetTimestamp();
+
+            Finished = Task.Run(() => RunAsync(username, password, start));
+        }
+
+        private CancellationToken _stopToken => _stop.Token;
+        private TimeSpan Now => _services.Time.GetElapsedTime(_started);
+
+        public Task Connected => _connected.Task;
+        public Task<LogoutOutcome> Finished { get; }
+
+        public void RequestDisconnect()
+        {
+            if (Interlocked.Exchange(ref _disconnectQueued, 1) == 0)
+            {
+                _inbox.Writer.TryWrite(new Disconnect());
+            }
+        }
+
+        public Task SendChatAsync(string text, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _queuedChat) > ChatLimit)
+            {
+                Interlocked.Decrement(ref _queuedChat);
+                throw new InvalidOperationException("The nearby chat queue is full.");
+            }
+
+            var request = new SendChat(text, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (!_inbox.Writer.TryWrite(request))
+            {
+                Interlocked.Decrement(ref _queuedChat);
+                throw new InvalidOperationException("The session has closed.");
+            }
+
+            return request.Completion.Task.WaitAsync(cancellationToken);
+        }
+
+        private async Task<LogoutOutcome> RunAsync(string username, string password, string start)
+        {
+            using var cancellation = _connectCancellation.Register(
+                () => _inbox.Writer.TryWrite(new CancelConnect()));
+
+            Publish(ConnectionStage.Authenticating);
+            var token = _stopToken;
+            _ = RunTimerAsync(token);
+            if (!_connectCancellation.IsCancellationRequested)
+            {
+                _ = Task.Run(() => LoginAsync(username, password, start, token));
+            }
+
+            try
+            {
+                while (_outcome is null)
+                {
+                    var input = await _inbox.Reader.ReadAsync().ConfigureAwait(false);
+                    Handle(input);
+                    DrainOutput();
+                }
+            }
+            finally
+            {
+                _inbox.Writer.TryComplete();
+                _outbox.Writer.TryComplete();
+                await _stop.CancelAsync().ConfigureAwait(false);
+                _transport?.Dispose();
+                _stop.Dispose();
+
+                while (_inbox.Reader.TryRead(out var pending))
+                {
+                    if (pending is SendChat chat)
+                    {
+                        Interlocked.Decrement(ref _queuedChat);
+                        chat.Completion.TrySetException(new InvalidOperationException("The session has closed."));
+                    }
+                }
+
+                _connected.TrySetException(new ConnectionException(_stage, "SessionClosed"));
+                Publish(ConnectionStage.Closed);
+            }
+
+            var outcome = _outcome.Value;
+            _events.TryWrite(new LogoutEvent(outcome));
+            return outcome;
+        }
+
+        private void Handle(Input input)
+        {
+            switch (input)
+            {
+                case LoggedIn result when !_closing:
+                    _login = result.Login;
+                    Publish(ConnectionStage.LoginAccepted);
+                    var token = _stopToken;
+                    _ = Task.Run(() => GrantSeedAsync(result.Login, token));
+                    break;
+                case SeedGranted when !_closing:
+                    Publish(ConnectionStage.SeedGranted);
+                    OpenCircuit();
+                    break;
+                case NetworkFailed failure when !_closing:
+                    Fail(failure.Code, failure.CanLogout);
+                    break;
+                case NetworkFailed when _closing:
+                    _outcome = _logoutReply ? LogoutOutcome.PeerConfirmed : LogoutOutcome.TransportClosed;
+                    break;
+                case CancelConnect when !_ready && !_closing:
+                    _connected.TrySetCanceled(_connectCancellation);
+                    BeginLogout();
+                    break;
+                case Disconnect:
+                    _connected.TrySetException(new ConnectionException(_stage, "DisconnectedDuringStartup"));
+                    BeginLogout();
+                    break;
+                case Incoming incoming:
+                    try
+                    {
+                        HandlePacket(incoming.Datagram);
+                    }
+                    finally
+                    {
+                        incoming.Consumed.TrySetResult();
+                    }
+                    break;
+                case ClockTick:
+                    Interlocked.Exchange(ref _tickQueued, 0);
+                    Tick();
+                    break;
+                case SendChat chat:
+                    Interlocked.Decrement(ref _queuedChat);
+                    HandleChat(chat);
+                    break;
+                case OutputFlushed:
+                    _outcome = LogoutOutcome.PeerConfirmed;
+                    break;
+            }
+        }
+
+        private void OpenCircuit()
+        {
+            if (_login is not { } login)
+            {
+                return;
+            }
+
+            try
+            {
+                _transport = _services.OpenTransport(login.Simulator);
+            }
+            catch (Exception error) when (error is SocketException or IOException)
+            {
+                Fail("CircuitOpenFailed", false);
+                return;
+            }
+
+            var transport = _transport;
+            var token = _stopToken;
+            _ = ReceiveAsync(transport, token);
+            _ = SendAsync(transport, token);
+            _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(login.CircuitCode, login.Agent, login.Session), true, false, Now);
+        }
+
+        private void HandlePacket(byte[] datagram)
+        {
+            if (_login is not { } login || _outcome is not null)
+            {
+                return;
+            }
+
+            var fresh = _circuit.Receive(datagram, out var packet);
+            if (fresh)
+            {
+                if (packet.Message == MessageId.CloseCircuit && packet.Body.Length == 0)
+                {
+                    if (_closing)
+                    {
+                        if (!_logoutReply)
+                        {
+                            _outcome = LogoutOutcome.TransportClosed;
+                        }
+                    }
+                    else
+                    {
+                        Fail("PeerClosedCircuit", false);
+                    }
+
+                    return;
+                }
+
+                if (_closing)
+                {
+                    if (!_logoutReply && packet.Message == MessageId.LogoutReply && SimMessages.IsLogoutReply(packet.Body, login.Agent, login.Session))
+                    {
+                        _logoutReply = true;
+                        _circuit.FlushAcks();
+                        DrainOutput();
+                        if (!_outbox.Writer.TryWrite(new Output(null)))
+                        {
+                            _outcome = LogoutOutcome.PeerConfirmed;
+                        }
+                    }
+
+                    return;
+                }
+            }
+
+            if (_closing)
+            {
+                return;
+            }
+
+            // Appended ACKs can advance startup even on a retransmitted payload.
+            ObserveAcks();
+            if (fresh)
+            {
+                HandlePayload(packet, login);
+            }
+
+            AdvanceStartup(login);
+        }
+
+        private void ObserveAcks()
+        {
+            if (!_circuitConfirmed && _useCircuit is uint use && !_circuit.IsPending(use))
+            {
+                _circuitConfirmed = true;
+                _lastPingReply = Now;
+                Publish(ConnectionStage.CircuitEstablished);
+            }
+
+            if (!_handshakeConfirmed && _handshake is uint handshake && !_circuit.IsPending(handshake))
+            {
+                _handshakeConfirmed = true;
+                Publish(ConnectionStage.RegionHandshakeAcknowledged);
+            }
+
+            _chatInFlight.RemoveWhere(sequence => !_circuit.IsPending(sequence));
+        }
+
+        private void HandlePayload(Packet packet, LoginData login)
+        {
+            switch (packet.Message)
+            {
+                case MessageId.RegionHandshake when _handshake is null && SimMessages.TryReadHandshake(packet.Body):
+                    Publish(ConnectionStage.RegionHandshakeReceived);
+                    _handshake = _circuit.Send(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(login.Agent, login.Session), true, true, Now);
+                    break;
+                case MessageId.AgentMovementComplete when _movementRequest is not null && _movement is null:
+                    if (SimMessages.TryReadMovement(packet.Body, out var movement) &&
+                        movement.Agent == login.Agent && movement.Session == login.Session && movement.RegionHandle == login.RegionHandle)
+                    {
+                        _movement = movement;
+                        Publish(ConnectionStage.MovementConfirmed);
+                    }
+
+                    break;
+                case MessageId.CompletePingCheck when packet.Body.Length == 1 && _circuitConfirmed:
+                    if (_pingsInFlight.Remove(packet.Body[0]))
+                    {
+                        _lastPingReply = Now;
+                    }
+
+                    break;
+                case MessageId.ChatFromSimulator when _ready && _receiveNearbyChat:
+                    PublishChat(packet.Body);
+                    break;
+            }
+        }
+
+        private void AdvanceStartup(LoginData login)
+        {
+            if (!_circuitConfirmed || _ready)
+            {
+                return;
+            }
+
+            // The viewer sends movement on the circuit ACK, not on receipt of the handshake.
+            if (_movementRequest is null)
+            {
+                _movementRequest = _circuit.Send(MessageId.CompleteAgentMovement, SimMessages.MovementRequest(login.CircuitCode, login.Agent, login.Session), true, false, Now);
+                Publish(ConnectionStage.MovementRequested);
+            }
+
+            if (!_handshakeConfirmed || _movement is not { } movement)
+            {
+                return;
+            }
+
+            if (_connectCancellation.IsCancellationRequested)
+            {
+                _connected.TrySetCanceled(_connectCancellation);
+                BeginLogout();
+                return;
+            }
+
+            _circuit.Send(MessageId.AgentThrottle, SimMessages.Throttle(login.CircuitCode, login.Agent, login.Session), true, true, Now);
+            SendAgentUpdate(login, movement, true);
+            DrainOutput();
+            if (_outcome is not null)
+            {
+                return;
+            }
+
+            _ready = true;
+            Publish(ConnectionStage.RegionEntered);
+            _connected.TrySetResult();
+        }
+
+        private void PublishChat(byte[] body)
+        {
+            if (!SimMessages.TryReadChat(body, out var chat) || chat.Audible == (byte)ChatAudibility.NotAudible || chat.ChatType is 4 or 5)
+            {
+                return;
+            }
+
+            _events.TryWrite(new NearbyChatEvent(
+                chat.SenderName,
+                chat.SourceId,
+                chat.OwnerId,
+                (ChatSource)chat.SourceType,
+                (NearbyChatKind)chat.ChatType,
+                (ChatAudibility)chat.Audible,
+                chat.Text));
+        }
+
+        private void HandleChat(SendChat request)
+        {
+            if (request.Token.IsCancellationRequested)
+            {
+                request.Completion.TrySetCanceled(request.Token);
+                return;
+            }
+
+            if (!_ready || _closing || _login is not { } login)
+            {
+                request.Completion.TrySetException(new InvalidOperationException("Nearby chat requires a ready session."));
+                return;
+            }
+
+            if (_chatInFlight.Count >= ChatLimit)
+            {
+                request.Completion.TrySetException(new InvalidOperationException("Too many nearby chat messages are awaiting simulator ACKs."));
+                return;
+            }
+
+            var sequence = _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text), true, true, Now);
+            _chatInFlight.Add(sequence);
+            request.Completion.TrySetResult();
+        }
+
+        private void Tick()
+        {
+            var now = Now;
+            if (_closing && now >= _logoutDeadline)
+            {
+                _outcome = _logoutReply ? LogoutOutcome.PeerConfirmed : LogoutOutcome.TimedOut;
+                return;
+            }
+
+            if (!_closing && !_ready && now >= s_startupTimeout)
+            {
+                var code = (_circuitConfirmed, _movement, _handshakeConfirmed) switch
+                {
+                    (true, null, _) => "MovementConfirmationTimeout",
+                    (true, _, false) => "RegionHandshakeTimeout",
+                    (false, _, _) when _useCircuit is not null => "CircuitAckTimeout",
+                    _ => "StartupTimeout",
+                };
+
+                Fail(code);
+                return;
+            }
+
+            _circuit.Tick(now);
+            while (_circuit.TryGetExpired(out var sequence))
+            {
+                HandleExpired(sequence);
+            }
+
+            if (!_circuitConfirmed || _closing || _login is not { } login)
+            {
+                return;
+            }
+
+            if (now - _lastPingReply >= s_idleTimeout)
+            {
+                Fail("HeartbeatTimeout");
+                return;
+            }
+
+            if (now >= _nextPing)
+            {
+                _pingId = unchecked((byte)(_pingId + 1));
+                _pingsInFlight.Remove(unchecked((byte)(_pingId - 3)));
+                _pingsInFlight.Add(_pingId);
+                _circuit.Ping(_pingId, now);
+                _nextPing = now + s_pingInterval;
+            }
+
+            if (_ready && _movement is { } movement && now >= _nextAgentUpdate)
+            {
+                SendAgentUpdate(login, movement, false);
+            }
+        }
+
+        private void SendAgentUpdate(LoginData login, Movement movement, bool reliable)
+        {
+            var now = Now;
+            _circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, movement.Position, movement.LookAt), reliable, true, now);
+            _nextAgentUpdate = now + TimeSpan.FromSeconds(1);
+        }
+
+        private void HandleExpired(uint sequence)
+        {
+            if (_closing)
+            {
+                return;
+            }
+
+            if (sequence == _useCircuit)
+            {
+                Fail("CircuitAckTimeout");
+            }
+            else if (sequence == _handshake)
+            {
+                Fail("RegionHandshakeAckTimeout");
+            }
+            else if (sequence == _movementRequest && _movement is null)
+            {
+                Fail("MovementRequestAckTimeout");
+            }
+            else if (_chatInFlight.Remove(sequence))
+            {
+                _events.TryWrite(new ChatDeliveryUnconfirmedEvent());
+            }
+        }
+
+        private void BeginLogout()
+        {
+            if (_closing)
+            {
+                return;
+            }
+
+            _closing = true;
+            if (_transport is null || _login is not { } login)
+            {
+                _outcome = _login is null ? LogoutOutcome.NotConnected : LogoutOutcome.TransportClosed;
+                return;
+            }
+
+            Publish(ConnectionStage.Disconnecting);
+            var now = Now;
+            _logoutDeadline = now + s_logoutTimeout;
+            _circuit.Send(MessageId.LogoutRequest, SimMessages.Logout(login.Agent, login.Session), true, false, now);
+        }
+
+        private void Fail(string code, bool canLogout = true)
+        {
+            _events.TryWrite(new ConnectionFailureEvent(_stage, code));
+            _connected.TrySetException(new ConnectionException(_stage, code));
+            if (canLogout)
+            {
+                BeginLogout();
+                return;
+            }
+
+            _outcome = _login is null ? LogoutOutcome.NotConnected : LogoutOutcome.TransportClosed;
+        }
+
+        private void DrainOutput()
+        {
+            while (_outcome is null && _circuit.TryDequeue(out var datagram))
+            {
+                if (!_outbox.Writer.TryWrite(new Output(datagram)))
+                {
+                    Fail("CircuitSendQueueFull", false);
+                }
+            }
+        }
+
+        private void Publish(ConnectionStage stage)
+        {
+            _stage = stage;
+            _events.TryWrite(new ConnectionEvent(stage));
+        }
+
+        private async Task LoginAsync(string username, string password, string start, CancellationToken token)
+        {
+            try
+            {
+                var login = await _services.Login(username, password, start, token).ConfigureAwait(false);
+                _inbox.Writer.TryWrite(new LoggedIn(login));
+            }
+            catch (GridException error)
+            {
+                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+        }
+
+        private async Task GrantSeedAsync(LoginData login, CancellationToken token)
+        {
+            try
+            {
+                await _services.GrantSeed(login, token).ConfigureAwait(false);
+                _inbox.Writer.TryWrite(new SeedGranted());
+            }
+            catch (GridException error)
+            {
+                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+        }
+
+        private async Task RunTimerAsync(CancellationToken token)
+        {
+            using var timer = new PeriodicTimer(s_tickInterval, _services.Time);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+                {
+                    if (Interlocked.Exchange(ref _tickQueued, 1) == 0)
+                    {
+                        _inbox.Writer.TryWrite(new ClockTick());
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+        }
+
+        private async Task ReceiveAsync(IDatagramTransport transport, CancellationToken token)
+        {
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    var datagram = await transport.ReceiveAsync(token).ConfigureAwait(false);
+                    var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    if (!_inbox.Writer.TryWrite(new Incoming(datagram, consumed)))
+                    {
+                        return;
+                    }
+
+                    await consumed.Task.WaitAsync(token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception error) when (IsTransportError(error))
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitReceiveFailed", false));
+                }
+            }
+        }
+
+        private async Task SendAsync(IDatagramTransport transport, CancellationToken token)
+        {
+            try
+            {
+                await foreach (var output in _outbox.Reader.ReadAllAsync(token).ConfigureAwait(false))
+                {
+                    if (output.Datagram is null)
+                    {
+                        _inbox.Writer.TryWrite(new OutputFlushed());
+                        return;
+                    }
+
+                    await transport.SendAsync(output.Datagram, token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception error) when (IsTransportError(error))
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitSendFailed", false));
+                }
+            }
+        }
+
+        private static bool IsTransportError(Exception error)
+        {
+            return error is SocketException or IOException or ObjectDisposedException or OperationCanceledException;
+        }
+
+        private abstract record Input;
+        private sealed record LoggedIn(LoginData Login) : Input;
+        private sealed record SeedGranted : Input;
+        private sealed record NetworkFailed(string Code, bool CanLogout) : Input;
+        private sealed record CancelConnect : Input;
+        private sealed record Disconnect : Input;
+        private sealed record Incoming(byte[] Datagram, TaskCompletionSource Consumed) : Input;
+        private sealed record ClockTick : Input;
+        private sealed record SendChat(string Text, CancellationToken Token, TaskCompletionSource Completion) : Input;
+        private sealed record OutputFlushed : Input;
+        private sealed record Output(byte[]? Datagram);
+    }
+}
