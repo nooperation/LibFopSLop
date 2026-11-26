@@ -14,6 +14,7 @@ namespace LibFopSLop.Protocol.Wire
         UpdateCreateInventoryItem = 0xFFFF010B,
         MoveInventoryItem = 0xFFFF010C,
         CopyInventoryItem = 0xFFFF010D,
+        RemoveInventoryItem = 0xFFFF010E,
         BulkUpdateInventory = 0xFFFF0119,
         UseCircuitCode = 0xFFFF0003,
         StartLure = 0xFFFF0046,

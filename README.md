@@ -40,6 +40,47 @@ No timer or periodic caller update is needed. Release input on focus loss as wel
 
 The event stream is single-consumer and drops the oldest buffered event under sustained backlog rather than slowing protocol traffic. The same client can start another connection after the old one finishes closing. `DisconnectAsync()` returns a `LogoutOutcome`; canceling its wait does not cancel the bounded logout attempt. Canceling startup initiates best-effort cleanup. Disposal also logs out if possible and ends the event stream.
 
+### Observing changes
+
+Use `Subscribe<T>()` for independent typed subscriptions. Subscribe before connecting to see initial avatar and object adds. Each subscription has its own bounded queue; a slow consumer gets an error rather than silently missing changes. Dispose subscriptions when finished. Events are not replayed, and subscriptions survive reconnects until disposed; discard old scene state on disconnect.
+
+```csharp
+using var names = client.Subscribe<DisplayNameUpdatedEvent>();
+using var scene = client.Subscribe<SceneEntityChangedEvent>(); // Or AvatarChangedEvent / WorldObjectChangedEvent.
+using var removals = client.Subscribe<InventoryItemRemovedEvent>();
+
+await client.ConnectAsync(username, password, cancellationToken: token);
+await Task.WhenAll(WatchNamesAsync(), WatchSceneAsync(), WatchInventoryAsync(), WatchRemovalsAsync());
+
+async Task WatchNamesAsync()
+{
+    await foreach (var change in names.ReadAllAsync(token))
+        Console.WriteLine($"{change.Update.Name.AgentId}: {change.Update.OldDisplayName} -> {change.Update.Name.DisplayName}");
+}
+
+async Task WatchSceneAsync()
+{
+    await foreach (var change in scene.ReadAllAsync(token))
+        Console.WriteLine($"{change.GetType().Name} {change.Change}: {change.Entity.Id} at {change.Entity.Position}");
+}
+
+async Task WatchInventoryAsync()
+{
+    await foreach (var change in client.Inventory.WatchItemsAsync([sourceFolderId, destinationFolderId], cancellationToken: token))
+        Console.WriteLine($"Inventory {change.Change}: {change.Item.Name} in {change.Item.ParentId}");
+}
+
+async Task WatchRemovalsAsync()
+{
+    await foreach (var change in removals.ReadAllAsync(token))
+        Console.WriteLine($"Simulator removed inventory item {change.ItemId}");
+}
+```
+
+- **Names:** observes broadcasts delivered to this session, even when changing the connected account's display name is disabled. It is not a grid-wide feed.
+- **Avatars and rezzed objects:** `Added` means first observed in the current scene, not newly created. `Updated` means a subsequent full update. `Moved` means position or parent changed. `Removed` means the entity left the client's scene, which does not establish that it was destroyed. Positions are parent-relative on linked or seated entities; unparented positions are region-local. This is not a full scene or appearance decoder.
+- **Personal inventory:** `WatchItemsAsync` polls direct items in the given folders. Existing items are emitted as `Added` on the first read. To detect a move, watch both folders; `LeftScope` alone does not prove deletion. The separate `InventoryItemRemovedEvent` reports explicit simulator removal notifications where delivered. Folder contents are not a transactional snapshot across multiple requests, and changes entirely between polls can be missed.
+
 Internally, each connection has one actor responsible for circuit ordering and teardown. Movement, display names, and group administration have connection-scoped state owners; the public feature objects do not retain state from a disconnected session.
 
 Only the official production grid and legacy Second Life agent/password credentials are supported. MFA, terms/critical-message confirmation, and login continuations that require a different endpoint or method are not implemented. A challenge is not a successful login. See [protocol notes](docs/protocol-notes.md) for the stage definitions and limitations.

@@ -1,6 +1,5 @@
 using System.Text;
 using System.Net;
-using System.Threading.Channels;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
 
@@ -9,12 +8,7 @@ namespace LibFopSLop.Client
     public sealed class SecondLifeClient : IAsyncDisposable
     {
         private readonly Lock _gate = new();
-        private readonly Channel<ClientEvent> _events = Channel.CreateBounded<ClientEvent>(
-            new BoundedChannelOptions(512)
-            {
-                FullMode = BoundedChannelFullMode.DropOldest,
-                SingleReader = true,
-            });
+        private readonly ClientEventHub _events = new();
 
         private readonly SessionServices _services;
         private readonly GridHttp? _http;
@@ -112,7 +106,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("A session is already active or closing.");
                 }
 
-                _session = new ClientSession(_services, _events.Writer, _receiveNearbyChat, username, credential, start, cancellationToken);
+                _session = new ClientSession(_services, _events, _receiveNearbyChat, username, credential, start, cancellationToken);
                 return _session.Connected;
             }
         }
@@ -152,6 +146,9 @@ namespace LibFopSLop.Client
             return _events.Reader.ReadAllAsync(cancellationToken);
         }
 
+        /// <summary>Subscribes immediately to future events assignable to T. A slow subscription ends with an error rather than silently losing events.</summary>
+        public EventSubscription<T> Subscribe<T>(int capacity = 512) where T : ClientEvent => _events.Subscribe<T>(capacity);
+
         public ValueTask DisposeAsync()
         {
             lock (_gate)
@@ -170,7 +167,7 @@ namespace LibFopSLop.Client
             }
 
             _http?.Dispose();
-            _events.Writer.TryComplete();
+            _events.TryComplete();
         }
     }
 

@@ -79,6 +79,11 @@ namespace LibFopSLop.Client
 
             foreach (var entry in objects)
             {
+                if (entry.IsAvatar)
+                {
+                    continue;
+                }
+
                 var updated = entry;
                 if (_attachmentObjects.TryGetValue(entry.LocalId, out var previous))
                 {

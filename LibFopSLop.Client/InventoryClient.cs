@@ -13,6 +13,25 @@ namespace LibFopSLop.Client
 
         private ClientSession GetConnectedSession() => _client.GetConnectedSession();
 
+        /// <summary>Polls the direct items in these personal folders. The first snapshot reports existing items as Added.</summary>
+        public IAsyncEnumerable<InventoryItemChangedEvent> WatchItemsAsync(
+            IEnumerable<Guid> folderIds,
+            TimeSpan? interval = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(folderIds);
+            var folders = folderIds.Distinct().ToArray();
+            if (folders.Length == 0 || folders.Contains(Guid.Empty))
+            {
+                throw new ArgumentException("Supply at least one nonempty personal folder ID.", nameof(folderIds));
+            }
+
+            var delay = interval ?? TimeSpan.FromSeconds(10);
+            ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.FromSeconds(1), nameof(interval));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(delay, TimeSpan.FromMilliseconds(uint.MaxValue - 1), nameof(interval));
+            return InventoryObservation.WatchAsync(GetConnectedSession(), folders, delay, cancellationToken);
+        }
+
         /// <summary>Returns login folder metadata, not fetched contents, or null if the grid did not supply it.</summary>
         public InventorySkeleton? GetSkeleton(InventorySource source = InventorySource.Personal) => GetConnectedSession().GetInventorySkeleton(source);
 

@@ -76,8 +76,9 @@ namespace LibFopSLop.Tests
             using var setter = new NameGrid(GridFixture.Agent, "fixturebot");
             using var observer = new NameGrid(Guid.Parse("00000000-0000-0000-0000-000000000042"), "observer");
             await using var setterClient = setter.CreateClient();
-            await using var observerClient = observer.CreateClient();
-            await using var observerEvents = observerClient.ReadEventsAsync(token).GetAsyncEnumerator();
+            await using var observerClient = observer.CreateClient(enableDisplayNames: false);
+            using var names = observerClient.Subscribe<DisplayNameUpdatedEvent>();
+            await using var observerEvents = names.ReadAllAsync().GetAsyncEnumerator(token);
             try
             {
                 await Task.WhenAll(setter.ConnectAsync(setterClient, token), observer.ConnectAsync(observerClient, token));

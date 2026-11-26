@@ -17,6 +17,7 @@ namespace LibFopSLop.Client
         private const int StartupChatLimit = 32;
 
         private readonly SessionServices _services;
+        private readonly SceneTracker _scene;
         private readonly DisplayNameController _names;
         internal GroupAdministration GroupAdministration { get; }
         private readonly ChannelWriter<ClientEvent> _events;
@@ -84,6 +85,7 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken)
         {
             _services = services;
+            _scene = new SceneTracker(update => events.TryWrite(update));
             _names = new DisplayNameController(this);
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update));
@@ -462,16 +464,20 @@ namespace LibFopSLop.Client
                     PublishChat(packet.Body);
                     break;
                 case MessageId.ObjectUpdate when _circuitConfirmed:
+                    _scene.Observe(packet, login.RegionHandle);
                     ObserveAvatar(packet, login);
                     ObserveAttachmentObjects(packet, login);
                     break;
                 case MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
+                    _scene.Observe(packet, login.RegionHandle);
                     ObserveAvatar(packet, login);
                     break;
                 case MessageId.ObjectUpdateCompressed when _circuitConfirmed:
+                    _scene.Observe(packet, login.RegionHandle);
                     ObserveAttachmentObjects(packet, login);
                     break;
                 case MessageId.KillObject when _circuitConfirmed && _closing == false:
+                    _scene.Observe(packet, login.RegionHandle);
                     ObserveKilledAttachmentObjects(packet, login);
                     break;
                 case MessageId.AvatarAnimation when _ready == true:
@@ -479,6 +485,9 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
                     ObserveSelfAppearance(packet, login.Agent);
+                    break;
+                case MessageId.RemoveInventoryItem when _ready == true && _closing == false:
+                    PublishInventoryRemovals(packet, login.Agent, login.Session);
                     break;
                 case MessageId.UpdateCreateInventoryItem or MessageId.BulkUpdateInventory when _ready == true && _closing == false:
                     ObserveInventoryCopies(packet, login.Agent);

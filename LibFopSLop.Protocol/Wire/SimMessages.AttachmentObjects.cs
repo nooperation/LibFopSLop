@@ -1,9 +1,10 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
-    internal readonly record struct SimSceneObject(uint LocalId, uint ParentId, Guid Id, Guid ItemId);
+    internal readonly record struct SimSceneObject(uint LocalId, uint ParentId, Guid Id, Guid ItemId, bool IsAvatar, Vector3? Position);
 
     public static partial class SimMessages
     {
@@ -38,7 +39,7 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 var header = body;
-                if (TryReadField(ref body, 40, 1, out _) == false || body.Length < 4)
+                if (TryReadField(ref body, 40, 1, out var transform) == false || body.Length < 4)
                 {
                     return false;
                 }
@@ -49,9 +50,16 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                if (header[25] == 9)
+                if (header[25] is 9 or 47)
                 {
-                    entries.Add(new SimSceneObject(BinaryPrimitives.ReadUInt32LittleEndian(header), parent, ReadGuid(header[5..]), AttachmentItemId(nameValues)));
+                    var position = transform.Length switch
+                    {
+                        76 or 140 => FinitePosition(transform[16..]),
+                        60 or 124 => FinitePosition(transform),
+                        _ => null,
+                    };
+                    entries.Add(new SimSceneObject(BinaryPrimitives.ReadUInt32LittleEndian(header), parent, ReadGuid(header[5..]),
+                        AttachmentItemId(nameValues), header[25] == 47, position));
                 }
             }
 
@@ -94,8 +102,48 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var item = (flags & 0x100) != 0 ? ReadCompressedAttachmentItem(body[parentOffset..], flags) : Guid.Empty;
-            entries.Add(new SimSceneObject(BinaryPrimitives.ReadUInt32LittleEndian(body[16..]), parent, ReadGuid(body), item));
+            entries.Add(new SimSceneObject(BinaryPrimitives.ReadUInt32LittleEndian(body[16..]), parent, ReadGuid(body), item, false, FinitePosition(body[40..])));
             return true;
+        }
+
+        private static Vector3? FinitePosition(ReadOnlySpan<byte> bytes)
+        {
+            var position = ReadVector(bytes);
+            return IsFinitePosition(position) ? position : null;
+        }
+
+        internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out (uint Id, bool IsAvatar, Vector3 Position)[] deltas)
+        {
+            deltas = [];
+            if (ReadObjectHeader(ref body, region, out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new List<(uint, bool, Vector3)>(count);
+            for (var i = 0; i < count; i++)
+            {
+                if (TryReadField(ref body, 0, 1, out var transform) == false || TryReadField(ref body, 0, 2, out _) == false
+                    || transform.Length < 6 || transform[5] > 1)
+                {
+                    return false;
+                }
+
+                var avatar = transform[5] == 1;
+                var offset = avatar ? 22 : 6;
+                if (transform.Length < offset + 12)
+                {
+                    return false;
+                }
+
+                if (FinitePosition(transform[offset..]) is { } position)
+                {
+                    rows.Add((BinaryPrimitives.ReadUInt32LittleEndian(transform), avatar, position));
+                }
+            }
+
+            deltas = rows.ToArray();
+            return body.IsEmpty;
         }
 
         private static Guid ReadCompressedAttachmentItem(ReadOnlySpan<byte> tail, uint flags)

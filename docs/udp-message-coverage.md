@@ -15,7 +15,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **315** (40 implemented, 24 partial, 251 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **315** (40 implemented, 25 partial, 250 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
 
@@ -148,11 +148,11 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `RegionHandshakeReply` | Low | `0xFFFF0095` | Send | ✅ Implemented | Replies with the supported self-appearance and empty-cache flags. |
 | `CoarseLocationUpdate` | Medium | `0xFF06` | Handler, HTTP handler | ❌ Not implemented |  |
 | `LayerData` | High | `0x0B` | Handler | ❌ Not implemented |  |
-| `ObjectUpdate` | High | `0x0C` | Handler | 🟡 Partial | Reads only self-avatar transforms and attachment identity/parent information. |
-| `ObjectUpdateCompressed` | High | `0x0D` | Handler | 🟡 Partial | Reads only attachment identity/parent information. |
+| `ObjectUpdate` | High | `0x0C` | Handler | 🟡 Partial | Reads avatar and volume identity, parent, and full-precision position for scene subscriptions. |
+| `ObjectUpdateCompressed` | High | `0x0D` | Handler | 🟡 Partial | Reads volume identity, parent, position, and attachment information. |
 | `ObjectUpdateCached` | High | `0x0E` | Handler | ❌ Not implemented |  |
-| `ImprovedTerseObjectUpdate` | High | `0x0F` | Handler | 🟡 Partial | Reads only the tracked self-avatar region-local position. |
-| `KillObject` | High | `0x10` | Handler | 🟡 Partial | Uses killed local IDs only to retire tracked attachment objects. |
+| `ImprovedTerseObjectUpdate` | High | `0x0F` | Handler | 🟡 Partial | Reads position deltas for known avatars and volume objects. |
+| `KillObject` | High | `0x10` | Handler | 🟡 Partial | Retires tracked scene identities and attachment objects. |
 | `SimulatorViewerTimeMessage` | Low | `0xFFFF0096` | Handler | ❌ Not implemented |  |
 | `DisableSimulator` | Low | `0xFFFF0098` | Handler | ❌ Not implemented |  |
 | `TransferRequest` | Low | `0xFFFF0099` | Send, Handler | ❌ Not implemented |  |
@@ -251,7 +251,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads only inventory-copy callback data required to confirm a requested copy. |
 | `MoveInventoryItem` | Low | `0xFFFF010C` | Send, Handler | ✅ Implemented | Moves, trashes, and restores personal items with AIS readback. |
 | `CopyInventoryItem` | Low | `0xFFFF010D` | Send | ✅ Implemented | Copies personal or Library items and correlates the callback. |
-| `RemoveInventoryItem` | Low | `0xFFFF010E` | Handler | ❌ Not implemented |  |
+| `RemoveInventoryItem` | Low | `0xFFFF010E` | Handler | 🟡 Partial | Publishes personal inventory removal notifications; not used to delete items. |
 | `ChangeInventoryItemFlags` | Low | `0xFFFF010F` | Send | ❌ Not implemented |  |
 | `SaveAssetIntoInventory` | Low | `0xFFFF0110` | Handler | ❌ Not implemented |  |
 | `MoveInventoryFolder` | Low | `0xFFFF0113` | Send | ❌ Not implemented |  |

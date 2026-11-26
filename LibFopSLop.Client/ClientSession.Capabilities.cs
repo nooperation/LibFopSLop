@@ -179,7 +179,7 @@ namespace LibFopSLop.Client
             {
                 ObserveInventoryCopyEvent(message);
                 HandleConversationEvent(message);
-                if (_services.EnableDisplayNames)
+                if (_services.EnableDisplayNames || message.Name == "DisplayNameUpdate")
                 {
                     HandleDisplayNameMessage(message);
                 }

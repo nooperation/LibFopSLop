@@ -1,0 +1,108 @@
+using System.Threading.Channels;
+
+namespace LibFopSLop.Client
+{
+    /// <summary>An independent, single-reader subscription. Dispose it when no longer needed.</summary>
+    public sealed class EventSubscription<T> : IDisposable where T : ClientEvent
+    {
+        private readonly Channel<T> _channel;
+        private readonly Action _unsubscribe;
+
+        internal EventSubscription(int capacity, Action unsubscribe)
+        {
+            _unsubscribe = unsubscribe;
+            _channel = Channel.CreateBounded<T>(new BoundedChannelOptions(capacity) { SingleReader = true });
+        }
+
+        public IAsyncEnumerable<T> ReadAllAsync(CancellationToken cancellationToken = default) => _channel.Reader.ReadAllAsync(cancellationToken);
+
+        public void Dispose() => _unsubscribe();
+
+        internal bool Publish(ClientEvent update) => update is not T typed || _channel.Writer.TryWrite(typed);
+
+        internal void Complete(Exception? error) => _channel.Writer.TryComplete(error);
+    }
+
+    internal sealed class ClientEventHub : ChannelWriter<ClientEvent>
+    {
+        private readonly Lock _gate = new();
+        private readonly Dictionary<long, (Func<ClientEvent, bool> Publish, Action<Exception?> Complete)> _subscriptions = [];
+        private readonly Channel<ClientEvent> _legacy = Channel.CreateBounded<ClientEvent>(new BoundedChannelOptions(512)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+        });
+        private long _nextId;
+        private bool _closed;
+
+        internal ChannelReader<ClientEvent> Reader => _legacy.Reader;
+
+        public EventSubscription<T> Subscribe<T>(int capacity) where T : ClientEvent
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_closed, this);
+                var id = ++_nextId;
+                var subscription = new EventSubscription<T>(capacity, () => Unsubscribe(id));
+                _subscriptions.Add(id, (subscription.Publish, subscription.Complete));
+                return subscription;
+            }
+        }
+
+        public override bool TryWrite(ClientEvent item)
+        {
+            lock (_gate)
+            {
+                if (_legacy.Writer.TryWrite(item) == false)
+                {
+                    return false;
+                }
+
+                foreach (var (id, subscription) in _subscriptions)
+                {
+                    if (subscription.Publish(item) == false)
+                    {
+                        _subscriptions.Remove(id);
+                        subscription.Complete(new InvalidOperationException("The event subscription fell behind. Subscribe again and rebuild any derived state."));
+                    }
+                }
+
+                return true;
+            }
+        }
+
+        public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default) => _legacy.Writer.WaitToWriteAsync(cancellationToken);
+
+        public override bool TryComplete(Exception? error = null)
+        {
+            lock (_gate)
+            {
+                if (_closed == true)
+                {
+                    return false;
+                }
+
+                _closed = true;
+                foreach (var subscription in _subscriptions.Values)
+                {
+                    subscription.Complete(error);
+                }
+
+                _subscriptions.Clear();
+                return _legacy.Writer.TryComplete(error);
+            }
+        }
+
+        private void Unsubscribe(long id)
+        {
+            lock (_gate)
+            {
+                if (_subscriptions.Remove(id, out var subscription))
+                {
+                    subscription.Complete(null);
+                }
+            }
+        }
+    }
+}

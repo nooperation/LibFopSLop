@@ -97,6 +97,13 @@ The extended live `--verify-groups` check exited 0. Both accounts received group
 
 For text messaging, `indra/llui/llchat.h` and the viewer's nearby-chat send path define whisper/say/shout as 0/1/2 on channel zero. `indra/llmessage/llinstantmessage.cpp` (`pack_instant_message_block`), `llinstantmessage.h`, and the message template define the reliable `ImprovedInstantMessage` packet. `indra/newview/llimview.cpp` (`computeSessionID`, `LLIMModel::sendMessage`) uses the XOR of avatar UUIDs for direct conversations and dialog 17 for conference text. Its `startConferenceCoro`, `chatterBoxInvitationCoro`, and ChatterBox event handlers establish the `ChatSessionRequest` start/accept POSTs, the separate start reply, and the text invitation on the simulator event queue. The client does not run the viewer's voice, history, or legacy conference fallback paths.
 
+### Observation sources
+
+- `LLViewerObjectList::processObjectUpdate` and `LLViewerObject::processUpdateMessage` distinguish full identity updates from local-ID terse updates. The scene tracker reads avatar/volume identity and parent, full-precision position, compressed volume position and improved-terse position. It ignores unknown terse IDs and older sequence numbers. `process_kill_object` removes local IDs from the simulator scene; that packet does not prove permanent deletion. Cached-object reconstruction, quantized full-packet transforms and region handoff are not implemented here.
+- Display name observation uses the existing `DisplayNameUpdate` event-queue parser independently of opt-in name writes. Simulator delivery determines which residents' updates are visible.
+- Personal inventory watching compares direct AIS folder listings. `LLInventoryModel::processRemoveInventoryItem` and the template define a separate explicit item-removal notification. Folder absence alone is not treated as permanent destruction.
+- Fake-simulator tests exercise independent subscriptions, avatar/object lifecycle, a name broadcast with writes disabled, and inventory removal. Inventory snapshot comparisons are tested separately; these observation paths have not been live-grid smoke tested.
+
 ### Resident IM dialog coverage
 
 The dialog enum is not a list of operations a resident can originate. Some actions use another packet or capability, and an LLUDP acknowledgment confirms transport, not application state.
