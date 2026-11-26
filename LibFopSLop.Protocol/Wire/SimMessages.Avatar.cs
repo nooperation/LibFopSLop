@@ -103,6 +103,9 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        private static bool IsFinitePosition(Vector3 position) => float.IsFinite(position.X) && float.IsFinite(position.Y) && float.IsFinite(position.Z);
+        private static bool IsFinitePosition(Vector3 position)
+        {
+            return float.IsFinite(position.X) && float.IsFinite(position.Y) && float.IsFinite(position.Z);
+        }
     }
 }

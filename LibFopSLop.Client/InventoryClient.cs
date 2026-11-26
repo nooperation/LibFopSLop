@@ -11,7 +11,10 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         /// <summary>Polls the direct items in these personal folders. The first snapshot reports existing items as Added.</summary>
         public IAsyncEnumerable<InventoryItemChangedEvent> WatchItemsAsync(
@@ -33,7 +36,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Returns login folder metadata, not fetched contents, or null if the grid did not supply it.</summary>
-        public InventorySkeleton? GetSkeleton(InventorySource source = InventorySource.Personal) => GetConnectedSession().GetInventorySkeleton(source);
+        public InventorySkeleton? GetSkeleton(InventorySource source = InventorySource.Personal)
+        {
+            return GetConnectedSession().GetInventorySkeleton(source);
+        }
 
         public Task<InventoryContents> FetchFolderAsync(Guid folderId, InventorySource source = InventorySource.Personal, CancellationToken cancellationToken = default)
         {
@@ -109,7 +115,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Permanently deletes all contents of personal Trash, including pre-existing items and subfolders.</summary>
-        public Task PurgeTrashAsync(CancellationToken cancellationToken = default) => GetConnectedSession().PurgeInventoryTrashAsync(cancellationToken);
+        public Task PurgeTrashAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().PurgeInventoryTrashAsync(cancellationToken);
+        }
 
         /// <summary>Updates a personal item's name and/or description and returns the item read back from AIS. Null leaves a field unchanged; an empty description clears it.</summary>
         /// <remarks>Links and items in special-purpose folders such as outfits and Trash are not editable here.</remarks>

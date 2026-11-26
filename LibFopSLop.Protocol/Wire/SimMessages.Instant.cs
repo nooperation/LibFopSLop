@@ -63,7 +63,10 @@ namespace LibFopSLop.Protocol.Wire
             return ReadGuid(left);
         }
 
-        public static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message) => InstantMessage(agent, session, message, [0]);
+        public static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message)
+        {
+            return InstantMessage(agent, session, message, [0]);
+        }
 
         internal static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket)
         {
@@ -109,7 +112,10 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message) => TryReadInstantMessage(body, out message, out _);
+        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message)
+        {
+            return TryReadInstantMessage(body, out message, out _);
+        }
 
         public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message, out ReadOnlySpan<byte> bucket)
         {

@@ -147,7 +147,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Subscribes immediately to future events assignable to T. A slow subscription ends with an error rather than silently losing events.</summary>
-        public EventSubscription<T> Subscribe<T>(int capacity = 512) where T : ClientEvent => _events.Subscribe<T>(capacity);
+        public EventSubscription<T> Subscribe<T>(int capacity = 512) where T : ClientEvent
+        {
+            return _events.Subscribe<T>(capacity);
+        }
 
         public ValueTask DisposeAsync()
         {

@@ -14,7 +14,10 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, GroupRead> _groupReads = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupLeaves = new();
 
-        public bool IsGroupChatOpen(Guid group) => _groupChats.ContainsKey(group);
+        public bool IsGroupChatOpen(Guid group)
+        {
+            return _groupChats.ContainsKey(group);
+        }
 
         public async Task LeaveGroupAsync(Guid group, CancellationToken token)
         {
@@ -72,8 +75,10 @@ namespace LibFopSLop.Client
             await SendCapabilityAsync("GroupAPIv1", HttpMethod.Post, token, body, LlsdXml.MediaType, $"?group_id={group:D}").ConfigureAwait(false);
         }
 
-        public Task SendGroupNoticeAsync(Guid group, string text, CancellationToken token) =>
-            QueueGroupInstantAsync(group, Guid.Empty, InstantDialog.GroupNotice, _accountName, text, token);
+        public Task SendGroupNoticeAsync(Guid group, string text, CancellationToken token)
+        {
+            return QueueGroupInstantAsync(group, Guid.Empty, InstantDialog.GroupNotice, _accountName, text, token);
+        }
 
         private void PublishGroupNotice(SimInstantMessage message, ReadOnlySpan<byte> bucket)
         {

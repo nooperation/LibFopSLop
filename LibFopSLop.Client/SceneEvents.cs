@@ -151,10 +151,15 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void Publish(SceneChange change, SceneEntity entity, SceneEntity? previous, bool avatar) =>
+        private void Publish(SceneChange change, SceneEntity entity, SceneEntity? previous, bool avatar)
+        {
             publish(avatar ? new AvatarChangedEvent(change, entity, previous) : new WorldObjectChangedEvent(change, entity, previous));
+        }
 
-        private static bool IsNewer(uint current, uint previous) => unchecked((int)(current - previous)) > 0;
+        private static bool IsNewer(uint current, uint previous)
+        {
+            return unchecked((int)(current - previous)) > 0;
+        }
 
         private sealed record TrackedEntity(SceneEntity Entity, bool IsAvatar, uint Sequence);
     }

@@ -15,8 +15,10 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupEjects = new();
         private readonly ConcurrentDictionary<Guid, RoleMemberRead> _groupRoleMembers = new();
 
-        public Task<GroupProfile> GetGroupProfileAsync(Guid group, CancellationToken token) =>
-            RequestGroupReplyAsync(_groupProfiles, group, stop => queueCommand(MessageId.GroupProfileRequest, group, default, stop), token);
+        public Task<GroupProfile> GetGroupProfileAsync(Guid group, CancellationToken token)
+        {
+            return RequestGroupReplyAsync(_groupProfiles, group, stop => queueCommand(MessageId.GroupProfileRequest, group, default, stop), token);
+        }
 
         public async Task<IReadOnlyList<GroupRoleMember>> GetGroupRoleMembersAsync(Guid group, CancellationToken token)
         {

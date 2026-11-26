@@ -197,6 +197,8 @@ Avoid vague names like `data`, `things`, `obj`, `tmp` unless the scope is extrem
 
 ## 6. Method structure
 
+Use standard block bodies for methods and local functions. An expression body is acceptable when the body is directly a `switch` expression. Expression-bodied properties are fine.
+
 Most methods should follow a consistent shape:
 
 1. Validate inputs / check state.

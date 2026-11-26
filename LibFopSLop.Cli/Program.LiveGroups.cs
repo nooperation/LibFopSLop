@@ -256,12 +256,15 @@ namespace LibFopSLop.Cli
             WriteSmokeEvent("group", "RecipientReceived", elapsedMs: clock.ElapsedMilliseconds, client: role);
         }
 
-        private static Channel<ClientEvent> NewGroupProbe() => Channel.CreateBounded<ClientEvent>(new BoundedChannelOptions(128)
+        private static Channel<ClientEvent> NewGroupProbe()
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-            SingleWriter = true,
-        });
+            return Channel.CreateBounded<ClientEvent>(new BoundedChannelOptions(128)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = true,
+            });
+        }
 
         private static async Task ObserveGroupsAsync(SecondLifeClient client, ChannelWriter<ClientEvent> events, int role, Stopwatch clock)
         {

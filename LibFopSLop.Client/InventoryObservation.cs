@@ -85,7 +85,10 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        internal (CancellationToken, TimeProvider) GetInventoryObservationContext() => (GetRegionContext().Token, _services.Time);
+        internal (CancellationToken, TimeProvider) GetInventoryObservationContext()
+        {
+            return (GetRegionContext().Token, _services.Time);
+        }
 
         private void PublishInventoryRemovals(Packet packet, Guid agent, Guid session)
         {

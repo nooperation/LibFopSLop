@@ -34,13 +34,16 @@ namespace LibFopSLop.Client
             return new OutfitEntry(item.Id, name, description, type, type is InventoryAis.BodyPart or InventoryAis.Clothing ? layer : null);
         }
 
-        internal LlsdXml.Value ToLink() => new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        internal LlsdXml.Value ToLink()
         {
-            ["linked_id"] = new LlsdXml.Scalar<Guid>(TargetId),
-            ["name"] = new LlsdXml.Scalar<string>(Name),
-            ["desc"] = new LlsdXml.Scalar<string>(Description),
-            ["type"] = new LlsdXml.Scalar<int>(IsFolder ? FolderLink : 24),
-        });
+            return new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["linked_id"] = new LlsdXml.Scalar<Guid>(TargetId),
+                ["name"] = new LlsdXml.Scalar<string>(Name),
+                ["desc"] = new LlsdXml.Scalar<string>(Description),
+                ["type"] = new LlsdXml.Scalar<int>(IsFolder ? FolderLink : 24),
+            });
+        }
 
         internal bool IsFolder => AssetType == FolderLink;
     }

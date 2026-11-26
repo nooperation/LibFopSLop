@@ -132,7 +132,10 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static bool TryParseInventoryId(string? value, out Guid id) => Guid.TryParse(value, out id) && id != Guid.Empty;
+        private static bool TryParseInventoryId(string? value, out Guid id)
+        {
+            return Guid.TryParse(value, out id) && id != Guid.Empty;
+        }
 
         private static void PrintInventoryItemResult(string operation, InventoryItem item)
         {

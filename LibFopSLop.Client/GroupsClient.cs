@@ -12,7 +12,10 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         /// <summary>Queues a history request. Consume GroupNoticePageEvent pages; the protocol has no final-page marker.</summary>
         public Task RequestNoticeHistoryAsync(Guid groupId, CancellationToken cancellationToken = default)
@@ -104,12 +107,16 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Queues replacement of a role's text and powers. Read group roles to verify the update.</summary>
-        public Task UpdateRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers, CancellationToken cancellationToken = default) =>
-            WriteGroupRoleAsync(groupId, roleId, name, description, title, powers, 3, cancellationToken);
+        public Task UpdateRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers, CancellationToken cancellationToken = default)
+        {
+            return WriteGroupRoleAsync(groupId, roleId, name, description, title, powers, 3, cancellationToken);
+        }
 
         /// <summary>Queues deletion of a custom role. Read group roles to verify removal.</summary>
-        public Task DeleteRoleAsync(Guid groupId, Guid roleId, CancellationToken cancellationToken = default) =>
-            WriteGroupRoleAsync(groupId, roleId, string.Empty, string.Empty, string.Empty, 0, 5, cancellationToken);
+        public Task DeleteRoleAsync(Guid groupId, Guid roleId, CancellationToken cancellationToken = default)
+        {
+            return WriteGroupRoleAsync(groupId, roleId, string.Empty, string.Empty, string.Empty, 0, 5, cancellationToken);
+        }
 
         /// <summary>Queues replacement of the group's settings. Read the group profile to verify the update.</summary>
         public Task UpdateSettingsAsync(Guid groupId, GroupSettings settings, CancellationToken cancellationToken = default)
@@ -225,8 +232,14 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetGroupTitlesAsync(groupId, cancellationToken);
         }
 
-        public Task RequestActiveAsync(CancellationToken cancellationToken = default) => GetConnectedSession().QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, cancellationToken);
+        public Task RequestActiveAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, cancellationToken);
+        }
 
-        public Task ActivateAsync(Guid groupId, CancellationToken cancellationToken = default) => GetConnectedSession().QueueGroupCommandAsync(MessageId.ActivateGroup, groupId, default, cancellationToken);
+        public Task ActivateAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().QueueGroupCommandAsync(MessageId.ActivateGroup, groupId, default, cancellationToken);
+        }
     }
 }

@@ -49,8 +49,14 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Returns a password-equivalent copy; clear it once it is securely stored.</summary>
-        public byte[] ExportDigest() => (byte[])_digest.Clone();
+        public byte[] ExportDigest()
+        {
+            return (byte[])_digest.Clone();
+        }
 
-        internal string FormatForLogin() => "$1$" + Convert.ToHexStringLower(_digest);
+        internal string FormatForLogin()
+        {
+            return "$1$" + Convert.ToHexStringLower(_digest);
+        }
     }
 }

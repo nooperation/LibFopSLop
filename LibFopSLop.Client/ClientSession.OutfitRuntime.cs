@@ -55,9 +55,15 @@ namespace LibFopSLop.Client
             return changes;
         }
 
-        private static bool IsRuntimeEntry(OutfitEntry entry) => entry.AssetType is InventoryAis.Object or InventoryAis.Gesture;
+        private static bool IsRuntimeEntry(OutfitEntry entry)
+        {
+            return entry.AssetType is InventoryAis.Object or InventoryAis.Gesture;
+        }
 
-        private static int ReadAttachmentMask(Protocol.LlsdXml.Map permissions, string key) => unchecked((int)(InventoryAis.Bits(permissions, key) ?? throw InventoryAis.Invalid()));
+        private static int ReadAttachmentMask(Protocol.LlsdXml.Map permissions, string key)
+        {
+            return unchecked((int)(InventoryAis.Bits(permissions, key) ?? throw InventoryAis.Invalid()));
+        }
 
         private Task QueueOutfitPacketAsync(OutfitPacket packet, CancellationToken token)
         {

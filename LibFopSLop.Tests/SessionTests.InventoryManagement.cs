@@ -235,9 +235,15 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static string ManagementItemPath(Guid id) => $"/ais/item/{id:D}";
+        private static string ManagementItemPath(Guid id)
+        {
+            return $"/ais/item/{id:D}";
+        }
 
-        private static string ManagementFolderPath(Guid id) => $"/ais/category/{id:D}/children";
+        private static string ManagementFolderPath(Guid id)
+        {
+            return $"/ais/category/{id:D}/children";
+        }
 
         private static HttpResponseMessage ManagementOrdinaryFolder(HttpRequestMessage request, bool link = false)
         {
@@ -263,16 +269,22 @@ namespace LibFopSLop.Tests
                 """);
         }
 
-        private static HttpResponseMessage ManagementItem(string name, string description, Guid? itemId = null) => GridFixture.Ok($"""
+        private static HttpResponseMessage ManagementItem(string name, string description, Guid? itemId = null)
+        {
+            return GridFixture.Ok($"""
             <llsd><map><key>item_id</key><uuid>{itemId ?? s_managementItem:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
             <key>type</key><string>clothing</string><key>inv_type</key><string>wearable</string>
             <key>name</key><string>{name}</string><key>desc</key><string>{description}</string></map></llsd>
             """);
+        }
 
-        private static string ManagementLinkFields() => $"""
+        private static string ManagementLinkFields()
+        {
+            return $"""
             <key>item_id</key><uuid>{s_managementLink:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
             <key>type</key><string>link</string><key>linked_id</key><uuid>{s_managementItem:D}</uuid>
             <key>name</key><string>Target</string><key>desc</key><string>Link description</string>
             """;
+        }
     }
 }

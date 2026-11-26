@@ -19,7 +19,10 @@ namespace LibFopSLop.Client
         private CancellationTokenSource? _capabilityStop;
         private volatile bool _eventQueueReady;
 
-        public IReadOnlyList<string> GetGrantedCapabilities() => GetRegionContext().Grants.Names;
+        public IReadOnlyList<string> GetGrantedCapabilities()
+        {
+            return GetRegionContext().Grants.Names;
+        }
 
         public async Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken token,
             ReadOnlyMemory<byte>? body, string? contentType, string? resource)

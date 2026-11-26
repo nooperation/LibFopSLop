@@ -9,8 +9,10 @@ namespace LibFopSLop.Protocol.Wire
         private const int BlockCountSize = sizeof(byte);
         private const int VectorSize = 3 * sizeof(float);
 
-        private static int StringPayloadSize(string value, bool terminateEmpty = false) =>
-            value.Length == 0 && terminateEmpty == false ? 0 : Encoding.UTF8.GetByteCount(value) + 1;
+        private static int StringPayloadSize(string value, bool terminateEmpty = false)
+        {
+            return value.Length == 0 && terminateEmpty == false ? 0 : Encoding.UTF8.GetByteCount(value) + 1;
+        }
 
         private ref struct FieldWriter(Span<byte> body)
         {
@@ -28,9 +30,15 @@ namespace LibFopSLop.Protocol.Wire
                 _remaining = _remaining[sizeof(byte)..];
             }
 
-            public void Bool(bool value) => UInt8(value ? (byte)1 : (byte)0);
+            public void Bool(bool value)
+            {
+                UInt8(value ? (byte)1 : (byte)0);
+            }
 
-            public void BlockCount(byte count) => UInt8(count);
+            public void BlockCount(byte count)
+            {
+                UInt8(count);
+            }
 
             public void UInt32(uint value)
             {
@@ -38,7 +46,10 @@ namespace LibFopSLop.Protocol.Wire
                 _remaining = _remaining[sizeof(uint)..];
             }
 
-            public void Int32(int value) => UInt32(unchecked((uint)value));
+            public void Int32(int value)
+            {
+                UInt32(unchecked((uint)value));
+            }
 
             public void UInt64(ulong value)
             {
@@ -126,7 +137,10 @@ namespace LibFopSLop.Protocol.Wire
                 return read;
             }
 
-            public bool TryBlockCount(out byte count) => TryUInt8(out count);
+            public bool TryBlockCount(out byte count)
+            {
+                return TryUInt8(out count);
+            }
 
             public bool TryUInt32(out uint value)
             {
@@ -149,11 +163,20 @@ namespace LibFopSLop.Protocol.Wire
                 return read;
             }
 
-            public bool TryString8(out string value) => TryString(sizeof(byte), out value);
+            public bool TryString8(out string value)
+            {
+                return TryString(sizeof(byte), out value);
+            }
 
-            public bool TryString16(out string value) => TryString(sizeof(ushort), out value);
+            public bool TryString16(out string value)
+            {
+                return TryString(sizeof(ushort), out value);
+            }
 
-            public bool TrySkipString8() => TryReadField(ref _remaining, 0, sizeof(byte), out _);
+            public bool TrySkipString8()
+            {
+                return TryReadField(ref _remaining, 0, sizeof(byte), out _);
+            }
 
             public bool TryBinary16(out int length)
             {
@@ -162,7 +185,10 @@ namespace LibFopSLop.Protocol.Wire
                 return read;
             }
 
-            public bool TrySkip(int size) => TryTake(size, out _);
+            public bool TrySkip(int size)
+            {
+                return TryTake(size, out _);
+            }
 
             private bool TryString(int prefixSize, out string value)
             {

@@ -15,11 +15,15 @@ namespace LibFopSLop.Client
 
         public Guid AgentId => _login!.Agent;
 
-        public Task SetInstantMessageTypingAsync(Guid target, bool typing, CancellationToken token) =>
-            QueueGroupInstantAsync(target, SimMessages.DirectConversation(AgentId, target), typing ? InstantDialog.TypingStart : InstantDialog.TypingStop, _accountName, "typing", token);
+        public Task SetInstantMessageTypingAsync(Guid target, bool typing, CancellationToken token)
+        {
+            return QueueGroupInstantAsync(target, SimMessages.DirectConversation(AgentId, target), typing ? InstantDialog.TypingStart : InstantDialog.TypingStop, _accountName, "typing", token);
+        }
 
-        public Task SendTeleportMessageAsync(Guid target, string text, CancellationToken token) =>
-            QueueGroupInstantAsync(target, Guid.Empty, InstantDialog.TeleportRequest, _accountName, text, token);
+        public Task SendTeleportMessageAsync(Guid target, string text, CancellationToken token)
+        {
+            return QueueGroupInstantAsync(target, Guid.Empty, InstantDialog.TeleportRequest, _accountName, text, token);
+        }
 
         public Task OfferTeleportAsync(Guid target, string text, CancellationToken token)
         {
@@ -314,7 +318,10 @@ namespace LibFopSLop.Client
             return Guid.TryParse(ConversationText(map, key), out var id) ? id : Guid.Empty;
         }
 
-        private static string? ConversationText(LlsdXml.Map map, string key) => (map.Entries.GetValueOrDefault(key) as LlsdXml.Scalar<string>)?.Data;
+        private static string? ConversationText(LlsdXml.Map map, string key)
+        {
+            return (map.Entries.GetValueOrDefault(key) as LlsdXml.Scalar<string>)?.Data;
+        }
 
         private enum ConferenceState
         {

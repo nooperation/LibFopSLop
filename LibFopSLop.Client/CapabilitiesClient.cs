@@ -11,10 +11,16 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         /// <summary>Lists the initial region's usable grants, without exposing their URLs.</summary>
-        public IReadOnlyList<string> GetGranted() => GetConnectedSession().GetGrantedCapabilities();
+        public IReadOnlyList<string> GetGranted()
+        {
+            return GetConnectedSession().GetGrantedCapabilities();
+        }
 
         /// <summary>Sends one request to a granted capability. The event queue is reserved for the session.</summary>
         public Task<CapabilityResponse> SendAsync(string name, HttpMethod method, CancellationToken cancellationToken = default,

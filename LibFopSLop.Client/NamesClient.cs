@@ -11,7 +11,10 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         /// <summary>Waits for a valid event queue batch and looks up the connected account's current name.</summary>
         public Task<DisplayNameSessionInfo> GetOwnAsync(CancellationToken cancellationToken = default)

@@ -12,9 +12,15 @@ namespace LibFopSLop.Protocol.Http
 
         public IReadOnlyList<string> Names { get; }
 
-        public bool Contains(string name) => _grants.ContainsKey(name);
+        public bool Contains(string name)
+        {
+            return _grants.ContainsKey(name);
+        }
 
-        internal Uri? Find(string name) => _grants.GetValueOrDefault(name);
+        internal Uri? Find(string name)
+        {
+            return _grants.GetValueOrDefault(name);
+        }
 
         // Protocol identifiers from buildCapabilityNames and AISAPI::getCapNames.
         public static IReadOnlyList<string> ViewerSeedNames { get; } = Array.AsReadOnly(new[]

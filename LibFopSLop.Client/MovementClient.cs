@@ -9,7 +9,10 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         /// <summary>Replaces the held controls until the next input, stop, sit, stand, or disconnect. Pass None to release all controls.</summary>
         public Task SetInputAsync(MovementControls controls, CancellationToken cancellationToken = default)
@@ -42,20 +45,40 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Replaces the current input with a short upward press. Jumps on land or briefly ascends in flight without changing flight mode.</summary>
-        public Task JumpAsync(CancellationToken cancellationToken = default) => PulseAsync(MovementControls.Up, TimeSpan.FromMilliseconds(200), cancellationToken);
+        public Task JumpAsync(CancellationToken cancellationToken = default)
+        {
+            return PulseAsync(MovementControls.Up, TimeSpan.FromMilliseconds(200), cancellationToken);
+        }
 
         /// <summary>Clears held input and sends the simulator's stop control without changing flight mode.</summary>
-        public Task StopAsync(CancellationToken cancellationToken = default) => QueueMotionAsync(MotionCommand.Stop, false, cancellationToken);
+        public Task StopAsync(CancellationToken cancellationToken = default)
+        {
+            return QueueMotionAsync(MotionCommand.Stop, false, cancellationToken);
+        }
 
-        public Task SetRunningAsync(bool running, CancellationToken cancellationToken = default) => QueueMotionAsync(MotionCommand.Run, running, cancellationToken);
+        public Task SetRunningAsync(bool running, CancellationToken cancellationToken = default)
+        {
+            return QueueMotionAsync(MotionCommand.Run, running, cancellationToken);
+        }
 
-        public Task SetFlyingAsync(bool flying, CancellationToken cancellationToken = default) => QueueMotionAsync(MotionCommand.Fly, flying, cancellationToken);
+        public Task SetFlyingAsync(bool flying, CancellationToken cancellationToken = default)
+        {
+            return QueueMotionAsync(MotionCommand.Fly, flying, cancellationToken);
+        }
 
-        public Task SitOnGroundAsync(CancellationToken cancellationToken = default) => QueueMotionAsync(MotionCommand.Sit, false, cancellationToken);
+        public Task SitOnGroundAsync(CancellationToken cancellationToken = default)
+        {
+            return QueueMotionAsync(MotionCommand.Sit, false, cancellationToken);
+        }
 
-        public Task StandAsync(CancellationToken cancellationToken = default) => QueueMotionAsync(MotionCommand.Stand, false, cancellationToken);
+        public Task StandAsync(CancellationToken cancellationToken = default)
+        {
+            return QueueMotionAsync(MotionCommand.Stand, false, cancellationToken);
+        }
 
-        private Task QueueMotionAsync(MotionCommand command, bool enabled, CancellationToken token) =>
-            GetConnectedSession().QueueMotionAsync(command, MovementControls.None, TimeSpan.Zero, enabled, token);
+        private Task QueueMotionAsync(MotionCommand command, bool enabled, CancellationToken token)
+        {
+            return GetConnectedSession().QueueMotionAsync(command, MovementControls.None, TimeSpan.Zero, enabled, token);
+        }
     }
 }

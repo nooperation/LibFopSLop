@@ -11,9 +11,15 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
-        public Task<InventoryContents> FetchCurrentOutfitAsync(CancellationToken cancellationToken = default) => GetConnectedSession().FetchCurrentOutfitAsync(cancellationToken);
+        public Task<InventoryContents> FetchCurrentOutfitAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().FetchCurrentOutfitAsync(cancellationToken);
+        }
 
         /// <summary>Copies a wearable Library item and adds the new personal item to the current outfit.</summary>
         /// <remarks>If the outfit edit fails or is canceled, the copy may remain in the destination.</remarks>

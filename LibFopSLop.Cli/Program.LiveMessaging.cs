@@ -124,6 +124,9 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static string ProbeText() => Guid.NewGuid().ToString("N");
+        private static string ProbeText()
+        {
+            return Guid.NewGuid().ToString("N");
+        }
     }
 }

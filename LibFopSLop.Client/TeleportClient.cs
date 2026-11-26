@@ -9,7 +9,10 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         public Task RequestFromAsync(Guid resident, string text, CancellationToken cancellationToken = default)
         {

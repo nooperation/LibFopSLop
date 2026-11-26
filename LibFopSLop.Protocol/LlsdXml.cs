@@ -11,7 +11,10 @@ namespace LibFopSLop.Protocol
 
         public abstract record Value
         {
-            public sealed override string ToString() => GetType().Name;
+            public sealed override string ToString()
+            {
+                return GetType().Name;
+            }
         }
 
         public sealed record Map(IReadOnlyDictionary<string, Value> Entries) : Value;
@@ -43,7 +46,10 @@ namespace LibFopSLop.Protocol
             return Write(new Array(items.Select(item => (Value)new Scalar<string>(item)).ToArray()));
         }
 
-        public static string Write(Value value) => new XElement("llsd", WriteValue(value)).ToString(SaveOptions.DisableFormatting);
+        public static string Write(Value value)
+        {
+            return new XElement("llsd", WriteValue(value)).ToString(SaveOptions.DisableFormatting);
+        }
 
         private static XElement WriteValue(Value value) => value switch
         {

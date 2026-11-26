@@ -25,17 +25,35 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        public Task<DisplayNameSessionInfo> GetOwnDisplayNameAsync(CancellationToken token) => _names.GetOwnDisplayNameAsync(token);
+        public Task<DisplayNameSessionInfo> GetOwnDisplayNameAsync(CancellationToken token)
+        {
+            return _names.GetOwnDisplayNameAsync(token);
+        }
 
-        public Task<DisplayNameChangeResult> SetDisplayNameAsync(string newName, CancellationToken token) => _names.SetDisplayNameAsync(newName, token);
+        public Task<DisplayNameChangeResult> SetDisplayNameAsync(string newName, CancellationToken token)
+        {
+            return _names.SetDisplayNameAsync(newName, token);
+        }
 
-        private void HandleDisplayNameInput(Input input) => _names.HandleInput(input);
+        private void HandleDisplayNameInput(Input input)
+        {
+            _names.HandleInput(input);
+        }
 
-        private void HandleDisplayNameMessage(SimulatorQueueMessage message) => _names.HandleMessage(message);
+        private void HandleDisplayNameMessage(SimulatorQueueMessage message)
+        {
+            _names.HandleMessage(message);
+        }
 
-        private void FinishNamePost(DisplayNameChangeOutcome outcome) => _names.FinishNamePost(outcome);
+        private void FinishNamePost(DisplayNameChangeOutcome outcome)
+        {
+            _names.FinishNamePost(outcome);
+        }
 
-        private void TickDisplayNames(TimeSpan now) => _names.Tick(now);
+        private void TickDisplayNames(TimeSpan now)
+        {
+            _names.Tick(now);
+        }
 
         private sealed record NamePost(AvatarDisplayName Current, string NewName, CancellationToken Token,
             TaskCompletionSource<DisplayNameChangeResult> Completion) : Input;

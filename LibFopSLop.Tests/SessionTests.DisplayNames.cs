@@ -183,20 +183,29 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static string Batch(int id, string events = "") => $"<llsd><map><key>id</key><integer>{id}</integer><key>events</key><array>{events}</array></map></llsd>";
+        private static string Batch(int id, string events = "")
+        {
+            return $"<llsd><map><key>id</key><integer>{id}</integer><key>events</key><array>{events}</array></map></llsd>";
+        }
 
-        private static string Reply(int status) => $"""
+        private static string Reply(int status)
+        {
+            return $"""
             <map><key>message</key><string>SetDisplayNameReply</string><key>body</key><map>
                 <key>status</key><integer>{status}</integer><key>reason</key><string>private server text</string>
             </map></map>
             """;
+        }
 
-        private static string Update(Guid agent) => $"""
+        private static string Update(Guid agent)
+        {
+            return $"""
             <map><key>message</key><string>DisplayNameUpdate</string><key>body</key><map>
                 <key>agent_id</key><uuid>{agent:D}</uuid><key>old_display_name</key><string>Old &amp; Name</string>
                 <key>agent</key><map><key>username</key><string>fixturebot</string><key>display_name</key><string>Beep Boop</string></map>
             </map></map>
             """;
+        }
 
         private sealed record NamePoll(XElement Ack, TaskCompletionSource<string> Batch, TaskCompletionSource Canceled);
         private sealed record NameWrite(XElement Body, TaskCompletionSource Response);
@@ -296,10 +305,13 @@ namespace LibFopSLop.Tests
             public Channel<NameWrite> ConferencePosts { get; } = Channel.CreateUnbounded<NameWrite>();
             public int PostCount => Volatile.Read(ref _postCount);
 
-            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false) => new(new SessionServices(
-                (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
-                    GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)), _http.GrantSeedAsync, _ => Simulator, Clock, _http,
-                enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"]));
+            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false)
+            {
+                return new(new SessionServices(
+                    (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
+                        GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)), _http.GrantSeedAsync, _ => Simulator, Clock, _http,
+                    enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"]));
+            }
 
             public async Task ConnectAsync(SecondLifeClient client, CancellationToken token)
             {
@@ -314,7 +326,10 @@ namespace LibFopSLop.Tests
                 await connecting.WaitAsync(token);
             }
 
-            public void Dispose() => _http.Dispose();
+            public void Dispose()
+            {
+                _http.Dispose();
+            }
         }
     }
 }

@@ -217,7 +217,9 @@ namespace LibFopSLop.Tests
             }, peer, login, TimeProvider.System);
         }
 
-        private static HttpResponseMessage LifecycleItem(Guid id, Guid parent, Guid owner) => GridFixture.Ok($"""
+        private static HttpResponseMessage LifecycleItem(Guid id, Guid parent, Guid owner)
+        {
+            return GridFixture.Ok($"""
             <llsd><map><key>item_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parent:D}</uuid>
             <key>name</key><string>Fixture</string><key>desc</key><string>Description</string>
             <key>type</key><string>object</string><key>inv_type</key><string>object</string>
@@ -227,6 +229,7 @@ namespace LibFopSLop.Tests
             </map>
             </map></llsd>
             """);
+        }
 
         private static byte[] InventoryCopyCallback(uint callback, bool bulk)
         {

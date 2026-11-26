@@ -110,8 +110,10 @@ namespace LibFopSLop.Client
         public Task Connected => _connected.Task;
         public Task<LogoutOutcome> Finished { get; }
 
-        public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token) =>
-            _motion.QueueMotionAsync(command, controls, duration, enabled, token);
+        public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token)
+        {
+            return _motion.QueueMotionAsync(command, controls, duration, enabled, token);
+        }
 
         public void RequestDisconnect()
         {

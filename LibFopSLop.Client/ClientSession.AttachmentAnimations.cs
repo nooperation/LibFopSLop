@@ -182,6 +182,9 @@ namespace LibFopSLop.Client
             return false;
         }
 
-        private static bool IsNewerObjectSequence(uint sequence, uint previous) => unchecked((int)(sequence - previous)) > 0;
+        private static bool IsNewerObjectSequence(uint sequence, uint previous)
+        {
+            return unchecked((int)(sequence - previous)) > 0;
+        }
     }
 }

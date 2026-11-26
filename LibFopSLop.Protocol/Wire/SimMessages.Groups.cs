@@ -152,12 +152,14 @@ namespace LibFopSLop.Protocol.Wire
             return reader.AtEnd;
         }
 
-        private static bool TryReadGroupReplyIds(ref FieldReader reader, Guid agent, Guid group, Guid request) =>
-            reader.TryGuid(out var recipient)
-            && recipient == agent
-            && reader.TryGuid(out var groupId)
-            && groupId == group
-            && reader.TryGuid(out var requestId)
-            && requestId == request;
+        private static bool TryReadGroupReplyIds(ref FieldReader reader, Guid agent, Guid group, Guid request)
+        {
+            return reader.TryGuid(out var recipient)
+                && recipient == agent
+                && reader.TryGuid(out var groupId)
+                && groupId == group
+                && reader.TryGuid(out var requestId)
+                && requestId == request;
+        }
     }
 }

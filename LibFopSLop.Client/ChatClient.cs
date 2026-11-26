@@ -13,7 +13,10 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+        private ClientSession GetConnectedSession()
+        {
+            return _client.GetConnectedSession();
+        }
 
         public Task SetTypingAsync(Guid recipient, bool typing, CancellationToken cancellationToken = default)
         {
@@ -22,7 +25,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Requests stored messages through the viewer's legacy UDP path. Results arrive as events; there is no end-of-batch packet.</summary>
-        public Task RequestOfflineMessagesAsync(CancellationToken cancellationToken = default) => GetConnectedSession().RequestOfflineMessagesAsync(cancellationToken);
+        public Task RequestOfflineMessagesAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RequestOfflineMessagesAsync(cancellationToken);
+        }
 
         /// <summary>Queues departure and stops sending to the conference locally.</summary>
         public Task LeaveConferenceAsync(Guid conferenceId, CancellationToken cancellationToken = default)
@@ -73,7 +79,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Queues reliable channel-zero speech locally; it does not confirm reception or display.</summary>
-        public Task SendNearbyAsync(string text, CancellationToken cancellationToken = default) => SendNearbyAsync(text, NearbyChatKind.Normal, cancellationToken);
+        public Task SendNearbyAsync(string text, CancellationToken cancellationToken = default)
+        {
+            return SendNearbyAsync(text, NearbyChatKind.Normal, cancellationToken);
+        }
 
         public Task SendNearbyAsync(string text, NearbyChatKind kind, CancellationToken cancellationToken = default)
         {

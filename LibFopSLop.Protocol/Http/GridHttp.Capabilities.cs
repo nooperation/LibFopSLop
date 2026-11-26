@@ -108,9 +108,15 @@ namespace LibFopSLop.Protocol.Http
             return LlsdXml.Write(new LlsdXml.Map(fields));
         }
 
-        private static string? Text(LlsdXml.Map map, string key) => (Field(map, key) as LlsdXml.Scalar<string>)?.Data;
+        private static string? Text(LlsdXml.Map map, string key)
+        {
+            return (Field(map, key) as LlsdXml.Scalar<string>)?.Data;
+        }
 
-        private static LlsdXml.Value? Field(LlsdXml.Map map, string key) => map.Entries.GetValueOrDefault(key);
+        private static LlsdXml.Value? Field(LlsdXml.Map map, string key)
+        {
+            return map.Entries.GetValueOrDefault(key);
+        }
 
         private static LlsdXml.Value ReadCapability(XDocument document, int status)
         {
@@ -124,7 +130,10 @@ namespace LibFopSLop.Protocol.Http
             }
         }
 
-        private static GridException InvalidCapability(int status) => new(GridErrorCode.InvalidCapabilityResponse, httpStatus: status);
+        private static GridException InvalidCapability(int status)
+        {
+            return new(GridErrorCode.InvalidCapabilityResponse, httpStatus: status);
+        }
     }
 
     public sealed class CapabilityResponse
@@ -142,12 +151,18 @@ namespace LibFopSLop.Protocol.Http
         public string? MediaType { get; }
         public ReadOnlyMemory<byte> Body => _body;
 
-        public LlsdXml.Value ReadLlsdXml() => GridHttp.ReadCapabilityBody(_body, Status);
+        public LlsdXml.Value ReadLlsdXml()
+        {
+            return GridHttp.ReadCapabilityBody(_body, Status);
+        }
     }
 
     public sealed record SimulatorQueueMessage(string Name, LlsdXml.Value Body)
     {
-        public override string ToString() => nameof(SimulatorQueueMessage);
+        public override string ToString()
+        {
+            return nameof(SimulatorQueueMessage);
+        }
     }
 
     public sealed record EventQueueBatch(LlsdXml.Value Id, IReadOnlyList<SimulatorQueueMessage> Messages, int MalformedCount);

@@ -88,7 +88,10 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt) => Update(agent, session, position, lookAt, 0);
+        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt)
+        {
+            return Update(agent, session, position, lookAt, 0);
+        }
 
         public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls)
         {
@@ -111,7 +114,10 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static bool TryReadHandshake(ReadOnlySpan<byte> body) => TryReadHandshake(body, out _);
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body)
+        {
+            return TryReadHandshake(body, out _);
+        }
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake)
         {

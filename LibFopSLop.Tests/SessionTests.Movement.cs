@@ -221,6 +221,9 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static uint Controls(Packet update) => BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(109));
+        private static uint Controls(Packet update)
+        {
+            return BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(109));
+        }
     }
 }

@@ -14,13 +14,25 @@ namespace LibFopSLop.Client
             _channel = Channel.CreateBounded<T>(new BoundedChannelOptions(capacity) { SingleReader = true });
         }
 
-        public IAsyncEnumerable<T> ReadAllAsync(CancellationToken cancellationToken = default) => _channel.Reader.ReadAllAsync(cancellationToken);
+        public IAsyncEnumerable<T> ReadAllAsync(CancellationToken cancellationToken = default)
+        {
+            return _channel.Reader.ReadAllAsync(cancellationToken);
+        }
 
-        public void Dispose() => _unsubscribe();
+        public void Dispose()
+        {
+            _unsubscribe();
+        }
 
-        internal bool Publish(ClientEvent update) => update is not T typed || _channel.Writer.TryWrite(typed);
+        internal bool Publish(ClientEvent update)
+        {
+            return update is not T typed || _channel.Writer.TryWrite(typed);
+        }
 
-        internal void Complete(Exception? error) => _channel.Writer.TryComplete(error);
+        internal void Complete(Exception? error)
+        {
+            _channel.Writer.TryComplete(error);
+        }
     }
 
     internal sealed class ClientEventHub : ChannelWriter<ClientEvent>
@@ -72,7 +84,10 @@ namespace LibFopSLop.Client
             }
         }
 
-        public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default) => _legacy.Writer.WaitToWriteAsync(cancellationToken);
+        public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default)
+        {
+            return _legacy.Writer.WaitToWriteAsync(cancellationToken);
+        }
 
         public override bool TryComplete(Exception? error = null)
         {

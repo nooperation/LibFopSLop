@@ -133,13 +133,25 @@ namespace LibFopSLop.Client
             return new InventoryLink(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), target, kind, item, folder);
         }
 
-        internal static LlsdXml.Value? Field(LlsdXml.Map? map, string key) => map?.Entries.GetValueOrDefault(key);
+        internal static LlsdXml.Value? Field(LlsdXml.Map? map, string key)
+        {
+            return map?.Entries.GetValueOrDefault(key);
+        }
 
-        internal static LlsdXml.Map Map(LlsdXml.Value? value) => value as LlsdXml.Map ?? throw Invalid();
+        internal static LlsdXml.Map Map(LlsdXml.Value? value)
+        {
+            return value as LlsdXml.Map ?? throw Invalid();
+        }
 
-        internal static int? Number(LlsdXml.Map map, string key) => Field(map, key) is LlsdXml.Scalar<int> number ? number.Data : null;
+        internal static int? Number(LlsdXml.Map map, string key)
+        {
+            return Field(map, key) is LlsdXml.Scalar<int> number ? number.Data : null;
+        }
 
-        private static string Text(LlsdXml.Map map, string key) => Field(map, key) is LlsdXml.Scalar<string> text ? text.Data : string.Empty;
+        private static string Text(LlsdXml.Map map, string key)
+        {
+            return Field(map, key) is LlsdXml.Scalar<string> text ? text.Data : string.Empty;
+        }
 
         internal static Guid Id(LlsdXml.Map map, string key, bool allowEmpty = false)
         {
@@ -153,6 +165,9 @@ namespace LibFopSLop.Client
             return id != Guid.Empty || allowEmpty ? id : throw Invalid();
         }
 
-        internal static GridException Invalid() => new(GridErrorCode.InvalidCapabilityResponse);
+        internal static GridException Invalid()
+        {
+            return new(GridErrorCode.InvalidCapabilityResponse);
+        }
     }
 }

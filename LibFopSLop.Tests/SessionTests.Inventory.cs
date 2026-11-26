@@ -148,15 +148,21 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static string FolderContents(Guid id, Guid parent, string name, int type, int version, string children = "") => $"""
+        private static string FolderContents(Guid id, Guid parent, string name, int type, int version, string children = "")
+        {
+            return $"""
             <llsd><map>{FolderFields(id, parent, name, type, version)}
             <key>_embedded</key><map><key>categories</key><map>{children}</map><key>items</key><map/><key>links</key><map/></map></map></llsd>
             """;
+        }
 
-        private static string FolderFields(Guid id, Guid parent, string name, int type, int version) => $"""
+        private static string FolderFields(Guid id, Guid parent, string name, int type, int version)
+        {
+            return $"""
             <key>category_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parent:D}</uuid>
             <key>type_default</key><integer>{type}</integer><key>name</key><string>{name}</string><key>version</key><integer>{version}</integer>
             """;
+        }
 
         [Theory]
         [InlineData(true, false)]
@@ -252,7 +258,9 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static string OutfitContents() => $"""
+        private static string OutfitContents()
+        {
+            return $"""
             <llsd><map>
             <key>category_id</key><uuid>{s_cof:D}</uuid><key>parent_id</key><uuid>{s_root:D}</uuid>
             <key>type_default</key><integer>46</integer><key>name</key><string>Current</string><key>version</key><integer>42</integer>
@@ -264,6 +272,7 @@ namespace LibFopSLop.Tests
             <key>parent_id</key><uuid>{s_root:D}</uuid><key>name</key><string>Shirt</string></map></map>
             </map></map></map></map></llsd>
             """;
+        }
 
         private static byte[] OutfitAvatarObject()
         {

@@ -141,15 +141,24 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static OutfitEntry[] RequiredBodyParts() => Enumerable.Range(0, 4).Select(BodyPart).ToArray();
+        private static OutfitEntry[] RequiredBodyParts()
+        {
+            return Enumerable.Range(0, 4).Select(BodyPart).ToArray();
+        }
 
-        private static OutfitEntry BodyPart(int type) => new(Guid.NewGuid(), $"Part {type}", "", InventoryAis.BodyPart, type);
+        private static OutfitEntry BodyPart(int type)
+        {
+            return new(Guid.NewGuid(), $"Part {type}", "", InventoryAis.BodyPart, type);
+        }
 
-        private static string EditingItem(OutfitEntry entry) => $"""
+        private static string EditingItem(OutfitEntry entry)
+        {
+            return $"""
             <key>item_id</key><uuid>{entry.TargetId:D}</uuid><key>parent_id</key><uuid>{s_root:D}</uuid>
             <key>name</key><string>{entry.Name}</string><key>desc</key><string>{entry.Description}</string>
             <key>type</key><integer>{entry.AssetType}</integer><key>flags</key><integer>{entry.LayerType ?? 0}</integer>
             """;
+        }
 
         private static string EditingOutfitSnapshot(IEnumerable<OutfitEntry> entries, Dictionary<Guid, Guid> linkIds, int version)
         {
