@@ -16,18 +16,19 @@ namespace LibFopSLop.Cli
             var verifyAvatar = args is ["--live-smoke-test", "--verify-avatar"];
             var verifyMovement = args is ["--live-smoke-test", "--verify-movement"];
             var verifyJump = args is ["--live-smoke-test", "--verify-jump"];
+            var verifyInventory = args is ["--live-smoke-test", "--verify-inventory"];
             var verifyGroups = args is ["--live-smoke-test", "--verify-groups"];
             var verifyChat = verifyMessaging || args is ["--live-smoke-test", "--verify-chat"];
             var verifyName = args is ["--live-smoke-test", "--verify-display-name", "Beep Boop"];
             var namePreflight = args is ["--live-smoke-test", "--check-display-name"];
             var twoClients = verifyChat || verifyName || namePreflight || verifyGroups;
             var protectOnly = args is ["--live-smoke-test", "--protect-credentials"];
-            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || args is ["--live-smoke-test", "--diagnostic-json"];
+            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || verifyInventory || args is ["--live-smoke-test", "--diagnostic-json"];
             var smoke = diagnostics || args is ["--live-smoke-test"];
             var chatStatus = args is ["--chat-status"];
             if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-avatar | --verify-movement | --verify-jump | --verify-chat | --verify-messaging | --verify-groups | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-avatar | --verify-movement | --verify-jump | --verify-inventory | --verify-chat | --verify-messaging | --verify-groups | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
                 return 2;
             }
 
@@ -60,7 +61,8 @@ namespace LibFopSLop.Cli
             {
                 if (smoke)
                 {
-                    return await RunSmokeAsync(diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, verifyAvatar, verifyMovement, verifyJump, shutdown.Token);
+                    return await RunSmokeAsync(
+                        diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, verifyAvatar, verifyMovement, verifyJump, verifyInventory, shutdown.Token);
                 }
 
                 return await RunInteractiveAsync(chatStatus, shutdown.Token);
@@ -109,6 +111,7 @@ namespace LibFopSLop.Cli
             bool verifyAvatar,
             bool verifyMovement,
             bool verifyJump,
+            bool verifyInventory,
             CancellationToken token)
         {
             if (!OperatingSystem.IsWindows())
@@ -164,6 +167,11 @@ namespace LibFopSLop.Cli
                 }
 
                 return await VerifyChatAsync(first, second, verifyMessaging, token);
+            }
+
+            if (verifyInventory)
+            {
+                return await VerifyInventoryAsync(first, token);
             }
 
             if (verifyAvatar || verifyMovement || verifyJump)
@@ -296,7 +304,7 @@ namespace LibFopSLop.Cli
                     continue;
                 }
 
-                if (await TryRunMovementCommandAsync(client, line.Trim(), token))
+                if (await TryRunMovementCommandAsync(client, line.Trim(), token) || await TryRunInventoryCommandAsync(client, line.Trim(), token))
                 {
                     continue;
                 }
@@ -345,6 +353,9 @@ namespace LibFopSLop.Cli
                         break;
                     case LogoutEvent logout:
                         Console.WriteLine($"Logout: {logout.Outcome}");
+                        break;
+                    case OutfitInitializationEvent outfit when outfit.Stage != OutfitInitializationStage.Unavailable:
+                        Console.WriteLine($"Outfit: {outfit.Stage}");
                         break;
                     case NearbyChatEvent chat:
                         Console.WriteLine($"{DisplayText(chat.SenderName, "(unknown)")}: {DisplayText(chat.Text)}");

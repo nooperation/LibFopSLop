@@ -46,7 +46,39 @@ Object seating, click-to-walk, pathfinding, region crossings, and teleport are n
 - `SendCapabilityAsync(name, method, ...)` uses the grant without exposing its URL. It accepts optional request bytes, media type, and a child resource or query. The bounded response can be read as bytes or decoded with `ReadLlsdXml()`; HTTP failures and missing grants produce a `GridException`. The session manages `EventQueueGet` and `SetDisplayName` itself.
 - The session runs one event queue after initial region entry even when display names are disabled. Set `receiveSimulatorEvents: true` on the constructor overload to receive generic `SimulatorEvent` entries, including messages with no built-in handler. Without that option, unhandled events are acknowledged and ignored. Treat raw event bodies as sensitive. Watch `EventQueueDiagnosticEvent` for readiness or failure; a failed event queue does not shut down UDP chat.
 
-The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, inventory, voice, and region crossings do not have built-in handlers yet.
+The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, voice, and region crossings do not have built-in handlers yet.
+
+### Inventory and current outfit
+
+`GetInventorySkeleton()` returns the personal root ID and folder metadata from login, not cached item contents. `FetchInventoryFolderAsync(folderId)` fetches one level of versioned contents on demand. Select `InventorySource.Library` for the separate read-only library. `FetchCurrentOutfitAsync()` uses the special Current Outfit Folder (COF) endpoint and returns its links and any embedded targets separately. A link's ID identifies the link, not the item or folder it points to.
+
+Personal inventory supports ordinary folder creation/rename, item name/description edits, and creating/removing item links. These operations use AISv3 and read back canonical state. Removing a link never deletes its target. Moves, trash/purge, asset uploads/editing, object contents, and transfers are not implemented.
+
+On login, the client waits for its own avatar object, fetches the existing COF, and requests server-side baking for the actual fetched version when the region supports it. `OutfitInitializationEvent` reports `BakeAccepted` separately from `SimulatorConfirmed`, which requires a self-appearance packet with the matching version. Chat and movement do not wait for this. An empty outfit is not modified or baked; initializing a brand-new account and legacy baking are not supported.
+
+The console supports `/inventory [folder-id]`, `/library [folder-id]`, and `/outfit`. For a live check using the first Windows smoke profile:
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-inventory
+```
+
+The smoke reads the personal skeleton and root, bakes the existing outfit without editing it, and requires simulator confirmation of both appearance and logout. It does not verify visual pose.
+
+#### Editing outfits
+
+| Console command | Behavior |
+| --- | --- |
+| `/outfit replace-folder <folder-id>` | Wear the contents of a personal folder. Keep existing required body parts when the source does not supply replacements. |
+| `/outfit add-folder <folder-id>` | Add contents while preserving existing body parts and the base outfit. |
+| `/outfit add-item <item-id>` / `/outfit remove-item <link-id>` | Add a target item or remove a specific COF link. |
+| `/outfit replace-item <link-id> <item-id>` | Swap a linked item for a compatible item. |
+| `/outfit move-layer <link-id> <index>` | Move clothing within its wearable type, with index `0` innermost. |
+| `/outfit activate-gesture <item-id>` / `/outfit deactivate-gesture <item-id>` | Change the gesture's COF membership and queue the corresponding simulator request when the membership changes. |
+| `/outfit save` / `/outfit save-as <name>` | Update the base outfit, or create a new linked outfit in My Outfits and make it the base. |
+
+The matching headless APIs are on `SecondLifeClient`. Folder edits follow physical subfolders, not folder links, and are bounded. `/outfit` distinguishes the link ID on the left from the target item ID on the right. Re-fetch after editing; the AIS links replacement can change link IDs.
+
+An edit checks that the COF has not changed before writing, replaces links via AISv3, and reads back the new version and contents. This is not an atomic compare-and-swap against another viewer. The simulator commands for attachments and gestures and the appearance bake are separate steps. **Queued** does not mean an object is attached or a gesture is active; bake acceptance is not simulator appearance confirmation. The client does not implement gesture playback or choosing attachment points. After a write error or cancellation, fetch the COF or saved folder before retrying: the grid may have applied part or all of the write. Save As can leave a new folder behind if a later step fails.
 
 ### Text messaging
 

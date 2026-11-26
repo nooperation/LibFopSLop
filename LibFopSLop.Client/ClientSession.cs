@@ -417,7 +417,7 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.RegionHandshake when _handshake is null:
-                    if (!SimMessages.TryReadHandshake(packet.Body))
+                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake) == false)
                     {
                         _invalidHandshakes++;
                         break;
@@ -452,11 +452,24 @@ namespace LibFopSLop.Client
                 case MessageId.ChatFromSimulator when _receiveNearbyChat && _movement is not null:
                     PublishChat(packet.Body);
                     break;
-                case MessageId.ObjectUpdate or MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
+                case MessageId.ObjectUpdate when _circuitConfirmed:
                     ObserveAvatar(packet, login);
+                    ObserveAttachmentObjects(packet, login);
+                    break;
+                case MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
+                    ObserveAvatar(packet, login);
+                    break;
+                case MessageId.ObjectUpdateCompressed when _circuitConfirmed:
+                    ObserveAttachmentObjects(packet, login);
+                    break;
+                case MessageId.KillObject when _circuitConfirmed && _closing == false:
+                    ObserveKilledAttachmentObjects(packet, login);
                     break;
                 case MessageId.AvatarAnimation when _ready == true:
                     ObserveJumpAnimations(packet, login);
+                    break;
+                case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
+                    ObserveSelfAppearance(packet, login.Agent);
                     break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent);
@@ -507,6 +520,7 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new AvatarPositionEvent(login.RegionHandle, position));
             }
             StartCapabilities(movement);
+            InitializeOutfit();
             while (_startupChat.TryDequeue(out var chat))
             {
                 _events.TryWrite(chat);
@@ -580,6 +594,7 @@ namespace LibFopSLop.Client
         {
             var now = Now;
             TickDisplayNames(now);
+            TickOutfit(now);
             if (_closing && now >= _logoutDeadline)
             {
                 _outcome = _logoutReply ? LogoutOutcome.PeerConfirmed : LogoutOutcome.TimedOut;

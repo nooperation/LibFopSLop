@@ -8,7 +8,13 @@ namespace LibFopSLop.Protocol.Wire
     {
         public static bool TryReadAvatarAnimations(ReadOnlySpan<byte> body, Guid agent, out SimAnimation[] animations)
         {
+            return TryReadAvatarAnimations(body, agent, out animations, out _);
+        }
+
+        internal static bool TryReadAvatarAnimations(ReadOnlySpan<byte> body, Guid agent, out SimAnimation[] animations, out Guid[] sources)
+        {
             animations = [];
+            sources = [];
             if (body.Length < 17 || ReadGuid(body) != agent)
             {
                 return false;
@@ -23,6 +29,7 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var tail = entries[(count * entrySize)..];
+            ReadOnlySpan<byte> sourceIds = [];
             if (tail.IsEmpty == false)
             {
                 var sourcesSize = 1 + tail[0] * GuidSize;
@@ -31,6 +38,7 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
+                sourceIds = tail[1..sourcesSize];
                 tail = tail[sourcesSize..];
                 if (tail.IsEmpty == false)
                 {
@@ -56,6 +64,12 @@ namespace LibFopSLop.Protocol.Wire
             {
                 var entry = entries[(i * entrySize)..];
                 animations[i] = new SimAnimation(ReadGuid(entry), BinaryPrimitives.ReadInt32LittleEndian(entry[16..]));
+            }
+
+            sources = new Guid[Math.Min(count, sourceIds.Length / GuidSize)];
+            for (var i = 0; i < sources.Length; i++)
+            {
+                sources[i] = ReadGuid(sourceIds[(i * GuidSize)..]);
             }
 
             return true;

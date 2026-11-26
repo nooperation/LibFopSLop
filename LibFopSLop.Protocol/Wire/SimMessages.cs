@@ -41,8 +41,8 @@ namespace LibFopSLop.Protocol.Wire
         public static byte[] HandshakeReply(Guid agent, Guid session)
         {
             var body = AgentBody(agent, session, sizeof(uint));
-            // This client has no object cache; do not advertise visual viewer capabilities.
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(32), 0x02);
+            // Empty object cache (bit 1); accept self AvatarAppearance (bit 2).
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(32), 0x06);
             return body;
         }
 
@@ -111,8 +111,11 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static bool TryReadHandshake(ReadOnlySpan<byte> body)
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body) => TryReadHandshake(body, out _);
+
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake)
         {
+            supportsServerBake = false;
             const int regionInfoPrefix = 5;
             const int regionInfoSuffix = 201;
             if (body.Length < regionInfoPrefix || !TryReadField(ref body, regionInfoPrefix, 1, out _))
@@ -145,7 +148,17 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            return body.IsEmpty || body.Length == 1 + body[0] * 2 * sizeof(ulong);
+            if (body.IsEmpty)
+            {
+                return true;
+            }
+            if (body.Length != 1 + body[0] * 2 * sizeof(ulong))
+            {
+                return false;
+            }
+
+            supportsServerBake = body[0] != 0 && (BinaryPrimitives.ReadUInt64LittleEndian(body[9..]) & 1) != 0;
+            return true;
         }
 
         public static bool TryReadMovement(ReadOnlySpan<byte> body, out Movement movement)

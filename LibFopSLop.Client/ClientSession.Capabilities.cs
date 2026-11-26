@@ -125,6 +125,12 @@ namespace LibFopSLop.Client
         {
             switch (input)
             {
+                case OutfitBaked baked:
+                    HandleOutfitBake(baked);
+                    break;
+                case OutfitRuntimeCommand command:
+                    HandleOutfitRuntimeCommand(command);
+                    break;
                 case QueueBatch batch:
                     if (!_closing)
                     {

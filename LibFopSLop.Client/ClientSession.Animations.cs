@@ -32,12 +32,13 @@ namespace LibFopSLop.Client
             {
                 return;
             }
-            if (SimMessages.TryReadAvatarAnimations(packet.Body, login.Agent, out var animations) == false)
+            if (SimMessages.TryReadAvatarAnimations(packet.Body, login.Agent, out var animations, out var sources) == false)
             {
                 return;
             }
 
             _animationPacket = packet.Sequence;
+            ObserveAttachmentAnimationSources(animations, sources);
             UpdateJumpPhase(animations);
             foreach (var id in _motionPlayback.Keys.ToArray())
             {

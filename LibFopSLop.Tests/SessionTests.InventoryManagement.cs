@@ -1,0 +1,270 @@
+using System.Xml.Linq;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        private static readonly Guid s_managementRoot = new("f1000000-0000-0000-0000-000000000001");
+        private static readonly Guid s_managementFolder = new("f1000000-0000-0000-0000-000000000002");
+        private static readonly Guid s_managementItem = new("f1000000-0000-0000-0000-000000000003");
+        private static readonly Guid s_managementLink = new("f1000000-0000-0000-0000-000000000004");
+        private static readonly Guid s_managementSpecial = new("f1000000-0000-0000-0000-000000000005");
+
+        [Fact]
+        public async Task InventoryManagementPatchesOnlyChangedMetadataAndReadsBack()
+        {
+            var name = "Before";
+            var description = "Old description";
+            var writes = 0;
+            var reads = 0;
+            await WithInventoryManagementClientAsync(async (request, token) =>
+            {
+                if (request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem))
+                {
+                    if (request.Method == HttpMethod.Get)
+                    {
+                        reads++;
+                        return ManagementItem(name, description);
+                    }
+
+                    Assert.Equal(HttpMethod.Patch, request.Method);
+                    Assert.Equal("", request.RequestUri.Query);
+                    Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType!.MediaType);
+                    var patch = XElement.Parse(await request.Content.ReadAsStringAsync(token));
+                    if (++writes == 1)
+                    {
+                        Assert.Equal(new[] { "name", "desc" }, patch.Descendants("key").Select(key => key.Value));
+                        Assert.Equal(new[] { "After", "" }, patch.Descendants("string").Select(value => value.Value));
+                        name = "After";
+                        description = "";
+                    }
+                    else
+                    {
+                        Assert.Equal("desc", patch.Descendants("key").Single().Value);
+                        description = patch.Descendants("string").Single().Value;
+                    }
+
+                    return GridFixture.Ok("<llsd><map/></llsd>");
+                }
+
+                return ManagementOrdinaryFolder(request);
+            }, async (client, token) =>
+            {
+                await Assert.ThrowsAsync<ArgumentException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, cancellationToken: token));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, description: "Bad|description", cancellationToken: token));
+
+                var changed = await client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", "", token);
+                Assert.Equal((s_managementItem, s_managementFolder, "After", ""), (changed.Id, changed.ParentId, changed.Name, changed.Description));
+                Assert.Equal(changed, await client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", "", token));
+
+                var described = await client.UpdateInventoryItemMetadataAsync(s_managementItem, description: "New description", cancellationToken: token);
+                Assert.Equal(("After", "New description"), (described.Name, described.Description));
+                Assert.Equal(2, writes);
+                Assert.Equal(5, reads);
+            });
+        }
+
+        [Fact]
+        public async Task InventoryManagementRejectsSuccessfulPatchWithoutMatchingReadback()
+        {
+            var writes = 0;
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath != ManagementItemPath(s_managementItem))
+                {
+                    return Task.FromResult(ManagementOrdinaryFolder(request));
+                }
+
+                if (request.Method == HttpMethod.Get)
+                {
+                    return Task.FromResult(ManagementItem("Before", "Unchanged"));
+                }
+
+                Assert.Equal(HttpMethod.Patch, request.Method);
+                writes++;
+                return Task.FromResult(GridFixture.Ok("<llsd><map/></llsd>"));
+            }, async (client, token) =>
+            {
+                var error = await Assert.ThrowsAsync<GridException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
+                Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
+                Assert.Equal(1, writes);
+            });
+        }
+
+        [Fact]
+        public async Task InventoryManagementCreatesAndRemovesOnlyAnOrdinaryItemLink()
+        {
+            var hasLink = false;
+            var writes = new List<HttpMethod>();
+            await WithInventoryManagementClientAsync(async (request, token) =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (request.Method == HttpMethod.Get)
+                {
+                    if (path == ManagementItemPath(s_managementItem))
+                    {
+                        return ManagementItem("Target", "Link description");
+                    }
+
+                    return ManagementOrdinaryFolder(request, hasLink);
+                }
+
+                writes.Add(request.Method);
+                if (request.Method == HttpMethod.Post)
+                {
+                    Assert.Equal($"/ais/category/{s_managementFolder:D}", path);
+                    Assert.StartsWith("?tid=", request.RequestUri.Query);
+                    Assert.True(Guid.TryParseExact(request.RequestUri.Query[5..], "D", out var tid));
+                    Assert.NotEqual(Guid.Empty, tid);
+                    var post = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                    Assert.Equal(new[] { "links", "linked_id", "type", "inv_type", "name", "desc" }, post.Descendants("key").Select(key => key.Value));
+                    Assert.Equal(s_managementItem.ToString("D"), post.Descendants("uuid").Single().Value);
+                    Assert.Equal(new[] { "24", "18" }, post.Descendants("integer").Select(value => value.Value));
+                    Assert.Equal(new[] { "Target", "Link description" }, post.Descendants("string").Select(value => value.Value));
+                    hasLink = true;
+                    return GridFixture.Ok($"<llsd><map><key>_created_items</key><array><uuid>{s_managementLink:D}</uuid></array></map></llsd>");
+                }
+
+                Assert.Equal(HttpMethod.Delete, request.Method);
+                Assert.Equal(ManagementItemPath(s_managementLink), path);
+                Assert.Null(request.Content);
+                hasLink = false;
+                return GridFixture.Ok("<llsd><map/></llsd>");
+            }, async (client, token) =>
+            {
+                var link = await client.CreateInventoryItemLinkAsync(s_managementFolder, s_managementItem, token);
+                Assert.Equal((s_managementLink, s_managementFolder, s_managementItem, false), (link.Id, link.ParentId, link.TargetId, link.IsFolderLink));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RemoveInventoryItemLinkAsync(s_managementFolder, s_managementItem, token));
+                await client.RemoveInventoryItemLinkAsync(s_managementFolder, link.Id, token);
+
+                Assert.Equal(new[] { HttpMethod.Post, HttpMethod.Delete }, writes);
+            });
+        }
+
+        [Theory]
+        [InlineData(14)]
+        [InlineData(46)]
+        [InlineData(47)]
+        public async Task InventoryManagementRejectsAnOrdinaryFolderNestedUnderSpecialInventory(int specialType)
+        {
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                var response = request.RequestUri!.AbsolutePath switch
+                {
+                    var path when path == ManagementItemPath(s_managementItem) => ManagementItem("Target", "Description"),
+                    var path when path == ManagementFolderPath(s_managementFolder) => ManagementFolder(s_managementFolder, s_managementSpecial, -1, true),
+                    var path when path == ManagementFolderPath(s_managementSpecial) => ManagementFolder(s_managementSpecial, s_managementRoot, specialType),
+                    _ => throw new InvalidOperationException("Unexpected inventory request."),
+                };
+
+                return Task.FromResult(response);
+            }, async (client, token) =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.CreateInventoryItemLinkAsync(s_managementFolder, s_managementItem, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RemoveInventoryItemLinkAsync(s_managementFolder, s_managementLink, token));
+            });
+        }
+
+        [Fact]
+        public async Task InventoryManagementRejectsLinkTargetsAndMismatchedItemIdsBeforeAnyWrite()
+        {
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                var response = request.RequestUri!.AbsolutePath switch
+                {
+                    var path when path == ManagementItemPath(s_managementLink) => GridFixture.Ok($"<llsd><map>{ManagementLinkFields()}</map></llsd>"),
+                    var path when path == ManagementItemPath(s_managementItem) => ManagementItem("Wrong item", "Description", s_managementLink),
+                    _ => throw new InvalidOperationException("Unexpected inventory request."),
+                };
+
+                return Task.FromResult(response);
+            }, async (client, token) =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.CreateInventoryItemLinkAsync(s_managementFolder, s_managementLink, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.UpdateInventoryItemMetadataAsync(s_managementLink, "After", cancellationToken: token));
+                var error = await Assert.ThrowsAsync<GridException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
+                Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
+            });
+        }
+
+        private static async Task WithInventoryManagementClientAsync(
+            Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> ais,
+            Func<SecondLifeClient, CancellationToken, Task> exercise)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var simulator = new SimulatorFixture();
+            using var http = new GridHttp(new StubHttpHandler((request, ct) => request.RequestUri == GridFixture.Seed
+                ? Task.FromResult(GridFixture.Ok("<llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri></map></llsd>"))
+                : ais(request, ct)));
+            await using var client = new SecondLifeClient(new SessionServices(
+                (_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+
+            try
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                simulator.Ack(100, opener.Sequence);
+                await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                var reply = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent));
+                simulator.Ack(103, reply.Sequence);
+                await connecting.WaitAsync(token);
+
+                await exercise(client, token);
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        private static string ManagementItemPath(Guid id) => $"/ais/item/{id:D}";
+
+        private static string ManagementFolderPath(Guid id) => $"/ais/category/{id:D}/children";
+
+        private static HttpResponseMessage ManagementOrdinaryFolder(HttpRequestMessage request, bool link = false)
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("?depth=0", request.RequestUri!.Query);
+            if (request.RequestUri.AbsolutePath == ManagementFolderPath(s_managementRoot))
+            {
+                return ManagementFolder(s_managementRoot, Guid.Empty, 8);
+            }
+
+            Assert.Equal(ManagementFolderPath(s_managementFolder), request.RequestUri.AbsolutePath);
+            return ManagementFolder(s_managementFolder, s_managementRoot, -1, link);
+        }
+
+        private static HttpResponseMessage ManagementFolder(Guid id, Guid parentId, int type, bool link = false)
+        {
+            var links = link ? $"<key>{s_managementLink:D}</key><map>{ManagementLinkFields()}</map>" : "";
+            return GridFixture.Ok($"""
+                <llsd><map><key>category_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parentId:D}</uuid>
+                <key>name</key><string>Folder</string><key>type_default</key><integer>{type}</integer><key>version</key><integer>1</integer>
+                <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map>{links}</map></map>
+                </map></llsd>
+                """);
+        }
+
+        private static HttpResponseMessage ManagementItem(string name, string description, Guid? itemId = null) => GridFixture.Ok($"""
+            <llsd><map><key>item_id</key><uuid>{itemId ?? s_managementItem:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+            <key>type</key><string>clothing</string><key>inv_type</key><string>wearable</string>
+            <key>name</key><string>{name}</string><key>desc</key><string>{description}</string></map></llsd>
+            """);
+
+        private static string ManagementLinkFields() => $"""
+            <key>item_id</key><uuid>{s_managementLink:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+            <key>type</key><string>link</string><key>linked_id</key><uuid>{s_managementItem:D}</uuid>
+            <key>name</key><string>Target</string><key>desc</key><string>Link description</string>
+            """;
+    }
+}

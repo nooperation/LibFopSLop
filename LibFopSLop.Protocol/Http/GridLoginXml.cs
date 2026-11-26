@@ -6,7 +6,7 @@ using System.Xml.Linq;
 
 namespace LibFopSLop.Protocol.Http
 {
-    internal static class GridLoginXml
+    internal static partial class GridLoginXml
     {
         public static string CreateRequest(string username, LoginCredential credential, string start)
         {
@@ -25,7 +25,7 @@ namespace LibFopSLop.Protocol.Http
                 Member("extended_errors", new XElement("boolean", "1")),
                 Member("token", new XElement("string")),
                 Member("mfa_hash", new XElement("string")),
-                Member("options", new XElement("array", new XElement("data", new XElement("value", new XElement("string", "login-flags"))))));
+                Member("options", new XElement("array", new XElement("data", s_loginOptions.Select(option => new XElement("value", new XElement("string", option)))))));
 
             var request = new XElement("methodCall",
                 new XElement("methodName", "login_to_simulator"),
@@ -85,7 +85,11 @@ namespace LibFopSLop.Protocol.Http
                 throw new GridException(GridErrorCode.InvalidSeedEndpoint);
             }
 
-            return new LoginData(agent, session, circuitCode, new IPEndPoint(address, (int)port), regionHandle, seed);
+            return new LoginData(agent, session, circuitCode, new IPEndPoint(address, (int)port), regionHandle, seed)
+            {
+                Inventory = ReadInventory(fields, "inventory-root", "inventory-skeleton"),
+                Library = ReadInventory(fields, "inventory-lib-root", "inventory-skel-lib"),
+            };
         }
 
         private static void EnsureLoginSucceeded(Dictionary<string, XElement> fields)

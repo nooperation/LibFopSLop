@@ -55,20 +55,10 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 // Skip the remaining ObjectData fields before inspecting any next block.
-                if (!TryReadField(ref body, 31, 2, out _)
-                    || !TryReadField(ref body, 0, 1, out _)
-                    || !TryReadField(ref body, 0, 2, out _)
-                    || !TryReadField(ref body, 0, 2, out _)
-                    || !TryReadField(ref body, 0, 1, out _)
-                    || !TryReadField(ref body, 4, 1, out _)
-                    || !TryReadField(ref body, 0, 1, out _)
-                    || !TryReadField(ref body, 0, 1, out _)
-                    || body.Length < 66)
+                if (TrySkipObjectFields(ref body, out _) == false)
                 {
                     return false;
                 }
-
-                body = body[66..];
             }
 
             return body.IsEmpty && avatar.LocalId != 0 && IsFinitePosition(avatar.Position);

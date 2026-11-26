@@ -1,0 +1,270 @@
+using System.Buffers.Binary;
+using System.Threading.Channels;
+using System.Xml.Linq;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        private static readonly Guid s_root = new("19727318-2cbb-4cc4-a96d-8b741470eaac");
+        private static readonly Guid s_cof = new("7e5e6e8f-6935-44e7-bae6-65977f0c1a32");
+        private static readonly Guid s_link = new("5cec6cee-234b-428f-a38c-506e3474e242");
+        private static readonly Guid s_target = new("8d8fda54-9f7b-4ea2-a4f3-07d96743c8f3");
+
+        [Fact]
+        public async Task InventoryLoginRequestsAndParsesFolderSkeleton()
+        {
+            using var deadline = Watchdog();
+            using var http = new GridHttp(new StubHttpHandler(async (request, token) =>
+            {
+                var xml = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                var options = xml.Descendants("member").Single(member => member.Element("name")?.Value == "options");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-root");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-skeleton");
+                var response = XElement.Parse(GridFixture.LoginResponse());
+                response.Descendants("struct").First().Add(XElement.Parse($"""
+                    <member><name>inventory-root</name><value><array><data><value><struct>
+                    <member><name>folder_id</name><value><string>{s_root:D}</string></value></member>
+                    </struct></value></data></array></value></member>
+                    """), XElement.Parse($"""
+                    <member><name>inventory-skeleton</name><value><array><data><value><struct>
+                    <member><name>folder_id</name><value><string>{s_cof:D}</string></value></member>
+                    <member><name>parent_id</name><value><string>{s_root:D}</string></value></member>
+                    <member><name>type_default</name><value><int>46</int></value></member>
+                    <member><name>name</name><value><string>Localized outfit name</string></value></member>
+                    <member><name>version</name><value><int>11</int></value></member>
+                    </struct></value></data></array></value></member>
+                    """));
+                return GridFixture.Ok(response.ToString());
+            }));
+
+            var login = await http.LoginAsync("Fixture", "fixture-password", "last", deadline.Token);
+
+            Assert.NotNull(login.Inventory);
+            Assert.Equal(s_root, login.Inventory.RootId);
+            Assert.Equal(new LoginInventoryFolder(s_cof, s_root, "Localized outfit name", 46, 11), Assert.Single(login.Inventory.Folders));
+            Assert.Null(login.Library);
+        }
+
+        [Fact]
+        public async Task InventoryFolderWritesReadBackCanonicalStateAndRejectSystemRenames()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var folderName = "Scratch";
+            var created = false;
+            var writes = 0;
+            using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
+            {
+                var uri = request.RequestUri!;
+                if (uri == GridFixture.Seed)
+                {
+                    return GridFixture.Ok("<llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri></map></llsd>");
+                }
+
+                if (request.Method == HttpMethod.Get)
+                {
+                    Assert.Equal("?depth=0", uri.Query);
+                    if (uri.AbsolutePath == $"/ais/category/{s_root:D}/children")
+                    {
+                        var children = created ? $"<key>{s_target:D}</key><map>{FolderFields(s_target, s_root, folderName, -1, 7)}</map>" : "";
+                        return GridFixture.Ok(FolderContents(s_root, Guid.Empty, "Root", 8, 30, children));
+                    }
+
+                    Assert.Equal($"/ais/category/{s_target:D}/children", uri.AbsolutePath);
+                    return GridFixture.Ok(FolderContents(s_target, s_root, folderName, -1, 7));
+                }
+
+                writes++;
+                var body = XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
+                if (request.Method == HttpMethod.Post)
+                {
+                    Assert.Equal($"/ais/category/{s_root:D}", uri.AbsolutePath);
+                    Assert.StartsWith("?tid=", uri.Query);
+                    Assert.True(Guid.TryParseExact(uri.Query[5..], "D", out _));
+                    Assert.Equal(new[] { "categories", "category_id", "parent_id", "type_default", "name" }, body.Descendants("key").Select(node => node.Value));
+                    Assert.Equal("Scratch", body.Descendants("string").Single().Value);
+                    created = true;
+                    return GridFixture.Ok($"<llsd><map><key>_created_categories</key><array><uuid>{s_target:D}</uuid></array></map></llsd>");
+                }
+
+                Assert.Equal(HttpMethod.Patch, request.Method);
+                Assert.Equal($"/ais/category/{s_target:D}", uri.AbsolutePath);
+                Assert.Equal("name", body.Descendants("key").Single().Value);
+                folderName = body.Descendants("string").Single().Value;
+                return GridFixture.Ok("<llsd><map/></llsd>");
+            }));
+            var simulator = new SimulatorFixture();
+            await using var client = new SecondLifeClient(new SessionServices(
+                (_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+            try
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                simulator.Ack(100, opener.Sequence);
+                await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                var reply = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent));
+                simulator.Ack(103, reply.Sequence);
+                await connecting.WaitAsync(token);
+
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RenameInventoryFolderAsync(s_root, "Other", token));
+                Assert.Equal(0, writes);
+                Assert.Equal(new InventoryFolder(s_target, s_root, "Scratch", -1, 7), await client.CreateInventoryFolderAsync(s_root, "Scratch", token));
+                Assert.Equal(new InventoryFolder(s_target, s_root, "Updated", -1, 7), await client.RenameInventoryFolderAsync(s_target, "Updated", token));
+                Assert.Equal(2, writes);
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        private static string FolderContents(Guid id, Guid parent, string name, int type, int version, string children = "") => $"""
+            <llsd><map>{FolderFields(id, parent, name, type, version)}
+            <key>_embedded</key><map><key>categories</key><map>{children}</map><key>items</key><map/><key>links</key><map/></map></map></llsd>
+            """;
+
+        private static string FolderFields(Guid id, Guid parent, string name, int type, int version) => $"""
+            <key>category_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parent:D}</uuid>
+            <key>type_default</key><integer>{type}</integer><key>name</key><string>{name}</string><key>version</key><integer>{version}</integer>
+            """;
+
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        public async Task InventoryBakeRequiresAcceptanceAndMatchingSelfAppearance(bool early, bool versionMismatch)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var posts = Channel.CreateUnbounded<TaskCompletionSource<string>>();
+            using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
+            {
+                switch (request.RequestUri!.AbsolutePath)
+                {
+                    case "/ais/category/current/links":
+                        Assert.Equal(HttpMethod.Get, request.Method);
+                        return GridFixture.Ok(OutfitContents());
+                    case "/bake":
+                        Assert.Equal(HttpMethod.Post, request.Method);
+                        var body = XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
+                        Assert.Equal("cof_version", body.Descendants("key").Single().Value);
+                        Assert.Equal("42", body.Descendants("integer").Single().Value);
+                        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        await posts.Writer.WriteAsync(response, ct);
+                        return GridFixture.Ok(await response.Task.WaitAsync(ct));
+                    default:
+                        Assert.Equal(GridFixture.Seed, request.RequestUri);
+                        return GridFixture.Ok("""
+                            <llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri>
+                            <key>UpdateAvatarAppearance</key><uri>https://example.invalid/bake</uri></map></llsd>
+                            """);
+                }
+            }));
+            var simulator = new SimulatorFixture();
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                Inventory = new LoginInventory(s_root, [new LoginInventoryFolder(s_cof, s_root, "Current", 46, 11)]),
+            };
+            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(login), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+            await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+            try
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                simulator.Ack(100, opener.Sequence);
+                await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                var handshake = new byte[251];
+                handshake[234] = 1;
+                handshake[243] = 1;
+                simulator.Send(MessageId.RegionHandshake, 101, handshake);
+                var reply = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                Assert.Equal(6u, BinaryPrimitives.ReadUInt32LittleEndian(reply.Body.AsSpan(32)));
+                simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent));
+                simulator.Ack(103, reply.Sequence);
+                await connecting.WaitAsync(token);
+
+                var outfit = await client.FetchCurrentOutfitAsync(token);
+                Assert.Equal(42, outfit.Folder.Version);
+                var link = Assert.Single(outfit.Links);
+                Assert.Equal((s_link, s_target), (link.Id, link.TargetId));
+                Assert.Equal(s_target, link.Item?.Id);
+                Assert.False(posts.Reader.TryRead(out _));
+
+                simulator.Send(MessageId.AvatarAppearance, 104, AppearanceBody(GridFixture.Agent, 41));
+                simulator.Send(MessageId.AvatarAppearance, 105, AppearanceBody(GridFixture.Session, 500));
+                if (early)
+                {
+                    simulator.Send(MessageId.AvatarAppearance, 106, AppearanceBody(GridFixture.Agent, 42));
+                }
+
+                simulator.Send(MessageId.ObjectUpdate, 107, OutfitAvatarObject());
+                var post = await posts.Reader.ReadAsync(token);
+                if (versionMismatch)
+                {
+                    post.SetResult("<llsd><map><key>success</key><boolean>false</boolean><key>expected</key><integer>43</integer></map></llsd>");
+                    var mismatch = await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true);
+                    Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.VersionMismatch, 42), mismatch);
+                    return;
+                }
+
+                post.SetResult("<llsd><map><key>success</key><boolean>true</boolean></map></llsd>");
+                Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.BakeAccepted, 42), await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true));
+                if (early == false)
+                {
+                    simulator.Send(MessageId.AvatarAppearance, 108, AppearanceBody(GridFixture.Agent, 42));
+                }
+
+                Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.SimulatorConfirmed, 42), await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true));
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        private static string OutfitContents() => $"""
+            <llsd><map>
+            <key>category_id</key><uuid>{s_cof:D}</uuid><key>parent_id</key><uuid>{s_root:D}</uuid>
+            <key>type_default</key><integer>46</integer><key>name</key><string>Current</string><key>version</key><integer>42</integer>
+            <key>_embedded</key><map><key>links</key><map><key>{s_link:D}</key><map>
+            <key>item_id</key><uuid>{s_link:D}</uuid><key>parent_id</key><uuid>{s_cof:D}</uuid>
+            <key>type</key><string>link</string><key>linked_id</key><uuid>{s_target:D}</uuid>
+            <key>name</key><string>Shirt link</string><key>desc</key><string>@400</string>
+            <key>_embedded</key><map><key>item</key><map><key>item_id</key><uuid>{s_target:D}</uuid>
+            <key>parent_id</key><uuid>{s_root:D}</uuid><key>name</key><string>Shirt</string></map></map>
+            </map></map></map></map></llsd>
+            """;
+
+        private static byte[] OutfitAvatarObject()
+        {
+            var body = new byte[240];
+            BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
+            body[10] = 1;
+            body[11] = 42;
+            GridFixture.Agent.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+            body[36] = 47;
+            body[51] = 76;
+            return body;
+        }
+
+        private static byte[] AppearanceBody(Guid agent, int version)
+        {
+            var body = new byte[34];
+            agent.TryWriteBytes(body, bigEndian: true, out _);
+            body[17] = 1;
+            body[19] = 1;
+            body[20] = 1;
+            body[21] = 1;
+            body[22] = 1;
+            body[23] = 1;
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(24), version);
+            return body;
+        }
+    }
+}

@@ -1,0 +1,117 @@
+using System.Text;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
+
+namespace LibFopSLop.Client
+{
+    internal sealed partial class ClientSession
+    {
+        private const string AgentInventoryCapability = "InventoryAPIv3";
+
+        public InventorySkeleton? GetInventorySkeleton(InventorySource source)
+        {
+            var inventory = source switch
+            {
+                InventorySource.Personal => _login?.Inventory,
+                InventorySource.Library => _login?.Library,
+                _ => throw new ArgumentOutOfRangeException(nameof(source)),
+            };
+
+            if (inventory is null)
+            {
+                return null;
+            }
+
+            var folders = inventory.Folders.Select(folder => new InventoryFolder(folder.Id, folder.ParentId, folder.Name, folder.PreferredType,
+                folder.Version >= 0 ? folder.Version : null)).ToArray();
+            return new InventorySkeleton(inventory.RootId, Array.AsReadOnly(folders));
+        }
+
+        public Task<InventoryContents> FetchInventoryFolderAsync(Guid folderId, InventorySource source, CancellationToken token)
+        {
+            var capability = source switch
+            {
+                InventorySource.Personal => AgentInventoryCapability,
+                InventorySource.Library => "LibraryAPIv3",
+                _ => throw new ArgumentOutOfRangeException(nameof(source)),
+            };
+
+            return FetchInventoryContentsAsync(capability, $"category/{folderId:D}/children?depth=0", folderId, false, token);
+        }
+
+        public Task<InventoryContents> FetchCurrentOutfitAsync(CancellationToken token)
+        {
+            var candidates = _login?.Inventory?.Folders.Where(folder => folder.PreferredType == InventoryAis.CurrentOutfit).Take(2).ToArray();
+            var expectedId = candidates is { Length: 1 } ? candidates[0].Id : Guid.Empty;
+            return FetchInventoryContentsAsync(AgentInventoryCapability, "category/current/links", expectedId, true, token);
+        }
+
+        private async Task<InventoryContents> FetchInventoryContentsAsync(string capability, string resource, Guid expected, bool currentOutfit, CancellationToken token)
+        {
+            var reply = await SendCapabilityAsync(capability, HttpMethod.Get, token, null, null, resource).ConfigureAwait(false);
+            return InventoryAis.ReadContents(reply.ReadLlsdXml(), expected, currentOutfit);
+        }
+
+        public async Task<InventoryFolder> CreateInventoryFolderAsync(Guid parentId, string name, CancellationToken token)
+        {
+            var snapshot = await FetchInventoryFolderAsync(parentId, InventorySource.Personal, token).ConfigureAwait(false);
+            if (snapshot.Folder.PreferredType is InventoryAis.CurrentOutfit or InventoryAis.SavedOutfit)
+            {
+                throw new InvalidOperationException("Outfit folders are not ordinary inventory containers.");
+            }
+
+            return await CreateInventoryCategoryAsync(parentId, name, InventoryAis.OrdinaryFolder, token).ConfigureAwait(false);
+        }
+
+        private async Task<InventoryFolder> CreateInventoryCategoryAsync(Guid parentId, string name, int type, CancellationToken token)
+        {
+            var folder = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["category_id"] = new LlsdXml.Scalar<Guid>(Guid.Empty),
+                ["parent_id"] = new LlsdXml.Scalar<Guid>(parentId),
+                ["type_default"] = new LlsdXml.Scalar<int>(type),
+                ["name"] = new LlsdXml.Scalar<string>(name),
+            });
+            var body = InventoryBody("categories", new LlsdXml.Array([folder]));
+            var resource = $"category/{parentId:D}?tid={Guid.NewGuid():D}";
+            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Post, token, body, LlsdXml.MediaType, resource).ConfigureAwait(false);
+            var response = InventoryAis.Map(reply.ReadLlsdXml());
+            if (InventoryAis.Field(response, "_created_categories") is not LlsdXml.Array { Items.Count: 1 } created)
+            {
+                throw InventoryAis.Invalid();
+            }
+
+            var id = created.Items[0] switch
+            {
+                LlsdXml.Scalar<Guid> uuid => uuid.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) => parsed,
+                _ => throw InventoryAis.Invalid(),
+            };
+            var refreshed = await FetchInventoryFolderAsync(parentId, InventorySource.Personal, token).ConfigureAwait(false);
+            return refreshed.Folders.SingleOrDefault(child => child.Id == id && child.PreferredType == type) ?? throw InventoryAis.Invalid();
+        }
+
+        private static byte[] InventoryBody(string key, LlsdXml.Value value)
+        {
+            return Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value> { [key] = value })));
+        }
+
+        public async Task<InventoryFolder> RenameInventoryFolderAsync(Guid folderId, string name, CancellationToken token)
+        {
+            var snapshot = await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false);
+            if (snapshot.Folder.PreferredType != InventoryAis.OrdinaryFolder || snapshot.Folder.ParentId == Guid.Empty || folderId == _login?.Inventory?.RootId)
+            {
+                throw new InvalidOperationException("Only ordinary personal folders can be renamed.");
+            }
+            if (snapshot.Folder.Name == name)
+            {
+                return snapshot.Folder;
+            }
+
+            var body = InventoryBody("name", new LlsdXml.Scalar<string>(name));
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType, $"category/{folderId:D}").ConfigureAwait(false);
+            var refreshed = await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false);
+            return refreshed.Folder.Name == name ? refreshed.Folder : throw InventoryAis.Invalid();
+        }
+    }
+}

@@ -24,10 +24,16 @@ namespace LibFopSLop.Protocol.Http
         public IPEndPoint Simulator { get; }
         public ulong RegionHandle { get; }
         public Uri Seed { get; }
+        public LoginInventory? Inventory { get; init; }
+        public LoginInventory? Library { get; init; }
 
         public override string ToString()
         {
             return nameof(LoginData);
         }
     }
+
+    public sealed record LoginInventory(Guid RootId, IReadOnlyList<LoginInventoryFolder> Folders);
+
+    public sealed record LoginInventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int Version);
 }

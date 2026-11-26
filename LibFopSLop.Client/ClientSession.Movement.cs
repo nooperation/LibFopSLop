@@ -243,6 +243,7 @@ namespace LibFopSLop.Client
             if (packet.Message == MessageId.ObjectUpdate && SimMessages.TryReadSelfTransform(packet.Body, login.RegionHandle, login.Agent, out var avatar))
             {
                 _avatarLocalId = avatar.LocalId;
+                StartOutfitIfAvatarObserved();
                 _avatarParentId = avatar.ParentId;
                 _avatarSequence = packet.Sequence;
                 if (avatar.ParentId == 0)
