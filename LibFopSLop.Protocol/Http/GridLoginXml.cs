@@ -1,8 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -10,34 +8,29 @@ namespace LibFopSLop.Protocol.Http
 {
     internal static class GridLoginXml
     {
-        public static XElement CreateRequest(string username, string password, string start)
+        public static string CreateRequest(string username, LoginCredential credential, string start)
         {
             (var first, var last) = SplitUsername(username);
-            if (string.IsNullOrEmpty(password) || password.Contains('\0'))
-            {
-                throw new GridException(GridErrorCode.InvalidCredentials);
-            }
-
             var startLocation = NormalizeStart(start);
-            var verifier = CreatePasswordVerifier(password);
 
             var fields = new XElement("struct",
                 Member("first", new XElement("string", first)),
                 Member("last", new XElement("string", last)),
-                Member("passwd", new XElement("string", verifier)),
+                Member("passwd", new XElement("string", credential.FormatForLogin())),
                 Member("start", new XElement("string", startLocation)),
                 Member("channel", new XElement("string", "LibFopSLop")),
                 Member("version", new XElement("string", "0.1.0")),
-                Member("agree_to_tos", new XElement("int", 0)),
-                Member("read_critical", new XElement("int", 0)),
-                Member("extended_errors", new XElement("int", 1)),
+                Member("agree_to_tos", new XElement("boolean", "0")),
+                Member("read_critical", new XElement("boolean", "0")),
+                Member("extended_errors", new XElement("boolean", "1")),
                 Member("token", new XElement("string")),
                 Member("mfa_hash", new XElement("string")),
                 Member("options", new XElement("array", new XElement("data", new XElement("value", new XElement("string", "login-flags"))))));
 
-            return new XElement("methodCall",
+            var request = new XElement("methodCall",
                 new XElement("methodName", "login_to_simulator"),
                 new XElement("params", new XElement("param", new XElement("value", fields))));
+            return "<?xml version=\"1.0\"?>" + request.ToString(SaveOptions.DisableFormatting);
         }
 
         public static LoginData ReadResponse(XDocument document)
@@ -164,20 +157,6 @@ namespace LibFopSLop.Protocol.Http
                 char.IsWhiteSpace(character) || char.IsControl(character) || character is '.' or '_' or '@');
         }
 
-        private static string CreatePasswordVerifier(string password)
-        {
-            // The legacy Agni login protocol requires this verifier; it is not a password storage scheme.
-            var passwordBytes = Encoding.UTF8.GetBytes(password);
-            try
-            {
-                return "$1$" + Convert.ToHexStringLower(MD5.HashData(passwordBytes));
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(passwordBytes);
-            }
-        }
-
         private static string NormalizeStart(string start)
         {
             if (string.IsNullOrWhiteSpace(start))
@@ -240,7 +219,7 @@ namespace LibFopSLop.Protocol.Http
             return new XElement("member", new XElement("name", name), new XElement("value", typedValue));
         }
 
-        internal static bool HasOnlyChildElements(XElement element)
+        private static bool HasOnlyChildElements(XElement element)
         {
             return !element.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value));
         }

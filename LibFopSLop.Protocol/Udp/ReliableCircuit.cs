@@ -72,6 +72,12 @@ namespace LibFopSLop.Protocol.Udp
 
         public bool Receive(byte[] datagram, out Packet packet)
         {
+            return Receive(datagram, out packet, out _);
+        }
+
+        public bool Receive(byte[] datagram, out Packet packet, out bool duplicate)
+        {
+            duplicate = false;
             if (!PacketCodec.TryDecode(datagram, out packet) || !HasValidControlBody(packet))
             {
                 packet = null!;
@@ -89,6 +95,7 @@ namespace LibFopSLop.Protocol.Udp
                 QueueAck(packet.Sequence);
                 if (!_received.Add(packet.Sequence))
                 {
+                    duplicate = true;
                     packet = null!;
                     return false;
                 }

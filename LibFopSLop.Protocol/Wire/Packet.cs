@@ -8,6 +8,8 @@ namespace LibFopSLop.Protocol.Wire
         UseCircuitCode = 0xFFFF0003,
         ChatFromViewer = 0xFFFF0050,
         AgentThrottle = 0xFFFF0051,
+        AlertMessage = 0xFFFF0086,
+        AgentAlertMessage = 0xFFFF0087,
         ChatFromSimulator = 0xFFFF008B,
         RegionHandshake = 0xFFFF0094,
         RegionHandshakeReply = 0xFFFF0095,

@@ -52,18 +52,21 @@ namespace LibFopSLop.Tests
                 simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(Guid.Empty));
                 simulator.Send(MessageId.StartPingCheck, 103, [42, 0, 0, 0, 0], PacketFlags.None);
                 Assert.Equal("*"u8.ToArray(), (await simulator.ExpectAsync(MessageId.CompletePingCheck, token)).Body);
-                simulator.Ack(104, handshake.Sequence);
-                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.RegionHandshakeAcknowledged);
                 Assert.False(connect.IsCompleted);
 
                 simulator.Send(MessageId.AgentMovementComplete, 105, MovementBody(GridFixture.Agent));
-                await connect.WaitAsync(token);
-                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.RegionEntered);
-                await simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.MovementConfirmed);
+                Assert.False(connect.IsCompleted);
 
                 var inboundChat = Convert.FromHexString(
                     "045061740000112233445566778899AABBCCDDEEFFFFEEDDCCBBAA998877665544332211000101010000000000000000000000000300486900");
                 simulator.Send(MessageId.ChatFromSimulator, 106, inboundChat);
+                simulator.Send(MessageId.ChatFromSimulator, 106, inboundChat, PacketFlags.Reliable | PacketFlags.Resent);
+                simulator.Ack(104, handshake.Sequence);
+                await connect.WaitAsync(token);
+                await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.RegionEntered);
+                await simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
                 var chat = await ExpectEventAsync<NearbyChatEvent>(events, _ => true);
                 Assert.Equal(new NearbyChatEvent("Pat", GridFixture.Agent, GridFixture.Session, ChatSource.Agent,
                     NearbyChatKind.Normal, ChatAudibility.Fully, "Hi"), chat);
@@ -73,6 +76,7 @@ namespace LibFopSLop.Tests
                 Assert.True(outbound.Flags.HasFlag(PacketFlags.Reliable));
                 Assert.Equal(Convert.FromHexString("060048656C6C6F000100000000"), outbound.Body[32..]);
                 simulator.Ack(107, outbound.Sequence);
+                Assert.Equal(1, (await ExpectEventAsync<ChatAcknowledgedEvent>(events, _ => true)).Count);
 
                 clock.Advance(TimeSpan.FromSeconds(5));
                 var idlePing = await simulator.ExpectAsync(MessageId.StartPingCheck, token);
@@ -80,6 +84,18 @@ namespace LibFopSLop.Tests
                 await simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 simulator.Send(MessageId.StartPingCheck, 109, [77, 0, 0, 0, 0], PacketFlags.None);
                 Assert.Equal("M"u8.ToArray(), (await simulator.ExpectAsync(MessageId.CompletePingCheck, token)).Body);
+
+                var laterChat = (byte[])inboundChat.Clone();
+                laterChat[^3] = (byte)'B';
+                laterChat[^2] = (byte)'y';
+                simulator.Send(MessageId.ChatFromSimulator, 113, laterChat);
+                Assert.Equal("By", (await ExpectEventAsync<NearbyChatEvent>(events, _ => true)).Text);
+
+                await client.SendNearbyChatAsync("caf\u00e9", token);
+                var laterOutbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                Assert.Equal(Convert.FromHexString("0600636166C3A9000100000000"), laterOutbound.Body[32..]);
+                simulator.Ack(114, laterOutbound.Sequence);
+                Assert.Equal(1, (await ExpectEventAsync<ChatAcknowledgedEvent>(events, _ => true)).Count);
 
                 var logout = client.DisconnectAsync(token);
                 var request = await simulator.ExpectAsync(MessageId.LogoutRequest, token);
@@ -92,6 +108,15 @@ namespace LibFopSLop.Tests
                 Assert.Equal(LogoutOutcome.PeerConfirmed, await logout);
                 var logoutAck = await simulator.ExpectAsync(MessageId.PacketAck, token);
                 Assert.Equal(Convert.FromHexString("0170000000"), logoutAck.Body);
+                var report = await ExpectEventAsync<LogoutEvent>(events, _ => true);
+                Assert.Equal(new CircuitObservations(18, true, true, true, false, true, 0, 0, 1, 0)
+                {
+                    MalformedDatagrams = 1,
+                    DuplicateDatagrams = 1,
+                    ExplicitAckDatagrams = 5,
+                    PingDatagrams = 4,
+                    OtherDatagrams = 3,
+                }, report.Circuit);
             }
             finally
             {

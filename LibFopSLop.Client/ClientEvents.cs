@@ -27,11 +27,43 @@ namespace LibFopSLop.Client
 
     public sealed record ConnectionEvent(ConnectionStage Stage) : ClientEvent;
 
-    public sealed record ConnectionFailureEvent(ConnectionStage Stage, string Code) : ClientEvent;
+    public sealed record ConnectionFailureEvent(ConnectionStage Stage, string Code) : ClientEvent
+    {
+        public int? HttpStatus { get; init; }
+        public HttpRequestError? HttpRequestError { get; init; }
+        public System.Net.Sockets.SocketError? SocketError { get; init; }
+        public CircuitObservations? Circuit { get; init; }
+    }
 
-    public sealed record LogoutEvent(LogoutOutcome Outcome) : ClientEvent;
+    public sealed record CircuitObservations(
+        long DatagramsReceived,
+        bool CircuitAcknowledged,
+        bool HandshakeReceived,
+        bool HandshakeAcknowledged,
+        bool MovementRequestAcknowledged,
+        bool MovementConfirmed,
+        long InvalidHandshakes,
+        long InvalidMovementReplies,
+        long MismatchedMovementReplies,
+        long InvalidLogoutReplies)
+    {
+        public long MalformedDatagrams { get; init; }
+        public long DuplicateDatagrams { get; init; }
+        public long ExplicitAckDatagrams { get; init; }
+        public long PingDatagrams { get; init; }
+        public long AlertDatagrams { get; init; }
+        public long OtherDatagrams { get; init; }
+    }
+
+    public sealed record LogoutEvent(LogoutOutcome Outcome) : ClientEvent
+    {
+        public CircuitObservations? Circuit { get; init; }
+    }
 
     public sealed record ChatDeliveryUnconfirmedEvent : ClientEvent;
+
+    /// <summary>The simulator acknowledged these UDP sends, not their display to other viewers.</summary>
+    public sealed record ChatAcknowledgedEvent(int Count) : ClientEvent;
 
     public sealed record NearbyChatEvent(
         string SenderName,

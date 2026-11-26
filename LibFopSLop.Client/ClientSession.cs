@@ -14,6 +14,7 @@ namespace LibFopSLop.Client
         private static readonly TimeSpan s_pingInterval = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan s_idleTimeout = TimeSpan.FromSeconds(60);
         private const int ChatLimit = 32;
+        private const int StartupChatLimit = 32;
 
         private readonly SessionServices _services;
         private readonly ChannelWriter<ClientEvent> _events;
@@ -30,6 +31,7 @@ namespace LibFopSLop.Client
         private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ReliableCircuit _circuit = new();
         private readonly HashSet<uint> _chatInFlight = [];
+        private readonly Queue<NearbyChatEvent> _startupChat = new();
         private readonly HashSet<byte> _pingsInFlight = [];
         private readonly CancellationToken _connectCancellation;
         private readonly long _started;
@@ -43,6 +45,19 @@ namespace LibFopSLop.Client
         private Movement? _movement;
         private bool _circuitConfirmed;
         private bool _handshakeConfirmed;
+        private bool _movementRequestAcknowledged;
+        private bool _movementRequestExpired;
+        private long _datagramsReceived;
+        private long _malformedDatagrams;
+        private long _duplicateDatagrams;
+        private long _explicitAckDatagrams;
+        private long _pingDatagrams;
+        private long _alertDatagrams;
+        private long _otherDatagrams;
+        private long _invalidHandshakes;
+        private long _invalidMovementReplies;
+        private long _mismatchedMovementReplies;
+        private long _invalidLogoutReplies;
         private bool _ready;
         private bool _closing;
         private bool _logoutReply;
@@ -62,7 +77,7 @@ namespace LibFopSLop.Client
             ChannelWriter<ClientEvent> events,
             bool receiveNearbyChat,
             string username,
-            string password,
+            LoginCredential credential,
             string start,
             CancellationToken cancellationToken)
         {
@@ -72,7 +87,7 @@ namespace LibFopSLop.Client
             _connectCancellation = cancellationToken;
             _started = services.Time.GetTimestamp();
 
-            Finished = Task.Run(() => RunAsync(username, password, start));
+            Finished = Task.Run(() => RunAsync(username, credential, start));
         }
 
         private CancellationToken _stopToken => _stop.Token;
@@ -107,7 +122,7 @@ namespace LibFopSLop.Client
             return request.Completion.Task.WaitAsync(cancellationToken);
         }
 
-        private async Task<LogoutOutcome> RunAsync(string username, string password, string start)
+        private async Task<LogoutOutcome> RunAsync(string username, LoginCredential credential, string start)
         {
             using var cancellation = _connectCancellation.Register(
                 () => _inbox.Writer.TryWrite(new CancelConnect()));
@@ -117,7 +132,7 @@ namespace LibFopSLop.Client
             _ = RunTimerAsync(token);
             if (!_connectCancellation.IsCancellationRequested)
             {
-                _ = Task.Run(() => LoginAsync(username, password, start, token));
+                _ = Task.Run(() => LoginAsync(username, credential, start, token));
             }
 
             try
@@ -151,7 +166,7 @@ namespace LibFopSLop.Client
             }
 
             var outcome = _outcome.Value;
-            _events.TryWrite(new LogoutEvent(outcome));
+            _events.TryWrite(new LogoutEvent(outcome) { Circuit = ObserveCircuit() });
             return outcome;
         }
 
@@ -170,9 +185,10 @@ namespace LibFopSLop.Client
                     OpenCircuit();
                     break;
                 case NetworkFailed failure when !_closing:
-                    Fail(failure.Code, failure.CanLogout);
+                    Fail(failure);
                     break;
-                case NetworkFailed when _closing:
+                case NetworkFailed failure when _closing:
+                    ReportFailure(failure);
                     _outcome = _logoutReply ? LogoutOutcome.PeerConfirmed : LogoutOutcome.TransportClosed;
                     break;
                 case CancelConnect when !_ready && !_closing:
@@ -220,7 +236,7 @@ namespace LibFopSLop.Client
             }
             catch (Exception error) when (error is SocketException or IOException)
             {
-                Fail("CircuitOpenFailed", false);
+                Fail(new NetworkFailed("CircuitOpenFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
                 return;
             }
 
@@ -238,9 +254,11 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var fresh = _circuit.Receive(datagram, out var packet);
+            _datagramsReceived++;
+            var fresh = _circuit.Receive(datagram, out var packet, out var duplicate);
             if (fresh)
             {
+                CountPacket(packet.Message);
                 if (packet.Message == MessageId.CloseCircuit && packet.Body.Length == 0)
                 {
                     if (_closing)
@@ -260,8 +278,14 @@ namespace LibFopSLop.Client
 
                 if (_closing)
                 {
-                    if (!_logoutReply && packet.Message == MessageId.LogoutReply && SimMessages.IsLogoutReply(packet.Body, login.Agent, login.Session))
+                    if (!_logoutReply && packet.Message == MessageId.LogoutReply)
                     {
+                        if (!SimMessages.IsLogoutReply(packet.Body, login.Agent, login.Session))
+                        {
+                            _invalidLogoutReplies++;
+                            return;
+                        }
+
                         _logoutReply = true;
                         _circuit.FlushAcks();
                         DrainOutput();
@@ -273,6 +297,14 @@ namespace LibFopSLop.Client
 
                     return;
                 }
+            }
+            else if (duplicate)
+            {
+                _duplicateDatagrams++;
+            }
+            else
+            {
+                _malformedDatagrams++;
             }
 
             if (_closing)
@@ -290,6 +322,32 @@ namespace LibFopSLop.Client
             AdvanceStartup(login);
         }
 
+        private void CountPacket(MessageId message)
+        {
+            switch (message)
+            {
+                case MessageId.PacketAck:
+                    _explicitAckDatagrams++;
+                    break;
+                case MessageId.StartPingCheck:
+                case MessageId.CompletePingCheck:
+                    _pingDatagrams++;
+                    break;
+                case MessageId.AlertMessage:
+                case MessageId.AgentAlertMessage:
+                case MessageId.KickUser:
+                    _alertDatagrams++;
+                    break;
+                case MessageId.RegionHandshake:
+                case MessageId.AgentMovementComplete:
+                case MessageId.LogoutReply:
+                    break;
+                default:
+                    _otherDatagrams++;
+                    break;
+            }
+        }
+
         private void ObserveAcks()
         {
             if (!_circuitConfirmed && _useCircuit is uint use && !_circuit.IsPending(use))
@@ -305,20 +363,42 @@ namespace LibFopSLop.Client
                 Publish(ConnectionStage.RegionHandshakeAcknowledged);
             }
 
-            _chatInFlight.RemoveWhere(sequence => !_circuit.IsPending(sequence));
+            var acknowledgedChat = _chatInFlight.RemoveWhere(sequence => !_circuit.IsPending(sequence));
+            if (acknowledgedChat > 0)
+            {
+                _events.TryWrite(new ChatAcknowledgedEvent(acknowledgedChat));
+            }
+
+            if (!_movementRequestExpired && _movementRequest is uint request && !_circuit.IsPending(request))
+            {
+                _movementRequestAcknowledged = true;
+            }
         }
 
         private void HandlePayload(Packet packet, LoginData login)
         {
             switch (packet.Message)
             {
-                case MessageId.RegionHandshake when _handshake is null && SimMessages.TryReadHandshake(packet.Body):
+                case MessageId.RegionHandshake when _handshake is null:
+                    if (!SimMessages.TryReadHandshake(packet.Body))
+                    {
+                        _invalidHandshakes++;
+                        break;
+                    }
+
                     Publish(ConnectionStage.RegionHandshakeReceived);
                     _handshake = _circuit.Send(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(login.Agent, login.Session), true, true, Now);
                     break;
                 case MessageId.AgentMovementComplete when _movementRequest is not null && _movement is null:
-                    if (SimMessages.TryReadMovement(packet.Body, out var movement) &&
-                        movement.Agent == login.Agent && movement.Session == login.Session && movement.RegionHandle == login.RegionHandle)
+                    if (!SimMessages.TryReadMovement(packet.Body, out var movement))
+                    {
+                        _invalidMovementReplies++;
+                    }
+                    else if (movement.Agent != login.Agent || movement.Session != login.Session || movement.RegionHandle != login.RegionHandle)
+                    {
+                        _mismatchedMovementReplies++;
+                    }
+                    else
                     {
                         _movement = movement;
                         Publish(ConnectionStage.MovementConfirmed);
@@ -332,7 +412,7 @@ namespace LibFopSLop.Client
                     }
 
                     break;
-                case MessageId.ChatFromSimulator when _ready && _receiveNearbyChat:
+                case MessageId.ChatFromSimulator when _receiveNearbyChat && _movement is not null:
                     PublishChat(packet.Body);
                     break;
             }
@@ -374,6 +454,11 @@ namespace LibFopSLop.Client
 
             _ready = true;
             Publish(ConnectionStage.RegionEntered);
+            while (_startupChat.TryDequeue(out var chat))
+            {
+                _events.TryWrite(chat);
+            }
+
             _connected.TrySetResult();
         }
 
@@ -384,14 +469,26 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _events.TryWrite(new NearbyChatEvent(
+            var update = new NearbyChatEvent(
                 chat.SenderName,
                 chat.SourceId,
                 chat.OwnerId,
                 (ChatSource)chat.SourceType,
                 (NearbyChatKind)chat.ChatType,
                 (ChatAudibility)chat.Audible,
-                chat.Text));
+                chat.Text);
+            if (_ready)
+            {
+                _events.TryWrite(update);
+                return;
+            }
+
+            if (_startupChat.Count == StartupChatLimit)
+            {
+                _startupChat.Dequeue();
+            }
+
+            _startupChat.Enqueue(update);
         }
 
         private void HandleChat(SendChat request)
@@ -496,9 +593,13 @@ namespace LibFopSLop.Client
             {
                 Fail("RegionHandshakeAckTimeout");
             }
-            else if (sequence == _movementRequest && _movement is null)
+            else if (sequence == _movementRequest)
             {
-                Fail("MovementRequestAckTimeout");
+                _movementRequestExpired = true;
+                if (_movement is null)
+                {
+                    Fail("MovementRequestAckTimeout");
+                }
             }
             else if (_chatInFlight.Remove(sequence))
             {
@@ -528,15 +629,51 @@ namespace LibFopSLop.Client
 
         private void Fail(string code, bool canLogout = true)
         {
-            _events.TryWrite(new ConnectionFailureEvent(_stage, code));
-            _connected.TrySetException(new ConnectionException(_stage, code));
-            if (canLogout)
+            Fail(new NetworkFailed(code, canLogout));
+        }
+
+        private void Fail(NetworkFailed failure)
+        {
+            ReportFailure(failure);
+            _connected.TrySetException(new ConnectionException(_stage, failure.Code));
+            if (failure.CanLogout)
             {
                 BeginLogout();
                 return;
             }
 
             _outcome = _login is null ? LogoutOutcome.NotConnected : LogoutOutcome.TransportClosed;
+        }
+
+        private void ReportFailure(NetworkFailed failure)
+        {
+            _events.TryWrite(new ConnectionFailureEvent(_stage, failure.Code)
+            {
+                HttpStatus = failure.HttpStatus,
+                HttpRequestError = failure.RequestError,
+                SocketError = failure.SocketError,
+                Circuit = ObserveCircuit(),
+            });
+        }
+
+        private CircuitObservations? ObserveCircuit()
+        {
+            if (_useCircuit is null)
+            {
+                return null;
+            }
+
+            return new CircuitObservations(_datagramsReceived, _circuitConfirmed, _handshake.HasValue,
+                _handshakeConfirmed, _movementRequestAcknowledged, _movement.HasValue, _invalidHandshakes,
+                _invalidMovementReplies, _mismatchedMovementReplies, _invalidLogoutReplies)
+            {
+                MalformedDatagrams = _malformedDatagrams,
+                DuplicateDatagrams = _duplicateDatagrams,
+                ExplicitAckDatagrams = _explicitAckDatagrams,
+                PingDatagrams = _pingDatagrams,
+                AlertDatagrams = _alertDatagrams,
+                OtherDatagrams = _otherDatagrams,
+            };
         }
 
         private void DrainOutput()
@@ -556,16 +693,16 @@ namespace LibFopSLop.Client
             _events.TryWrite(new ConnectionEvent(stage));
         }
 
-        private async Task LoginAsync(string username, string password, string start, CancellationToken token)
+        private async Task LoginAsync(string username, LoginCredential credential, string start, CancellationToken token)
         {
             try
             {
-                var login = await _services.Login(username, password, start, token).ConfigureAwait(false);
+                var login = await _services.Login(username, credential, start, token).ConfigureAwait(false);
                 _inbox.Writer.TryWrite(new LoggedIn(login));
             }
             catch (GridException error)
             {
-                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true));
+                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -581,7 +718,7 @@ namespace LibFopSLop.Client
             }
             catch (GridException error)
             {
-                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true));
+                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -626,7 +763,7 @@ namespace LibFopSLop.Client
             {
                 if (!token.IsCancellationRequested)
                 {
-                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitReceiveFailed", false));
+                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitReceiveFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
                 }
             }
         }
@@ -650,7 +787,7 @@ namespace LibFopSLop.Client
             {
                 if (!token.IsCancellationRequested)
                 {
-                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitSendFailed", false));
+                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitSendFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
                 }
             }
         }
@@ -663,7 +800,8 @@ namespace LibFopSLop.Client
         private abstract record Input;
         private sealed record LoggedIn(LoginData Login) : Input;
         private sealed record SeedGranted : Input;
-        private sealed record NetworkFailed(string Code, bool CanLogout) : Input;
+        private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null,
+            HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
         private sealed record CancelConnect : Input;
         private sealed record Disconnect : Input;
         private sealed record Incoming(byte[] Datagram, TaskCompletionSource Consumed) : Input;

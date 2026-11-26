@@ -40,8 +40,16 @@ namespace LibFopSLop.Client
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
         public Task ConnectAsync(string username, string password, string start = "last", CancellationToken cancellationToken = default)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(username);
             ArgumentException.ThrowIfNullOrEmpty(password);
+            cancellationToken.ThrowIfCancellationRequested();
+            return ConnectAsync(username, LoginCredential.FromPassword(password), start, cancellationToken);
+        }
+
+        /// <summary>Connects using a precomputed credential and completes after initial region entry.</summary>
+        public Task ConnectAsync(string username, LoginCredential credential, string start = "last", CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(username);
+            ArgumentNullException.ThrowIfNull(credential);
             ArgumentException.ThrowIfNullOrWhiteSpace(start);
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -53,7 +61,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("A session is already active or closing.");
                 }
 
-                _session = new ClientSession(_services, _events.Writer, _receiveNearbyChat, username, password, start, cancellationToken);
+                _session = new ClientSession(_services, _events.Writer, _receiveNearbyChat, username, credential, start, cancellationToken);
                 return _session.Connected;
             }
         }
@@ -125,7 +133,7 @@ namespace LibFopSLop.Client
     }
 
     internal sealed record SessionServices(
-        Func<string, string, string, CancellationToken, Task<LoginData>> Login,
+        Func<string, LoginCredential, string, CancellationToken, Task<LoginData>> Login,
         Func<LoginData, CancellationToken, Task> GrantSeed,
         Func<IPEndPoint, IDatagramTransport> OpenTransport,
         TimeProvider Time);

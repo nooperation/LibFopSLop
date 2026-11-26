@@ -13,15 +13,22 @@ namespace LibFopSLop.Tests
             {
                 Assert.Equal(HttpMethod.Post, request.Method);
                 Assert.Equal("https://login.agni.lindenlab.com/cgi-bin/login.cgi", request.RequestUri?.AbsoluteUri);
-                Assert.Equal("text/xml", request.Content?.Headers.ContentType?.MediaType);
-                var xml = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                Assert.Equal("text/xml", request.Content?.Headers.ContentType?.ToString());
+                var body = await request.Content!.ReadAsStringAsync(token);
+                Assert.StartsWith("<?xml version=\"1.0\"?>", body);
+                var xml = XElement.Parse(body);
                 Assert.Equal("login_to_simulator", xml.Element("methodName")?.Value);
                 var members = xml.Descendants("member").ToDictionary(element => element.Element("name")!.Value, element => element.Element("value")!.Value);
                 Assert.Equal("Example", members["first"]);
                 Assert.Equal("Resident", members["last"]);
                 Assert.Equal("$1$900150983cd24fb0d6963f7d28e17f72", members["passwd"]);
                 Assert.Equal("uri:Example Region&128&64&25", members["start"]);
-                Assert.Equal("0", members["agree_to_tos"]);
+                var flags = xml.Descendants("member")
+                    .Where(element => element.Element("value")?.Element("boolean") is not null)
+                    .ToDictionary(element => element.Element("name")!.Value, element => element.Element("value")!.Value);
+                Assert.Equal("0", flags["agree_to_tos"]);
+                Assert.Equal("0", flags["read_critical"]);
+                Assert.Equal("1", flags["extended_errors"]);
                 return GridFixture.Ok(GridFixture.LoginResponse());
             }));
 
@@ -63,7 +70,7 @@ namespace LibFopSLop.Tests
             {
                 Assert.Equal(HttpMethod.Post, request.Method);
                 Assert.Equal(GridFixture.Seed, request.RequestUri);
-                Assert.Equal("application/llsd+xml", request.Content?.Headers.ContentType?.MediaType);
+                Assert.Equal("application/llsd+xml", request.Content?.Headers.ContentType?.ToString());
                 var xml = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
                 Assert.Equal("ServerReleaseNotes", xml.Element("array")?.Element("string")?.Value);
                 return GridFixture.Ok("<llsd><map><key>error</key><string>private cap details</string></map></llsd>");
@@ -73,6 +80,7 @@ namespace LibFopSLop.Tests
                 grid.GrantSeedAsync(GridFixture.Login(), TestContext.Current.CancellationToken));
 
             Assert.Equal(GridErrorCode.SeedRejected, failure.Code);
+            Assert.Equal(200, failure.HttpStatus);
             Assert.DoesNotContain("private cap details", failure.Message);
         }
 
@@ -92,7 +100,87 @@ namespace LibFopSLop.Tests
                 grid.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken));
 
             Assert.Equal(GridErrorCode.RedirectNotSupported, failure.Code);
+            Assert.Equal(307, failure.HttpStatus);
             Assert.Equal(1, requests);
+        }
+
+        [Theory]
+        [InlineData("<string />")]
+        [InlineData("<undef />")]
+        [InlineData("<uri>https://example.invalid/notes</uri>")]
+        [InlineData("<boolean>true</boolean>")]
+        [InlineData("<map><key>metadata</key><array><integer>1</integer></array></map>")]
+        public async Task OptionalSeedCapabilityAllowsLlsdValuesWithoutConsumingThem(string capability)
+        {
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
+                $"<llsd><map><key>ServerReleaseNotes</key>{capability}</map></llsd>"))));
+
+            await grid.GrantSeedAsync(GridFixture.Login(), TestContext.Current.CancellationToken);
+        }
+
+        [Theory]
+        [InlineData("<html />", GridErrorCode.SeedResponseNotLlsd)]
+        [InlineData("<llsd><array /></llsd>", GridErrorCode.SeedResponseNotMap)]
+        [InlineData("<llsd><map><key>notes</key></map></llsd>", GridErrorCode.SeedResponseMissingValue)]
+        [InlineData("<llsd><map><key>notes</key><unknown /></map></llsd>", GridErrorCode.SeedResponseUnexpectedValue)]
+        [InlineData("<llsd><map><key>notes</key><integer>not-an-integer</integer></map></llsd>", GridErrorCode.SeedResponseUnexpectedValue)]
+        [InlineData("<llsd><map>", GridErrorCode.InvalidSeedResponse)]
+        public async Task InvalidSeedShapeIsRejectedWithSafeCode(string response, GridErrorCode expected)
+        {
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(response))));
+
+            var failure = await Assert.ThrowsAsync<GridException>(() =>
+                grid.GrantSeedAsync(GridFixture.Login(), TestContext.Current.CancellationToken));
+
+            Assert.Equal(expected, failure.Code);
+            Assert.Equal(200, failure.HttpStatus);
+        }
+
+        [Fact]
+        public async Task EndedResponsePreservesClassificationWithoutTheExceptionMessage()
+        {
+            const string RemoteText = "private HTTP exception details";
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromException<HttpResponseMessage>(
+                new HttpRequestException(HttpRequestError.ResponseEnded, RemoteText))));
+
+            var failure = await Assert.ThrowsAsync<GridException>(() =>
+                grid.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken));
+
+            Assert.Equal(GridErrorCode.TransportFailure, failure.Code);
+            Assert.Equal(HttpRequestError.ResponseEnded, failure.RequestError);
+            Assert.Null(failure.HttpStatus);
+            Assert.Null(failure.InnerException);
+            Assert.DoesNotContain(RemoteText, failure.ToString());
+        }
+
+        [Fact]
+        public async Task ResponseBodyFailureRetainsTheObservedStatus()
+        {
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new TruncatedContent(),
+            })));
+
+            var failure = await Assert.ThrowsAsync<GridException>(() =>
+                grid.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken));
+
+            Assert.Equal(GridErrorCode.TransportFailure, failure.Code);
+            Assert.Equal(200, failure.HttpStatus);
+            Assert.Null(failure.InnerException);
+        }
+
+        private sealed class TruncatedContent : HttpContent
+        {
+            protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            {
+                return Task.FromException(new HttpRequestException(HttpRequestError.ResponseEnded, "Truncated test content"));
+            }
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+                return false;
+            }
         }
     }
 }

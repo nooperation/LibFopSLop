@@ -1,0 +1,5 @@
+LibFopSLop live smoke-test preference (2026-11-25): The user authorizes live smoke attempts and retries as needed for this workspace without asking each time. This replaces the original ask-before-retrying instruction. Run only when useful for active troubleshooting; do not add automatic live runs to builds, offline tests, or normal CLI startup.
+
+Do not overlap attempts or retry rapidly. Check the logout outcome first. Back off when the prior session did not confirm logout, the grid reports an existing session or cooldown, or teardown is uncertain. Avoid repeating unchanged attempts with no new diagnostic value.
+
+Only the executable reads smoke-test.json at runtime in explicit smoke mode. Collect sanitized diagnostics only. Keep using the official login endpoint.

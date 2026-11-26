@@ -1,25 +1,32 @@
 ﻿using System.Security;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Cli
 {
-    internal static class Program
+    internal static partial class Program
     {
         public static async Task<int> Main(string[] args)
         {
-            var smoke = args is ["--live-smoke-test"];
-            if (args.Length != 0 && !smoke)
+            var verifyChat = args is ["--live-smoke-test", "--verify-chat"];
+            var protectOnly = args is ["--live-smoke-test", "--protect-credentials"];
+            var diagnostics = verifyChat || protectOnly || args is ["--live-smoke-test", "--diagnostic-json"];
+            var smoke = diagnostics || args is ["--live-smoke-test"];
+            var chatStatus = args is ["--chat-status"];
+            if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--live-smoke-test]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-chat | --protect-credentials]]");
                 return 2;
             }
 
             using var shutdown = new CancellationTokenSource();
             if (smoke)
             {
-                shutdown.CancelAfter(TimeSpan.FromSeconds(65));
+                shutdown.CancelAfter(TimeSpan.FromSeconds(verifyChat ? 130 : 65));
             }
 
             void cancel(object? _, ConsoleCancelEventArgs args)
@@ -32,17 +39,33 @@ namespace LibFopSLop.Cli
             try
             {
                 return smoke
-                    ? await RunSmokeAsync(shutdown.Token)
-                    : await RunInteractiveAsync(shutdown.Token);
+                    ? await RunSmokeAsync(diagnostics, verifyChat, protectOnly, shutdown.Token)
+                    : await RunInteractiveAsync(chatStatus, shutdown.Token);
             }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
             {
-                Console.Error.WriteLine(smoke ? "Smoke test canceled or deadline exceeded." : "Canceled.");
+                if (diagnostics)
+                {
+                    WriteSmokeEvent("canceled", "SmokeCanceledOrTimedOut");
+                }
+                else
+                {
+                    Console.Error.WriteLine(smoke ? "Smoke test canceled or deadline exceeded." : "Canceled.");
+                }
+
                 return smoke ? 1 : 130;
             }
             catch (IOException)
             {
-                Console.Error.WriteLine("Console I/O failed.");
+                if (diagnostics)
+                {
+                    WriteSmokeEvent("failure", "ConsoleIoFailed");
+                }
+                else
+                {
+                    Console.Error.WriteLine("Console I/O failed.");
+                }
+
                 return 1;
             }
             finally
@@ -51,19 +74,71 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static async Task<int> RunSmokeAsync(CancellationToken token)
+        private static async Task<int> RunSmokeAsync(bool diagnostics, bool verifyChat, bool protectOnly, CancellationToken token)
         {
-            var credentials = await ReadSmokeCredentialsAsync(token);
-            if (credentials is null)
+            if (!OperatingSystem.IsWindows())
             {
-                Console.Error.WriteLine("Smoke credentials are missing, unreadable, or invalid.");
-                return 2;
+                return ReportSmokeSettingsFailure("SmokeCredentialProtectionRequiresWindows", diagnostics);
             }
 
-            return await RunSessionAsync(credentials.Value.Username, credentials.Value.Password, "last", true, token);
+            var result = await ReadSmokeProfilesAsync(verifyChat, protectOnly, token);
+            if (result.Error is not null)
+            {
+                return ReportSmokeSettingsFailure(result.Error, diagnostics);
+            }
+
+            if (result.Migrated)
+            {
+                if (diagnostics)
+                {
+                    WriteSmokeEvent("credentials", "SmokeCredentialsProtected");
+                }
+                else
+                {
+                    Console.WriteLine("Smoke credentials protected for the current Windows user.");
+                }
+            }
+
+            if (protectOnly)
+            {
+                if (!result.Migrated)
+                {
+                    WriteSmokeEvent("credentials", "SmokeNoPlaintextCredentialsFound");
+                }
+
+                return 0;
+            }
+
+            var first = result.First;
+            var second = result.Second;
+            if (first is null || (verifyChat && second is null))
+            {
+                return ReportSmokeSettingsFailure("SmokeCredentialsMissingOrInvalid", diagnostics);
+            }
+
+            if (second is not null)
+            {
+                return await VerifyChatAsync(first, second, token);
+            }
+
+            return await RunSessionAsync(first.Username, first.Credential, first.Location ?? "last", true, token, diagnostics);
         }
 
-        private static async Task<int> RunInteractiveAsync(CancellationToken token)
+        private static int ReportSmokeSettingsFailure(string code, bool diagnostics)
+        {
+            if (diagnostics)
+            {
+                WriteSmokeEvent("failure", code);
+            }
+            else
+            {
+                Console.Error.WriteLine($"Smoke settings could not be used ({code}). See the README for smoke credential setup.");
+            }
+
+            return 2;
+        }
+
+        private static async Task<int> RunInteractiveAsync(bool chatStatus, CancellationToken token)
         {
             if (Console.IsInputRedirected)
             {
@@ -74,29 +149,30 @@ namespace LibFopSLop.Cli
             Console.Write("Username: ");
             var username = await ReadLineAsync(token);
             Console.Write("Password: ");
-            var password = await ReadPasswordAsync(token);
+            var credential = await ReadPasswordAsync(token);
             Console.Write("Start (last, home, or Region/X/Y/Z; default last): ");
             var start = await ReadLineAsync(token);
-            if (string.IsNullOrWhiteSpace(username) || password.Length == 0)
+            if (string.IsNullOrWhiteSpace(username) || credential is null)
             {
                 Console.Error.WriteLine("Username and password are required.");
                 return 2;
             }
 
-            return await RunSessionAsync(username, password, string.IsNullOrWhiteSpace(start) ? "last" : start, false, token);
+            return await RunSessionAsync(username, credential, string.IsNullOrWhiteSpace(start) ? "last" : start, false, token, chatStatus: chatStatus);
         }
 
-        private static async Task<int> RunSessionAsync(string username, string password, string start, bool smoke, CancellationToken token)
+        private static async Task<int> RunSessionAsync(string username, LoginCredential credential, string start, bool smoke, CancellationToken token,
+            bool diagnostics = false, bool chatStatus = false)
         {
             var client = new SecondLifeClient(receiveNearbyChat: !smoke);
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var display = DisplayAsync(client, closed);
+            var display = DisplayAsync(client, closed, diagnostics, chatStatus);
             var entered = false;
             var logout = LogoutOutcome.NotConnected;
 
             try
             {
-                await client.ConnectAsync(username, password, start, token);
+                await client.ConnectAsync(username, credential, start, token);
                 entered = true;
                 if (!smoke)
                 {
@@ -106,11 +182,26 @@ namespace LibFopSLop.Cli
             }
             catch (ConnectionException error)
             {
-                Console.Error.WriteLine($"Connection failed at {error.Stage}: {error.Code}.");
+                // Actor failures are reported by the event consumer, with their diagnostic snapshot.
+                if (error.Code is "SessionClosed" or "DisconnectedDuringStartup")
+                {
+                    if (diagnostics)
+                    {
+                        WriteSmokeEvent("failure", error.Code, error.Stage);
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Connection failed at {error.Stage}: {error.Code}.");
+                    }
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                if (smoke || !entered)
+                if (diagnostics)
+                {
+                    WriteSmokeEvent("canceled", "SmokeCanceledOrTimedOut");
+                }
+                else if (smoke || !entered)
                 {
                     Console.Error.WriteLine(smoke ? "Smoke test canceled or deadline exceeded." : "Startup canceled.");
                 }
@@ -168,10 +259,22 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static async Task DisplayAsync(SecondLifeClient client, TaskCompletionSource closed)
+        private static async Task DisplayAsync(SecondLifeClient client, TaskCompletionSource closed, bool diagnostics, bool chatStatus)
         {
+            var timer = Stopwatch.StartNew();
             await foreach (var update in client.ReadEventsAsync())
             {
+                if (diagnostics)
+                {
+                    if (update is ConnectionEvent { Stage: ConnectionStage.Closed })
+                    {
+                        closed.TrySetResult();
+                    }
+
+                    WriteSmokeUpdate(update, timer.ElapsedMilliseconds);
+                    continue;
+                }
+
                 switch (update)
                 {
                     case ConnectionEvent { Stage: ConnectionStage.Closed }:
@@ -189,11 +292,48 @@ namespace LibFopSLop.Cli
                     case NearbyChatEvent chat:
                         Console.WriteLine($"{DisplayText(chat.SenderName, "(unknown)")}: {DisplayText(chat.Text)}");
                         break;
+                    case ChatAcknowledgedEvent acknowledged when chatStatus:
+                        Console.WriteLine($"Simulator acknowledged {acknowledged.Count} nearby chat send(s); display is not confirmed.");
+                        break;
                     case ChatDeliveryUnconfirmedEvent:
                         Console.Error.WriteLine("A nearby chat message was not acknowledged by the simulator.");
                         break;
                 }
             }
+        }
+
+        private static void WriteSmokeUpdate(ClientEvent update, long elapsedMs, int? client = null)
+        {
+            switch (update)
+            {
+                case ConnectionEvent connection:
+                    WriteSmokeEvent("stage", connection.Stage.ToString(), connection.Stage, elapsedMs, client: client);
+                    break;
+                case ConnectionFailureEvent failure:
+                    WriteSmokeEvent("failure", failure.Code, failure.Stage, elapsedMs, failure.HttpStatus,
+                        failure.HttpRequestError?.ToString(), failure.SocketError?.ToString(), failure.Circuit, client);
+                    break;
+                case LogoutEvent logout:
+                    WriteSmokeEvent("logout", logout.Outcome.ToString(), elapsedMs: elapsedMs, circuit: logout.Circuit, client: client);
+                    break;
+            }
+        }
+
+        private static void WriteSmokeEvent(string kind, string code, ConnectionStage? stage = null, long? elapsedMs = null,
+            int? httpStatus = null, string? httpError = null, string? socketError = null, CircuitObservations? circuit = null, int? client = null)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind,
+                code,
+                stage = stage?.ToString(),
+                client,
+                elapsedMs,
+                httpStatus,
+                httpError,
+                socketError,
+                circuit,
+            }));
         }
 
         private static string DisplayText(string value, string empty = "")
@@ -212,9 +352,9 @@ namespace LibFopSLop.Cli
             return Task.Run(Console.ReadLine, token).WaitAsync(token);
         }
 
-        private static async Task<string> ReadPasswordAsync(CancellationToken token)
+        private static async Task<LoginCredential?> ReadPasswordAsync(CancellationToken token)
         {
-            var password = new StringBuilder();
+            using var password = new SecureString();
             try
             {
                 while (true)
@@ -229,16 +369,16 @@ namespace LibFopSLop.Cli
                     var key = Console.ReadKey(intercept: true);
                     if (key.Key == ConsoleKey.Enter)
                     {
-                        return password.ToString();
+                        return password.Length == 0 ? null : HashPassword(password);
                     }
 
                     if (key.Key == ConsoleKey.Backspace && password.Length > 0)
                     {
-                        password.Length--;
+                        password.RemoveAt(password.Length - 1);
                     }
-                    else if (!char.IsControl(key.KeyChar))
+                    else if (!char.IsControl(key.KeyChar) && password.Length < 65_536)
                     {
-                        password.Append(key.KeyChar);
+                        password.AppendChar(key.KeyChar);
                     }
                 }
             }
@@ -248,44 +388,19 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static async Task<(string Username, string Password)?> ReadSmokeCredentialsAsync(CancellationToken token)
+        private static LoginCredential HashPassword(SecureString password)
         {
-            var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrEmpty(localData))
-            {
-                return null;
-            }
-
-            var path = Path.Combine(localData, "LibFopSLop", "smoke-test.json");
+            var characters = new char[password.Length];
+            var pointer = Marshal.SecureStringToGlobalAllocUnicode(password);
             try
             {
-                await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-                if (stream.Length is < 2 or > 16_384)
-                {
-                    return null;
-                }
-
-                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-                var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object ||
-                    !root.TryGetProperty("username", out var username) || username.ValueKind != JsonValueKind.String ||
-                    !root.TryGetProperty("password", out var password) || password.ValueKind != JsonValueKind.String)
-                {
-                    return null;
-                }
-
-                var user = username.GetString();
-                var secret = password.GetString();
-                if (string.IsNullOrWhiteSpace(user) || string.IsNullOrEmpty(secret))
-                {
-                    return null;
-                }
-
-                return (user, secret);
+                Marshal.Copy(pointer, characters, 0, characters.Length);
+                return LoginCredential.FromPassword(characters);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or JsonException)
+            finally
             {
-                return null;
+                Array.Clear(characters);
+                Marshal.ZeroFreeGlobalAllocUnicode(pointer);
             }
         }
     }

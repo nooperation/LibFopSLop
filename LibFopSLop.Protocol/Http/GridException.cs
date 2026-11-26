@@ -18,17 +18,26 @@ namespace LibFopSLop.Protocol.Http
         InvalidSeedEndpoint,
         InvalidSeedResponse,
         SeedRejected,
+        SeedResponseNotLlsd,
+        SeedResponseNotMap,
+        SeedResponseInvalidKey,
+        SeedResponseMissingValue,
+        SeedResponseUnexpectedValue,
     }
 
     /// <summary>A grid failure with no remote text, credentials, capability URLs, or inner exception.</summary>
     public sealed class GridException : Exception
     {
-        internal GridException(GridErrorCode code) : base(GetMessage(code))
+        internal GridException(GridErrorCode code, int? httpStatus = null, HttpRequestError? requestError = null) : base(GetMessage(code))
         {
             Code = code;
+            HttpStatus = httpStatus;
+            RequestError = requestError;
         }
 
         public GridErrorCode Code { get; }
+        public int? HttpStatus { get; }
+        public HttpRequestError? RequestError { get; }
 
         private static string GetMessage(GridErrorCode code)
         {
@@ -50,6 +59,11 @@ namespace LibFopSLop.Protocol.Http
                 GridErrorCode.InvalidSeedEndpoint => "The grid seed endpoint is not a valid HTTPS capability URL.",
                 GridErrorCode.InvalidSeedResponse => "The grid returned an invalid seed capability response.",
                 GridErrorCode.SeedRejected => "The grid rejected the seed capability request.",
+                GridErrorCode.SeedResponseNotLlsd => "The seed response has no LLSD XML envelope.",
+                GridErrorCode.SeedResponseNotMap => "The seed response does not contain a single LLSD map.",
+                GridErrorCode.SeedResponseInvalidKey => "The seed response contains an invalid or duplicate map key.",
+                GridErrorCode.SeedResponseMissingValue => "The seed response is missing a map value.",
+                GridErrorCode.SeedResponseUnexpectedValue => "The seed response contains an invalid or excessively nested LLSD value.",
                 _ => "The grid request failed.",
             };
         }

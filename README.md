@@ -16,13 +16,21 @@ dotnet run --project LibFopSLop.Cli
 
 Enter a Second Life username (`Resident` is implied for a one-part name) and a password at the hidden prompt. Choose `last`, `home`, or a start location like `Region Name/128/128/25`. Once `RegionEntered` appears, ordinary lines are sent as nearby chat. Use `/quit` or Ctrl+C to log out. A `PeerConfirmed` outcome means a validated simulator reply was received; `TimedOut` means the socket closed locally without it.
 
+The CLI collects interactive passwords in `SecureString`, hashes them before starting a session, and clears the temporary plaintext buffers. The session and HTTPS login request still need the legacy password-equivalent verifier; do not log it or the request body.
+
 ## Headless API
 
-Use `await using var client = new SecondLifeClient();`. Consume `ReadEventsAsync()` on one independent task, then call `ConnectAsync(username, password, start, token)`. `ConnectAsync` completes only after the initial simulator's circuit ACK, region handshake reply ACK, and a matching movement confirmation. Do not send before completion. `SendNearbyChatAsync(text, token)` queues channel-zero normal speech in the reliable local circuit. It does **not** confirm that a datagram reached the peer or that anyone saw the message. A `ChatDeliveryUnconfirmedEvent` indicates local retries expired without an ACK.
+Use `await using var client = new SecondLifeClient();`. Consume `ReadEventsAsync()` on one independent task, then call `ConnectAsync(username, password, start, token)`. `ConnectAsync` completes only after the initial simulator's circuit ACK, region handshake reply ACK, and a matching movement confirmation. Do not send before completion. `SendNearbyChatAsync(text, token)` queues channel-zero normal speech in the reliable local circuit. `ChatAcknowledgedEvent` reports a simulator ACK for one or more queued sends; it does **not** confirm that another viewer displayed them. A `ChatDeliveryUnconfirmedEvent` indicates local retries expired without an ACK.
 
 The event stream is single-consumer and drops the oldest buffered event under sustained backlog rather than slowing protocol traffic. The same client can start another connection after the old one finishes closing. `DisconnectAsync()` returns a `LogoutOutcome`; canceling its wait does not cancel the bounded logout attempt. Canceling startup initiates best-effort cleanup. Disposal also logs out if possible and ends the event stream.
 
 Only the official production grid and legacy Second Life agent/password credentials are supported. MFA, terms/critical-message confirmation, and login continuations that require a different endpoint or method are not implemented. A challenge is not a successful login. See [protocol notes](docs/protocol-notes.md) for the stage definitions and limitations.
+
+## Where to step through login
+
+- `GridHttp.LoginAsync` sends the login request; `GridLoginXml` owns the XML-RPC request and response.
+- `GridHttp.GrantSeedAsync` calls `LlsdXml` to write the request and read the response, then checks the seed-specific rules. For future HTTP capabilities, use `LlsdXml.Read` for maps, arrays, and typed scalar values rather than reading LLSD tags in the caller.
+- `ClientSession` owns startup, UDP, and logout. To see which step completed or failed without attaching a debugger, run the smoke command with `--diagnostic-json`.
 
 ## Opt-in live smoke test (Windows)
 
@@ -38,10 +46,22 @@ Save this shape with your own values; do not put the values on the command line 
 
 ```json
 {
-  "username": "USERNAME",
-  "password": "PASSWORD"
+  "clients": [
+    {
+      "username": "USERNAME",
+      "password": "PASSWORD"
+    }
+  ]
 }
 ```
+
+The Windows CLI automatically replaces each nonempty `password` in `clients` with a `protectedPassword` value before logging in. It hashes the password for Second Life's legacy login protocol and protects that password-equivalent digest with Windows DPAPI for the **current Windows user**. To migrate the file without contacting Second Life, run:
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --protect-credentials
+```
+
+Keep the file private. A saved protected value normally cannot be used from another Windows account or machine; to reset it, remove `protectedPassword` and enter a fresh `password` field. Do not keep both fields in the same profile. Close the file in your editor before migration and don't save an old plaintext copy over the updated file. Replacing the file does not erase copies already in backups, editor history, or filesystem snapshots. If migration cannot replace the file, the CLI reports `SmokeCredentialRewriteFailed` and does not log in.
 
 Run manually, never from CI:
 
@@ -49,12 +69,47 @@ Run manually, never from CI:
 dotnet run --project LibFopSLop.Cli -- --live-smoke-test
 ```
 
+For automation or troubleshooting, add `--diagnostic-json` after `--live-smoke-test`:
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --diagnostic-json
+```
+
+This writes one JSON object per stage, failure, or logout outcome. It includes elapsed time, safe HTTP/socket error classifications, and aggregate circuit observations when available. It excludes credentials, server-provided text, URLs, session identifiers, chat, and packet contents. The process exit code still determines whether the smoke test passed.
+
 This mode uses the official login URI with no endpoint override or HTTP proxy, reports sanitized milestones, and returns nonzero on a failed required stage or unconfirmed logout. It sends no chat and does not verify chat. The session has a startup deadline of 55 seconds and a bounded six-second logout attempt, including best-effort cleanup on failure.
+
+## Opt-in two-account nearby chat check
+
+For the chat check, use two different accounts and configure nearby start positions in the same region. The chat check uses the first two entries in `clients` and requires `location` on both. A plain `--live-smoke-test` uses only the first entry, defaults its location to `last` when omitted, and sends no chat. Replace old top-level credential fields with the `clients` array; numbered fields are no longer supported.
+
+```json
+{
+  "clients": [
+    {
+      "username": "FIRST_USERNAME",
+      "password": "FIRST_PASSWORD",
+      "location": "REGION/128/128/25"
+    },
+    {
+      "username": "SECOND_USERNAME",
+      "password": "SECOND_PASSWORD",
+      "location": "REGION/128/128/25"
+    }
+  ]
+}
+```
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-chat
+```
+
+This submode sends one unique nearby message per account after both enter their initial regions. It succeeds only if each opposite client receives the matching normal agent chat from the expected sender within eight seconds and both logouts are peer-confirmed. The JSON identifies accounts only as `client: 1` or `client: 2`; on chat records, this is the **sending** client. `RecipientReceived` is the delivery check. `SimulatorAcknowledged` is only a transport observation. If an ACK is followed by `RecipientTimedOut`, first confirm both avatars actually landed within normal chat range in the same region. Avoid immediate retries if either logout was unconfirmed.
 
 ## Manual chat check
 
-1. Run the interactive CLI and wait for `RegionEntered`. Use a second account/viewer (or ask another person nearby), not the same account.
-2. Send a nearby message from the second viewer and verify the CLI shows its sender and text. Reply from the CLI and confirm that the other viewer displays it.
+1. Run `dotnet run --project LibFopSLop.Cli -- --chat-status` and wait for `RegionEntered`. Use a second account/viewer (or ask another person nearby), not the same account.
+2. Send a nearby message from the second viewer and verify the CLI shows its sender and text. Reply from the CLI and confirm that the other viewer displays it. `--chat-status` also prints when the simulator has acknowledged the send; if an ACK appears but the second viewer sees nothing, check that both avatars are within normal chat range in the same region.
 3. Leave the CLI idle for a few minutes, repeat both directions, then use `/quit`. Expect `Logout: PeerConfirmed`.
 
-No live grid run has been performed for this implementation. If startup stalls after `LoginAccepted`, collect the last sanitized stage and failure code; see the diagnostic steps in the protocol notes. Do not share credentials, capability URLs, raw login traffic, or packet dumps.
+The single-account smoke and the two-account nearby chat check have both passed on the live grid. The chat check observed delivery in both directions and peer-confirmed logout for both accounts. A prior attempt stalled after the movement request was acknowledged, so startup is not proven consistent. Neither check covers multi-minute idle stability or display in the official viewer. If startup stalls, collect the sanitized failure and logout records; do not share credentials, capability URLs, raw login traffic, or packet dumps.
