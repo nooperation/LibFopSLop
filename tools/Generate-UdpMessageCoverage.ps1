@@ -27,6 +27,16 @@ if ((Test-Path -LiteralPath $indraPath -PathType Container) -eq $false)
     throw "The viewer source directory was not found at '$indraPath'."
 }
 
+$viewerRevision = 'not available'
+if ((Test-Path -LiteralPath (Join-Path $ViewerRoot '.git')) -and (Get-Command git -ErrorAction SilentlyContinue))
+{
+    $viewerRevision = & git --no-pager -C $ViewerRoot rev-parse --short=10 HEAD
+    if ($LASTEXITCODE -ne 0)
+    {
+        throw "Could not determine the viewer revision at '$ViewerRoot'."
+    }
+}
+
 $implemented = @{
     'PacketAck' = 'Explicit and appended ACK handling, retry completion, and bounded ACK batching.'
     'StartPingCheck' = 'Responds with CompletePingCheck and sends idle probes.'
@@ -98,6 +108,8 @@ $missingNotes = @{
     'AgentDropGroup' = 'Deprecated UDP form not handled; membership removal is handled through EventQueueGet.'
     'GroupMembersRequest' = 'Roster reads use the GroupMemberData capability instead of the legacy UDP request.'
     'GroupMembersReply' = 'Roster reads use the GroupMemberData capability instead of the legacy UDP reply.'
+    'GameControlInput' = 'The viewer sends GameControlData; mentions of GameControlInput in viewer UI comments are not packet sends.'
+    'SendPostcard' = 'The viewer uses the SendPostcard HTTP capability, not this LLUDP message.'
 }
 
 $messagePattern = '^\s{4}(?<Name>[A-Za-z][A-Za-z0-9_]*)\s+(?<Frequency>Fixed|High|Medium|Low)\s+(?<Number>[^\s]+)\s+(?<Trust>Trusted|NotTrusted)\s+(?<Encoding>Zerocoded|Unencoded)(?:\s+(?<Lifecycle>UDPBlackListed|UDPDeprecated|Deprecated))?\s*$'
@@ -113,8 +125,6 @@ $messages = foreach ($line in [System.IO.File]::ReadLines($templatePath))
         Name = $match.Groups['Name'].Value
         Frequency = $match.Groups['Frequency'].Value
         Number = $match.Groups['Number'].Value
-        Trust = $match.Groups['Trust'].Value
-        Encoding = $match.Groups['Encoding'].Value
         Lifecycle = $match.Groups['Lifecycle'].Value
     }
 }
@@ -169,11 +179,18 @@ foreach ($name in $reviewedNames)
     }
 }
 
-$viewerReferences = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$viewerSends = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$viewerReceives = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$viewerHttp = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$commentOrLiteral = [regex] '//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|''(?:\\[\s\S]|[^''\\\r\n])*'''
+$messageArgument = '(?:_PREHASH_(?<Name>[A-Za-z][A-Za-z0-9_]*)|"(?<Name>[A-Za-z][A-Za-z0-9_]*)")'
+$sendCall = [regex] ('\b(?:newMessage(?:Fast)?\s*\(\s*(?:[\w.>\-]+\s*\?\s*)?|sendListToRegions\s*\(\s*(?:\w+\s*,\s*)?)' + $messageArgument + '(?:\s*:\s*' + $messageArgument + ')?\s*[,)]')
+$receiveCall = [regex] ('\bsetHandlerFunc(?:Thrd)?(?:Fast)?(?:\s*\(\s*|\s*,\s*_1\s*,\s*)' + $messageArgument + '\s*,\s*&?(?<Handler>[\w:]+)\b')
+$httpRegistration = [regex] '"/message/(?<Name>[A-Za-z][A-Za-z0-9_]*)"\s*\)'
 $sourceExtensions = [System.Collections.Generic.HashSet[string]]::new([string[]] @('.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.inl'), [System.StringComparer]::OrdinalIgnoreCase)
 foreach ($file in [System.IO.Directory]::EnumerateFiles($indraPath, '*', [System.IO.SearchOption]::AllDirectories))
 {
-    if ($sourceExtensions.Contains([System.IO.Path]::GetExtension($file)) -eq $false)
+    if ($sourceExtensions.Contains([System.IO.Path]::GetExtension($file)) -eq $false -or $file -match '[\\/](tests?|test_apps|integration_tests|llgtest)[\\/]')
     {
         continue
     }
@@ -183,15 +200,47 @@ foreach ($file in [System.IO.Directory]::EnumerateFiles($indraPath, '*', [System
         continue
     }
 
-    $text = [System.IO.File]::ReadAllText($file)
-    foreach ($match in [regex]::Matches($text, '_PREHASH_(?<Name>[A-Za-z][A-Za-z0-9_]*)|\b(?:newMessage|setHandlerFunc)\s*\(\s*"(?<Name>[A-Za-z][A-Za-z0-9_]*)"'))
+    $text = $commentOrLiteral.Replace([System.IO.File]::ReadAllText($file), {
+        param($token)
+        if ($token.Value.StartsWith('/')) { return ' ' }
+        return $token.Value
+    })
+    foreach ($match in $sendCall.Matches($text))
     {
-        $name = $match.Groups['Name'].Value
-        if ($knownNames.Contains($name) -eq $true)
+        foreach ($name in $match.Groups['Name'].Captures)
         {
-            [void] $viewerReferences.Add($name)
+            [void] $viewerSends.Add($name.Value)
         }
     }
+
+    foreach ($match in $receiveCall.Matches($text))
+    {
+        if ($match.Groups['Handler'].Value -notin @('NULL', 'nullptr', 'null_message_callback'))
+        {
+            [void] $viewerReceives.Add($match.Groups['Name'].Value)
+        }
+    }
+
+    if ($file -match '[\\/]newview[\\/]')
+    {
+        foreach ($match in $httpRegistration.Matches($text))
+        {
+            [void] $viewerHttp.Add($match.Groups['Name'].Value)
+        }
+    }
+}
+
+# Indirect sends traced through LLCacheName::Impl::sendRequest and LLSelectMgr::sendGodlikeRequest.
+foreach ($name in @('UUIDNameRequest', 'UUIDGroupNameRequest', 'GodlikeMessage', 'EstateOwnerMessage'))
+{
+    [void] $viewerSends.Add($name)
+}
+
+$sharedOnly = @{
+    'AddCircuitCode' = 'Shared circuit registration; the template identifies the sender and recipient as servers.'
+    'CreateTrustedCircuit' = 'Shared transport trust handshake requires a server shared secret.'
+    'DenyTrustedCircuit' = 'Shared transport trust handshake requires a server shared secret.'
+    'RequestTrustedCircuit' = 'Shared transport helper with no viewer call to establish bidirectional trust found.'
 }
 
 function Get-WireId
@@ -242,24 +291,53 @@ $rows = foreach ($message in $messages)
         $notes = $missingNotes[$message.Name]
     }
 
+    $evidence = @()
+    if ($viewerSends.Contains($message.Name)) { $evidence += 'Send' }
+    if ($viewerReceives.Contains($message.Name)) { $evidence += 'Handler' }
+    if ($viewerHttp.Contains($message.Name)) { $evidence += 'HTTP handler' }
+    $section = 'Viewer'
+    if ($message.Lifecycle)
+    {
+        $section = 'Deprecated'
+    }
+    elseif ($sharedOnly.ContainsKey($message.Name) -or ($viewerSends.Contains($message.Name) -eq $false -and $viewerReceives.Contains($message.Name) -eq $false))
+    {
+        $section = 'Unverified'
+        if ($sharedOnly.ContainsKey($message.Name))
+        {
+            $evidence = @('Shared transport only')
+            $notes = $sharedOnly[$message.Name]
+        }
+    }
+
+    if ($evidence.Count -eq 0)
+    {
+        $evidence = @('None found')
+    }
+
     [pscustomobject] @{
         Name = $message.Name
         Frequency = $message.Frequency
         WireId = Get-WireId -Frequency $message.Frequency -Number $message.Number
-        Trust = $message.Trust
-        Encoding = $message.Encoding
         Lifecycle = $message.Lifecycle
-        ViewerReference = $viewerReferences.Contains($message.Name)
+        Evidence = $evidence -join ', '
+        Section = $section
         Status = $status
         Notes = $notes
     }
 }
 
-$implementedCount = @($rows | Where-Object Status -eq 'Implemented').Count
-$partialCount = @($rows | Where-Object Status -eq 'Partial').Count
-$missingCount = @($rows | Where-Object Status -eq 'Not implemented').Count
-$referencedCount = @($rows | Where-Object ViewerReference -eq $true).Count
-$referencedMissingCount = @($rows | Where-Object { $_.ViewerReference -eq $true -and $_.Status -eq 'Not implemented' }).Count
+$viewerRows = @($rows | Where-Object Section -eq 'Viewer')
+$deprecatedRows = @($rows | Where-Object Section -eq 'Deprecated')
+$unverifiedRows = @($rows | Where-Object Section -eq 'Unverified')
+$implementedCount = @($viewerRows | Where-Object Status -eq 'Implemented').Count
+$partialCount = @($viewerRows | Where-Object Status -eq 'Partial').Count
+$missingCount = @($viewerRows | Where-Object Status -eq 'Not implemented').Count
+$icons = @{
+    'Implemented' = [string][char]0x2705
+    'Partial' = [char]::ConvertFromUtf32(0x1F7E1)
+    'Not implemented' = [string][char]0x274C
+}
 
 $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('# LLUDP message coverage')
@@ -268,22 +346,20 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Scope and interpretation')
 [void] $builder.AppendLine()
-[void] $builder.AppendLine('- The table contains every message in the template, including legacy, test, simulator-to-simulator, and UDP-blacklisted entries. Template presence does not prove that the current viewer sends or receives it.')
-[void] $builder.AppendLine('- **Viewer reference** means the message has a `_PREHASH_<name>` reference outside `message_prehash.*`, or a matching literal in a `newMessage` or `setHandlerFunc` call. It does not prove the path is reachable or observed on the live grid. A `No` can still represent server-side, simulator-internal, legacy, or other string-based use.')
-[void] $builder.AppendLine('- **Implemented** means LibFopSLop has message-specific end-to-end behavior for its supported headless feature. **Partial** means only selected fields, directions, dialogs, or side effects are handled. **Not implemented** means no message-specific behavior exists; generic framing may still decode and safely ignore the datagram.')
-[void] $builder.AppendLine('- The Not implemented count is a protocol inventory, not a backlog. It includes rendering-only, simulator-internal, obsolete, and otherwise irrelevant messages that a headless viewer should not implement.')
+[void] $builder.AppendLine('- Each template message appears in exactly one matrix. Explicit template deprecation or UDP blacklisting takes precedence over viewer evidence.')
+[void] $builder.AppendLine('- **Viewer evidence** comes from production send construction or real handler registrations, including literal names and traced wrappers. The scan ignores comments, test directories, prehash declarations, and no-op registrations. HTTP registrations are listed separately from LLUDP evidence.')
+[void] $builder.AppendLine('- This is a source inventory, not a runtime capture. Send and handler sites can be conditional, and the scan does not resolve all dynamic dispatch or build flags. No confirmed viewer path is not proof that no client or server ever uses the message.')
+[void] $builder.AppendLine("- $($icons['Implemented']) **Implemented**: message-specific behavior for the supported headless feature. $($icons['Partial']) **Partial**: selected fields, directions, dialogs, or side effects. $($icons['Not implemented']) **Not implemented**: no message-specific behavior.")
 [void] $builder.AppendLine('- HTTP login, capabilities, AISv3, and event-queue messages are not LLUDP template packets and are tracked in `protocol-notes.md`, not this table.')
 [void] $builder.AppendLine('- Rendering-only viewer behavior is intentionally outside the headless client''s scope. Appearance and object packets are marked only for the non-rendering state that LibFopSLop consumes.')
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Snapshot')
 [void] $builder.AppendLine()
-[void] $builder.AppendLine('- Viewer revision: `8d33f67151`')
+[void] $builder.AppendLine(('- Viewer checkout revision: `{0}`' -f $viewerRevision))
 [void] $builder.AppendLine("- Template messages: **$($rows.Count)**")
-[void] $builder.AppendLine("- Referenced by viewer source: **$referencedCount**")
-[void] $builder.AppendLine("- Implemented: **$implementedCount**")
-[void] $builder.AppendLine("- Partial: **$partialCount**")
-[void] $builder.AppendLine("- Not implemented: **$missingCount**")
-[void] $builder.AppendLine("- Viewer-referenced and not implemented: **$referencedMissingCount**")
+[void] $builder.AppendLine("- [Viewer coverage](#viewer-coverage-matrix): **$($viewerRows.Count)** ($implementedCount implemented, $partialCount partial, $missingCount not implemented)")
+[void] $builder.AppendLine("- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **$($deprecatedRows.Count)**")
+[void] $builder.AppendLine("- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **$($unverifiedRows.Count)**")
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Regeneration')
 [void] $builder.AppendLine()
@@ -295,34 +371,39 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('The generator verifies that every `MessageId` enum member has an explicit Implemented or Partial review entry. Newly implemented packet behavior therefore requires updating the status map before regeneration succeeds.')
 [void] $builder.AppendLine()
-[void] $builder.AppendLine('## Coverage matrix')
-[void] $builder.AppendLine()
-[void] $builder.AppendLine('| Message | Frequency | Wire ID | Viewer reference | Status | Notes |')
-[void] $builder.AppendLine('|---|---:|---:|:---:|---|---|')
-foreach ($row in $rows)
+function Add-CoverageMatrix($title, $description, $sectionRows, [switch] $showLifecycle)
 {
-    $viewerReference = if ($row.ViewerReference) { 'Yes' } else { 'No' }
-    $metadata = @($row.Trust, $row.Encoding)
-    if ($row.Lifecycle)
+    [void] $builder.AppendLine("## $title")
+    [void] $builder.AppendLine()
+    [void] $builder.AppendLine($description)
+    [void] $builder.AppendLine()
+    if ($showLifecycle)
     {
-        $metadata += $row.Lifecycle
-    }
-
-    $notes = $row.Notes
-    if ([string]::IsNullOrEmpty($notes))
-    {
-        $notes = $metadata -join '; '
+        [void] $builder.AppendLine('| Message | Frequency | Wire ID | Lifecycle | Viewer evidence | Status | Notes |')
+        [void] $builder.AppendLine('|---|---|---|---|---|---|---|')
     }
     else
     {
-        $notes = "$notes $($metadata -join '; ')."
+        [void] $builder.AppendLine('| Message | Frequency | Wire ID | Viewer evidence | Status | Notes |')
+        [void] $builder.AppendLine('|---|---|---|---|---|---|')
     }
 
-    [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Frequency) | ``$($row.WireId)`` | $viewerReference | $($row.Status) | $notes |")
+    foreach ($row in $sectionRows)
+    {
+        $lifecycle = if ($showLifecycle) { " $($row.Lifecycle) |" } else { '' }
+        $status = "$($icons[$row.Status]) $($row.Status)"
+        [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Frequency) | ``$($row.WireId)`` |$lifecycle $($row.Evidence) | $status | $($row.Notes) |")
+    }
+
+    [void] $builder.AppendLine()
 }
+
+Add-CoverageMatrix 'Viewer coverage matrix' 'The viewer has a send or receive path in source. This includes rendering and other features outside the headless backlog.' $viewerRows
+Add-CoverageMatrix 'Deprecated or UDP-blacklisted coverage matrix' 'The template flags these messages even if a viewer handler still exists, for example when a message can arrive over HTTP.' $deprecatedRows -ShowLifecycle
+Add-CoverageMatrix 'No confirmed viewer LLUDP path coverage matrix' 'No viewer LLUDP send or handler was confirmed. These entries can include server traffic, test messages, and unused or legacy definitions.' $unverifiedRows
 
 $outputDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($OutputPath))
 [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
-[System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($OutputPath), $builder.ToString(), [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($OutputPath), $builder.ToString().TrimEnd() + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
 Write-Output "Wrote $($rows.Count) messages to '$([System.IO.Path]::GetFullPath($OutputPath))'."

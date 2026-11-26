@@ -4,22 +4,20 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 ## Scope and interpretation
 
-- The table contains every message in the template, including legacy, test, simulator-to-simulator, and UDP-blacklisted entries. Template presence does not prove that the current viewer sends or receives it.
-- **Viewer reference** means the message has a `_PREHASH_<name>` reference outside `message_prehash.*`, or a matching literal in a `newMessage` or `setHandlerFunc` call. It does not prove the path is reachable or observed on the live grid. A `No` can still represent server-side, simulator-internal, legacy, or other string-based use.
-- **Implemented** means LibFopSLop has message-specific end-to-end behavior for its supported headless feature. **Partial** means only selected fields, directions, dialogs, or side effects are handled. **Not implemented** means no message-specific behavior exists; generic framing may still decode and safely ignore the datagram.
-- The Not implemented count is a protocol inventory, not a backlog. It includes rendering-only, simulator-internal, obsolete, and otherwise irrelevant messages that a headless viewer should not implement.
+- Each template message appears in exactly one matrix. Explicit template deprecation or UDP blacklisting takes precedence over viewer evidence.
+- **Viewer evidence** comes from production send construction or real handler registrations, including literal names and traced wrappers. The scan ignores comments, test directories, prehash declarations, and no-op registrations. HTTP registrations are listed separately from LLUDP evidence.
+- This is a source inventory, not a runtime capture. Send and handler sites can be conditional, and the scan does not resolve all dynamic dispatch or build flags. No confirmed viewer path is not proof that no client or server ever uses the message.
+- ✅ **Implemented**: message-specific behavior for the supported headless feature. 🟡 **Partial**: selected fields, directions, dialogs, or side effects. ❌ **Not implemented**: no message-specific behavior.
 - HTTP login, capabilities, AISv3, and event-queue messages are not LLUDP template packets and are tracked in `protocol-notes.md`, not this table.
 - Rendering-only viewer behavior is intentionally outside the headless client's scope. Appearance and object packets are marked only for the non-rendering state that LibFopSLop consumes.
 
 ## Snapshot
 
-- Viewer revision: `8d33f67151`
+- Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- Referenced by viewer source: **317**
-- Implemented: **40**
-- Partial: **20**
-- Not implemented: **424**
-- Viewer-referenced and not implemented: **257**
+- [Viewer coverage](#viewer-coverage-matrix): **315** (40 implemented, 20 partial, 255 not implemented)
+- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
+- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
 
 ## Regeneration
 
@@ -31,491 +29,507 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Generate-UdpMess
 
 The generator verifies that every `MessageId` enum member has an explicit Implemented or Partial review entry. Newly implemented packet behavior therefore requires updating the status map before regeneration succeeds.
 
-## Coverage matrix
+## Viewer coverage matrix
 
-| Message | Frequency | Wire ID | Viewer reference | Status | Notes |
-|---|---:|---:|:---:|---|---|
-| `TestMessage` | Low | `0xFFFF0001` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `PacketAck` | Fixed | `0xFFFFFFFB` | Yes | Implemented | Explicit and appended ACK handling, retry completion, and bounded ACK batching. NotTrusted; Unencoded. |
-| `OpenCircuit` | Fixed | `0xFFFFFFFC` | Yes | Not implemented | NotTrusted; Unencoded; UDPBlackListed |
-| `CloseCircuit` | Fixed | `0xFFFFFFFD` | Yes | Partial | The transport validates the empty control body; the session otherwise treats socket closure as local teardown. NotTrusted; Unencoded. |
-| `StartPingCheck` | High | `0x01` | Yes | Implemented | Responds with CompletePingCheck and sends idle probes. NotTrusted; Unencoded. |
-| `CompletePingCheck` | High | `0x02` | Yes | Implemented | Correlates replies to idle probes. NotTrusted; Unencoded. |
-| `AddCircuitCode` | Low | `0xFFFF0002` | Yes | Not implemented | Trusted; Unencoded |
-| `UseCircuitCode` | Low | `0xFFFF0003` | Yes | Implemented | Opens the initial simulator circuit and waits for its ACK. NotTrusted; Unencoded. |
-| `NeighborList` | High | `0x03` | No | Not implemented | Trusted; Unencoded |
-| `AvatarTextureUpdate` | Low | `0xFFFF0004` | No | Not implemented | Trusted; Zerocoded |
-| `SimulatorMapUpdate` | Low | `0xFFFF0005` | No | Not implemented | Trusted; Unencoded |
-| `SimulatorSetMap` | Low | `0xFFFF0006` | No | Not implemented | Trusted; Unencoded |
-| `SubscribeLoad` | Low | `0xFFFF0007` | No | Not implemented | Trusted; Unencoded |
-| `UnsubscribeLoad` | Low | `0xFFFF0008` | No | Not implemented | Trusted; Unencoded |
-| `SimulatorReady` | Low | `0xFFFF0009` | No | Not implemented | Trusted; Zerocoded |
-| `TelehubInfo` | Low | `0xFFFF000A` | Yes | Not implemented | Trusted; Unencoded |
-| `SimulatorPresentAtLocation` | Low | `0xFFFF000B` | No | Not implemented | Trusted; Unencoded |
-| `SimulatorLoad` | Low | `0xFFFF000C` | No | Not implemented | Trusted; Unencoded |
-| `SimulatorShutdownRequest` | Low | `0xFFFF000D` | No | Not implemented | Trusted; Unencoded |
-| `RegionPresenceRequestByRegionID` | Low | `0xFFFF000E` | No | Not implemented | Trusted; Unencoded |
-| `RegionPresenceRequestByHandle` | Low | `0xFFFF000F` | No | Not implemented | Trusted; Unencoded |
-| `RegionPresenceResponse` | Low | `0xFFFF0010` | No | Not implemented | Trusted; Zerocoded |
-| `UpdateSimulator` | Low | `0xFFFF0011` | No | Not implemented | Trusted; Unencoded |
-| `LogDwellTime` | Low | `0xFFFF0012` | No | Not implemented | Trusted; Unencoded |
-| `FeatureDisabled` | Low | `0xFFFF0013` | Yes | Not implemented | Trusted; Unencoded |
-| `LogFailedMoneyTransaction` | Low | `0xFFFF0014` | No | Not implemented | Trusted; Unencoded |
-| `UserReportInternal` | Low | `0xFFFF0015` | No | Not implemented | Trusted; Zerocoded |
-| `SetSimStatusInDatabase` | Low | `0xFFFF0016` | No | Not implemented | Trusted; Unencoded |
-| `SetSimPresenceInDatabase` | Low | `0xFFFF0017` | No | Not implemented | Trusted; Unencoded; UDPDeprecated |
-| `EconomyDataRequest` | Low | `0xFFFF0018` | No | Not implemented | NotTrusted; Unencoded |
-| `EconomyData` | Low | `0xFFFF0019` | Yes | Not implemented | Trusted; Zerocoded |
-| `AvatarPickerRequest` | Low | `0xFFFF001A` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AvatarPickerRequestBackend` | Low | `0xFFFF001B` | No | Not implemented | Trusted; Unencoded |
-| `AvatarPickerReply` | Low | `0xFFFF001C` | Yes | Not implemented | Trusted; Unencoded |
-| `PlacesQuery` | Low | `0xFFFF001D` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `PlacesReply` | Low | `0xFFFF001E` | Yes | Not implemented | Trusted; Zerocoded; UDPDeprecated |
-| `DirFindQuery` | Low | `0xFFFF001F` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `DirFindQueryBackend` | Low | `0xFFFF0020` | No | Not implemented | Trusted; Zerocoded |
-| `DirPlacesQuery` | Low | `0xFFFF0021` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `DirPlacesQueryBackend` | Low | `0xFFFF0022` | No | Not implemented | Trusted; Zerocoded |
-| `DirPlacesReply` | Low | `0xFFFF0023` | Yes | Not implemented | Trusted; Zerocoded |
-| `DirPeopleReply` | Low | `0xFFFF0024` | Yes | Not implemented | Trusted; Zerocoded |
-| `DirEventsReply` | Low | `0xFFFF0025` | Yes | Not implemented | Trusted; Zerocoded |
-| `DirGroupsReply` | Low | `0xFFFF0026` | Yes | Not implemented | Trusted; Zerocoded |
-| `DirClassifiedQuery` | Low | `0xFFFF0027` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `DirClassifiedQueryBackend` | Low | `0xFFFF0028` | No | Not implemented | Trusted; Zerocoded |
-| `DirClassifiedReply` | Low | `0xFFFF0029` | Yes | Not implemented | Trusted; Zerocoded |
-| `AvatarClassifiedReply` | Low | `0xFFFF002A` | Yes | Not implemented | Trusted; Unencoded |
-| `ClassifiedInfoRequest` | Low | `0xFFFF002B` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ClassifiedInfoReply` | Low | `0xFFFF002C` | Yes | Not implemented | Trusted; Unencoded |
-| `ClassifiedInfoUpdate` | Low | `0xFFFF002D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ClassifiedDelete` | Low | `0xFFFF002E` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ClassifiedGodDelete` | Low | `0xFFFF002F` | No | Not implemented | NotTrusted; Unencoded |
-| `DirLandQuery` | Low | `0xFFFF0030` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `DirLandQueryBackend` | Low | `0xFFFF0031` | No | Not implemented | Trusted; Zerocoded |
-| `DirLandReply` | Low | `0xFFFF0032` | Yes | Not implemented | Trusted; Zerocoded; UDPDeprecated |
-| `DirPopularQuery` | Low | `0xFFFF0033` | No | Not implemented | NotTrusted; Zerocoded; Deprecated |
-| `DirPopularQueryBackend` | Low | `0xFFFF0034` | No | Not implemented | Trusted; Zerocoded; Deprecated |
-| `DirPopularReply` | Low | `0xFFFF0035` | No | Not implemented | Trusted; Zerocoded; Deprecated |
-| `ParcelInfoRequest` | Low | `0xFFFF0036` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelInfoReply` | Low | `0xFFFF0037` | Yes | Not implemented | Trusted; Zerocoded |
-| `ParcelObjectOwnersRequest` | Low | `0xFFFF0038` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelObjectOwnersReply` | Low | `0xFFFF0039` | Yes | Not implemented | Trusted; Zerocoded; UDPDeprecated |
-| `GroupNoticesListRequest` | Low | `0xFFFF003A` | Yes | Implemented | Requests stored group notice history. NotTrusted; Unencoded. |
-| `GroupNoticesListReply` | Low | `0xFFFF003B` | Yes | Implemented | Publishes typed pages; the protocol supplies no final-page marker. Trusted; Unencoded. |
-| `GroupNoticeRequest` | Low | `0xFFFF003C` | Yes | Implemented | Requests an individual stored notice by UUID. NotTrusted; Unencoded. |
-| `GroupNoticeAdd` | Low | `0xFFFF003D` | No | Not implemented | Trusted; Unencoded |
-| `TeleportRequest` | Low | `0xFFFF003E` | No | Not implemented | NotTrusted; Unencoded |
-| `TeleportLocationRequest` | Low | `0xFFFF003F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `TeleportLocal` | Low | `0xFFFF0040` | Yes | Not implemented | Trusted; Unencoded |
-| `TeleportLandmarkRequest` | Low | `0xFFFF0041` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `TeleportProgress` | Low | `0xFFFF0042` | Yes | Not implemented | Trusted; Unencoded |
-| `DataHomeLocationRequest` | Low | `0xFFFF0043` | No | Not implemented | Trusted; Zerocoded |
-| `DataHomeLocationReply` | Low | `0xFFFF0044` | No | Not implemented | Trusted; Unencoded |
-| `TeleportFinish` | Low | `0xFFFF0045` | Yes | Not implemented | Trusted; Unencoded; UDPBlackListed |
-| `StartLure` | Low | `0xFFFF0046` | Yes | Not implemented | NotTrusted; Unencoded |
-| `TeleportLureRequest` | Low | `0xFFFF0047` | Yes | Not implemented | NotTrusted; Unencoded |
-| `TeleportCancel` | Low | `0xFFFF0048` | Yes | Not implemented | NotTrusted; Unencoded |
-| `TeleportStart` | Low | `0xFFFF0049` | Yes | Not implemented | Trusted; Unencoded |
-| `TeleportFailed` | Low | `0xFFFF004A` | Yes | Not implemented | Trusted; Unencoded |
-| `Undo` | Low | `0xFFFF004B` | No | Not implemented | NotTrusted; Unencoded |
-| `Redo` | Low | `0xFFFF004C` | No | Not implemented | NotTrusted; Unencoded |
-| `UndoLand` | Low | `0xFFFF004D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AgentPause` | Low | `0xFFFF004E` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AgentResume` | Low | `0xFFFF004F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AgentUpdate` | High | `0x04` | Yes | Partial | Implements headless movement, camera vectors, control flags, and FINISH_ANIM, not every viewer control/state field. NotTrusted; Zerocoded. |
-| `ChatFromViewer` | Low | `0xFFFF0050` | Yes | Partial | Sends channel-zero whisper, say, and shout only. NotTrusted; Zerocoded. |
-| `AgentThrottle` | Low | `0xFFFF0051` | Yes | Implemented | Sends the headless client throttle profile after entry. NotTrusted; Zerocoded. |
-| `AgentFOV` | Low | `0xFFFF0052` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AgentHeightWidth` | Low | `0xFFFF0053` | Yes | Implemented | Sends the virtual viewport dimensions after entry. NotTrusted; Unencoded. |
-| `AgentSetAppearance` | Low | `0xFFFF0054` | No | Not implemented | NotTrusted; Zerocoded |
-| `AgentAnimation` | High | `0x05` | Yes | Partial | Sends animation-stop requests used by jump and removed-attachment cleanup; general animation start/playback is absent. NotTrusted; Unencoded. |
-| `AgentRequestSit` | High | `0x06` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `AgentSit` | High | `0x07` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AgentQuitCopy` | Low | `0xFFFF0055` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RequestImage` | High | `0x08` | No | Not implemented | NotTrusted; Unencoded |
-| `ImageNotInDatabase` | Low | `0xFFFF0056` | Yes | Not implemented | Trusted; Unencoded |
-| `RebakeAvatarTextures` | Low | `0xFFFF0057` | No | Not implemented | Trusted; Unencoded |
-| `SetAlwaysRun` | Low | `0xFFFF0058` | Yes | Implemented | Toggles simulator walk/run state. NotTrusted; Unencoded. |
-| `ObjectAdd` | Medium | `0xFF01` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDelete` | Low | `0xFFFF0059` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDuplicate` | Low | `0xFFFF005A` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDuplicateOnRay` | Low | `0xFFFF005B` | No | Not implemented | NotTrusted; Zerocoded |
-| `MultipleObjectUpdate` | Medium | `0xFF02` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `RequestMultipleObjects` | Medium | `0xFF03` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectPosition` | Medium | `0xFF04` | No | Not implemented | NotTrusted; Zerocoded; Deprecated |
-| `ObjectScale` | Low | `0xFFFF005C` | No | Not implemented | NotTrusted; Zerocoded; Deprecated |
-| `ObjectRotation` | Low | `0xFFFF005D` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectFlagUpdate` | Low | `0xFFFF005E` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectClickAction` | Low | `0xFFFF005F` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectImage` | Low | `0xFFFF0060` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectBypassModUpdate` | Low | `0xFFFF01AF` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectMaterial` | Low | `0xFFFF0061` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectShape` | Low | `0xFFFF0062` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectExtraParams` | Low | `0xFFFF0063` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectOwner` | Low | `0xFFFF0064` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectGroup` | Low | `0xFFFF0065` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectBuy` | Low | `0xFFFF0066` | No | Not implemented | NotTrusted; Zerocoded |
-| `BuyObjectInventory` | Low | `0xFFFF0067` | No | Not implemented | NotTrusted; Zerocoded |
-| `DerezContainer` | Low | `0xFFFF0068` | Yes | Not implemented | Trusted; Zerocoded |
-| `ObjectPermissions` | Low | `0xFFFF0069` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectSaleInfo` | Low | `0xFFFF006A` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectName` | Low | `0xFFFF006B` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDescription` | Low | `0xFFFF006C` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectCategory` | Low | `0xFFFF006D` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectSelect` | Low | `0xFFFF006E` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDeselect` | Low | `0xFFFF006F` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectAttach` | Low | `0xFFFF0070` | No | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDetach` | Low | `0xFFFF0071` | Yes | Implemented | Detaches a known local attachment object. NotTrusted; Unencoded. |
-| `ObjectDrop` | Low | `0xFFFF0072` | No | Not implemented | NotTrusted; Unencoded |
-| `ObjectLink` | Low | `0xFFFF0073` | No | Not implemented | NotTrusted; Unencoded |
-| `ObjectDelink` | Low | `0xFFFF0074` | No | Not implemented | NotTrusted; Unencoded |
-| `ObjectGrab` | Low | `0xFFFF0075` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectGrabUpdate` | Low | `0xFFFF0076` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectDeGrab` | Low | `0xFFFF0077` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ObjectSpinStart` | Low | `0xFFFF0078` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectSpinUpdate` | Low | `0xFFFF0079` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectSpinStop` | Low | `0xFFFF007A` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectExportSelected` | Low | `0xFFFF007B` | No | Not implemented | NotTrusted; Zerocoded |
-| `ModifyLand` | Low | `0xFFFF007C` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `VelocityInterpolateOn` | Low | `0xFFFF007D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `VelocityInterpolateOff` | Low | `0xFFFF007E` | Yes | Not implemented | NotTrusted; Unencoded |
-| `StateSave` | Low | `0xFFFF007F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ReportAutosaveCrash` | Low | `0xFFFF0080` | No | Not implemented | NotTrusted; Unencoded |
-| `SimWideDeletes` | Low | `0xFFFF0081` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RequestObjectPropertiesFamily` | Medium | `0xFF05` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `TrackAgent` | Low | `0xFFFF0082` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ViewerStats` | Low | `0xFFFF0083` | No | Not implemented | NotTrusted; Zerocoded; UDPDeprecated |
-| `ScriptAnswerYes` | Low | `0xFFFF0084` | Yes | Not implemented | NotTrusted; Unencoded |
-| `UserReport` | Low | `0xFFFF0085` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `AlertMessage` | Low | `0xFFFF0086` | Yes | Partial | Recognized for diagnostics but its text and actions are not exposed. Trusted; Unencoded. |
-| `AgentAlertMessage` | Low | `0xFFFF0087` | Yes | Partial | Recognized for diagnostics but its text and actions are not exposed. Trusted; Unencoded. |
-| `MeanCollisionAlert` | Low | `0xFFFF0088` | Yes | Not implemented | Trusted; Zerocoded |
-| `ViewerFrozenMessage` | Low | `0xFFFF0089` | Yes | Not implemented | Trusted; Unencoded |
-| `HealthMessage` | Low | `0xFFFF008A` | Yes | Not implemented | Trusted; Zerocoded |
-| `ChatFromSimulator` | Low | `0xFFFF008B` | Yes | Partial | Publishes audible nearby chat; typing and not-audible traffic are filtered. Trusted; Unencoded. |
-| `SimStats` | Low | `0xFFFF008C` | Yes | Not implemented | Trusted; Unencoded |
-| `RequestRegionInfo` | Low | `0xFFFF008D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RegionInfo` | Low | `0xFFFF008E` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `GodUpdateRegionInfo` | Low | `0xFFFF008F` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `NearestLandingRegionRequest` | Low | `0xFFFF0090` | No | Not implemented | Trusted; Unencoded |
-| `NearestLandingRegionReply` | Low | `0xFFFF0091` | No | Not implemented | Trusted; Unencoded |
-| `NearestLandingRegionUpdated` | Low | `0xFFFF0092` | No | Not implemented | Trusted; Unencoded |
-| `TeleportLandingStatusChanged` | Low | `0xFFFF0093` | No | Not implemented | Trusted; Unencoded |
-| `RegionHandshake` | Low | `0xFFFF0094` | Yes | Partial | Reads only fields required for startup and server-side appearance support. Trusted; Zerocoded. |
-| `RegionHandshakeReply` | Low | `0xFFFF0095` | Yes | Implemented | Replies with the supported self-appearance and empty-cache flags. NotTrusted; Zerocoded. |
-| `CoarseLocationUpdate` | Medium | `0xFF06` | Yes | Not implemented | Trusted; Unencoded |
-| `ImageData` | High | `0x09` | No | Not implemented | Trusted; Unencoded |
-| `ImagePacket` | High | `0x0A` | No | Not implemented | Trusted; Unencoded |
-| `LayerData` | High | `0x0B` | Yes | Not implemented | Trusted; Unencoded |
-| `ObjectUpdate` | High | `0x0C` | Yes | Partial | Reads only self-avatar transforms and attachment identity/parent information. Trusted; Zerocoded. |
-| `ObjectUpdateCompressed` | High | `0x0D` | Yes | Partial | Reads only attachment identity/parent information. Trusted; Unencoded. |
-| `ObjectUpdateCached` | High | `0x0E` | Yes | Not implemented | Trusted; Unencoded |
-| `ImprovedTerseObjectUpdate` | High | `0x0F` | Yes | Partial | Reads only the tracked self-avatar region-local position. Trusted; Unencoded. |
-| `KillObject` | High | `0x10` | Yes | Partial | Uses killed local IDs only to retire tracked attachment objects. Trusted; Unencoded. |
-| `CrossedRegion` | Medium | `0xFF07` | Yes | Not implemented | Trusted; Unencoded; UDPBlackListed |
-| `SimulatorViewerTimeMessage` | Low | `0xFFFF0096` | Yes | Not implemented | Trusted; Unencoded |
-| `EnableSimulator` | Low | `0xFFFF0097` | Yes | Not implemented | Trusted; Unencoded; UDPBlackListed |
-| `DisableSimulator` | Low | `0xFFFF0098` | Yes | Not implemented | Trusted; Unencoded |
-| `ConfirmEnableSimulator` | Medium | `0xFF08` | No | Not implemented | Trusted; Unencoded |
-| `TransferRequest` | Low | `0xFFFF0099` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `TransferInfo` | Low | `0xFFFF009A` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `TransferPacket` | High | `0x11` | Yes | Not implemented | NotTrusted; Unencoded |
-| `TransferAbort` | Low | `0xFFFF009B` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `RequestXfer` | Low | `0xFFFF009C` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `SendXferPacket` | High | `0x12` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ConfirmXferPacket` | High | `0x13` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AbortXfer` | Low | `0xFFFF009D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AvatarAnimation` | High | `0x14` | Yes | Partial | Tracks self animation snapshots and attachment animation sources; it is not a general avatar animation API. Trusted; Unencoded. |
-| `AvatarAppearance` | Low | `0xFFFF009E` | Yes | Partial | Reads only matching self COF-version confirmation. Trusted; Zerocoded. |
-| `AvatarSitResponse` | High | `0x15` | Yes | Not implemented | Trusted; Zerocoded |
-| `SetFollowCamProperties` | Low | `0xFFFF009F` | Yes | Not implemented | Trusted; Unencoded |
-| `ClearFollowCamProperties` | Low | `0xFFFF00A0` | Yes | Not implemented | Trusted; Unencoded |
-| `CameraConstraint` | High | `0x16` | Yes | Not implemented | Trusted; Zerocoded |
-| `ObjectProperties` | Medium | `0xFF09` | Yes | Not implemented | Trusted; Zerocoded |
-| `ObjectPropertiesFamily` | Medium | `0xFF0A` | Yes | Not implemented | Trusted; Zerocoded |
-| `RequestPayPrice` | Low | `0xFFFF00A1` | Yes | Not implemented | NotTrusted; Unencoded |
-| `PayPriceReply` | Low | `0xFFFF00A2` | Yes | Not implemented | Trusted; Unencoded |
-| `KickUser` | Low | `0xFFFF00A3` | Yes | Partial | Recognized for diagnostics but no typed reason/event is exposed. Trusted; Unencoded. |
-| `KickUserAck` | Low | `0xFFFF00A4` | No | Not implemented | Trusted; Unencoded |
-| `GodKickUser` | Low | `0xFFFF00A5` | Yes | Not implemented | NotTrusted; Unencoded |
-| `SystemKickUser` | Low | `0xFFFF00A6` | No | Not implemented | Trusted; Unencoded |
-| `EjectUser` | Low | `0xFFFF00A7` | Yes | Not implemented | NotTrusted; Unencoded |
-| `FreezeUser` | Low | `0xFFFF00A8` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AvatarPropertiesRequest` | Low | `0xFFFF00A9` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AvatarPropertiesRequestBackend` | Low | `0xFFFF00AA` | No | Not implemented | Trusted; Unencoded |
-| `AvatarPropertiesReply` | Low | `0xFFFF00AB` | Yes | Not implemented | Trusted; Zerocoded |
-| `AvatarInterestsReply` | Low | `0xFFFF00AC` | Yes | Not implemented | Trusted; Zerocoded |
-| `AvatarGroupsReply` | Low | `0xFFFF00AD` | Yes | Not implemented | Trusted; Zerocoded |
-| `AvatarPropertiesUpdate` | Low | `0xFFFF00AE` | No | Not implemented | NotTrusted; Zerocoded |
-| `AvatarInterestsUpdate` | Low | `0xFFFF00AF` | No | Not implemented | NotTrusted; Zerocoded |
-| `AvatarNotesReply` | Low | `0xFFFF00B0` | Yes | Not implemented | Trusted; Unencoded |
-| `AvatarNotesUpdate` | Low | `0xFFFF00B1` | No | Not implemented | NotTrusted; Unencoded |
-| `AvatarPicksReply` | Low | `0xFFFF00B2` | Yes | Not implemented | Trusted; Unencoded |
-| `EventInfoRequest` | Low | `0xFFFF00B3` | Yes | Not implemented | NotTrusted; Unencoded |
-| `EventInfoReply` | Low | `0xFFFF00B4` | Yes | Not implemented | Trusted; Unencoded |
-| `EventNotificationAddRequest` | Low | `0xFFFF00B5` | No | Not implemented | NotTrusted; Unencoded |
-| `EventNotificationRemoveRequest` | Low | `0xFFFF00B6` | No | Not implemented | NotTrusted; Unencoded |
-| `EventGodDelete` | Low | `0xFFFF00B7` | Yes | Not implemented | NotTrusted; Unencoded |
-| `PickInfoReply` | Low | `0xFFFF00B8` | Yes | Not implemented | Trusted; Unencoded |
-| `PickInfoUpdate` | Low | `0xFFFF00B9` | Yes | Not implemented | NotTrusted; Unencoded |
-| `PickDelete` | Low | `0xFFFF00BA` | Yes | Not implemented | NotTrusted; Unencoded |
-| `PickGodDelete` | Low | `0xFFFF00BB` | No | Not implemented | NotTrusted; Unencoded |
-| `ScriptQuestion` | Low | `0xFFFF00BC` | Yes | Not implemented | Trusted; Unencoded |
-| `ScriptControlChange` | Low | `0xFFFF00BD` | Yes | Not implemented | Trusted; Unencoded |
-| `ScriptDialog` | Low | `0xFFFF00BE` | Yes | Not implemented | Trusted; Zerocoded |
-| `ScriptDialogReply` | Low | `0xFFFF00BF` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ForceScriptControlRelease` | Low | `0xFFFF00C0` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RevokePermissions` | Low | `0xFFFF00C1` | Yes | Not implemented | NotTrusted; Unencoded |
-| `LoadURL` | Low | `0xFFFF00C2` | Yes | Not implemented | Trusted; Unencoded |
-| `ScriptTeleportRequest` | Low | `0xFFFF00C3` | Yes | Not implemented | Trusted; Unencoded |
-| `ParcelOverlay` | Low | `0xFFFF00C4` | Yes | Not implemented | Trusted; Zerocoded |
-| `ParcelPropertiesRequest` | Medium | `0xFF0B` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelPropertiesRequestByID` | Low | `0xFFFF00C5` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelProperties` | High | `0x17` | Yes | Not implemented | Trusted; Zerocoded; UDPDeprecated |
-| `ParcelPropertiesUpdate` | Low | `0xFFFF00C6` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelReturnObjects` | Low | `0xFFFF00C7` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelSetOtherCleanTime` | Low | `0xFFFF00C8` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelDisableObjects` | Low | `0xFFFF00C9` | No | Not implemented | NotTrusted; Zerocoded |
-| `ParcelSelectObjects` | Low | `0xFFFF00CA` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `EstateCovenantRequest` | Low | `0xFFFF00CB` | Yes | Not implemented | NotTrusted; Unencoded |
-| `EstateCovenantReply` | Low | `0xFFFF00CC` | Yes | Not implemented | Trusted; Unencoded |
-| `ForceObjectSelect` | Low | `0xFFFF00CD` | Yes | Not implemented | Trusted; Unencoded |
-| `ParcelBuyPass` | Low | `0xFFFF00CE` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelDeedToGroup` | Low | `0xFFFF00CF` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelReclaim` | Low | `0xFFFF00D0` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelClaim` | Low | `0xFFFF00D1` | No | Not implemented | NotTrusted; Zerocoded |
-| `ParcelJoin` | Low | `0xFFFF00D2` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelDivide` | Low | `0xFFFF00D3` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelRelease` | Low | `0xFFFF00D4` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelBuy` | Low | `0xFFFF00D5` | No | Not implemented | NotTrusted; Zerocoded |
-| `ParcelGodForceOwner` | Low | `0xFFFF00D6` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelAccessListRequest` | Low | `0xFFFF00D7` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelAccessListReply` | Low | `0xFFFF00D8` | Yes | Not implemented | Trusted; Zerocoded |
-| `ParcelAccessListUpdate` | Low | `0xFFFF00D9` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ParcelDwellRequest` | Low | `0xFFFF00DA` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelDwellReply` | Low | `0xFFFF00DB` | Yes | Not implemented | Trusted; Unencoded |
-| `RequestParcelTransfer` | Low | `0xFFFF00DC` | No | Not implemented | Trusted; Zerocoded |
-| `UpdateParcel` | Low | `0xFFFF00DD` | No | Not implemented | Trusted; Zerocoded |
-| `RemoveParcel` | Low | `0xFFFF00DE` | No | Not implemented | Trusted; Unencoded |
-| `MergeParcel` | Low | `0xFFFF00DF` | No | Not implemented | Trusted; Unencoded |
-| `LogParcelChanges` | Low | `0xFFFF00E0` | No | Not implemented | Trusted; Zerocoded |
-| `CheckParcelSales` | Low | `0xFFFF00E1` | No | Not implemented | Trusted; Unencoded |
-| `ParcelSales` | Low | `0xFFFF00E2` | No | Not implemented | Trusted; Unencoded |
-| `ParcelGodMarkAsContent` | Low | `0xFFFF00E3` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ViewerStartAuction` | Low | `0xFFFF00E4` | Yes | Not implemented | NotTrusted; Unencoded |
-| `StartAuction` | Low | `0xFFFF00E5` | No | Not implemented | Trusted; Unencoded |
-| `ConfirmAuctionStart` | Low | `0xFFFF00E6` | No | Not implemented | Trusted; Unencoded |
-| `CompleteAuction` | Low | `0xFFFF00E7` | No | Not implemented | Trusted; Unencoded |
-| `CancelAuction` | Low | `0xFFFF00E8` | No | Not implemented | Trusted; Unencoded |
-| `CheckParcelAuctions` | Low | `0xFFFF00E9` | No | Not implemented | Trusted; Unencoded |
-| `ParcelAuctions` | Low | `0xFFFF00EA` | No | Not implemented | Trusted; Unencoded |
-| `UUIDNameRequest` | Low | `0xFFFF00EB` | Yes | Not implemented | NotTrusted; Unencoded |
-| `UUIDNameReply` | Low | `0xFFFF00EC` | Yes | Not implemented | Trusted; Unencoded |
-| `UUIDGroupNameRequest` | Low | `0xFFFF00ED` | Yes | Not implemented | NotTrusted; Unencoded |
-| `UUIDGroupNameReply` | Low | `0xFFFF00EE` | Yes | Not implemented | Trusted; Unencoded |
-| `ChatPass` | Low | `0xFFFF00EF` | No | Not implemented | Trusted; Zerocoded |
-| `EdgeDataPacket` | High | `0x18` | No | Not implemented | Trusted; Zerocoded |
-| `SimStatus` | Medium | `0xFF0C` | No | Not implemented | Trusted; Unencoded |
-| `ChildAgentUpdate` | High | `0x19` | Yes | Not implemented | Trusted; Zerocoded |
-| `ChildAgentAlive` | High | `0x1A` | No | Not implemented | Trusted; Unencoded |
-| `ChildAgentPositionUpdate` | High | `0x1B` | No | Not implemented | Trusted; Unencoded |
-| `ChildAgentDying` | Low | `0xFFFF00F0` | No | Not implemented | Trusted; Zerocoded |
-| `ChildAgentUnknown` | Low | `0xFFFF00F1` | No | Not implemented | Trusted; Unencoded |
-| `AtomicPassObject` | High | `0x1C` | No | Not implemented | Trusted; Unencoded |
-| `KillChildAgents` | Low | `0xFFFF00F2` | No | Not implemented | Trusted; Unencoded |
-| `GetScriptRunning` | Low | `0xFFFF00F3` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ScriptRunningReply` | Low | `0xFFFF00F4` | Yes | Not implemented | NotTrusted; Unencoded; UDPDeprecated |
-| `SetScriptRunning` | Low | `0xFFFF00F5` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ScriptReset` | Low | `0xFFFF00F6` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ScriptSensorRequest` | Low | `0xFFFF00F7` | No | Not implemented | Trusted; Zerocoded |
-| `ScriptSensorReply` | Low | `0xFFFF00F8` | No | Not implemented | Trusted; Zerocoded |
-| `CompleteAgentMovement` | Low | `0xFFFF00F9` | Yes | Implemented | Requests initial region entry after circuit confirmation. NotTrusted; Unencoded. |
-| `AgentMovementComplete` | Low | `0xFFFF00FA` | Yes | Implemented | Validates the initial agent, session, and region before readiness. NotTrusted; Unencoded. |
-| `DataServerLogout` | Low | `0xFFFF00FB` | No | Not implemented | Trusted; Unencoded |
-| `LogoutRequest` | Low | `0xFFFF00FC` | Yes | Implemented | Starts bounded orderly logout. NotTrusted; Unencoded. |
-| `LogoutReply` | Low | `0xFFFF00FD` | Yes | Implemented | Validates peer-confirmed logout and flushes ACKs. Trusted; Zerocoded. |
-| `ImprovedInstantMessage` | Low | `0xFFFF00FE` | Yes | Partial | Implements direct IM, conference/group text, group invitations, and live and requested text notices; many dialog values remain unsupported. NotTrusted; Zerocoded. |
-| `RetrieveInstantMessages` | Low | `0xFFFF00FF` | Yes | Not implemented | NotTrusted; Unencoded |
-| `FindAgent` | Low | `0xFFFF0100` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RequestGodlikePowers` | Low | `0xFFFF0101` | Yes | Not implemented | NotTrusted; Unencoded |
-| `GrantGodlikePowers` | Low | `0xFFFF0102` | Yes | Not implemented | Trusted; Unencoded |
-| `GodlikeMessage` | Low | `0xFFFF0103` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `EstateOwnerMessage` | Low | `0xFFFF0104` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `GenericMessage` | Low | `0xFFFF0105` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `GenericStreamingMessage` | High | `0x1F` | Yes | Not implemented | Trusted; Unencoded |
-| `LargeGenericMessage` | Low | `0xFFFF01AE` | Yes | Not implemented | NotTrusted; Unencoded; UDPDeprecated |
-| `MuteListRequest` | Low | `0xFFFF0106` | Yes | Not implemented | NotTrusted; Unencoded |
-| `UpdateMuteListEntry` | Low | `0xFFFF0107` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RemoveMuteListEntry` | Low | `0xFFFF0108` | Yes | Not implemented | NotTrusted; Unencoded |
-| `CopyInventoryFromNotecard` | Low | `0xFFFF0109` | No | Not implemented | NotTrusted; Zerocoded; UDPDeprecated |
-| `UpdateInventoryItem` | Low | `0xFFFF010A` | No | Not implemented | NotTrusted; Zerocoded |
-| `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Yes | Partial | Reads only inventory-copy callback data required to confirm a requested copy. Trusted; Zerocoded. |
-| `MoveInventoryItem` | Low | `0xFFFF010C` | Yes | Implemented | Moves, trashes, and restores personal items with AIS readback. NotTrusted; Zerocoded. |
-| `CopyInventoryItem` | Low | `0xFFFF010D` | Yes | Implemented | Copies personal or Library items and correlates the callback. NotTrusted; Zerocoded. |
-| `RemoveInventoryItem` | Low | `0xFFFF010E` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ChangeInventoryItemFlags` | Low | `0xFFFF010F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `SaveAssetIntoInventory` | Low | `0xFFFF0110` | Yes | Not implemented | Trusted; Unencoded |
-| `CreateInventoryFolder` | Low | `0xFFFF0111` | No | Not implemented | NotTrusted; Unencoded |
-| `UpdateInventoryFolder` | Low | `0xFFFF0112` | No | Not implemented | NotTrusted; Unencoded |
-| `MoveInventoryFolder` | Low | `0xFFFF0113` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `RemoveInventoryFolder` | Low | `0xFFFF0114` | Yes | Not implemented | NotTrusted; Unencoded |
-| `FetchInventoryDescendents` | Low | `0xFFFF0115` | No | Not implemented | NotTrusted; Zerocoded |
-| `InventoryDescendents` | Low | `0xFFFF0116` | No | Not implemented | Trusted; Zerocoded |
-| `FetchInventory` | Low | `0xFFFF0117` | No | Not implemented | NotTrusted; Zerocoded |
-| `FetchInventoryReply` | Low | `0xFFFF0118` | No | Not implemented | Trusted; Zerocoded |
-| `BulkUpdateInventory` | Low | `0xFFFF0119` | Yes | Partial | Reads only inventory-copy callback data required to confirm a requested copy. Trusted; Zerocoded. |
-| `RequestInventoryAsset` | Low | `0xFFFF011A` | No | Not implemented | Trusted; Unencoded |
-| `InventoryAssetResponse` | Low | `0xFFFF011B` | No | Not implemented | Trusted; Unencoded |
-| `RemoveInventoryObjects` | Low | `0xFFFF011C` | Yes | Not implemented | NotTrusted; Unencoded |
-| `PurgeInventoryDescendents` | Low | `0xFFFF011D` | No | Not implemented | NotTrusted; Zerocoded |
-| `UpdateTaskInventory` | Low | `0xFFFF011E` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `RemoveTaskInventory` | Low | `0xFFFF011F` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `MoveTaskInventory` | Low | `0xFFFF0120` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RequestTaskInventory` | Low | `0xFFFF0121` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ReplyTaskInventory` | Low | `0xFFFF0122` | Yes | Not implemented | Trusted; Zerocoded |
-| `DeRezObject` | Low | `0xFFFF0123` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `DeRezAck` | Low | `0xFFFF0124` | Yes | Not implemented | Trusted; Unencoded |
-| `RezObject` | Low | `0xFFFF0125` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `RezObjectFromNotecard` | Low | `0xFFFF0126` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `TransferInventory` | Low | `0xFFFF0127` | No | Not implemented | Trusted; Zerocoded |
-| `TransferInventoryAck` | Low | `0xFFFF0128` | No | Not implemented | Trusted; Zerocoded |
-| `AcceptFriendship` | Low | `0xFFFF0129` | Yes | Not implemented | NotTrusted; Unencoded |
-| `DeclineFriendship` | Low | `0xFFFF012A` | Yes | Not implemented | NotTrusted; Unencoded |
-| `FormFriendship` | Low | `0xFFFF012B` | No | Not implemented | Trusted; Unencoded |
-| `TerminateFriendship` | Low | `0xFFFF012C` | Yes | Not implemented | NotTrusted; Unencoded |
-| `OfferCallingCard` | Low | `0xFFFF012D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AcceptCallingCard` | Low | `0xFFFF012E` | Yes | Not implemented | NotTrusted; Unencoded |
-| `DeclineCallingCard` | Low | `0xFFFF012F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RezScript` | Low | `0xFFFF0130` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `CreateInventoryItem` | Low | `0xFFFF0131` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `CreateLandmarkForEvent` | Low | `0xFFFF0132` | No | Not implemented | NotTrusted; Zerocoded |
-| `EventLocationRequest` | Low | `0xFFFF0133` | No | Not implemented | Trusted; Zerocoded |
-| `EventLocationReply` | Low | `0xFFFF0134` | No | Not implemented | Trusted; Zerocoded |
-| `RegionHandleRequest` | Low | `0xFFFF0135` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RegionIDAndHandleReply` | Low | `0xFFFF0136` | Yes | Not implemented | Trusted; Unencoded |
-| `MoneyTransferRequest` | Low | `0xFFFF0137` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `MoneyTransferBackend` | Low | `0xFFFF0138` | No | Not implemented | Trusted; Zerocoded |
-| `MoneyBalanceRequest` | Low | `0xFFFF0139` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `MoneyBalanceReply` | Low | `0xFFFF013A` | Yes | Not implemented | Trusted; Zerocoded |
-| `RoutedMoneyBalanceReply` | Low | `0xFFFF013B` | No | Not implemented | Trusted; Zerocoded; UDPDeprecated |
-| `ActivateGestures` | Low | `0xFFFF013C` | Yes | Implemented | Queues activation for a gesture added to the current outfit. NotTrusted; Unencoded. |
-| `DeactivateGestures` | Low | `0xFFFF013D` | Yes | Implemented | Queues deactivation for a gesture removed from the current outfit. NotTrusted; Unencoded. |
-| `MuteListUpdate` | Low | `0xFFFF013E` | Yes | Not implemented | Trusted; Unencoded |
-| `UseCachedMuteList` | Low | `0xFFFF013F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `GrantUserRights` | Low | `0xFFFF0140` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ChangeUserRights` | Low | `0xFFFF0141` | Yes | Not implemented | Trusted; Unencoded |
-| `OnlineNotification` | Low | `0xFFFF0142` | Yes | Not implemented | Trusted; Unencoded |
-| `OfflineNotification` | Low | `0xFFFF0143` | Yes | Not implemented | Trusted; Unencoded |
-| `SetStartLocationRequest` | Low | `0xFFFF0144` | No | Not implemented | NotTrusted; Zerocoded |
-| `SetStartLocation` | Low | `0xFFFF0145` | No | Not implemented | Trusted; Zerocoded |
-| `NetTest` | Low | `0xFFFF0146` | No | Not implemented | NotTrusted; Unencoded |
-| `SetCPURatio` | Low | `0xFFFF0147` | No | Not implemented | NotTrusted; Unencoded |
-| `SimCrashed` | Low | `0xFFFF0148` | No | Not implemented | NotTrusted; Unencoded |
-| `NameValuePair` | Low | `0xFFFF0149` | Yes | Not implemented | Trusted; Unencoded |
-| `RemoveNameValuePair` | Low | `0xFFFF014A` | Yes | Not implemented | Trusted; Unencoded |
-| `UpdateAttachment` | Low | `0xFFFF014B` | No | Not implemented | Trusted; Zerocoded |
-| `RemoveAttachment` | Low | `0xFFFF014C` | No | Not implemented | NotTrusted; Unencoded |
-| `SoundTrigger` | High | `0x1D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AttachedSound` | Medium | `0xFF0D` | Yes | Not implemented | Trusted; Unencoded |
-| `AttachedSoundGainChange` | Medium | `0xFF0E` | Yes | Not implemented | Trusted; Unencoded |
-| `PreloadSound` | Medium | `0xFF0F` | Yes | Not implemented | Trusted; Unencoded |
-| `ObjectAnimation` | High | `0x1E` | Yes | Not implemented | Trusted; Unencoded |
-| `AssetUploadRequest` | Low | `0xFFFF014D` | Yes | Not implemented | NotTrusted; Unencoded |
-| `AssetUploadComplete` | Low | `0xFFFF014E` | Yes | Not implemented | NotTrusted; Unencoded |
-| `EmailMessageRequest` | Low | `0xFFFF014F` | No | Not implemented | Trusted; Unencoded |
-| `EmailMessageReply` | Low | `0xFFFF0150` | No | Not implemented | Trusted; Unencoded |
-| `InternalScriptMail` | Medium | `0xFF10` | No | Not implemented | Trusted; Unencoded |
-| `ScriptDataRequest` | Low | `0xFFFF0151` | No | Not implemented | Trusted; Unencoded; UDPDeprecated |
-| `ScriptDataReply` | Low | `0xFFFF0152` | No | Not implemented | Trusted; Unencoded; UDPDeprecated |
-| `CreateGroupRequest` | Low | `0xFFFF0153` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `CreateGroupReply` | Low | `0xFFFF0154` | Yes | Not implemented | Trusted; Unencoded |
-| `UpdateGroupInfo` | Low | `0xFFFF0155` | Yes | Implemented | Queues group settings replacement; verified offline only. NotTrusted; Zerocoded. |
-| `GroupRoleChanges` | Low | `0xFFFF0156` | Yes | Implemented | Adds or removes one member in a specified role. NotTrusted; Unencoded. |
-| `JoinGroupRequest` | Low | `0xFFFF0157` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `JoinGroupReply` | Low | `0xFFFF0158` | Yes | Not implemented | Trusted; Unencoded |
-| `EjectGroupMemberRequest` | Low | `0xFFFF0159` | Yes | Implemented | Requests ejection of one other group member. NotTrusted; Unencoded. |
-| `EjectGroupMemberReply` | Low | `0xFFFF015A` | Yes | Implemented | Matches the group and requesting agent and reports success or rejection. Trusted; Unencoded. |
-| `LeaveGroupRequest` | Low | `0xFFFF015B` | Yes | Implemented | Requests leaving a group. NotTrusted; Unencoded. |
-| `LeaveGroupReply` | Low | `0xFFFF015C` | Yes | Implemented | Validates and reports the leave result. Trusted; Unencoded. |
-| `InviteGroupRequest` | Low | `0xFFFF015D` | Yes | Implemented | Sends free group invitations with an optional role. NotTrusted; Unencoded. |
-| `InviteGroupResponse` | Low | `0xFFFF015E` | No | Not implemented | Trusted; Unencoded |
-| `GroupProfileRequest` | Low | `0xFFFF015F` | Yes | Implemented | Requests the profile for an existing group. NotTrusted; Unencoded. |
-| `GroupProfileReply` | Low | `0xFFFF0160` | Yes | Implemented | Reads settings, counts, powers, founder, and the owner role. Trusted; Zerocoded. |
-| `GroupAccountSummaryRequest` | Low | `0xFFFF0161` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `GroupAccountSummaryReply` | Low | `0xFFFF0162` | Yes | Not implemented | Trusted; Zerocoded |
-| `GroupAccountDetailsRequest` | Low | `0xFFFF0163` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `GroupAccountDetailsReply` | Low | `0xFFFF0164` | Yes | Not implemented | Trusted; Zerocoded |
-| `GroupAccountTransactionsRequest` | Low | `0xFFFF0165` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `GroupAccountTransactionsReply` | Low | `0xFFFF0166` | Yes | Not implemented | Trusted; Zerocoded |
-| `GroupActiveProposalsRequest` | Low | `0xFFFF0167` | No | Not implemented | NotTrusted; Unencoded |
-| `GroupActiveProposalItemReply` | Low | `0xFFFF0168` | No | Not implemented | Trusted; Zerocoded |
-| `GroupVoteHistoryRequest` | Low | `0xFFFF0169` | No | Not implemented | NotTrusted; Unencoded |
-| `GroupVoteHistoryItemReply` | Low | `0xFFFF016A` | No | Not implemented | Trusted; Zerocoded |
-| `StartGroupProposal` | Low | `0xFFFF016B` | No | Not implemented | NotTrusted; Zerocoded; UDPDeprecated |
-| `GroupProposalBallot` | Low | `0xFFFF016C` | No | Not implemented | NotTrusted; Unencoded; UDPDeprecated |
-| `TallyVotes` | Low | `0xFFFF016D` | No | Not implemented | Trusted; Unencoded |
-| `GroupMembersRequest` | Low | `0xFFFF016E` | Yes | Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP request. NotTrusted; Unencoded. |
-| `GroupMembersReply` | Low | `0xFFFF016F` | Yes | Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP reply. Trusted; Zerocoded. |
-| `ActivateGroup` | Low | `0xFFFF0170` | Yes | Implemented | Selects the active group. NotTrusted; Zerocoded. |
-| `SetGroupContribution` | Low | `0xFFFF0171` | Yes | Not implemented | NotTrusted; Unencoded |
-| `SetGroupAcceptNotices` | Low | `0xFFFF0172` | Yes | Not implemented | NotTrusted; Unencoded |
-| `GroupRoleDataRequest` | Low | `0xFFFF0173` | Yes | Implemented | Requests group roles with request correlation. NotTrusted; Unencoded. |
-| `GroupRoleDataReply` | Low | `0xFFFF0174` | Yes | Implemented | Reads paged role replies and completes at the reported total. Trusted; Unencoded. |
-| `GroupRoleMembersRequest` | Low | `0xFFFF0175` | Yes | Implemented | Requests role-to-member assignments with a request ID. NotTrusted; Unencoded. |
-| `GroupRoleMembersReply` | Low | `0xFFFF0176` | Yes | Implemented | Collects distinct assignments to the reported total. Trusted; Unencoded. |
-| `GroupTitlesRequest` | Low | `0xFFFF0177` | Yes | Implemented | Requests available group titles. NotTrusted; Unencoded. |
-| `GroupTitlesReply` | Low | `0xFFFF0178` | Yes | Implemented | Reads request-correlated title replies. Trusted; Zerocoded. |
-| `GroupTitleUpdate` | Low | `0xFFFF0179` | Yes | Implemented | Selects a title by role ID; read GroupTitlesReply to verify. NotTrusted; Unencoded. |
-| `GroupRoleUpdate` | Low | `0xFFFF017A` | Yes | Implemented | Creates, edits, and deletes custom roles; creation returns the actual server role ID. NotTrusted; Unencoded. |
-| `LiveHelpGroupRequest` | Low | `0xFFFF017B` | No | Not implemented | Trusted; Unencoded |
-| `LiveHelpGroupReply` | Low | `0xFFFF017C` | No | Not implemented | Trusted; Unencoded |
-| `AgentWearablesRequest` | Low | `0xFFFF017D` | No | Not implemented | NotTrusted; Unencoded |
-| `AgentWearablesUpdate` | Low | `0xFFFF017E` | No | Not implemented | Trusted; Zerocoded |
-| `AgentIsNowWearing` | Low | `0xFFFF017F` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `AgentCachedTexture` | Low | `0xFFFF0180` | No | Not implemented | NotTrusted; Unencoded |
-| `AgentCachedTextureResponse` | Low | `0xFFFF0181` | No | Not implemented | Trusted; Unencoded |
-| `AgentDataUpdateRequest` | Low | `0xFFFF0182` | Yes | Implemented | Requests active-group data. NotTrusted; Unencoded. |
-| `AgentDataUpdate` | Low | `0xFFFF0183` | Yes | Partial | Reads only active-group confirmation. Trusted; Zerocoded. |
-| `GroupDataUpdate` | Low | `0xFFFF0184` | No | Not implemented | Trusted; Zerocoded |
-| `AgentGroupDataUpdate` | Low | `0xFFFF0185` | Yes | Not implemented | Deprecated UDP form not handled; membership updates are handled through EventQueueGet. Trusted; Zerocoded; UDPDeprecated. |
-| `AgentDropGroup` | Low | `0xFFFF0186` | Yes | Not implemented | Deprecated UDP form not handled; membership removal is handled through EventQueueGet. Trusted; Zerocoded; UDPDeprecated. |
-| `LogTextMessage` | Low | `0xFFFF0187` | No | Not implemented | Trusted; Zerocoded |
-| `ViewerEffect` | Medium | `0xFF11` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `CreateTrustedCircuit` | Low | `0xFFFF0188` | Yes | Not implemented | NotTrusted; Unencoded |
-| `DenyTrustedCircuit` | Low | `0xFFFF0189` | Yes | Not implemented | NotTrusted; Unencoded |
-| `RequestTrustedCircuit` | Low | `0xFFFF018A` | Yes | Not implemented | Trusted; Unencoded |
-| `RezSingleAttachmentFromInv` | Low | `0xFFFF018B` | No | Not implemented | NotTrusted; Zerocoded |
-| `RezMultipleAttachmentsFromInv` | Low | `0xFFFF018C` | Yes | Partial | Queues current-outfit attachment rezzing without attachment-point selection or object confirmation. NotTrusted; Zerocoded. |
-| `DetachAttachmentIntoInv` | Low | `0xFFFF018D` | Yes | Implemented | Falls back to inventory-item detach when no local object ID is known. NotTrusted; Unencoded. |
-| `CreateNewOutfitAttachments` | Low | `0xFFFF018E` | No | Not implemented | NotTrusted; Unencoded |
-| `UserInfoRequest` | Low | `0xFFFF018F` | Yes | Not implemented | NotTrusted; Unencoded |
-| `UserInfoReply` | Low | `0xFFFF0190` | Yes | Not implemented | NotTrusted; Unencoded |
-| `UpdateUserInfo` | Low | `0xFFFF0191` | Yes | Not implemented | NotTrusted; Unencoded |
-| `ParcelRename` | Low | `0xFFFF0192` | No | Not implemented | Trusted; Unencoded |
-| `InitiateDownload` | Low | `0xFFFF0193` | Yes | Not implemented | NotTrusted; Unencoded |
-| `SystemMessage` | Low | `0xFFFF0194` | No | Not implemented | Trusted; Zerocoded |
-| `MapLayerRequest` | Low | `0xFFFF0195` | No | Not implemented | NotTrusted; Unencoded |
-| `MapLayerReply` | Low | `0xFFFF0196` | No | Not implemented | Trusted; Unencoded |
-| `MapBlockRequest` | Low | `0xFFFF0197` | Yes | Not implemented | NotTrusted; Unencoded |
-| `MapNameRequest` | Low | `0xFFFF0198` | Yes | Not implemented | NotTrusted; Unencoded |
-| `MapBlockReply` | Low | `0xFFFF0199` | Yes | Not implemented | Trusted; Unencoded |
-| `MapItemRequest` | Low | `0xFFFF019A` | Yes | Not implemented | NotTrusted; Unencoded |
-| `MapItemReply` | Low | `0xFFFF019B` | Yes | Not implemented | Trusted; Unencoded |
-| `SendPostcard` | Low | `0xFFFF019C` | No | Not implemented | NotTrusted; Unencoded |
-| `RpcChannelRequest` | Low | `0xFFFF019D` | No | Not implemented | Trusted; Unencoded |
-| `RpcChannelReply` | Low | `0xFFFF019E` | No | Not implemented | Trusted; Unencoded |
-| `RpcScriptRequestInbound` | Low | `0xFFFF019F` | No | Not implemented | NotTrusted; Unencoded |
-| `RpcScriptRequestInboundForward` | Low | `0xFFFF01A0` | No | Not implemented | Trusted; Unencoded; UDPDeprecated |
-| `RpcScriptReplyInbound` | Low | `0xFFFF01A1` | No | Not implemented | NotTrusted; Unencoded |
-| `ScriptMailRegistration` | Low | `0xFFFF01A2` | No | Not implemented | Trusted; Unencoded |
-| `ParcelMediaCommandMessage` | Low | `0xFFFF01A3` | Yes | Not implemented | Trusted; Unencoded |
-| `ParcelMediaUpdate` | Low | `0xFFFF01A4` | Yes | Not implemented | Trusted; Unencoded |
-| `LandStatRequest` | Low | `0xFFFF01A5` | Yes | Not implemented | NotTrusted; Unencoded |
-| `LandStatReply` | Low | `0xFFFF01A6` | Yes | Not implemented | Trusted; Unencoded; UDPDeprecated |
-| `Error` | Low | `0xFFFF01A7` | Yes | Not implemented | NotTrusted; Zerocoded |
-| `ObjectIncludeInSearch` | Low | `0xFFFF01A8` | No | Not implemented | NotTrusted; Unencoded |
-| `RezRestoreToWorld` | Low | `0xFFFF01A9` | Yes | Not implemented | NotTrusted; Unencoded; UDPDeprecated |
-| `LinkInventoryItem` | Low | `0xFFFF01AA` | No | Not implemented | NotTrusted; Zerocoded |
-| `RetrieveIMsExtended` | Low | `0xFFFF01AB` | No | Not implemented | Trusted; Unencoded |
-| `JoinGroupRequestExtended` | Low | `0xFFFF01AC` | No | Not implemented | Trusted; Unencoded |
-| `CreateGroupRequestExtended` | Low | `0xFFFF01AD` | No | Not implemented | Trusted; Unencoded |
-| `GameControlInput` | High | `0x20` | No | Not implemented | NotTrusted; Zerocoded |
-| `GameControlData` | High | `0x21` | Yes | Not implemented | NotTrusted; Zerocoded |
+The viewer has a send or receive path in source. This includes rendering and other features outside the headless backlog.
+
+| Message | Frequency | Wire ID | Viewer evidence | Status | Notes |
+|---|---|---|---|---|---|
+| `PacketAck` | Fixed | `0xFFFFFFFB` | Send, Handler | ✅ Implemented | Explicit and appended ACK handling, retry completion, and bounded ACK batching. |
+| `CloseCircuit` | Fixed | `0xFFFFFFFD` | Handler | 🟡 Partial | The transport validates the empty control body; the session otherwise treats socket closure as local teardown. |
+| `StartPingCheck` | High | `0x01` | Send, Handler | ✅ Implemented | Responds with CompletePingCheck and sends idle probes. |
+| `CompletePingCheck` | High | `0x02` | Send, Handler | ✅ Implemented | Correlates replies to idle probes. |
+| `UseCircuitCode` | Low | `0xFFFF0003` | Send, Handler | ✅ Implemented | Opens the initial simulator circuit and waits for its ACK. |
+| `TelehubInfo` | Low | `0xFFFF000A` | Handler | ❌ Not implemented |  |
+| `FeatureDisabled` | Low | `0xFFFF0013` | Handler | ❌ Not implemented |  |
+| `EconomyData` | Low | `0xFFFF0019` | Handler | ❌ Not implemented |  |
+| `AvatarPickerRequest` | Low | `0xFFFF001A` | Send | ❌ Not implemented |  |
+| `AvatarPickerReply` | Low | `0xFFFF001C` | Handler | ❌ Not implemented |  |
+| `PlacesQuery` | Low | `0xFFFF001D` | Send | ❌ Not implemented |  |
+| `DirFindQuery` | Low | `0xFFFF001F` | Send | ❌ Not implemented |  |
+| `DirPlacesQuery` | Low | `0xFFFF0021` | Send | ❌ Not implemented |  |
+| `DirPlacesReply` | Low | `0xFFFF0023` | Handler | ❌ Not implemented |  |
+| `DirPeopleReply` | Low | `0xFFFF0024` | Handler | ❌ Not implemented |  |
+| `DirEventsReply` | Low | `0xFFFF0025` | Handler | ❌ Not implemented |  |
+| `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ❌ Not implemented |  |
+| `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented |  |
+| `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented |  |
+| `AvatarClassifiedReply` | Low | `0xFFFF002A` | Handler | ❌ Not implemented |  |
+| `ClassifiedInfoRequest` | Low | `0xFFFF002B` | Send | ❌ Not implemented |  |
+| `ClassifiedInfoReply` | Low | `0xFFFF002C` | Handler | ❌ Not implemented |  |
+| `ClassifiedInfoUpdate` | Low | `0xFFFF002D` | Send | ❌ Not implemented |  |
+| `ClassifiedDelete` | Low | `0xFFFF002E` | Send | ❌ Not implemented |  |
+| `DirLandQuery` | Low | `0xFFFF0030` | Send | ❌ Not implemented |  |
+| `ParcelInfoRequest` | Low | `0xFFFF0036` | Send | ❌ Not implemented |  |
+| `ParcelInfoReply` | Low | `0xFFFF0037` | Handler | ❌ Not implemented |  |
+| `ParcelObjectOwnersRequest` | Low | `0xFFFF0038` | Send | ❌ Not implemented |  |
+| `GroupNoticesListRequest` | Low | `0xFFFF003A` | Send | ✅ Implemented | Requests stored group notice history. |
+| `GroupNoticesListReply` | Low | `0xFFFF003B` | Handler | ✅ Implemented | Publishes typed pages; the protocol supplies no final-page marker. |
+| `GroupNoticeRequest` | Low | `0xFFFF003C` | Send | ✅ Implemented | Requests an individual stored notice by UUID. |
+| `TeleportLocationRequest` | Low | `0xFFFF003F` | Send | ❌ Not implemented |  |
+| `TeleportLocal` | Low | `0xFFFF0040` | Handler | ❌ Not implemented |  |
+| `TeleportLandmarkRequest` | Low | `0xFFFF0041` | Send | ❌ Not implemented |  |
+| `TeleportProgress` | Low | `0xFFFF0042` | Handler | ❌ Not implemented |  |
+| `StartLure` | Low | `0xFFFF0046` | Send | ❌ Not implemented |  |
+| `TeleportLureRequest` | Low | `0xFFFF0047` | Send | ❌ Not implemented |  |
+| `TeleportCancel` | Low | `0xFFFF0048` | Send | ❌ Not implemented |  |
+| `TeleportStart` | Low | `0xFFFF0049` | Handler | ❌ Not implemented |  |
+| `TeleportFailed` | Low | `0xFFFF004A` | Handler | ❌ Not implemented |  |
+| `Undo` | Low | `0xFFFF004B` | Send | ❌ Not implemented |  |
+| `Redo` | Low | `0xFFFF004C` | Send | ❌ Not implemented |  |
+| `UndoLand` | Low | `0xFFFF004D` | Send | ❌ Not implemented |  |
+| `AgentPause` | Low | `0xFFFF004E` | Send | ❌ Not implemented |  |
+| `AgentResume` | Low | `0xFFFF004F` | Send | ❌ Not implemented |  |
+| `AgentUpdate` | High | `0x04` | Send | 🟡 Partial | Implements headless movement, camera vectors, control flags, and FINISH_ANIM, not every viewer control/state field. |
+| `ChatFromViewer` | Low | `0xFFFF0050` | Send | 🟡 Partial | Sends channel-zero whisper, say, and shout only. |
+| `AgentThrottle` | Low | `0xFFFF0051` | Send | ✅ Implemented | Sends the headless client throttle profile after entry. |
+| `AgentFOV` | Low | `0xFFFF0052` | Send | ❌ Not implemented |  |
+| `AgentHeightWidth` | Low | `0xFFFF0053` | Send | ✅ Implemented | Sends the virtual viewport dimensions after entry. |
+| `AgentAnimation` | High | `0x05` | Send | 🟡 Partial | Sends animation-stop requests used by jump and removed-attachment cleanup; general animation start/playback is absent. |
+| `AgentRequestSit` | High | `0x06` | Send | ❌ Not implemented |  |
+| `AgentSit` | High | `0x07` | Send | ❌ Not implemented |  |
+| `AgentQuitCopy` | Low | `0xFFFF0055` | Send | ❌ Not implemented |  |
+| `ImageNotInDatabase` | Low | `0xFFFF0056` | Handler | ❌ Not implemented |  |
+| `SetAlwaysRun` | Low | `0xFFFF0058` | Send | ✅ Implemented | Toggles simulator walk/run state. |
+| `ObjectAdd` | Medium | `0xFF01` | Send | ❌ Not implemented |  |
+| `ObjectDelete` | Low | `0xFFFF0059` | Send | ❌ Not implemented |  |
+| `ObjectDuplicate` | Low | `0xFFFF005A` | Send | ❌ Not implemented |  |
+| `ObjectDuplicateOnRay` | Low | `0xFFFF005B` | Send | ❌ Not implemented |  |
+| `MultipleObjectUpdate` | Medium | `0xFF02` | Send | ❌ Not implemented |  |
+| `RequestMultipleObjects` | Medium | `0xFF03` | Send | ❌ Not implemented |  |
+| `ObjectFlagUpdate` | Low | `0xFFFF005E` | Send | ❌ Not implemented |  |
+| `ObjectClickAction` | Low | `0xFFFF005F` | Send | ❌ Not implemented |  |
+| `ObjectImage` | Low | `0xFFFF0060` | Send | ❌ Not implemented |  |
+| `ObjectMaterial` | Low | `0xFFFF0061` | Send | ❌ Not implemented |  |
+| `ObjectShape` | Low | `0xFFFF0062` | Send | ❌ Not implemented |  |
+| `ObjectExtraParams` | Low | `0xFFFF0063` | Send | ❌ Not implemented |  |
+| `ObjectOwner` | Low | `0xFFFF0064` | Send | ❌ Not implemented |  |
+| `ObjectGroup` | Low | `0xFFFF0065` | Send | ❌ Not implemented |  |
+| `ObjectBuy` | Low | `0xFFFF0066` | Send | ❌ Not implemented |  |
+| `DerezContainer` | Low | `0xFFFF0068` | Handler | ❌ Not implemented |  |
+| `ObjectPermissions` | Low | `0xFFFF0069` | Send | ❌ Not implemented |  |
+| `ObjectSaleInfo` | Low | `0xFFFF006A` | Send | ❌ Not implemented |  |
+| `ObjectName` | Low | `0xFFFF006B` | Send | ❌ Not implemented |  |
+| `ObjectDescription` | Low | `0xFFFF006C` | Send | ❌ Not implemented |  |
+| `ObjectCategory` | Low | `0xFFFF006D` | Send | ❌ Not implemented |  |
+| `ObjectSelect` | Low | `0xFFFF006E` | Send | ❌ Not implemented |  |
+| `ObjectDeselect` | Low | `0xFFFF006F` | Send | ❌ Not implemented |  |
+| `ObjectAttach` | Low | `0xFFFF0070` | Send | ❌ Not implemented |  |
+| `ObjectDetach` | Low | `0xFFFF0071` | Send | ✅ Implemented | Detaches a known local attachment object. |
+| `ObjectDrop` | Low | `0xFFFF0072` | Send | ❌ Not implemented |  |
+| `ObjectLink` | Low | `0xFFFF0073` | Send | ❌ Not implemented |  |
+| `ObjectDelink` | Low | `0xFFFF0074` | Send | ❌ Not implemented |  |
+| `ObjectGrab` | Low | `0xFFFF0075` | Send | ❌ Not implemented |  |
+| `ObjectGrabUpdate` | Low | `0xFFFF0076` | Send | ❌ Not implemented |  |
+| `ObjectDeGrab` | Low | `0xFFFF0077` | Send | ❌ Not implemented |  |
+| `ObjectSpinStart` | Low | `0xFFFF0078` | Send | ❌ Not implemented |  |
+| `ObjectSpinUpdate` | Low | `0xFFFF0079` | Send | ❌ Not implemented |  |
+| `ObjectSpinStop` | Low | `0xFFFF007A` | Send | ❌ Not implemented |  |
+| `ModifyLand` | Low | `0xFFFF007C` | Send | ❌ Not implemented |  |
+| `VelocityInterpolateOn` | Low | `0xFFFF007D` | Send | ❌ Not implemented |  |
+| `VelocityInterpolateOff` | Low | `0xFFFF007E` | Send | ❌ Not implemented |  |
+| `StateSave` | Low | `0xFFFF007F` | Send | ❌ Not implemented |  |
+| `SimWideDeletes` | Low | `0xFFFF0081` | Send | ❌ Not implemented |  |
+| `RequestObjectPropertiesFamily` | Medium | `0xFF05` | Send | ❌ Not implemented |  |
+| `TrackAgent` | Low | `0xFFFF0082` | Send | ❌ Not implemented |  |
+| `ScriptAnswerYes` | Low | `0xFFFF0084` | Send | ❌ Not implemented |  |
+| `UserReport` | Low | `0xFFFF0085` | Send | ❌ Not implemented |  |
+| `AlertMessage` | Low | `0xFFFF0086` | Handler | 🟡 Partial | Recognized for diagnostics but its text and actions are not exposed. |
+| `AgentAlertMessage` | Low | `0xFFFF0087` | Handler | 🟡 Partial | Recognized for diagnostics but its text and actions are not exposed. |
+| `MeanCollisionAlert` | Low | `0xFFFF0088` | Handler | ❌ Not implemented |  |
+| `ViewerFrozenMessage` | Low | `0xFFFF0089` | Handler | ❌ Not implemented |  |
+| `HealthMessage` | Low | `0xFFFF008A` | Handler | ❌ Not implemented |  |
+| `ChatFromSimulator` | Low | `0xFFFF008B` | Handler | 🟡 Partial | Publishes audible nearby chat; typing and not-audible traffic are filtered. |
+| `SimStats` | Low | `0xFFFF008C` | Handler | ❌ Not implemented |  |
+| `RequestRegionInfo` | Low | `0xFFFF008D` | Send | ❌ Not implemented |  |
+| `RegionInfo` | Low | `0xFFFF008E` | Handler | ❌ Not implemented |  |
+| `GodUpdateRegionInfo` | Low | `0xFFFF008F` | Send | ❌ Not implemented |  |
+| `RegionHandshake` | Low | `0xFFFF0094` | Handler | 🟡 Partial | Reads only fields required for startup and server-side appearance support. |
+| `RegionHandshakeReply` | Low | `0xFFFF0095` | Send | ✅ Implemented | Replies with the supported self-appearance and empty-cache flags. |
+| `CoarseLocationUpdate` | Medium | `0xFF06` | Handler, HTTP handler | ❌ Not implemented |  |
+| `LayerData` | High | `0x0B` | Handler | ❌ Not implemented |  |
+| `ObjectUpdate` | High | `0x0C` | Handler | 🟡 Partial | Reads only self-avatar transforms and attachment identity/parent information. |
+| `ObjectUpdateCompressed` | High | `0x0D` | Handler | 🟡 Partial | Reads only attachment identity/parent information. |
+| `ObjectUpdateCached` | High | `0x0E` | Handler | ❌ Not implemented |  |
+| `ImprovedTerseObjectUpdate` | High | `0x0F` | Handler | 🟡 Partial | Reads only the tracked self-avatar region-local position. |
+| `KillObject` | High | `0x10` | Handler | 🟡 Partial | Uses killed local IDs only to retire tracked attachment objects. |
+| `SimulatorViewerTimeMessage` | Low | `0xFFFF0096` | Handler | ❌ Not implemented |  |
+| `DisableSimulator` | Low | `0xFFFF0098` | Handler | ❌ Not implemented |  |
+| `TransferRequest` | Low | `0xFFFF0099` | Send, Handler | ❌ Not implemented |  |
+| `TransferInfo` | Low | `0xFFFF009A` | Send, Handler | ❌ Not implemented |  |
+| `TransferPacket` | High | `0x11` | Send, Handler | ❌ Not implemented |  |
+| `TransferAbort` | Low | `0xFFFF009B` | Send, Handler | ❌ Not implemented |  |
+| `RequestXfer` | Low | `0xFFFF009C` | Send, Handler | ❌ Not implemented |  |
+| `SendXferPacket` | High | `0x12` | Send, Handler | ❌ Not implemented |  |
+| `ConfirmXferPacket` | High | `0x13` | Send, Handler | ❌ Not implemented |  |
+| `AbortXfer` | Low | `0xFFFF009D` | Send, Handler | ❌ Not implemented |  |
+| `AvatarAnimation` | High | `0x14` | Handler | 🟡 Partial | Tracks self animation snapshots and attachment animation sources; it is not a general avatar animation API. |
+| `AvatarAppearance` | Low | `0xFFFF009E` | Handler | 🟡 Partial | Reads only matching self COF-version confirmation. |
+| `AvatarSitResponse` | High | `0x15` | Handler | ❌ Not implemented |  |
+| `SetFollowCamProperties` | Low | `0xFFFF009F` | Handler | ❌ Not implemented |  |
+| `ClearFollowCamProperties` | Low | `0xFFFF00A0` | Handler | ❌ Not implemented |  |
+| `CameraConstraint` | High | `0x16` | Handler | ❌ Not implemented |  |
+| `ObjectProperties` | Medium | `0xFF09` | Handler | ❌ Not implemented |  |
+| `ObjectPropertiesFamily` | Medium | `0xFF0A` | Handler | ❌ Not implemented |  |
+| `RequestPayPrice` | Low | `0xFFFF00A1` | Send | ❌ Not implemented |  |
+| `PayPriceReply` | Low | `0xFFFF00A2` | Handler | ❌ Not implemented |  |
+| `KickUser` | Low | `0xFFFF00A3` | Handler | 🟡 Partial | Recognized for diagnostics but no typed reason/event is exposed. |
+| `GodKickUser` | Low | `0xFFFF00A5` | Send | ❌ Not implemented |  |
+| `EjectUser` | Low | `0xFFFF00A7` | Send | ❌ Not implemented |  |
+| `FreezeUser` | Low | `0xFFFF00A8` | Send | ❌ Not implemented |  |
+| `AvatarPropertiesRequest` | Low | `0xFFFF00A9` | Send | ❌ Not implemented |  |
+| `AvatarPropertiesReply` | Low | `0xFFFF00AB` | Handler | ❌ Not implemented |  |
+| `AvatarInterestsReply` | Low | `0xFFFF00AC` | Handler | ❌ Not implemented |  |
+| `AvatarGroupsReply` | Low | `0xFFFF00AD` | Handler | ❌ Not implemented |  |
+| `AvatarNotesReply` | Low | `0xFFFF00B0` | Handler | ❌ Not implemented |  |
+| `AvatarPicksReply` | Low | `0xFFFF00B2` | Handler | ❌ Not implemented |  |
+| `EventInfoRequest` | Low | `0xFFFF00B3` | Send | ❌ Not implemented |  |
+| `EventInfoReply` | Low | `0xFFFF00B4` | Handler | ❌ Not implemented |  |
+| `EventNotificationAddRequest` | Low | `0xFFFF00B5` | Send | ❌ Not implemented |  |
+| `EventNotificationRemoveRequest` | Low | `0xFFFF00B6` | Send | ❌ Not implemented |  |
+| `EventGodDelete` | Low | `0xFFFF00B7` | Send | ❌ Not implemented |  |
+| `PickInfoReply` | Low | `0xFFFF00B8` | Handler | ❌ Not implemented |  |
+| `PickInfoUpdate` | Low | `0xFFFF00B9` | Send | ❌ Not implemented |  |
+| `PickDelete` | Low | `0xFFFF00BA` | Send | ❌ Not implemented |  |
+| `ScriptQuestion` | Low | `0xFFFF00BC` | Handler | ❌ Not implemented |  |
+| `ScriptControlChange` | Low | `0xFFFF00BD` | Handler | ❌ Not implemented |  |
+| `ScriptDialog` | Low | `0xFFFF00BE` | Handler | ❌ Not implemented |  |
+| `ScriptDialogReply` | Low | `0xFFFF00BF` | Send | ❌ Not implemented |  |
+| `ForceScriptControlRelease` | Low | `0xFFFF00C0` | Send | ❌ Not implemented |  |
+| `RevokePermissions` | Low | `0xFFFF00C1` | Send | ❌ Not implemented |  |
+| `LoadURL` | Low | `0xFFFF00C2` | Handler | ❌ Not implemented |  |
+| `ScriptTeleportRequest` | Low | `0xFFFF00C3` | Handler | ❌ Not implemented |  |
+| `ParcelOverlay` | Low | `0xFFFF00C4` | Handler | ❌ Not implemented |  |
+| `ParcelPropertiesRequest` | Medium | `0xFF0B` | Send | ❌ Not implemented |  |
+| `ParcelPropertiesRequestByID` | Low | `0xFFFF00C5` | Send | ❌ Not implemented |  |
+| `ParcelPropertiesUpdate` | Low | `0xFFFF00C6` | Send | ❌ Not implemented |  |
+| `ParcelReturnObjects` | Low | `0xFFFF00C7` | Send | ❌ Not implemented |  |
+| `ParcelSetOtherCleanTime` | Low | `0xFFFF00C8` | Send | ❌ Not implemented |  |
+| `ParcelSelectObjects` | Low | `0xFFFF00CA` | Send | ❌ Not implemented |  |
+| `EstateCovenantRequest` | Low | `0xFFFF00CB` | Send | ❌ Not implemented |  |
+| `EstateCovenantReply` | Low | `0xFFFF00CC` | Handler | ❌ Not implemented |  |
+| `ForceObjectSelect` | Low | `0xFFFF00CD` | Handler | ❌ Not implemented |  |
+| `ParcelBuyPass` | Low | `0xFFFF00CE` | Send | ❌ Not implemented |  |
+| `ParcelDeedToGroup` | Low | `0xFFFF00CF` | Send | ❌ Not implemented |  |
+| `ParcelReclaim` | Low | `0xFFFF00D0` | Send | ❌ Not implemented |  |
+| `ParcelClaim` | Low | `0xFFFF00D1` | Send | ❌ Not implemented |  |
+| `ParcelJoin` | Low | `0xFFFF00D2` | Send | ❌ Not implemented |  |
+| `ParcelDivide` | Low | `0xFFFF00D3` | Send | ❌ Not implemented |  |
+| `ParcelRelease` | Low | `0xFFFF00D4` | Send | ❌ Not implemented |  |
+| `ParcelBuy` | Low | `0xFFFF00D5` | Send | ❌ Not implemented |  |
+| `ParcelGodForceOwner` | Low | `0xFFFF00D6` | Send | ❌ Not implemented |  |
+| `ParcelAccessListRequest` | Low | `0xFFFF00D7` | Send | ❌ Not implemented |  |
+| `ParcelAccessListReply` | Low | `0xFFFF00D8` | Handler | ❌ Not implemented |  |
+| `ParcelAccessListUpdate` | Low | `0xFFFF00D9` | Send | ❌ Not implemented |  |
+| `ParcelDwellRequest` | Low | `0xFFFF00DA` | Send | ❌ Not implemented |  |
+| `ParcelDwellReply` | Low | `0xFFFF00DB` | Handler | ❌ Not implemented |  |
+| `ParcelGodMarkAsContent` | Low | `0xFFFF00E3` | Send | ❌ Not implemented |  |
+| `ViewerStartAuction` | Low | `0xFFFF00E4` | Send | ❌ Not implemented |  |
+| `UUIDNameRequest` | Low | `0xFFFF00EB` | Send, Handler | ❌ Not implemented |  |
+| `UUIDNameReply` | Low | `0xFFFF00EC` | Send, Handler | ❌ Not implemented |  |
+| `UUIDGroupNameRequest` | Low | `0xFFFF00ED` | Send, Handler | ❌ Not implemented |  |
+| `UUIDGroupNameReply` | Low | `0xFFFF00EE` | Send, Handler | ❌ Not implemented |  |
+| `GetScriptRunning` | Low | `0xFFFF00F3` | Send | ❌ Not implemented |  |
+| `SetScriptRunning` | Low | `0xFFFF00F5` | Send | ❌ Not implemented |  |
+| `ScriptReset` | Low | `0xFFFF00F6` | Send | ❌ Not implemented |  |
+| `CompleteAgentMovement` | Low | `0xFFFF00F9` | Send | ✅ Implemented | Requests initial region entry after circuit confirmation. |
+| `AgentMovementComplete` | Low | `0xFFFF00FA` | Handler | ✅ Implemented | Validates the initial agent, session, and region before readiness. |
+| `LogoutRequest` | Low | `0xFFFF00FC` | Send | ✅ Implemented | Starts bounded orderly logout. |
+| `LogoutReply` | Low | `0xFFFF00FD` | Handler | ✅ Implemented | Validates peer-confirmed logout and flushes ACKs. |
+| `ImprovedInstantMessage` | Low | `0xFFFF00FE` | Send, Handler | 🟡 Partial | Implements direct IM, conference/group text, group invitations, and live and requested text notices; many dialog values remain unsupported. |
+| `RetrieveInstantMessages` | Low | `0xFFFF00FF` | Send | ❌ Not implemented |  |
+| `FindAgent` | Low | `0xFFFF0100` | Send, Handler | ❌ Not implemented |  |
+| `RequestGodlikePowers` | Low | `0xFFFF0101` | Send | ❌ Not implemented |  |
+| `GrantGodlikePowers` | Low | `0xFFFF0102` | Handler | ❌ Not implemented |  |
+| `GodlikeMessage` | Low | `0xFFFF0103` | Send | ❌ Not implemented |  |
+| `EstateOwnerMessage` | Low | `0xFFFF0104` | Send, Handler | ❌ Not implemented |  |
+| `GenericMessage` | Low | `0xFFFF0105` | Send, Handler | ❌ Not implemented |  |
+| `GenericStreamingMessage` | High | `0x1F` | Send, Handler | ❌ Not implemented |  |
+| `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented |  |
+| `UpdateMuteListEntry` | Low | `0xFFFF0107` | Send | ❌ Not implemented |  |
+| `RemoveMuteListEntry` | Low | `0xFFFF0108` | Send | ❌ Not implemented |  |
+| `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads only inventory-copy callback data required to confirm a requested copy. |
+| `MoveInventoryItem` | Low | `0xFFFF010C` | Send, Handler | ✅ Implemented | Moves, trashes, and restores personal items with AIS readback. |
+| `CopyInventoryItem` | Low | `0xFFFF010D` | Send | ✅ Implemented | Copies personal or Library items and correlates the callback. |
+| `RemoveInventoryItem` | Low | `0xFFFF010E` | Handler | ❌ Not implemented |  |
+| `ChangeInventoryItemFlags` | Low | `0xFFFF010F` | Send | ❌ Not implemented |  |
+| `SaveAssetIntoInventory` | Low | `0xFFFF0110` | Handler | ❌ Not implemented |  |
+| `MoveInventoryFolder` | Low | `0xFFFF0113` | Send | ❌ Not implemented |  |
+| `RemoveInventoryFolder` | Low | `0xFFFF0114` | Handler | ❌ Not implemented |  |
+| `BulkUpdateInventory` | Low | `0xFFFF0119` | Handler | 🟡 Partial | Reads only inventory-copy callback data required to confirm a requested copy. |
+| `RemoveInventoryObjects` | Low | `0xFFFF011C` | Handler | ❌ Not implemented |  |
+| `UpdateTaskInventory` | Low | `0xFFFF011E` | Send | ❌ Not implemented |  |
+| `RemoveTaskInventory` | Low | `0xFFFF011F` | Send | ❌ Not implemented |  |
+| `MoveTaskInventory` | Low | `0xFFFF0120` | Send | ❌ Not implemented |  |
+| `RequestTaskInventory` | Low | `0xFFFF0121` | Send | ❌ Not implemented |  |
+| `ReplyTaskInventory` | Low | `0xFFFF0122` | Handler | ❌ Not implemented |  |
+| `DeRezObject` | Low | `0xFFFF0123` | Send | ❌ Not implemented |  |
+| `DeRezAck` | Low | `0xFFFF0124` | Handler | ❌ Not implemented |  |
+| `RezObject` | Low | `0xFFFF0125` | Send | ❌ Not implemented |  |
+| `RezObjectFromNotecard` | Low | `0xFFFF0126` | Send | ❌ Not implemented |  |
+| `AcceptFriendship` | Low | `0xFFFF0129` | Send | ❌ Not implemented |  |
+| `DeclineFriendship` | Low | `0xFFFF012A` | Send | ❌ Not implemented |  |
+| `TerminateFriendship` | Low | `0xFFFF012C` | Send, Handler | ❌ Not implemented |  |
+| `OfferCallingCard` | Low | `0xFFFF012D` | Handler | ❌ Not implemented |  |
+| `AcceptCallingCard` | Low | `0xFFFF012E` | Send, Handler | ❌ Not implemented |  |
+| `DeclineCallingCard` | Low | `0xFFFF012F` | Send, Handler | ❌ Not implemented |  |
+| `RezScript` | Low | `0xFFFF0130` | Send | ❌ Not implemented |  |
+| `CreateInventoryItem` | Low | `0xFFFF0131` | Send | ❌ Not implemented |  |
+| `RegionHandleRequest` | Low | `0xFFFF0135` | Send | ❌ Not implemented |  |
+| `RegionIDAndHandleReply` | Low | `0xFFFF0136` | Handler | ❌ Not implemented |  |
+| `MoneyTransferRequest` | Low | `0xFFFF0137` | Send | ❌ Not implemented |  |
+| `MoneyBalanceRequest` | Low | `0xFFFF0139` | Send | ❌ Not implemented |  |
+| `MoneyBalanceReply` | Low | `0xFFFF013A` | Handler | ❌ Not implemented |  |
+| `ActivateGestures` | Low | `0xFFFF013C` | Send | ✅ Implemented | Queues activation for a gesture added to the current outfit. |
+| `DeactivateGestures` | Low | `0xFFFF013D` | Send | ✅ Implemented | Queues deactivation for a gesture removed from the current outfit. |
+| `MuteListUpdate` | Low | `0xFFFF013E` | Handler | ❌ Not implemented |  |
+| `UseCachedMuteList` | Low | `0xFFFF013F` | Handler | ❌ Not implemented |  |
+| `GrantUserRights` | Low | `0xFFFF0140` | Send | ❌ Not implemented |  |
+| `ChangeUserRights` | Low | `0xFFFF0141` | Handler | ❌ Not implemented |  |
+| `OnlineNotification` | Low | `0xFFFF0142` | Handler | ❌ Not implemented |  |
+| `OfflineNotification` | Low | `0xFFFF0143` | Handler | ❌ Not implemented |  |
+| `NameValuePair` | Low | `0xFFFF0149` | Handler | ❌ Not implemented |  |
+| `RemoveNameValuePair` | Low | `0xFFFF014A` | Handler | ❌ Not implemented |  |
+| `SoundTrigger` | High | `0x1D` | Send, Handler | ❌ Not implemented |  |
+| `AttachedSound` | Medium | `0xFF0D` | Handler | ❌ Not implemented |  |
+| `AttachedSoundGainChange` | Medium | `0xFF0E` | Handler | ❌ Not implemented |  |
+| `PreloadSound` | Medium | `0xFF0F` | Handler | ❌ Not implemented |  |
+| `ObjectAnimation` | High | `0x1E` | Handler | ❌ Not implemented |  |
+| `AssetUploadRequest` | Low | `0xFFFF014D` | Send | ❌ Not implemented |  |
+| `AssetUploadComplete` | Low | `0xFFFF014E` | Send, Handler | ❌ Not implemented |  |
+| `CreateGroupRequest` | Low | `0xFFFF0153` | Send | ❌ Not implemented |  |
+| `CreateGroupReply` | Low | `0xFFFF0154` | Handler | ❌ Not implemented |  |
+| `UpdateGroupInfo` | Low | `0xFFFF0155` | Send | ✅ Implemented | Queues group settings replacement; verified offline only. |
+| `GroupRoleChanges` | Low | `0xFFFF0156` | Send | ✅ Implemented | Adds or removes one member in a specified role. |
+| `JoinGroupRequest` | Low | `0xFFFF0157` | Send | ❌ Not implemented |  |
+| `JoinGroupReply` | Low | `0xFFFF0158` | Handler | ❌ Not implemented |  |
+| `EjectGroupMemberRequest` | Low | `0xFFFF0159` | Send | ✅ Implemented | Requests ejection of one other group member. |
+| `EjectGroupMemberReply` | Low | `0xFFFF015A` | Handler | ✅ Implemented | Matches the group and requesting agent and reports success or rejection. |
+| `LeaveGroupRequest` | Low | `0xFFFF015B` | Send | ✅ Implemented | Requests leaving a group. |
+| `LeaveGroupReply` | Low | `0xFFFF015C` | Handler | ✅ Implemented | Validates and reports the leave result. |
+| `InviteGroupRequest` | Low | `0xFFFF015D` | Send | ✅ Implemented | Sends free group invitations with an optional role. |
+| `GroupProfileRequest` | Low | `0xFFFF015F` | Send | ✅ Implemented | Requests the profile for an existing group. |
+| `GroupProfileReply` | Low | `0xFFFF0160` | Handler | ✅ Implemented | Reads settings, counts, powers, founder, and the owner role. |
+| `GroupAccountSummaryRequest` | Low | `0xFFFF0161` | Send | ❌ Not implemented |  |
+| `GroupAccountSummaryReply` | Low | `0xFFFF0162` | Handler | ❌ Not implemented |  |
+| `GroupAccountDetailsRequest` | Low | `0xFFFF0163` | Send | ❌ Not implemented |  |
+| `GroupAccountDetailsReply` | Low | `0xFFFF0164` | Handler | ❌ Not implemented |  |
+| `GroupAccountTransactionsRequest` | Low | `0xFFFF0165` | Send | ❌ Not implemented |  |
+| `GroupAccountTransactionsReply` | Low | `0xFFFF0166` | Handler | ❌ Not implemented |  |
+| `GroupMembersRequest` | Low | `0xFFFF016E` | Send | ❌ Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP request. |
+| `GroupMembersReply` | Low | `0xFFFF016F` | Handler | ❌ Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP reply. |
+| `ActivateGroup` | Low | `0xFFFF0170` | Send | ✅ Implemented | Selects the active group. |
+| `SetGroupContribution` | Low | `0xFFFF0171` | Send | ❌ Not implemented |  |
+| `SetGroupAcceptNotices` | Low | `0xFFFF0172` | Send | ❌ Not implemented |  |
+| `GroupRoleDataRequest` | Low | `0xFFFF0173` | Send | ✅ Implemented | Requests group roles with request correlation. |
+| `GroupRoleDataReply` | Low | `0xFFFF0174` | Handler | ✅ Implemented | Reads paged role replies and completes at the reported total. |
+| `GroupRoleMembersRequest` | Low | `0xFFFF0175` | Send | ✅ Implemented | Requests role-to-member assignments with a request ID. |
+| `GroupRoleMembersReply` | Low | `0xFFFF0176` | Handler | ✅ Implemented | Collects distinct assignments to the reported total. |
+| `GroupTitlesRequest` | Low | `0xFFFF0177` | Send | ✅ Implemented | Requests available group titles. |
+| `GroupTitlesReply` | Low | `0xFFFF0178` | Handler | ✅ Implemented | Reads request-correlated title replies. |
+| `GroupTitleUpdate` | Low | `0xFFFF0179` | Send | ✅ Implemented | Selects a title by role ID; read GroupTitlesReply to verify. |
+| `GroupRoleUpdate` | Low | `0xFFFF017A` | Send | ✅ Implemented | Creates, edits, and deletes custom roles; creation returns the actual server role ID. |
+| `AgentIsNowWearing` | Low | `0xFFFF017F` | Send | ❌ Not implemented |  |
+| `AgentDataUpdateRequest` | Low | `0xFFFF0182` | Send | ✅ Implemented | Requests active-group data. |
+| `AgentDataUpdate` | Low | `0xFFFF0183` | Handler | 🟡 Partial | Reads only active-group confirmation. |
+| `ViewerEffect` | Medium | `0xFF11` | Send, Handler | ❌ Not implemented |  |
+| `RezMultipleAttachmentsFromInv` | Low | `0xFFFF018C` | Send | 🟡 Partial | Queues current-outfit attachment rezzing without attachment-point selection or object confirmation. |
+| `DetachAttachmentIntoInv` | Low | `0xFFFF018D` | Send | ✅ Implemented | Falls back to inventory-item detach when no local object ID is known. |
+| `UserInfoRequest` | Low | `0xFFFF018F` | Send | ❌ Not implemented |  |
+| `UserInfoReply` | Low | `0xFFFF0190` | Handler | ❌ Not implemented |  |
+| `UpdateUserInfo` | Low | `0xFFFF0191` | Send | ❌ Not implemented |  |
+| `InitiateDownload` | Low | `0xFFFF0193` | Handler | ❌ Not implemented |  |
+| `MapBlockRequest` | Low | `0xFFFF0197` | Send | ❌ Not implemented |  |
+| `MapNameRequest` | Low | `0xFFFF0198` | Send | ❌ Not implemented |  |
+| `MapBlockReply` | Low | `0xFFFF0199` | Handler | ❌ Not implemented |  |
+| `MapItemRequest` | Low | `0xFFFF019A` | Send | ❌ Not implemented |  |
+| `MapItemReply` | Low | `0xFFFF019B` | Handler | ❌ Not implemented |  |
+| `ParcelMediaCommandMessage` | Low | `0xFFFF01A3` | Handler | ❌ Not implemented |  |
+| `ParcelMediaUpdate` | Low | `0xFFFF01A4` | Handler | ❌ Not implemented |  |
+| `LandStatRequest` | Low | `0xFFFF01A5` | Send | ❌ Not implemented |  |
+| `Error` | Low | `0xFFFF01A7` | Send, Handler | ❌ Not implemented |  |
+| `ObjectIncludeInSearch` | Low | `0xFFFF01A8` | Send | ❌ Not implemented |  |
+| `GameControlData` | High | `0x21` | Send | ❌ Not implemented |  |
+
+## Deprecated or UDP-blacklisted coverage matrix
+
+The template flags these messages even if a viewer handler still exists, for example when a message can arrive over HTTP.
+
+| Message | Frequency | Wire ID | Lifecycle | Viewer evidence | Status | Notes |
+|---|---|---|---|---|---|---|
+| `OpenCircuit` | Fixed | `0xFFFFFFFC` | UDPBlackListed | Handler | ❌ Not implemented |  |
+| `SetSimPresenceInDatabase` | Low | `0xFFFF0017` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `PlacesReply` | Low | `0xFFFF001E` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `DirLandReply` | Low | `0xFFFF0032` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `DirPopularQuery` | Low | `0xFFFF0033` | Deprecated | None found | ❌ Not implemented |  |
+| `DirPopularQueryBackend` | Low | `0xFFFF0034` | Deprecated | None found | ❌ Not implemented |  |
+| `DirPopularReply` | Low | `0xFFFF0035` | Deprecated | None found | ❌ Not implemented |  |
+| `ParcelObjectOwnersReply` | Low | `0xFFFF0039` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `TeleportFinish` | Low | `0xFFFF0045` | UDPBlackListed | Handler | ❌ Not implemented |  |
+| `ObjectPosition` | Medium | `0xFF04` | Deprecated | None found | ❌ Not implemented |  |
+| `ObjectScale` | Low | `0xFFFF005C` | Deprecated | None found | ❌ Not implemented |  |
+| `ViewerStats` | Low | `0xFFFF0083` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `CrossedRegion` | Medium | `0xFF07` | UDPBlackListed | Handler | ❌ Not implemented |  |
+| `EnableSimulator` | Low | `0xFFFF0097` | UDPBlackListed | Handler | ❌ Not implemented |  |
+| `ParcelProperties` | High | `0x17` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `ScriptRunningReply` | Low | `0xFFFF00F4` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `LargeGenericMessage` | Low | `0xFFFF01AE` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `CopyInventoryFromNotecard` | Low | `0xFFFF0109` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `RoutedMoneyBalanceReply` | Low | `0xFFFF013B` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `ScriptDataRequest` | Low | `0xFFFF0151` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `ScriptDataReply` | Low | `0xFFFF0152` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `StartGroupProposal` | Low | `0xFFFF016B` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `GroupProposalBallot` | Low | `0xFFFF016C` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `AgentGroupDataUpdate` | Low | `0xFFFF0185` | UDPDeprecated | Handler, HTTP handler | ❌ Not implemented | Deprecated UDP form not handled; membership updates are handled through EventQueueGet. |
+| `AgentDropGroup` | Low | `0xFFFF0186` | UDPDeprecated | Handler, HTTP handler | ❌ Not implemented | Deprecated UDP form not handled; membership removal is handled through EventQueueGet. |
+| `RpcScriptRequestInboundForward` | Low | `0xFFFF01A0` | UDPDeprecated | None found | ❌ Not implemented |  |
+| `LandStatReply` | Low | `0xFFFF01A6` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `RezRestoreToWorld` | Low | `0xFFFF01A9` | UDPDeprecated | Send | ❌ Not implemented |  |
+
+## No confirmed viewer LLUDP path coverage matrix
+
+No viewer LLUDP send or handler was confirmed. These entries can include server traffic, test messages, and unused or legacy definitions.
+
+| Message | Frequency | Wire ID | Viewer evidence | Status | Notes |
+|---|---|---|---|---|---|
+| `TestMessage` | Low | `0xFFFF0001` | None found | ❌ Not implemented |  |
+| `AddCircuitCode` | Low | `0xFFFF0002` | Shared transport only | ❌ Not implemented | Shared circuit registration; the template identifies the sender and recipient as servers. |
+| `NeighborList` | High | `0x03` | None found | ❌ Not implemented |  |
+| `AvatarTextureUpdate` | Low | `0xFFFF0004` | None found | ❌ Not implemented |  |
+| `SimulatorMapUpdate` | Low | `0xFFFF0005` | None found | ❌ Not implemented |  |
+| `SimulatorSetMap` | Low | `0xFFFF0006` | None found | ❌ Not implemented |  |
+| `SubscribeLoad` | Low | `0xFFFF0007` | None found | ❌ Not implemented |  |
+| `UnsubscribeLoad` | Low | `0xFFFF0008` | None found | ❌ Not implemented |  |
+| `SimulatorReady` | Low | `0xFFFF0009` | None found | ❌ Not implemented |  |
+| `SimulatorPresentAtLocation` | Low | `0xFFFF000B` | None found | ❌ Not implemented |  |
+| `SimulatorLoad` | Low | `0xFFFF000C` | None found | ❌ Not implemented |  |
+| `SimulatorShutdownRequest` | Low | `0xFFFF000D` | None found | ❌ Not implemented |  |
+| `RegionPresenceRequestByRegionID` | Low | `0xFFFF000E` | None found | ❌ Not implemented |  |
+| `RegionPresenceRequestByHandle` | Low | `0xFFFF000F` | None found | ❌ Not implemented |  |
+| `RegionPresenceResponse` | Low | `0xFFFF0010` | None found | ❌ Not implemented |  |
+| `UpdateSimulator` | Low | `0xFFFF0011` | None found | ❌ Not implemented |  |
+| `LogDwellTime` | Low | `0xFFFF0012` | None found | ❌ Not implemented |  |
+| `LogFailedMoneyTransaction` | Low | `0xFFFF0014` | None found | ❌ Not implemented |  |
+| `UserReportInternal` | Low | `0xFFFF0015` | None found | ❌ Not implemented |  |
+| `SetSimStatusInDatabase` | Low | `0xFFFF0016` | None found | ❌ Not implemented |  |
+| `EconomyDataRequest` | Low | `0xFFFF0018` | None found | ❌ Not implemented |  |
+| `AvatarPickerRequestBackend` | Low | `0xFFFF001B` | None found | ❌ Not implemented |  |
+| `DirFindQueryBackend` | Low | `0xFFFF0020` | None found | ❌ Not implemented |  |
+| `DirPlacesQueryBackend` | Low | `0xFFFF0022` | None found | ❌ Not implemented |  |
+| `DirClassifiedQueryBackend` | Low | `0xFFFF0028` | None found | ❌ Not implemented |  |
+| `ClassifiedGodDelete` | Low | `0xFFFF002F` | None found | ❌ Not implemented |  |
+| `DirLandQueryBackend` | Low | `0xFFFF0031` | None found | ❌ Not implemented |  |
+| `GroupNoticeAdd` | Low | `0xFFFF003D` | None found | ❌ Not implemented |  |
+| `TeleportRequest` | Low | `0xFFFF003E` | None found | ❌ Not implemented |  |
+| `DataHomeLocationRequest` | Low | `0xFFFF0043` | None found | ❌ Not implemented |  |
+| `DataHomeLocationReply` | Low | `0xFFFF0044` | None found | ❌ Not implemented |  |
+| `AgentSetAppearance` | Low | `0xFFFF0054` | None found | ❌ Not implemented |  |
+| `RequestImage` | High | `0x08` | None found | ❌ Not implemented |  |
+| `RebakeAvatarTextures` | Low | `0xFFFF0057` | None found | ❌ Not implemented |  |
+| `ObjectRotation` | Low | `0xFFFF005D` | None found | ❌ Not implemented |  |
+| `ObjectBypassModUpdate` | Low | `0xFFFF01AF` | None found | ❌ Not implemented |  |
+| `BuyObjectInventory` | Low | `0xFFFF0067` | None found | ❌ Not implemented |  |
+| `ObjectExportSelected` | Low | `0xFFFF007B` | None found | ❌ Not implemented |  |
+| `ReportAutosaveCrash` | Low | `0xFFFF0080` | None found | ❌ Not implemented |  |
+| `NearestLandingRegionRequest` | Low | `0xFFFF0090` | None found | ❌ Not implemented |  |
+| `NearestLandingRegionReply` | Low | `0xFFFF0091` | None found | ❌ Not implemented |  |
+| `NearestLandingRegionUpdated` | Low | `0xFFFF0092` | None found | ❌ Not implemented |  |
+| `TeleportLandingStatusChanged` | Low | `0xFFFF0093` | None found | ❌ Not implemented |  |
+| `ImageData` | High | `0x09` | None found | ❌ Not implemented |  |
+| `ImagePacket` | High | `0x0A` | None found | ❌ Not implemented |  |
+| `ConfirmEnableSimulator` | Medium | `0xFF08` | None found | ❌ Not implemented |  |
+| `KickUserAck` | Low | `0xFFFF00A4` | None found | ❌ Not implemented |  |
+| `SystemKickUser` | Low | `0xFFFF00A6` | None found | ❌ Not implemented |  |
+| `AvatarPropertiesRequestBackend` | Low | `0xFFFF00AA` | None found | ❌ Not implemented |  |
+| `AvatarPropertiesUpdate` | Low | `0xFFFF00AE` | None found | ❌ Not implemented |  |
+| `AvatarInterestsUpdate` | Low | `0xFFFF00AF` | None found | ❌ Not implemented |  |
+| `AvatarNotesUpdate` | Low | `0xFFFF00B1` | None found | ❌ Not implemented |  |
+| `PickGodDelete` | Low | `0xFFFF00BB` | None found | ❌ Not implemented |  |
+| `ParcelDisableObjects` | Low | `0xFFFF00C9` | None found | ❌ Not implemented |  |
+| `RequestParcelTransfer` | Low | `0xFFFF00DC` | None found | ❌ Not implemented |  |
+| `UpdateParcel` | Low | `0xFFFF00DD` | None found | ❌ Not implemented |  |
+| `RemoveParcel` | Low | `0xFFFF00DE` | None found | ❌ Not implemented |  |
+| `MergeParcel` | Low | `0xFFFF00DF` | None found | ❌ Not implemented |  |
+| `LogParcelChanges` | Low | `0xFFFF00E0` | None found | ❌ Not implemented |  |
+| `CheckParcelSales` | Low | `0xFFFF00E1` | None found | ❌ Not implemented |  |
+| `ParcelSales` | Low | `0xFFFF00E2` | None found | ❌ Not implemented |  |
+| `StartAuction` | Low | `0xFFFF00E5` | None found | ❌ Not implemented |  |
+| `ConfirmAuctionStart` | Low | `0xFFFF00E6` | None found | ❌ Not implemented |  |
+| `CompleteAuction` | Low | `0xFFFF00E7` | None found | ❌ Not implemented |  |
+| `CancelAuction` | Low | `0xFFFF00E8` | None found | ❌ Not implemented |  |
+| `CheckParcelAuctions` | Low | `0xFFFF00E9` | None found | ❌ Not implemented |  |
+| `ParcelAuctions` | Low | `0xFFFF00EA` | None found | ❌ Not implemented |  |
+| `ChatPass` | Low | `0xFFFF00EF` | None found | ❌ Not implemented |  |
+| `EdgeDataPacket` | High | `0x18` | None found | ❌ Not implemented |  |
+| `SimStatus` | Medium | `0xFF0C` | None found | ❌ Not implemented |  |
+| `ChildAgentUpdate` | High | `0x19` | None found | ❌ Not implemented |  |
+| `ChildAgentAlive` | High | `0x1A` | None found | ❌ Not implemented |  |
+| `ChildAgentPositionUpdate` | High | `0x1B` | None found | ❌ Not implemented |  |
+| `ChildAgentDying` | Low | `0xFFFF00F0` | None found | ❌ Not implemented |  |
+| `ChildAgentUnknown` | Low | `0xFFFF00F1` | None found | ❌ Not implemented |  |
+| `AtomicPassObject` | High | `0x1C` | None found | ❌ Not implemented |  |
+| `KillChildAgents` | Low | `0xFFFF00F2` | None found | ❌ Not implemented |  |
+| `ScriptSensorRequest` | Low | `0xFFFF00F7` | None found | ❌ Not implemented |  |
+| `ScriptSensorReply` | Low | `0xFFFF00F8` | None found | ❌ Not implemented |  |
+| `DataServerLogout` | Low | `0xFFFF00FB` | None found | ❌ Not implemented |  |
+| `UpdateInventoryItem` | Low | `0xFFFF010A` | None found | ❌ Not implemented |  |
+| `CreateInventoryFolder` | Low | `0xFFFF0111` | None found | ❌ Not implemented |  |
+| `UpdateInventoryFolder` | Low | `0xFFFF0112` | None found | ❌ Not implemented |  |
+| `FetchInventoryDescendents` | Low | `0xFFFF0115` | None found | ❌ Not implemented |  |
+| `InventoryDescendents` | Low | `0xFFFF0116` | None found | ❌ Not implemented |  |
+| `FetchInventory` | Low | `0xFFFF0117` | None found | ❌ Not implemented |  |
+| `FetchInventoryReply` | Low | `0xFFFF0118` | None found | ❌ Not implemented |  |
+| `RequestInventoryAsset` | Low | `0xFFFF011A` | None found | ❌ Not implemented |  |
+| `InventoryAssetResponse` | Low | `0xFFFF011B` | None found | ❌ Not implemented |  |
+| `PurgeInventoryDescendents` | Low | `0xFFFF011D` | None found | ❌ Not implemented |  |
+| `TransferInventory` | Low | `0xFFFF0127` | None found | ❌ Not implemented |  |
+| `TransferInventoryAck` | Low | `0xFFFF0128` | None found | ❌ Not implemented |  |
+| `FormFriendship` | Low | `0xFFFF012B` | None found | ❌ Not implemented |  |
+| `CreateLandmarkForEvent` | Low | `0xFFFF0132` | None found | ❌ Not implemented |  |
+| `EventLocationRequest` | Low | `0xFFFF0133` | None found | ❌ Not implemented |  |
+| `EventLocationReply` | Low | `0xFFFF0134` | None found | ❌ Not implemented |  |
+| `MoneyTransferBackend` | Low | `0xFFFF0138` | None found | ❌ Not implemented |  |
+| `SetStartLocationRequest` | Low | `0xFFFF0144` | None found | ❌ Not implemented |  |
+| `SetStartLocation` | Low | `0xFFFF0145` | None found | ❌ Not implemented |  |
+| `NetTest` | Low | `0xFFFF0146` | None found | ❌ Not implemented |  |
+| `SetCPURatio` | Low | `0xFFFF0147` | None found | ❌ Not implemented |  |
+| `SimCrashed` | Low | `0xFFFF0148` | None found | ❌ Not implemented |  |
+| `UpdateAttachment` | Low | `0xFFFF014B` | None found | ❌ Not implemented |  |
+| `RemoveAttachment` | Low | `0xFFFF014C` | None found | ❌ Not implemented |  |
+| `EmailMessageRequest` | Low | `0xFFFF014F` | None found | ❌ Not implemented |  |
+| `EmailMessageReply` | Low | `0xFFFF0150` | None found | ❌ Not implemented |  |
+| `InternalScriptMail` | Medium | `0xFF10` | None found | ❌ Not implemented |  |
+| `InviteGroupResponse` | Low | `0xFFFF015E` | None found | ❌ Not implemented |  |
+| `GroupActiveProposalsRequest` | Low | `0xFFFF0167` | None found | ❌ Not implemented |  |
+| `GroupActiveProposalItemReply` | Low | `0xFFFF0168` | None found | ❌ Not implemented |  |
+| `GroupVoteHistoryRequest` | Low | `0xFFFF0169` | None found | ❌ Not implemented |  |
+| `GroupVoteHistoryItemReply` | Low | `0xFFFF016A` | None found | ❌ Not implemented |  |
+| `TallyVotes` | Low | `0xFFFF016D` | None found | ❌ Not implemented |  |
+| `LiveHelpGroupRequest` | Low | `0xFFFF017B` | None found | ❌ Not implemented |  |
+| `LiveHelpGroupReply` | Low | `0xFFFF017C` | None found | ❌ Not implemented |  |
+| `AgentWearablesRequest` | Low | `0xFFFF017D` | None found | ❌ Not implemented |  |
+| `AgentWearablesUpdate` | Low | `0xFFFF017E` | None found | ❌ Not implemented |  |
+| `AgentCachedTexture` | Low | `0xFFFF0180` | None found | ❌ Not implemented |  |
+| `AgentCachedTextureResponse` | Low | `0xFFFF0181` | None found | ❌ Not implemented |  |
+| `GroupDataUpdate` | Low | `0xFFFF0184` | None found | ❌ Not implemented |  |
+| `LogTextMessage` | Low | `0xFFFF0187` | None found | ❌ Not implemented |  |
+| `CreateTrustedCircuit` | Low | `0xFFFF0188` | Shared transport only | ❌ Not implemented | Shared transport trust handshake requires a server shared secret. |
+| `DenyTrustedCircuit` | Low | `0xFFFF0189` | Shared transport only | ❌ Not implemented | Shared transport trust handshake requires a server shared secret. |
+| `RequestTrustedCircuit` | Low | `0xFFFF018A` | Shared transport only | ❌ Not implemented | Shared transport helper with no viewer call to establish bidirectional trust found. |
+| `RezSingleAttachmentFromInv` | Low | `0xFFFF018B` | None found | ❌ Not implemented |  |
+| `CreateNewOutfitAttachments` | Low | `0xFFFF018E` | None found | ❌ Not implemented |  |
+| `ParcelRename` | Low | `0xFFFF0192` | None found | ❌ Not implemented |  |
+| `SystemMessage` | Low | `0xFFFF0194` | None found | ❌ Not implemented |  |
+| `MapLayerRequest` | Low | `0xFFFF0195` | None found | ❌ Not implemented |  |
+| `MapLayerReply` | Low | `0xFFFF0196` | None found | ❌ Not implemented |  |
+| `SendPostcard` | Low | `0xFFFF019C` | None found | ❌ Not implemented | The viewer uses the SendPostcard HTTP capability, not this LLUDP message. |
+| `RpcChannelRequest` | Low | `0xFFFF019D` | None found | ❌ Not implemented |  |
+| `RpcChannelReply` | Low | `0xFFFF019E` | None found | ❌ Not implemented |  |
+| `RpcScriptRequestInbound` | Low | `0xFFFF019F` | None found | ❌ Not implemented |  |
+| `RpcScriptReplyInbound` | Low | `0xFFFF01A1` | None found | ❌ Not implemented |  |
+| `ScriptMailRegistration` | Low | `0xFFFF01A2` | None found | ❌ Not implemented |  |
+| `LinkInventoryItem` | Low | `0xFFFF01AA` | None found | ❌ Not implemented |  |
+| `RetrieveIMsExtended` | Low | `0xFFFF01AB` | None found | ❌ Not implemented |  |
+| `JoinGroupRequestExtended` | Low | `0xFFFF01AC` | None found | ❌ Not implemented |  |
+| `CreateGroupRequestExtended` | Low | `0xFFFF01AD` | None found | ❌ Not implemented |  |
+| `GameControlInput` | High | `0x20` | None found | ❌ Not implemented | The viewer sends GameControlData; mentions of GameControlInput in viewer UI comments are not packet sends. |
