@@ -7,13 +7,25 @@ using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Cli
 {
-    internal static partial class Program
+    internal static class SmokeCredentials
     {
         private const int MaxSmokeSettingsBytes = 65_536;
         private const string ProtectedPasswordField = "protectedPassword";
 
+        internal static string NormalizeAccountName(string username)
+        {
+            var name = username.Trim();
+            var separator = name.IndexOfAny([' ', '.', '_']);
+            if (separator < 0)
+            {
+                return $"{name} Resident";
+            }
+
+            return $"{name[..separator]} {name[(separator + 1)..].Trim()}";
+        }
+
         [SupportedOSPlatform("windows")]
-        private static Task<SmokeSettingsResult> ReadSmokeProfilesAsync(bool verifyChat, bool protectOnly, CancellationToken token)
+        internal static Task<SmokeSettingsResult> ReadSmokeProfilesAsync(bool verifyChat, bool protectOnly, CancellationToken token)
         {
             var folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrEmpty(folder))
@@ -279,14 +291,14 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private sealed record SmokeSettingsResult(SmokeClientProfile? First = null, SmokeClientProfile? Second = null,
+        internal sealed record SmokeSettingsResult(SmokeClientProfile? First = null, SmokeClientProfile? Second = null,
             bool Migrated = false, string? Error = null);
+    }
 
-        private sealed class SmokeClientProfile(string username, LoginCredential credential, string? location)
-        {
-            public string Username { get; } = username;
-            public LoginCredential Credential { get; } = credential;
-            public string? Location { get; } = location;
-        }
+    internal sealed class SmokeClientProfile(string username, LoginCredential credential, string? location)
+    {
+        public string Username { get; } = username;
+        public LoginCredential Credential { get; } = credential;
+        public string? Location { get; } = location;
     }
 }

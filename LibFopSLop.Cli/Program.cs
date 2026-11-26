@@ -25,12 +25,14 @@ namespace LibFopSLop.Cli
             var namePreflight = args is ["--live-smoke-test", "--check-display-name"];
             var twoClients = verifyChat || verifyName || namePreflight || verifyGroups;
             var protectOnly = args is ["--live-smoke-test", "--protect-credentials"];
-            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || verifyInventory || verifyInventoryManagement || args is ["--live-smoke-test", "--diagnostic-json"];
+            var expectedRegion = args is ["--live-smoke-test", "--verify-start-region", var region] ? region : null;
+            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || verifyInventory || verifyInventoryManagement
+                || expectedRegion is not null || args is ["--live-smoke-test", "--diagnostic-json"];
             var smoke = diagnostics || args is ["--live-smoke-test"];
             var chatStatus = args is ["--chat-status"];
             if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-avatar | --verify-movement | --verify-jump | --verify-inventory | --verify-inventory-management | --verify-chat | --verify-messaging | --verify-groups | --verify-group-administration | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-start-region \"Region Name\" | --verify-avatar | --verify-movement | --verify-jump | --verify-inventory | --verify-inventory-management | --verify-chat | --verify-messaging | --verify-groups | --verify-group-administration | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
                 return 2;
             }
 
@@ -69,7 +71,7 @@ namespace LibFopSLop.Cli
                 {
                     return await RunSmokeAsync(
                         diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, verifyAvatar, verifyMovement, verifyJump,
-                        verifyInventory, verifyInventoryManagement, verifyGroupAdministration, shutdown.Token);
+                        verifyInventory, verifyInventoryManagement, verifyGroupAdministration, expectedRegion, shutdown.Token);
                 }
 
                 return await RunInteractiveAsync(chatStatus, shutdown.Token);
@@ -121,6 +123,7 @@ namespace LibFopSLop.Cli
             bool verifyInventory,
             bool verifyInventoryManagement,
             bool verifyGroupAdministration,
+            string? expectedRegion,
             CancellationToken token)
         {
             if (!OperatingSystem.IsWindows())
@@ -128,7 +131,7 @@ namespace LibFopSLop.Cli
                 return ReportSmokeSettingsFailure("SmokeCredentialProtectionRequiresWindows", diagnostics);
             }
 
-            var result = await ReadSmokeProfilesAsync(twoClients, protectOnly, token);
+            var result = await SmokeCredentials.ReadSmokeProfilesAsync(twoClients, protectOnly, token);
             if (result.Error is not null)
             {
                 return ReportSmokeSettingsFailure(result.Error, diagnostics);
@@ -193,7 +196,7 @@ namespace LibFopSLop.Cli
                 return await VerifyAvatarAsync(first, verifyMovement, verifyJump, token);
             }
 
-            return await RunSessionAsync(first.Username, first.Credential, first.Location ?? "last", true, token, diagnostics);
+            return await RunSessionAsync(first.Username, first.Credential, first.Location ?? "last", true, token, diagnostics, expectedRegion: expectedRegion);
         }
 
         private static int ReportSmokeSettingsFailure(string code, bool diagnostics)
@@ -235,9 +238,10 @@ namespace LibFopSLop.Cli
         }
 
         private static async Task<int> RunSessionAsync(string username, LoginCredential credential, string start, bool smoke, CancellationToken token,
-            bool diagnostics = false, bool chatStatus = false)
+            bool diagnostics = false, bool chatStatus = false, string? expectedRegion = null)
         {
             var client = new SecondLifeClient(receiveNearbyChat: !smoke);
+            using var regions = client.Subscribe<RegionEnteredEvent>();
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var display = DisplayAsync(client, closed, diagnostics, chatStatus);
             var entered = false;
@@ -247,6 +251,28 @@ namespace LibFopSLop.Cli
             {
                 await client.ConnectAsync(username, credential, start, token);
                 entered = true;
+                if (expectedRegion is not null)
+                {
+                    await using var observations = regions.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    entered = await observations.MoveNextAsync();
+                    if (entered == false)
+                    {
+                        WriteSmokeEvent("failure", "RegionNotObserved", client: 1);
+                    }
+                    else
+                    {
+                        var observed = observations.Current;
+                        entered = string.Equals(observed.Name, expectedRegion, StringComparison.Ordinal);
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "start-region",
+                            code = entered ? "RegionMatched" : "RegionMismatch",
+                            client = 1,
+                            region = DisplayText(observed.Name),
+                        }));
+                    }
+                }
+
                 if (!smoke)
                 {
                     Console.WriteLine("Type nearby chat, /movement for controls, or /quit to log out.");

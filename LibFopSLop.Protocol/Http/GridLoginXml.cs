@@ -182,8 +182,8 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var parts = location.Split('/', StringSplitOptions.TrimEntries);
-            var region = parts[0];
-            if (parts.Length is not (1 or 3 or 4) || region.Length == 0 || region.IndexOfAny([':', '\\', '&', '?', '#']) >= 0 || region.Any(char.IsControl))
+            var region = Uri.UnescapeDataString(parts[0]);
+            if (parts.Length is not (1 or 3 or 4) || region.Length == 0 || region.IndexOfAny(['/', ':', '\\', '&', '?', '#']) >= 0 || region.Any(char.IsControl) == true)
             {
                 throw new GridException(GridErrorCode.InvalidStart);
             }

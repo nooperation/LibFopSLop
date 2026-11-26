@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Text;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
@@ -30,6 +31,9 @@ namespace LibFopSLop.Tests
             var clock = new ManualClock();
             await using var client = new SecondLifeClient(new SessionServices(http.LoginAsync, http.GrantSeedAsync, _ => simulator, clock));
             await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+            using var regions = client.Subscribe<RegionEnteredEvent>();
+            await using var regionEvents = regions.ReadAllAsync(token).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+            var regionReceived = regionEvents.MoveNextAsync().AsTask();
 
             try
             {
@@ -47,7 +51,12 @@ namespace LibFopSLop.Tests
                 await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
                 Assert.False(connect.IsCompleted);
 
-                simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                const string RegionName = "Sandbox - Weapons testing (no damag";
+                var nameBytes = Encoding.UTF8.GetBytes(RegionName + '\0');
+                var regionHandshake = new byte[207 + nameBytes.Length];
+                regionHandshake[5] = (byte)nameBytes.Length;
+                nameBytes.CopyTo(regionHandshake, 6);
+                simulator.Send(MessageId.RegionHandshake, 101, regionHandshake);
                 var handshake = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
                 simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(Guid.Empty));
                 simulator.Send(MessageId.StartPingCheck, 103, [42, 0, 0, 0, 0], PacketFlags.None);
@@ -57,6 +66,7 @@ namespace LibFopSLop.Tests
                 simulator.Send(MessageId.AgentMovementComplete, 105, MovementBody(GridFixture.Agent));
                 await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.MovementConfirmed);
                 Assert.False(connect.IsCompleted);
+                Assert.False(regionReceived.IsCompleted);
 
                 var inboundChat = Convert.FromHexString(
                     "045061740000112233445566778899AABBCCDDEEFFFFEEDDCCBBAA998877665544332211000101010000000000000000000000000300486900");
@@ -65,6 +75,8 @@ namespace LibFopSLop.Tests
                 simulator.Ack(104, handshake.Sequence);
                 await connect.WaitAsync(token);
                 await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.RegionEntered);
+                Assert.True(await regionReceived.WaitAsync(token));
+                Assert.Equal(new RegionEnteredEvent(RegionName, GridFixture.RegionHandle), regionEvents.Current);
                 await simulator.ExpectAsync(MessageId.AgentUpdate, token);
 
                 var chat = await ExpectEventAsync<NearbyChatEvent>(events, _ => true);

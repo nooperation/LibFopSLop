@@ -144,7 +144,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `RequestRegionInfo` | Low | `0xFFFF008D` | Send | ❌ Not implemented |  |
 | `RegionInfo` | Low | `0xFFFF008E` | Handler | ❌ Not implemented |  |
 | `GodUpdateRegionInfo` | Low | `0xFFFF008F` | Send | ❌ Not implemented |  |
-| `RegionHandshake` | Low | `0xFFFF0094` | Handler | 🟡 Partial | Reads only fields required for startup and server-side appearance support. |
+| `RegionHandshake` | Low | `0xFFFF0094` | Handler | 🟡 Partial | Reads the simulator name and fields required for startup and server-side appearance support. |
 | `RegionHandshakeReply` | Low | `0xFFFF0095` | Send | ✅ Implemented | Replies with the supported self-appearance and empty-cache flags. |
 | `CoarseLocationUpdate` | Medium | `0xFF06` | Handler, HTTP handler | ❌ Not implemented |  |
 | `LayerData` | High | `0x0B` | Handler | ❌ Not implemented |  |

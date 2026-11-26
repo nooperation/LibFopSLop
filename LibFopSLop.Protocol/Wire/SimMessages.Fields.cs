@@ -163,6 +163,13 @@ namespace LibFopSLop.Protocol.Wire
                 return read;
             }
 
+            public bool TryFloat32(out float value)
+            {
+                var read = TryUInt32(out var bits);
+                value = BitConverter.UInt32BitsToSingle(bits);
+                return read;
+            }
+
             public bool TryString8(out string value)
             {
                 return TryString(sizeof(byte), out value);

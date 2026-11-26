@@ -162,14 +162,7 @@ namespace LibFopSLop.Cli
 
         private static string NormalizeChatAccount(string name)
         {
-            var trimmed = name.Trim();
-            var separator = trimmed.IndexOfAny([' ', '.', '_']);
-            if (separator < 0)
-            {
-                return $"{trimmed} Resident";
-            }
-
-            return $"{trimmed[..separator]} {trimmed[(separator + 1)..].Trim()}";
+            return SmokeCredentials.NormalizeAccountName(name);
         }
 
         private sealed class ChatProbe(string sender)

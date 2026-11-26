@@ -43,6 +43,39 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
+        [InlineData("Sandbox%20-%20Weapons%20testing%20%28no%20damag/233/188/21", "uri:Sandbox - Weapons testing (no damag&233&188&21")]
+        [InlineData("Sandbox - Weapons testing (no damag/233/188/21", "uri:Sandbox - Weapons testing (no damag&233&188&21")]
+        [InlineData("Caf%C3%A9%20%2B%20%2520/1/2/3", "uri:Caf\u00e9 + %20&1&2&3")]
+        [InlineData("A+B/1/2/3", "uri:A+B&1&2&3")]
+        public async Task LoginDecodesOnlyTheRegionComponentOnce(string start, string expected)
+        {
+            using var grid = new GridHttp(new StubHttpHandler(async (request, token) =>
+            {
+                var xml = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                var location = xml.Descendants("member").Single(member => member.Element("name")!.Value == "start");
+                Assert.Equal(expected, location.Element("value")!.Value);
+                return GridFixture.Ok(GridFixture.LoginResponse());
+            }));
+
+            await grid.LoginAsync("Example", "abc", start, TestContext.Current.CancellationToken);
+        }
+
+        [Theory]
+        [InlineData("Region%2FName/1/2/3")]
+        [InlineData("Region%26Name/1/2/3")]
+        [InlineData("Region%00Name/1/2/3")]
+        public async Task LoginRejectsDecodedStartDelimitersAndControlCharacters(string start)
+        {
+            using var grid = new GridHttp(new StubHttpHandler((_, _) =>
+                throw new InvalidOperationException("Invalid locations must not reach HTTP.")));
+
+            var failure = await Assert.ThrowsAsync<GridException>(() =>
+                grid.LoginAsync("Example", "abc", start, TestContext.Current.CancellationToken));
+
+            Assert.Equal(GridErrorCode.InvalidStart, failure.Code);
+        }
+
+        [Theory]
         [InlineData("false", "key", GridErrorCode.LoginRejected)]
         [InlineData("false", "mfa_challenge", GridErrorCode.MfaRequired)]
         [InlineData("false", "tos", GridErrorCode.TermsRequired)]

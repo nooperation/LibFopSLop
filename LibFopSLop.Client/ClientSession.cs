@@ -45,6 +45,7 @@ namespace LibFopSLop.Client
         private ConnectionStage _stage = ConnectionStage.Authenticating;
         private uint? _useCircuit;
         private uint? _handshake;
+        private string _regionName = string.Empty;
         private uint? _movementRequest;
         private Movement? _movement;
         private bool _circuitConfirmed;
@@ -430,7 +431,7 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.RegionHandshake when _handshake is null:
-                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake) == false)
+                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake, out _regionName) == false)
                     {
                         _invalidHandshakes++;
                         break;
@@ -541,6 +542,7 @@ namespace LibFopSLop.Client
 
             _ready = true;
             Publish(ConnectionStage.RegionEntered);
+            _events.TryWrite(new RegionEnteredEvent(_regionName, login.RegionHandle));
             if (_avatarPosition is { } position)
             {
                 _events.TryWrite(new AvatarPositionEvent(login.RegionHandle, position));

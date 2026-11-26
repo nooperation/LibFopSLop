@@ -121,49 +121,90 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake)
         {
+            return TryReadHandshake(body, out supportsServerBake, out _);
+        }
+
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName)
+        {
             supportsServerBake = false;
-            const int regionInfoPrefix = 5;
-            const int regionInfoSuffix = 201;
-            if (body.Length < regionInfoPrefix || !TryReadField(ref body, regionInfoPrefix, 1, out _))
-            {
-                return false;
-            }
-            if (body.Length < regionInfoSuffix)
+            regionName = string.Empty;
+            var reader = new FieldReader(body);
+            if (reader.TryUInt32(out var ignoredRegionFlags) == false
+                || reader.TryUInt8(out var ignoredSimAccess) == false
+                || reader.TryString8(out var name) == false
+                || reader.TryGuid(out var ignoredSimOwner) == false
+                || reader.TryBool(out var ignoredIsEstateManager) == false
+                || reader.TryFloat32(out var ignoredWaterHeight) == false
+                || reader.TryFloat32(out var ignoredBillableFactor) == false
+                || reader.TryGuid(out var ignoredCacheId) == false)
             {
                 return false;
             }
 
-            body = body[regionInfoSuffix..];
+            const int TerrainTextureCount = 8;
+            for (var index = 0; index < TerrainTextureCount; index++)
+            {
+                if (reader.TryGuid(out var ignoredTerrainTexture) == false)
+                {
+                    return false;
+                }
+            }
+
+            const int TerrainHeightCount = 8;
+            for (var index = 0; index < TerrainHeightCount; index++)
+            {
+                if (reader.TryFloat32(out var ignoredTerrainHeight) == false)
+                {
+                    return false;
+                }
+            }
+
+            regionName = name;
             // The template reader permits missing trailing blocks for older simulators.
-            if (body.IsEmpty)
+            if (reader.AtEnd == true)
             {
                 return true;
             }
-            if (body.Length < GuidSize)
+            if (reader.TryGuid(out var ignoredRegionId) == false)
             {
                 return false;
             }
 
-            body = body[GuidSize..];
-            if (body.IsEmpty)
+            if (reader.AtEnd == true)
             {
                 return true;
             }
-            if (!TryReadField(ref body, 8, 1, out _) || !TryReadField(ref body, 0, 1, out _) || !TryReadField(ref body, 0, 1, out _))
+            if (reader.TryInt32(out var ignoredCpuClassId) == false
+                || reader.TryInt32(out var ignoredCpuRatio) == false
+                || reader.TryString8(out var ignoredColoName) == false
+                || reader.TryString8(out var ignoredProductSku) == false
+                || reader.TryString8(out var ignoredProductName) == false)
             {
                 return false;
             }
 
-            if (body.IsEmpty)
+            if (reader.AtEnd == true)
             {
                 return true;
             }
-            if (body.Length != 1 + body[0] * 2 * sizeof(ulong))
+            if (reader.TryBlockCount(out var regionInfo4Count) == false || reader.Remaining != regionInfo4Count * 2 * sizeof(ulong))
             {
                 return false;
             }
 
-            supportsServerBake = body[0] != 0 && (BinaryPrimitives.ReadUInt64LittleEndian(body[9..]) & 1) != 0;
+            for (var index = 0; index < regionInfo4Count; index++)
+            {
+                if (reader.TryUInt64(out var ignoredExtendedFlags) == false || reader.TryUInt64(out var protocols) == false)
+                {
+                    return false;
+                }
+
+                if (index == 0)
+                {
+                    supportsServerBake = (protocols & 1) != 0;
+                }
+            }
+
             return true;
         }
 

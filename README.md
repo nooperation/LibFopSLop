@@ -1,6 +1,6 @@
 # LibFopSLop
 
-LibFopSLop is a headless Second Life client for text chat and avatar movement in the initial region. The existing `LibFopSLop.slnx` contains `Protocol` (LLUDP and HTTP), `Client` (headless session API), `Cli` (terminal UI), and `Tests`. All projects target `net11.0` using the installed .NET SDK 11.0.100. The libraries do not need the official viewer or its template at runtime.
+LibFopSLop is a headless Second Life client for text chat and avatar movement in the initial region. The existing `LibFopSLop.slnx` contains `Protocol` (LLUDP and HTTP), `Client` (headless session API), `Cli` (terminal UI and live smoke checks), `LiveTests` (minimal live experiment runner), and `Tests` (offline xUnit). All projects target `net11.0` using the installed .NET SDK 11.0.100. The libraries do not need the official viewer or its template at runtime.
 
 See [LLUDP message coverage](docs/udp-message-coverage.md) for the complete official message-template inventory and current implementation status. The table can be regenerated from a configurable local viewer checkout with `tools/Generate-UdpMessageCoverage.ps1`.
 
@@ -16,7 +16,7 @@ dotnet run --project LibFopSLop.Cli
 
 `dotnet test` runs the offline xUnit suite. It uses synthetic packets, fake HTTP and UDP transports, and simulated time for timeout tests. It does not read credentials, use the viewer checkout, or contact the live grid.
 
-Enter a Second Life username (`Resident` is implied for a one-part name) and a password at the hidden prompt. Choose `last`, `home`, or a start location like `Region Name/128/128/25`. Once `RegionEntered` appears, ordinary lines are sent as nearby chat. Use `/quit` or Ctrl+C to log out. A `PeerConfirmed` outcome means a validated simulator reply was received; `TimedOut` means the socket closed locally without it.
+Enter a Second Life username (`Resident` is implied for a one-part name) and a password at the hidden prompt. Choose `last`, `home`, or a start location like `Region Name/128/128/25`. The region component also accepts percent-encoded names copied from the viewer, such as `Sandbox%20-%20Weapons%20testing%20%28no%20damag/233/188/21`; it is decoded once, and literal `+` characters remain unchanged. Once `RegionEntered` appears, ordinary lines are sent as nearby chat. Use `/quit` or Ctrl+C to log out. A `PeerConfirmed` outcome means a validated simulator reply was received; `TimedOut` means the socket closed locally without it.
 
 The CLI collects interactive passwords in `SecureString`, hashes them before starting a session, and clears the temporary plaintext buffers. The session and HTTPS login request still need the legacy password-equivalent verifier; do not log it or the request body.
 
@@ -190,6 +190,23 @@ The explicit `--live-smoke-test --verify-groups` mode is pinned to the `badcoder
 - `GridHttp.DiscoverCapabilitiesAsync` negotiates the seed grants; `GridHttp.Capabilities.cs` handles named requests and event queue exchanges. `LlsdXml` handles LLSD values and XML serialization for all of them.
 - `ClientSession` owns startup, UDP, and logout. To see which step completed or failed without attaching a debugger, run the smoke command with `--diagnostic-json`.
 
+## Live experiment boilerplate (Windows)
+
+`LibFopSLop.LiveTests` is a small console project for temporary live-grid experiments. It is built with the solution but is not an xUnit project and is never run by `dotnet test`. Run it explicitly:
+
+```powershell
+dotnet run --project .\LibFopSLop.LiveTests -- --bots 1
+dotnet run --project .\LibFopSLop.LiveTests -- --bots 2
+```
+
+No arguments defaults to one bot. The runner uses the first one or two profiles from the same private `%LOCALAPPDATA%\LibFopSLop\smoke-test.json` documented below. Two-bot mode requires distinct accounts and a configured location for both. Credentials are handled by a source-linked `LibFopSLop.Cli\SmokeCredentials.cs`, including the existing current-user DPAPI migration; neither library reads the file, and no credential handling is duplicated.
+
+`RunExperimentAsync` in `LibFopSLop.LiveTests\Program.cs` is the temporary customization point. Both requested bots have completed circuit readiness before it is called. The committed baseline does nothing beyond connecting, observing sanitized connection milestones, and requiring peer-confirmed logout for every bot. It sends no chat, movement input, or membership/inventory edits; normal client startup still initializes the existing outfit and neutral hover preference as described above. Subscribe before connection in `RunAsync` if an experiment needs initial events.
+
+The runner has a 65-second deadline per requested bot and handles Ctrl+C with bounded session logout. A failed startup or experiment still closes every client. Exit code `0` means the experiment and all peer-confirmed logouts succeeded; `1` means a runtime failure, cancellation, or unconfirmed logout; `2` means invalid arguments, profiles, or platform. Keep temporary experiment code and any sensitive output out of commits unless a permanent check is explicitly requested. Existing live-grid safety restrictions apply.
+
+Both baseline bot modes passed on the live grid on November 26, 2026, with region entry and peer-confirmed logout for every requested bot. The first-profile encoded sandbox start also passed the exact-name verification below.
+
 ## Opt-in live smoke test (Windows)
 
 Create `%LOCALAPPDATA%\LibFopSLop\smoke-test.json` yourself, outside the repository. For example, open the file in an editor using PowerShell:
@@ -234,6 +251,14 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --diagnostic-json
 ```
 
 This writes one JSON object per stage, failure, or logout outcome. It includes elapsed time, safe HTTP/socket error classifications, and aggregate circuit observations when available. It excludes credentials, server-provided text, URLs, session identifiers, chat, and packet contents. The process exit code still determines whether the smoke test passed.
+
+To check the first smoke profile's configured location against the actual simulator name, run:
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-start-region "Sandbox - Weapons testing (no damag"
+```
+
+This opt-in mode additionally prints the simulator-reported region name. It requires an exact, case-sensitive name match from `RegionEnteredEvent` after circuit readiness and a peer-confirmed logout. It sends no chat or movement input and does not use the second profile. A successful login alone is insufficient because the grid can place an avatar in a fallback region. Library callers can subscribe to `RegionEnteredEvent` before connecting to receive the name from `RegionHandshake` and the region handle validated by `AgentMovementComplete`.
 
 This mode uses the official login URI with no endpoint override or HTTP proxy, reports sanitized milestones, and returns nonzero on a failed required stage or unconfirmed logout. It sends no chat and does not verify chat. The session has a startup deadline of 55 seconds and a bounded six-second logout attempt, including best-effort cleanup on failure.
 

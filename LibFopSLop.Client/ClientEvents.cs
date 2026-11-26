@@ -27,6 +27,8 @@ namespace LibFopSLop.Client
 
     public sealed record ConnectionEvent(ConnectionStage Stage) : ClientEvent;
 
+    public sealed record RegionEnteredEvent(string Name, ulong RegionHandle) : ClientEvent;
+
     public sealed record ConnectionFailureEvent(ConnectionStage Stage, string Code) : ClientEvent
     {
         public int? HttpStatus { get; init; }

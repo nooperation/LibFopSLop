@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
+    <Compile Include="..\LibFopSLop.Cli\SmokeCredentials.cs" Link="SmokeCredentials.cs" />
+  </ItemGroup>
+
+</Project>
