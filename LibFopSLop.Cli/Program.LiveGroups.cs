@@ -9,7 +9,7 @@ namespace LibFopSLop.Cli
     {
         private static readonly Guid s_smokeGroup = new("79f9ab8a-7de2-bb83-06a1-e1b119307fb0");
 
-        private static async Task<int> VerifyGroupsAsync(SmokeClientProfile first, SmokeClientProfile second, CancellationToken token)
+        private static async Task<int> VerifyGroupsAsync(SmokeClientProfile first, SmokeClientProfile second, bool administration, CancellationToken token)
         {
             if (!NormalizeChatAccount(first.Username).Equals("badcoder Resident", StringComparison.OrdinalIgnoreCase)
                 || !NormalizeChatAccount(second.Username).Equals("nopbot Resident", StringComparison.OrdinalIgnoreCase))
@@ -32,6 +32,43 @@ namespace LibFopSLop.Cli
             {
                 await owner.ConnectAsync(first.Username, first.Credential, first.Location ?? "last", token);
                 await member.ConnectAsync(second.Username, second.Credential, second.Location ?? "last", token);
+                if (administration == true)
+                {
+                    stage = "Administration";
+                    await VerifyGroupAdministrationAsync(owner, member, memberEvents.Reader, clock, token);
+                }
+                else
+                {
+                    await VerifyGroupMessagingAndMembershipAsync();
+                }
+
+                passed = true;
+            }
+            catch (ConnectionException error)
+            {
+                WriteSmokeEvent("group", error.Code, error.Stage, clock.ElapsedMilliseconds);
+            }
+            catch (GridException error)
+            {
+                WriteSmokeEvent("group", $"{stage}:{error.Code}", elapsedMs: clock.ElapsedMilliseconds, httpStatus: error.HttpStatus);
+            }
+            catch (GroupException error)
+            {
+                WriteSmokeEvent("group", $"{stage}:{error.Code}", elapsedMs: clock.ElapsedMilliseconds);
+            }
+            catch (TimeoutException)
+            {
+                WriteSmokeEvent("group", $"{stage}TimedOut", elapsedMs: clock.ElapsedMilliseconds);
+            }
+            finally
+            {
+                logout = await Task.WhenAll(CloseChatCheckClientAsync(owner, observingOwner, 1, clock), CloseChatCheckClientAsync(member, observingMember, 2, clock));
+            }
+
+            return passed && logout.All(result => result == LogoutOutcome.PeerConfirmed) ? 0 : 1;
+
+            async Task VerifyGroupMessagingAndMembershipAsync()
+            {
                 var ownerId = owner.GetAgentId();
                 var memberId = member.GetAgentId();
                 stage = "OwnerRoster";
@@ -101,30 +138,7 @@ namespace LibFopSLop.Cli
 
                 stage = "LeaveBanDeclineAndRejoin";
                 await VerifyGroupMembershipCycleAsync(owner, member, memberEvents.Reader, clock, token);
-                passed = true;
             }
-            catch (ConnectionException error)
-            {
-                WriteSmokeEvent("group", error.Code, error.Stage, clock.ElapsedMilliseconds);
-            }
-            catch (GridException error)
-            {
-                WriteSmokeEvent("group", $"{stage}:{error.Code}", elapsedMs: clock.ElapsedMilliseconds, httpStatus: error.HttpStatus);
-            }
-            catch (GroupException error)
-            {
-                WriteSmokeEvent("group", $"{stage}:{error.Code}", elapsedMs: clock.ElapsedMilliseconds);
-            }
-            catch (TimeoutException)
-            {
-                WriteSmokeEvent("group", $"{stage}TimedOut", elapsedMs: clock.ElapsedMilliseconds);
-            }
-            finally
-            {
-                logout = await Task.WhenAll(CloseChatCheckClientAsync(owner, observingOwner, 1, clock), CloseChatCheckClientAsync(member, observingMember, 2, clock));
-            }
-
-            return passed && logout.All(result => result == LogoutOutcome.PeerConfirmed) ? 0 : 1;
         }
 
         private static async Task VerifyGroupMembershipCycleAsync(
@@ -254,7 +268,7 @@ namespace LibFopSLop.Cli
             await foreach (var update in client.ReadEventsAsync())
             {
                 WriteSmokeUpdate(update, clock.ElapsedMilliseconds, role);
-                if (update is GroupInvitationEvent or GroupMembershipEvent or GroupChatMessageEvent or ActiveGroupEvent or GroupNoticeEvent)
+                if (update is GroupInvitationEvent or GroupMembershipEvent or GroupChatMessageEvent or ActiveGroupEvent or GroupNoticeEvent or GroupNoticePageEvent or RequestedGroupNoticeEvent)
                 {
                     events.TryWrite(update);
                 }

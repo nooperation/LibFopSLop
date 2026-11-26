@@ -480,6 +480,9 @@ namespace LibFopSLop.Client
                 case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.LeaveGroupReply when _ready && !_closing:
                     HandleGroupPacket(packet, login.Agent);
                     break;
+                case MessageId.GroupProfileReply or MessageId.GroupRoleMembersReply or MessageId.EjectGroupMemberReply or MessageId.GroupNoticesListReply when _ready && !_closing:
+                    HandleGroupAdministrationReply(packet, login.Agent);
+                    break;
             }
         }
 

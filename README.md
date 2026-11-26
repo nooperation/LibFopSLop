@@ -2,6 +2,8 @@
 
 LibFopSLop is a headless Second Life client for text chat and avatar movement in the initial region. The existing `LibFopSLop.slnx` contains `Protocol` (LLUDP and HTTP), `Client` (headless session API), `Cli` (terminal UI), and `Tests`. All projects target `net11.0` using the installed .NET SDK 11.0.100. The libraries do not need the official viewer or its template at runtime.
 
+See [LLUDP message coverage](docs/udp-message-coverage.md) for the complete official message-template inventory and current implementation status. The table can be regenerated from a configurable local viewer checkout with `tools/Generate-UdpMessageCoverage.ps1`.
+
 ## Build and run
 
 From the solution directory:
@@ -118,6 +120,12 @@ Each test message is a bare GUID. The check matches recipient events in both dir
 `InviteToGroupAsync` invites an avatar into a group, optionally into a specified role. Handle `GroupInvitationEvent` and call `RespondToGroupInvitationAsync` to accept a free invitation or decline. A queued response is not proof of membership; look for `GroupMembershipEvent` or read the roster. `LeaveGroupAsync` waits for a matching successful server reply. Open a group conversation with `StartGroupChatAsync`, then use `SendGroupChatAsync` and read `GroupChatMessageEvent`.
 
 The client supports roster, role and title reads, active-group selection, and ban-list reads and updates (`GetGroupBansAsync` and `SetGroupBanAsync`). `SendGroupNoticeAsync` sends text notices; `GroupNoticeEvent` reports incoming notices. Sending or accepting inventory attachments, paid or offline invitations, and ownership changes are not supported.
+
+The headless group administration API also reads group profiles and role assignments, creates/edits/deletes custom roles, assigns or removes members from roles, selects a group title, and ejects individual members. Role creation returns the server-assigned ID. Role edits, settings changes (`UpdateGroupSettingsAsync`), and title selection queue packets; read the corresponding state back before treating a change as applied. `RequestGroupNoticeHistoryAsync` streams `GroupNoticePageEvent` pages without a final-page marker; `RequestGroupNoticeAsync` requests a stored notice and reports it separately as `RequestedGroupNoticeEvent`.
+
+`--live-smoke-test --verify-group-administration` is pinned to Bad Coders, `badcoder` and `nopbot`. It reads an existing notice, creates and removes a temporary zero-power role, tests assignment and title selection on `nopbot`, then ejects and reinvites only `nopbot`. It restores the recorded roles, title and active group where applicable. It does not post notices, edit group settings, ban anyone, or disband the group. Run only when the accounts are not otherwise logged in.
+
+This is not full viewer parity: direct enrollment, per-membership notice/profile preferences, group accounting, notice attachments, and legacy proposals/voting are still unimplemented. Group creation, disbanding, land contribution, and Live Help are outside this scope.
 
 The explicit `--live-smoke-test --verify-groups` mode is pinned to the `badcoder` and `nopbot` smoke profiles and the Bad Coders group. In addition to checking group chat and roster/roles/titles, it **posts one real group notice**. It has only `nopbot` leave, verifies a temporary ban and its removal, declines an invitation, and accepts a fresh invitation to restore membership. A failed run may require checking `nopbot`'s membership or active group before retrying. The smoke never has `badcoder` leave or attempts to disband the group.
 

@@ -80,7 +80,8 @@ namespace LibFopSLop.Client
             var separator = message.Text.IndexOf('|');
             if (separator >= 0 && SimMessages.TryReadGroupNotice(bucket, out var group, out var attachment))
             {
-                _events.TryWrite(new GroupNoticeEvent(group, message.SenderName, message.Text[..separator], message.Text[(separator + 1)..], attachment));
+                var notice = new GroupNoticeEvent(group, message.SenderName, message.Text[..separator], message.Text[(separator + 1)..], attachment);
+                _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
             }
         }
 
@@ -289,7 +290,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var zeroCode = command.Kind is MessageId.ImprovedInstantMessage or MessageId.ActivateGroup;
+            var zeroCode = command.Kind is MessageId.ImprovedInstantMessage or MessageId.ActivateGroup or MessageId.UpdateGroupInfo;
             _chatInFlight.Add(_circuit.Send(command.Kind, command.Body, true, zeroCode, Now));
             command.Sent.TrySetResult();
         }
@@ -413,6 +414,35 @@ namespace LibFopSLop.Client
             }
 
             return true;
+        }
+
+        private void PublishGroupMembershipEnded(LlsdXml.Map body)
+        {
+            if (body.Entries.GetValueOrDefault("body") is LlsdXml.Map nested)
+            {
+                body = nested;
+            }
+
+            if (body.Entries.GetValueOrDefault("AgentData") is not LlsdXml.Array { Items.Count: 1 } agents
+                || agents.Items[0] is not LlsdXml.Map agent
+                || ConversationId(agent, "AgentID") != AgentId)
+            {
+                return;
+            }
+
+            var group = ConversationId(agent, "GroupID");
+            if (group == Guid.Empty)
+            {
+                return;
+            }
+
+            if (_groupStarts.TryRemove(group, out var start))
+            {
+                start.TrySetException(new GroupException("GroupMembershipEnded"));
+            }
+
+            _groupChats.TryRemove(group, out _);
+            _events.TryWrite(new GroupMembershipEndedEvent(group));
         }
 
         private sealed record GroupCommand(MessageId Kind, byte[] Body, CancellationToken Token, TaskCompletionSource Sent) : Input;

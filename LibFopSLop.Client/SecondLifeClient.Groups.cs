@@ -7,6 +7,8 @@ namespace LibFopSLop.Client
 
     public sealed record GroupMembershipEvent(Guid GroupId, string Name) : ClientEvent;
 
+    public sealed record GroupMembershipEndedEvent(Guid GroupId) : ClientEvent;
+
     public sealed record GroupNoticeEvent(Guid GroupId, string SenderName, string Subject, string Text, bool HasAttachment) : ClientEvent;
 
     public sealed record GroupChatMessageEvent(Guid GroupId, Guid SenderId, string SenderName, string Text) : ClientEvent;

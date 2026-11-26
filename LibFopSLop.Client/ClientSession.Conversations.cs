@@ -105,7 +105,7 @@ namespace LibFopSLop.Client
             {
                 PublishGroupInvitation(message, bucket, ownAgent);
             }
-            else if (message.Dialog == InstantDialog.GroupNotice)
+            else if (message.Dialog is InstantDialog.GroupNotice or InstantDialog.GroupNoticeRequested)
             {
                 PublishGroupNotice(message, bucket);
             }
@@ -175,6 +175,9 @@ namespace LibFopSLop.Client
                     break;
                 case "AgentGroupDataUpdate":
                     PublishGroupMembership(body);
+                    break;
+                case "AgentDropGroup":
+                    PublishGroupMembershipEnded(body);
                     break;
             }
         }

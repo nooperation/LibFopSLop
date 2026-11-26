@@ -11,6 +11,7 @@ namespace LibFopSLop.Protocol.Wire
         SessionMessage = 17,
         SessionLeave = 18,
         GroupNotice = 32,
+        GroupNoticeRequested = 37,
         GroupInvitationAccept = 35,
         GroupInvitationDecline = 36,
     }
