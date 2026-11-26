@@ -32,6 +32,55 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void GroupEjectEncodesOneEjectDataRow()
+        {
+            var group = Guid.Parse("11111111-2222-3333-4444-555555555555");
+            var member = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+            var expected = Convert.FromHexString("11111111222233334444555555555555" + "01" + "AAAAAAAABBBBCCCCDDDDEEEEEEEEEEEE");
+
+            var body = SimMessages.EjectGroupMember(GridFixture.Agent, GridFixture.Session, group, member);
+
+            Assert.Equal(expected, body[32..]);
+        }
+
+        [Theory]
+        [InlineData(true, "00000000")]
+        [InlineData(false, "01000000")]
+        public void GroupRoleMembershipEncodesOneRoleChangeRow(bool add, string change)
+        {
+            var group = Guid.Parse("11111111-2222-3333-4444-555555555555");
+            var role = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");
+            var member = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+            var expected = Convert.FromHexString("11111111222233334444555555555555" + "01" + "112233445566778899AABBCCDDEEFF00"
+                + "AAAAAAAABBBBCCCCDDDDEEEEEEEEEEEE" + change);
+
+            var body = SimMessages.GroupRoleMembership(GridFixture.Agent, GridFixture.Session, group, role, member, add);
+
+            Assert.Equal(expected, body[32..]);
+        }
+
+        [Fact]
+        public void GroupNoticePageReadsRowsAndRejectsMalformedBodies()
+        {
+            var header = new string('0', 64); // AgentID and GroupID are not used by the page decoder.
+            const string row = "112233445566778899AABBCCDDEEFF00" + "04030201" + "0400426F7400" + "0300486900" + "0106";
+            var body = Convert.FromHexString(header + "01" + row);
+
+            Assert.True(SimMessages.TryReadGroupNoticePage(body, out var notices));
+            var notice = Assert.Single(notices);
+            Assert.Equal(new GroupNoticeSummary(Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00"), DateTimeOffset.FromUnixTimeSeconds(0x01020304), "Bot", "Hi", true, 6), notice);
+            Assert.False(SimMessages.TryReadGroupNoticePage(body.AsSpan()[..^1], out _));
+            Assert.False(SimMessages.TryReadGroupNoticePage(Convert.FromHexString(header + "02" + row), out _));
+            Assert.False(SimMessages.TryReadGroupNoticePage(Convert.FromHexString(header + "01" + row + "FF"), out var trailing));
+            Assert.Empty(trailing);
+            Assert.False(SimMessages.TryReadGroupNoticePage(Convert.FromHexString(header + "01" + row[..^4] + "0206"), out _));
+
+            var sentinel = Convert.FromHexString(header + "01" + new string('0', 52));
+            Assert.True(SimMessages.TryReadGroupNoticePage(sentinel, out var empty));
+            Assert.Empty(empty);
+        }
+
+        [Fact]
         public void DirectInstantMessageUsesCanonicalIdsAndBoundedStringFields()
         {
             var peer = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");

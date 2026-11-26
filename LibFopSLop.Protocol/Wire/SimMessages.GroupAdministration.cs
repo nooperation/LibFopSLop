@@ -1,6 +1,3 @@
-using System.Buffers.Binary;
-using System.Text;
-
 namespace LibFopSLop.Protocol.Wire
 {
     public sealed record GroupSettings(string Charter, bool ShowInSearch, Guid InsigniaId, int EnrollmentFee, bool OpenEnrollment, bool AllowPublish, bool MaturePublish);
@@ -13,27 +10,44 @@ namespace LibFopSLop.Protocol.Wire
 
     public static partial class SimMessages
     {
+        private const uint MaxGroupRolePairs = 100000;
+
+        private enum RoleMembershipChange : uint
+        {
+            Add = 0,
+            Remove = 1,
+        }
+
         internal static bool TryReadGroupProfile(ReadOnlySpan<byte> body, Guid agent, Guid group, out GroupProfile? profile)
         {
             profile = null;
-            if (body.Length < 32 || ReadGuid(body) != agent || ReadGuid(body[16..]) != group
-                || TryReadField(ref body, 32, 1, out var name) == false
-                || TryReadField(ref body, 0, 2, out var charter) == false || body.IsEmpty)
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var recipient) == false
+                || recipient != agent
+                || reader.TryGuid(out var groupId) == false
+                || groupId != group
+                || reader.TryString8(out var name) == false
+                || reader.TryString16(out var charter) == false
+                || reader.TryBool(out var show) == false
+                || reader.TryString8(out var title) == false
+                || reader.TryUInt64(out var powers) == false
+                || reader.TryGuid(out var insignia) == false
+                || reader.TryGuid(out var founder) == false
+                || reader.TryInt32(out var fee) == false
+                || reader.TryBool(out var open) == false
+                || reader.TryInt32(out var balance) == false
+                || reader.TryInt32(out var members) == false
+                || reader.TryInt32(out var roles) == false
+                || reader.TryBool(out var publish) == false
+                || reader.TryBool(out var mature) == false
+                || reader.TryGuid(out var ownerRole) == false
+                || reader.AtEnd == false)
             {
                 return false;
             }
 
-            var show = body[0] != 0;
-            if (TryReadField(ref body, 1, 1, out var title) == false || body.Length != 75)
-            {
-                return false;
-            }
-
-            var settings = new GroupSettings(ReadString(charter), show, ReadGuid(body[8..]), BinaryPrimitives.ReadInt32LittleEndian(body[40..]),
-                body[44] != 0, body[57] != 0, body[58] != 0);
-            profile = new GroupProfile(group, ReadString(name), ReadGuid(body[24..]), ReadGuid(body[59..]), settings, ReadString(title),
-                BinaryPrimitives.ReadUInt64LittleEndian(body), BinaryPrimitives.ReadInt32LittleEndian(body[49..]),
-                BinaryPrimitives.ReadInt32LittleEndian(body[53..]), BinaryPrimitives.ReadInt32LittleEndian(body[45..]));
+            var settings = new GroupSettings(charter, show, insignia, fee, open, publish, mature);
+            profile = new GroupProfile(group, name, founder, ownerRole, settings, title, powers, members, roles, balance);
             return true;
         }
 
@@ -41,71 +55,82 @@ namespace LibFopSLop.Protocol.Wire
         {
             total = 0;
             pairs = [];
-            if (body.Length < 53 || MatchesGroupReply(body, agent, group, request) == false || body.Length != 53 + body[52] * 32)
+            var reader = new FieldReader(body);
+            if (TryReadGroupReplyIds(ref reader, agent, group, request) == false
+                || reader.TryUInt32(out var pairTotal) == false
+                || reader.TryBlockCount(out var count) == false
+                || reader.Remaining != count * (2 * GuidSize))
             {
                 return false;
             }
 
-            total = BinaryPrimitives.ReadUInt32LittleEndian(body[48..]);
-            if (total > 100000 || total < body[52])
+            total = pairTotal;
+            if (total > MaxGroupRolePairs || total < count)
             {
                 return false;
             }
 
-            pairs = new GroupRoleMember[body[52]];
-            body = body[53..];
-            for (var i = 0; i < pairs.Length; i++)
+            var rows = new GroupRoleMember[count];
+            for (var i = 0; i < rows.Length; i++)
             {
-                var member = ReadGuid(body[16..]);
-                if (member == Guid.Empty)
+                if (reader.TryGuid(out var role) == false || reader.TryGuid(out var member) == false || member == Guid.Empty)
                 {
                     return false;
                 }
 
-                pairs[i] = new GroupRoleMember(ReadGuid(body), member);
-                body = body[32..];
+                rows[i] = new GroupRoleMember(role, member);
             }
 
+            pairs = rows;
             return true;
         }
 
         internal static byte[] EjectGroupMember(Guid agent, Guid session, Guid group, Guid member)
         {
-            var body = AgentBody(agent, session, 33);
-            WriteGuid(body.AsSpan(32), group);
-            body[48] = 1;
-            WriteGuid(body.AsSpan(49), member);
+            var body = AgentBody(agent, session, GuidSize + BlockCountSize + GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.BlockCount(1); // EjectData
+            writer.Guid(member);
             return body;
         }
 
         internal static bool TryReadGroupNoticePage(ReadOnlySpan<byte> body, out GroupNoticeSummary[] notices)
         {
             notices = [];
-            if (body.Length < 33)
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out _) == false // AgentID
+                || reader.TryGuid(out _) == false // GroupID
+                || reader.TryBlockCount(out var count) == false)
             {
                 return false;
             }
 
-            var rows = new GroupNoticeSummary[body[32]];
-            body = body[33..];
+            var rows = new GroupNoticeSummary[count];
             for (var i = 0; i < rows.Length; i++)
             {
-                var row = body;
-                if (TryReadField(ref body, 20, 2, out var sender) == false || TryReadField(ref body, 0, 2, out var subject) == false
-                    || body.Length < 2 || body[0] > 1)
+                if (reader.TryGuid(out var id) == false
+                    || reader.TryUInt32(out var timestamp) == false
+                    || reader.TryString16(out var sender) == false
+                    || reader.TryString16(out var subject) == false
+                    || reader.TryUInt8(out var attachment) == false
+                    || attachment > 1
+                    || reader.TryUInt8(out var assetType) == false)
                 {
                     return false;
                 }
 
-                var id = ReadGuid(row);
                 if (id == Guid.Empty && rows.Length != 1)
                 {
                     return false;
                 }
 
-                var timestamp = BinaryPrimitives.ReadUInt32LittleEndian(row[16..]);
-                rows[i] = new GroupNoticeSummary(id, DateTimeOffset.FromUnixTimeSeconds(timestamp), ReadString(sender), ReadString(subject), body[0] != 0, body[1]);
-                body = body[2..];
+                rows[i] = new GroupNoticeSummary(id, DateTimeOffset.FromUnixTimeSeconds(timestamp), sender, subject, attachment != 0, assetType);
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
             }
 
             if (rows.Length != 1 || rows[0].Id != Guid.Empty)
@@ -113,64 +138,51 @@ namespace LibFopSLop.Protocol.Wire
                 notices = rows;
             }
 
-            return body.IsEmpty;
+            return true;
         }
 
         internal static byte[] GroupRoleMembership(Guid agent, Guid session, Guid group, Guid role, Guid member, bool add)
         {
-            var body = AgentBody(agent, session, 53);
-            WriteGuid(body.AsSpan(32), group);
-            body[48] = 1;
-            WriteGuid(body.AsSpan(49), role);
-            WriteGuid(body.AsSpan(65), member);
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(81), add ? 0u : 1u);
+            var body = AgentBody(agent, session, GuidSize + BlockCountSize + 2 * GuidSize + sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.BlockCount(1); // RoleChange
+            writer.Guid(role);
+            writer.Guid(member);
+            writer.UInt32((uint)(add ? RoleMembershipChange.Add : RoleMembershipChange.Remove));
             return body;
         }
 
         internal static byte[] GroupRoleUpdate(Guid agent, Guid session, Guid group, Guid role, string name, string description, string title, ulong powers, byte change)
         {
-            var body = AgentBody(agent, session, 45 + GroupStringLength(name) + GroupStringLength(description) + GroupStringLength(title));
-            WriteGuid(body.AsSpan(32), group);
-            body[48] = 1;
-            WriteGuid(body.AsSpan(49), role);
-            var tail = WriteGroupString(body.AsSpan(65), name, 1);
-            tail = WriteGroupString(tail, description, 1);
-            tail = WriteGroupString(tail, title, 1);
-            BinaryPrimitives.WriteUInt64LittleEndian(tail, powers);
-            tail[8] = change;
+            const int fixedFields = GuidSize + BlockCountSize + GuidSize + 3 * sizeof(byte) + sizeof(ulong) + sizeof(byte);
+            var body = AgentBody(agent, session, fixedFields + StringPayloadSize(name) + StringPayloadSize(description) + StringPayloadSize(title));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.BlockCount(1); // RoleData
+            writer.Guid(role);
+            writer.String8(name);
+            writer.String8(description);
+            writer.String8(title);
+            writer.UInt64(powers);
+            writer.UInt8(change);
             return body;
         }
 
         internal static byte[] UpdateGroupSettings(Guid agent, Guid session, Guid group, GroupSettings settings)
         {
-            var body = AgentBody(agent, session, 42 + GroupStringLength(settings.Charter));
-            WriteGuid(body.AsSpan(32), group);
-            var tail = WriteGroupString(body.AsSpan(48), settings.Charter, 2);
-            tail[0] = settings.ShowInSearch ? (byte)1 : (byte)0;
-            WriteGuid(tail[1..], settings.InsigniaId);
-            BinaryPrimitives.WriteInt32LittleEndian(tail[17..], settings.EnrollmentFee);
-            tail[21] = settings.OpenEnrollment ? (byte)1 : (byte)0;
-            tail[22] = settings.AllowPublish ? (byte)1 : (byte)0;
-            tail[23] = settings.MaturePublish ? (byte)1 : (byte)0;
+            const int fixedFields = 2 * GuidSize + sizeof(ushort) + sizeof(int) + 4 * sizeof(byte);
+            var body = AgentBody(agent, session, fixedFields + StringPayloadSize(settings.Charter));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.String16(settings.Charter);
+            writer.Bool(settings.ShowInSearch);
+            writer.Guid(settings.InsigniaId);
+            writer.Int32(settings.EnrollmentFee);
+            writer.Bool(settings.OpenEnrollment);
+            writer.Bool(settings.AllowPublish);
+            writer.Bool(settings.MaturePublish);
             return body;
-        }
-
-        private static int GroupStringLength(string value) => value.Length == 0 ? 0 : Encoding.UTF8.GetByteCount(value) + 1;
-
-        private static Span<byte> WriteGroupString(Span<byte> buffer, string value, int prefix)
-        {
-            var count = GroupStringLength(value);
-            Encoding.UTF8.GetBytes(value, buffer[prefix..]);
-            if (prefix == 1)
-            {
-                buffer[0] = checked((byte)count);
-            }
-            else
-            {
-                BinaryPrimitives.WriteUInt16LittleEndian(buffer, checked((ushort)count));
-            }
-
-            return buffer[(prefix + count)..];
         }
     }
 }

@@ -1,30 +1,35 @@
-using System.Buffers.Binary;
 using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
     public static partial class SimMessages
     {
+        private const byte AddAtDefaultAttachmentPoint = 0x80;
+
         internal static byte[] GestureState(Guid agent, Guid session, Guid item, Guid? asset)
         {
-            var body = new byte[asset.HasValue ? 73 : 57];
-            WriteGuid(body, agent);
-            WriteGuid(body.AsSpan(16), session);
-            body[36] = 1;
-            WriteGuid(body.AsSpan(37), item);
+            const int fixedFields = sizeof(uint) + BlockCountSize + GuidSize + sizeof(uint);
+            var assetBytes = asset.HasValue ? GuidSize : 0;
+            var body = AgentBody(agent, session, fixedFields + assetBytes);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt32(0); // AgentData.Flags
+            writer.BlockCount(1); // Data
+            writer.Guid(item);
             if (asset is { } assetId)
             {
-                WriteGuid(body.AsSpan(53), assetId);
+                writer.Guid(assetId); // ActivateGestures only.
             }
 
+            writer.UInt32(0); // Data.GestureFlags
             return body;
         }
 
         internal static byte[] DetachInventoryAttachment(Guid agent, Guid item)
         {
-            var body = new byte[32];
-            WriteGuid(body, agent);
-            WriteGuid(body.AsSpan(16), item);
+            var body = new byte[2 * GuidSize];
+            var writer = new FieldWriter(body);
+            writer.Guid(agent);
+            writer.Guid(item);
             return body;
         }
 
@@ -32,29 +37,30 @@ namespace LibFopSLop.Protocol.Wire
         {
             var name = AttachmentText(item.Name);
             var description = AttachmentText(item.Description);
-            var body = new byte[104 + name.Length + description.Length];
-            WriteGuid(body, agent);
-            WriteGuid(body.AsSpan(16), session);
-            WriteGuid(body.AsSpan(32), compound);
-            body[48] = 1;
-            body[50] = 1;
-            WriteGuid(body.AsSpan(51), item.ItemId);
-            WriteGuid(body.AsSpan(67), item.OwnerId);
-            body[83] = 0x80;
-            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(84), item.Flags);
-            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(88), item.GroupMask);
-            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(92), item.EveryoneMask);
-            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(96), item.NextOwnerMask);
-            body[100] = (byte)(name.Length + 1);
-            name.CopyTo(body.AsSpan(101));
-            body[102 + name.Length] = (byte)(description.Length + 1);
-            description.CopyTo(body.AsSpan(103 + name.Length));
+            const int headerSize = GuidSize + 2 * sizeof(byte);
+            const int objectRowSize = 2 * GuidSize + sizeof(byte) + 4 * sizeof(uint) + 2 * (sizeof(byte) + 1);
+            const byte objectCount = 1;
+            var body = AgentBody(agent, session, headerSize + BlockCountSize + objectRowSize + name.Length + description.Length);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(compound);
+            writer.UInt8(objectCount); // HeaderData.TotalObjects across the compound message.
+            writer.Bool(false); // FirstDetachAll
+            writer.BlockCount(objectCount); // ObjectData rows in this packet.
+            writer.Guid(item.ItemId);
+            writer.Guid(item.OwnerId);
+            writer.UInt8(AddAtDefaultAttachmentPoint);
+            writer.UInt32(unchecked((uint)item.Flags));
+            writer.UInt32(unchecked((uint)item.GroupMask));
+            writer.UInt32(unchecked((uint)item.EveryoneMask));
+            writer.UInt32(unchecked((uint)item.NextOwnerMask));
+            writer.TerminatedUtf8String8(name);
+            writer.TerminatedUtf8String8(description);
             return body;
         }
 
         private static byte[] AttachmentText(string value)
         {
-            var bytes = new byte[254];
+            var bytes = new byte[byte.MaxValue - 1]; // Reserve one byte for the NUL terminator.
             var terminator = value.IndexOf('\0');
             var text = terminator < 0 ? value.AsSpan() : value.AsSpan(0, terminator);
             Encoding.UTF8.GetEncoder().Convert(text, bytes, true, out _, out var written, out _);

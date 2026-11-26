@@ -10,11 +10,12 @@ namespace LibFopSLop.Protocol.Wire
     {
         public static byte[] GroupRequest(Guid agent, Guid session, Guid group, Guid? request = null)
         {
-            var body = AgentBody(agent, session, request.HasValue ? 32 : 16);
-            WriteGuid(body.AsSpan(32), group);
+            var body = AgentBody(agent, session, request.HasValue ? 2 * GuidSize : GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
             if (request is { } id)
             {
-                WriteGuid(body.AsSpan(48), id);
+                writer.Guid(id);
             }
 
             return body;
@@ -22,11 +23,12 @@ namespace LibFopSLop.Protocol.Wire
 
         public static byte[] InviteGroup(Guid agent, Guid session, Guid group, Guid invitee, Guid role)
         {
-            var body = AgentBody(agent, session, 49);
-            WriteGuid(body.AsSpan(32), group);
-            body[48] = 1;
-            WriteGuid(body.AsSpan(49), invitee);
-            WriteGuid(body.AsSpan(65), role);
+            var body = AgentBody(agent, session, 3 * GuidSize + BlockCountSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.BlockCount(1); // InviteData
+            writer.Guid(invitee);
+            writer.Guid(role);
             return body;
         }
 
@@ -34,13 +36,19 @@ namespace LibFopSLop.Protocol.Wire
         {
             group = Guid.Empty;
             success = false;
-            if (body.Length != 33 || ReadGuid(body) != agent || body[32] > 1)
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var recipient) == false
+                || recipient != agent
+                || reader.TryGuid(out var groupId) == false
+                || reader.TryUInt8(out var accepted) == false
+                || accepted > 1
+                || reader.AtEnd == false)
             {
                 return false;
             }
 
-            group = ReadGuid(body[16..]);
-            success = body[32] != 0;
+            group = groupId;
+            success = accepted != 0;
             return group != Guid.Empty;
         }
 
@@ -75,73 +83,81 @@ namespace LibFopSLop.Protocol.Wire
         public static bool TryReadActiveGroup(ReadOnlySpan<byte> body, Guid agent, out Guid group)
         {
             group = Guid.Empty;
-            if (body.Length < 16 || ReadGuid(body) != agent || !TryReadField(ref body, 16, 1, out _) || !TryReadField(ref body, 0, 1, out _) || !TryReadField(ref body, 0, 1, out _))
-            {
-                return false;
-            }
-
-            if (body.Length < 24)
-            {
-                return false;
-            }
-
-            group = ReadGuid(body);
-            return TryReadField(ref body, 24, 1, out _) && body.IsEmpty;
+            var reader = new FieldReader(body);
+            return reader.TryGuid(out var recipient)
+                && recipient == agent
+                && reader.TrySkipString8() // FirstName
+                && reader.TrySkipString8() // LastName
+                && reader.TrySkipString8() // GroupTitle
+                && reader.TryGuid(out group)
+                && reader.TryUInt64(out _) // GroupPowers
+                && reader.TrySkipString8() // GroupName
+                && reader.AtEnd;
         }
 
         public static bool TryReadGroupRoles(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out int total, out SimGroupRole[] roles)
         {
             total = 0;
             roles = [];
-            if (body.Length < 53 || !MatchesGroupReply(body, agent, group, request))
+            var reader = new FieldReader(body);
+            if (TryReadGroupReplyIds(ref reader, agent, group, request) == false
+                || reader.TryInt32(out var roleTotal) == false
+                || reader.TryBlockCount(out var count) == false)
             {
                 return false;
             }
 
-            total = BinaryPrimitives.ReadInt32LittleEndian(body[48..]);
-            roles = new SimGroupRole[body[52]];
-            body = body[53..];
+            total = roleTotal;
+            roles = new SimGroupRole[count];
             for (var i = 0; i < roles.Length; i++)
             {
-                var row = body;
-                if (!TryReadField(ref body, 16, 1, out var name) || !TryReadField(ref body, 0, 1, out var title) || !TryReadField(ref body, 0, 1, out var description) || body.Length < 12)
+                if (reader.TryGuid(out var role) == false
+                    || reader.TryString8(out var name) == false
+                    || reader.TryString8(out var title) == false
+                    || reader.TryString8(out var description) == false
+                    || reader.TryUInt64(out var powers) == false
+                    || reader.TryUInt32(out var members) == false)
                 {
                     return false;
                 }
 
-                roles[i] = new(ReadGuid(row), ReadString(name), ReadString(title), ReadString(description),
-                    BinaryPrimitives.ReadUInt64LittleEndian(body), BinaryPrimitives.ReadUInt32LittleEndian(body[8..]));
-                body = body[12..];
+                roles[i] = new(role, name, title, description, powers, members);
             }
 
-            return total >= roles.Length && body.IsEmpty;
+            return total >= roles.Length && reader.AtEnd;
         }
 
         public static bool TryReadGroupTitles(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out SimGroupTitle[] titles)
         {
             titles = [];
-            if (body.Length < 49 || !MatchesGroupReply(body, agent, group, request))
+            var reader = new FieldReader(body);
+            if (TryReadGroupReplyIds(ref reader, agent, group, request) == false || reader.TryBlockCount(out var count) == false)
             {
                 return false;
             }
 
-            titles = new SimGroupTitle[body[48]];
-            body = body[49..];
+            titles = new SimGroupTitle[count];
             for (var i = 0; i < titles.Length; i++)
             {
-                if (!TryReadField(ref body, 0, 1, out var title) || body.Length < 17)
+                if (reader.TryString8(out var title) == false
+                    || reader.TryGuid(out var role) == false
+                    || reader.TryBool(out var selected) == false)
                 {
                     return false;
                 }
 
-                titles[i] = new(ReadGuid(body), ReadString(title), body[16] != 0);
-                body = body[17..];
+                titles[i] = new(role, title, selected);
             }
 
-            return body.IsEmpty;
+            return reader.AtEnd;
         }
 
-        private static bool MatchesGroupReply(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request) =>
-            ReadGuid(body) == agent && ReadGuid(body[16..]) == group && ReadGuid(body[32..]) == request;
+        private static bool TryReadGroupReplyIds(ref FieldReader reader, Guid agent, Guid group, Guid request) =>
+            reader.TryGuid(out var recipient)
+            && recipient == agent
+            && reader.TryGuid(out var groupId)
+            && groupId == group
+            && reader.TryGuid(out var requestId)
+            && requestId == request;
     }
 }

@@ -10,9 +10,10 @@ namespace LibFopSLop.Protocol.Wire
     {
         internal static byte[] DetachObject(Guid agent, Guid session, uint localId)
         {
-            var body = AgentBody(agent, session, 5);
-            body[32] = 1;
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(33), localId);
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1); // ObjectData
+            writer.UInt32(localId);
             return body;
         }
 

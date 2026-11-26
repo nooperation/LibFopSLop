@@ -1,6 +1,3 @@
-using System.Buffers.Binary;
-using System.Text;
-
 namespace LibFopSLop.Protocol.Wire
 {
     public enum InstantDialog : byte
@@ -42,7 +39,10 @@ namespace LibFopSLop.Protocol.Wire
 
     public static partial class SimMessages
     {
-        private const int InstantFixedSize = 103;
+        private const byte OnlineInstantMessage = 0;
+        private const byte OfflineInstantMessage = 1;
+        private const byte NormalLure = 0;
+        private const int InstantMessageFixedFields = sizeof(byte) + GuidSize + sizeof(uint) + GuidSize + VectorSize + 2 * sizeof(byte) + GuidSize + sizeof(uint);
 
         public static Guid DirectConversation(Guid agent, Guid recipient)
         {
@@ -67,39 +67,45 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket)
         {
-            var nameLength = Encoding.UTF8.GetByteCount(message.SenderName) + 1;
-            var textLength = message.Text.Length == 0 ? 0 : Encoding.UTF8.GetByteCount(message.Text) + 1;
+            var nameLength = StringPayloadSize(message.SenderName, terminateEmpty: true);
+            var textLength = StringPayloadSize(message.Text);
             if (nameLength > byte.MaxValue || textLength > MaxChatUtf8Bytes + 1 || bucket.Length > ushort.MaxValue)
             {
                 throw new ArgumentException("Instant message exceeds the wire field limits.", nameof(message));
             }
 
-            var body = AgentBody(agent, session, InstantFixedSize - AgentDataSize + 1 + nameLength + 2 + textLength + 7 + bucket.Length);
-            WriteGuid(body.AsSpan(33), message.Recipient);
-            body[82] = (byte)message.Dialog;
-            WriteGuid(body.AsSpan(83), message.Conversation);
-            body[103] = (byte)nameLength;
-            Encoding.UTF8.GetBytes(message.SenderName, body.AsSpan(104));
-            var textPrefix = 104 + nameLength;
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(textPrefix), (ushort)textLength);
-            Encoding.UTF8.GetBytes(message.Text, body.AsSpan(textPrefix + 2));
-            var bucketPrefix = textPrefix + 2 + textLength;
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(bucketPrefix), (ushort)bucket.Length);
-            bucket.CopyTo(body.AsSpan(bucketPrefix + 2));
+            const int fixedBytes = InstantMessageFixedFields + sizeof(byte) + 2 * sizeof(ushort) + sizeof(uint) + BlockCountSize;
+            var body = AgentBody(agent, session, fixedBytes + nameLength + textLength + bucket.Length);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Bool(false); // FromGroup: outbound resident message
+            writer.Guid(message.Recipient);
+            writer.UInt32(0); // ParentEstateID
+            writer.Guid(Guid.Empty); // RegionID
+            writer.Vector(default); // Position
+            writer.UInt8(OnlineInstantMessage);
+            writer.UInt8((byte)message.Dialog);
+            writer.Guid(message.Conversation);
+            writer.UInt32(0); // Timestamp: assigned by the service
+            writer.String8(message.SenderName, terminateEmpty: true);
+            writer.String16(message.Text);
+            writer.Binary16(bucket);
+            writer.UInt32(0); // EstateBlock.EstateID
+            writer.BlockCount(0); // MetaData
             return body;
         }
 
         internal static byte[] FriendshipResponse(Guid agent, Guid session, Guid transaction, Guid? callingCards)
         {
-            var body = GroupRequest(agent, session, transaction);
-            if (callingCards is not { } folder)
+            var folderBytes = callingCards.HasValue ? BlockCountSize + GuidSize : 0;
+            var body = AgentBody(agent, session, GuidSize + folderBytes);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(transaction);
+            if (callingCards is { } folder)
             {
-                return body;
+                writer.BlockCount(1); // FolderData is present only on AcceptFriendship.
+                writer.Guid(folder);
             }
 
-            Array.Resize(ref body, 65);
-            body[48] = 1;
-            WriteGuid(body.AsSpan(49), folder);
             return body;
         }
 
@@ -109,28 +115,38 @@ namespace LibFopSLop.Protocol.Wire
         {
             message = default;
             bucket = default;
-            var fields = body;
-            if (!TryReadField(ref body, InstantFixedSize, 1, out var name) || !TryReadField(ref body, 0, 2, out var text) || !TryReadField(ref body, 0, 2, out var bucketField))
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var sender) == false
+                || reader.TryGuid(out _) == false // SessionID
+                || reader.TryBool(out var fromGroup) == false
+                || reader.TryGuid(out var recipient) == false
+                || reader.TryUInt32(out _) == false // ParentEstateID
+                || reader.TryGuid(out _) == false // RegionID
+                || reader.TrySkip(VectorSize) == false // Position
+                || reader.TryUInt8(out var offline) == false
+                || reader.TryUInt8(out var dialog) == false
+                || reader.TryGuid(out var conversation) == false
+                || reader.TryUInt32(out var timestamp) == false
+                || reader.TryString8(out var name) == false
+                || reader.TryString16(out var text) == false
+                || reader.TryBinary16(out var bucketLength) == false)
             {
                 return false;
             }
 
-            var bucketOffset = fields.Length - body.Length - bucketField.Length;
-            if (!body.IsEmpty)
+            var bucketOffset = body.Length - reader.Remaining - bucketLength;
+            if (reader.AtEnd == false)
             {
-                if (body.Length < sizeof(uint))
+                if (reader.TryUInt32(out _) == false) // EstateBlock.EstateID
                 {
                     return false;
                 }
 
-                body = body[sizeof(uint)..];
-                if (!body.IsEmpty)
+                if (reader.TryBlockCount(out var count)) // Optional MetaData; no bytes means no block.
                 {
-                    var count = body[0];
-                    body = body[1..];
                     for (var i = 0; i < count; i++)
                     {
-                        if (!TryReadField(ref body, 0, 2, out _))
+                        if (reader.TryBinary16(out _) == false)
                         {
                             return false;
                         }
@@ -138,28 +154,29 @@ namespace LibFopSLop.Protocol.Wire
                 }
             }
 
-            if (!body.IsEmpty)
+            if (reader.AtEnd == false)
             {
                 return false;
             }
 
-            var timestamp = BinaryPrimitives.ReadUInt32LittleEndian(fields[99..]);
-            message = new(ReadGuid(fields), ReadGuid(fields[33..]), ReadGuid(fields[83..]), (InstantDialog)fields[82], ReadString(name), ReadString(text), fields[32] != 0)
+            message = new(sender, recipient, conversation, (InstantDialog)dialog, name, text, fromGroup)
             {
-                IsOffline = fields[81] == 1,
+                IsOffline = offline == OfflineInstantMessage,
                 SentAt = timestamp == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(timestamp),
             };
-            bucket = fields.Slice(bucketOffset, bucketField.Length);
+            bucket = body.Slice(bucketOffset, bucketLength);
             return true;
         }
 
         internal static byte[] StartLure(Guid agent, Guid session, Guid target, string text)
         {
-            var length = GroupStringLength(text);
-            var body = AgentBody(agent, session, 19 + length);
-            var tail = WriteGroupString(body.AsSpan(33), text, 1);
-            tail[0] = 1;
-            WriteGuid(tail[1..], target);
+            const int fixedFields = sizeof(byte) + sizeof(byte) + BlockCountSize + GuidSize;
+            var body = AgentBody(agent, session, fixedFields + StringPayloadSize(text));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt8(NormalLure);
+            writer.String8(text);
+            writer.BlockCount(1); // TargetData
+            writer.Guid(target);
             return body;
         }
     }

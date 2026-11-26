@@ -6,26 +6,26 @@ namespace LibFopSLop.Protocol.Wire
     {
         internal static byte[] CopyInventoryItem(Guid agent, Guid session, uint callback, Guid owner, Guid item, Guid destination)
         {
-            var body = new byte[86];
-            WriteGuid(body, agent);
-            WriteGuid(body.AsSpan(16), session);
-            body[32] = 1;
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(33), callback);
-            WriteGuid(body.AsSpan(37), owner);
-            WriteGuid(body.AsSpan(53), item);
-            WriteGuid(body.AsSpan(69), destination);
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + 3 * GuidSize + sizeof(byte));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1); // InventoryData
+            writer.UInt32(callback);
+            writer.Guid(owner);
+            writer.Guid(item);
+            writer.Guid(destination);
+            writer.String8(string.Empty); // NewName: keep the original name.
             return body;
         }
 
         internal static byte[] MoveInventoryItem(Guid agent, Guid session, Guid item, Guid destination, bool stamp)
         {
-            var body = new byte[67];
-            WriteGuid(body, agent);
-            WriteGuid(body.AsSpan(16), session);
-            body[32] = stamp ? (byte)1 : (byte)0;
-            body[33] = 1;
-            WriteGuid(body.AsSpan(34), item);
-            WriteGuid(body.AsSpan(50), destination);
+            var body = AgentBody(agent, session, sizeof(byte) + BlockCountSize + 2 * GuidSize + sizeof(byte));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Bool(stamp);
+            writer.BlockCount(1); // InventoryData
+            writer.Guid(item);
+            writer.Guid(destination);
+            writer.String8(string.Empty); // NewName: keep the original name.
             return body;
         }
 
