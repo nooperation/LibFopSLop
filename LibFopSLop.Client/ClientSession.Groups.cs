@@ -82,6 +82,10 @@ namespace LibFopSLop.Client
             {
                 var notice = new GroupNoticeEvent(group, message.SenderName, message.Text[..separator], message.Text[(separator + 1)..], attachment);
                 _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
+                if (attachment == true)
+                {
+                    PublishInventoryOffer(message with { Dialog = InstantDialog.GroupNotice }, bucket[1], null, System.Text.Encoding.UTF8.GetString(bucket[18..^1]));
+                }
             }
         }
 

@@ -98,7 +98,11 @@ $partial = @{
     'RegionHandshake' = 'Reads only fields required for startup and server-side appearance support.'
     'AvatarAppearance' = 'Reads only matching self COF-version confirmation.'
     'KickUser' = 'Recognized for diagnostics but no typed reason/event is exposed.'
-    'ImprovedInstantMessage' = 'Implements direct IM, conference/group text, group invitations, and live and requested text notices; many dialog values remain unsupported.'
+    'ImprovedInstantMessage' = 'Direct IM and typing, conference and group text, group invites and notices, inventory and online friendship offers, object and DND events, and teleport request, offer, and decline. See protocol notes for unsupported dialogs and live evidence.'
+    'StartLure' = 'Sends a single-target normal teleport lure; teleport acceptance and region handoff are not implemented.'
+    'RetrieveInstantMessages' = 'Explicit legacy UDP request; no HTTP inbox retrieval or completion signal.'
+    'AcceptFriendship' = 'Responds to a pending online offer; no offline capability or friends-list readback.'
+    'DeclineFriendship' = 'Responds to a pending online offer; no offline capability support.'
     'AgentDataUpdate' = 'Reads only active-group confirmation.'
     'RezMultipleAttachmentsFromInv' = 'Queues current-outfit attachment rezzing without attachment-point selection or object confirmation.'
 }

@@ -41,6 +41,11 @@ namespace LibFopSLop.Cli
                 {
                     var messagingPassed = await VerifyMessagingAsync(firstClient, secondClient, toFirst, toSecond, timer, token);
                     chatPassed &= messagingPassed;
+                    if (firstName.Equals("badcoder Resident", StringComparison.OrdinalIgnoreCase)
+                        && secondName.Equals("nopbot Resident", StringComparison.OrdinalIgnoreCase))
+                    {
+                        chatPassed &= await VerifyResidentInventoryOfferAsync(firstClient, secondClient, toSecond, timer, token);
+                    }
                 }
             }
             catch (ConnectionException error)
@@ -106,7 +111,8 @@ namespace LibFopSLop.Cli
             await foreach (var update in client.ReadEventsAsync())
             {
                 WriteSmokeUpdate(update, timer.ElapsedMilliseconds, role);
-                if (update is NearbyChatEvent or InstantMessageReceivedEvent or ConferenceInvitationEvent or ConferenceMessageReceivedEvent)
+                if (update is NearbyChatEvent or InstantMessageReceivedEvent or ConferenceInvitationEvent or ConferenceMessageReceivedEvent
+                    or InstantMessageTypingEvent or TeleportMessageEvent or InventoryOfferEvent)
                 {
                     inbound.Messages.Writer.TryWrite(update);
                 }

@@ -33,6 +33,39 @@ namespace LibFopSLop.Cli
             passed &= await ObserveDeliveryAsync(toFirst, "DirectIM", 2, timer, token,
                 update => update is InstantMessageReceivedEvent im && im.SenderId == secondId && im.Text == direct);
 
+            await first.SetInstantMessageTypingAsync(secondId, true, token);
+            passed &= await ObserveDeliveryAsync(toSecond, "TypingStart", 1, timer, token,
+                update => update is InstantMessageTypingEvent typing && typing.SenderId == firstId && typing.IsTyping);
+            await first.SetInstantMessageTypingAsync(secondId, false, token);
+            passed &= await ObserveDeliveryAsync(toSecond, "TypingStop", 1, timer, token,
+                update => update is InstantMessageTypingEvent typing && typing.SenderId == firstId && typing.IsTyping == false);
+
+            var request = ProbeText();
+            await first.RequestTeleportFromAsync(secondId, request, token);
+            passed &= await ObserveDeliveryAsync(toSecond, "TeleportRequest", 1, timer, token,
+                update => update is TeleportMessageEvent { Kind: TeleportMessageKind.Request } message && message.SenderId == firstId && message.Text == request);
+
+            var offer = ProbeText();
+            var transaction = Guid.Empty;
+            await second.OfferTeleportAsync(firstId, offer, token);
+            var offered = await ObserveDeliveryAsync(toFirst, "TeleportOffer", 2, timer, token, update =>
+            {
+                if (update is TeleportMessageEvent { Kind: TeleportMessageKind.Offer } message && message.SenderId == secondId
+                    && message.Text.Contains(offer, StringComparison.Ordinal))
+                {
+                    transaction = message.TransactionId;
+                    return true;
+                }
+
+                return false;
+            });
+            passed &= offered;
+            if (offered)
+            {
+                await first.DeclineTeleportOfferAsync(transaction, token);
+                WriteSmokeEvent("messaging", "TeleportDeclineSent", elapsedMs: timer.ElapsedMilliseconds, client: 1);
+            }
+
             WriteSmokeEvent("messaging", "ConferenceStarting", elapsedMs: timer.ElapsedMilliseconds, client: 1);
             var conference = await first.StartConferenceAsync([secondId], token);
             WriteSmokeEvent("messaging", "ConferenceStarted", elapsedMs: timer.ElapsedMilliseconds, client: 1);
@@ -56,6 +89,9 @@ namespace LibFopSLop.Cli
             await second.SendConferenceMessageAsync(conference, textAfterJoin, token);
             passed &= await ObserveDeliveryAsync(toFirst, "ConferenceMessage", 2, timer, token,
                 update => update is ConferenceMessageReceivedEvent chat && chat.ConferenceId == conference && chat.SenderId == secondId && chat.Text == textAfterJoin);
+            await second.LeaveConferenceAsync(conference, token);
+            await first.LeaveConferenceAsync(conference, token);
+            WriteSmokeEvent("messaging", "ConferenceLeaveSent", elapsedMs: timer.ElapsedMilliseconds, client: 2);
             return passed;
         }
 

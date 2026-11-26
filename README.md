@@ -113,7 +113,7 @@ To verify all three nearby modes, direct IMs, and an ad-hoc text conference usin
 dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-messaging
 ```
 
-Each test message is a bare GUID. The check matches recipient events in both directions and requires both logouts to be peer-confirmed. It does not verify voice, group chat, or offline IM retrieval.
+The check matches unique text at the recipient, exercises typing and teleport offers/requests without moving either avatar, and requires both logouts to be peer-confirmed. With `badcoder` as the primary profile and `nopbot` as the peer, it also copies the Library torch, offers the disposable copy, verifies recipient ownership via inventory readback, and moves only the two smoke items to Trash. It does not purge Trash, change friendships, or retrieve the offline inbox. See [protocol notes](docs/protocol-notes.md#resident-im-dialog-coverage) for per-workflow limits.
 
 ### Groups
 

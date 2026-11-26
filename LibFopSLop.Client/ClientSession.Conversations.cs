@@ -11,8 +11,56 @@ namespace LibFopSLop.Client
         private readonly string _accountName;
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<Guid>> _conferenceStarts = new();
         private readonly ConcurrentDictionary<Guid, ConferenceState> _conferences = new();
+        private readonly ConcurrentDictionary<Guid, Guid> _teleportOffers = new();
 
         public Guid AgentId => _login!.Agent;
+
+        public Task SetInstantMessageTypingAsync(Guid target, bool typing, CancellationToken token) =>
+            QueueGroupInstantAsync(target, SimMessages.DirectConversation(AgentId, target), typing ? InstantDialog.TypingStart : InstantDialog.TypingStop, _accountName, "typing", token);
+
+        public Task SendTeleportMessageAsync(Guid target, string text, CancellationToken token) =>
+            QueueGroupInstantAsync(target, Guid.Empty, InstantDialog.TeleportRequest, _accountName, text, token);
+
+        public Task OfferTeleportAsync(Guid target, string text, CancellationToken token)
+        {
+            var login = _login!;
+            return QueueGroupPacketAsync(MessageId.StartLure, SimMessages.StartLure(login.Agent, login.Session, target, text), token);
+        }
+
+        public async Task DeclineTeleportOfferAsync(Guid id, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_teleportOffers.TryRemove(id, out var sender) == false)
+            {
+                throw new InvalidOperationException("The teleport offer is not pending.");
+            }
+
+            await QueueGroupInstantAsync(sender, id, InstantDialog.TeleportDeclined, _accountName, string.Empty, token).ConfigureAwait(false);
+        }
+
+        public Task RequestOfflineMessagesAsync(CancellationToken token)
+        {
+            var login = _login!;
+            return QueueGroupPacketAsync(MessageId.RetrieveInstantMessages, SimMessages.Logout(login.Agent, login.Session), token);
+        }
+
+        public async Task LeaveConferenceAsync(Guid id, CancellationToken token)
+        {
+            if (_conferences.TryUpdate(id, ConferenceState.Leaving, ConferenceState.Joined) == false)
+            {
+                throw new ConferenceException("ConferenceNotJoined");
+            }
+
+            try
+            {
+                await QueueGroupInstantAsync(id, id, InstantDialog.SessionLeave, _accountName, string.Empty, token).ConfigureAwait(false);
+                _conferences.TryRemove(new KeyValuePair<Guid, ConferenceState>(id, ConferenceState.Leaving));
+            }
+            finally
+            {
+                _conferences.TryUpdate(id, ConferenceState.Joined, ConferenceState.Leaving);
+            }
+        }
 
         public async Task<Guid> StartConferenceAsync(Guid[] invitees, CancellationToken token)
         {
@@ -111,7 +159,7 @@ namespace LibFopSLop.Client
             }
             else if (message.Dialog == InstantDialog.Direct && !message.FromGroup && message.Recipient == ownAgent)
             {
-                _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text));
+                _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text) { IsOffline = message.IsOffline, SentAt = message.SentAt });
             }
             else if (message.Dialog == InstantDialog.SessionMessage)
             {
@@ -124,6 +172,56 @@ namespace LibFopSLop.Client
                 {
                     _events.TryWrite(new ConferenceMessageReceivedEvent(message.Conversation, message.Sender, message.SenderName, message.Text));
                 }
+            }
+            else if (message.Recipient == ownAgent)
+            {
+                PublishResidentInstantMessage(message, bucket);
+            }
+        }
+
+        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket)
+        {
+            switch (message.Dialog)
+            {
+                case InstantDialog.InventoryOffered when bucket.Length == 17:
+                    PublishInventoryOffer(message, bucket[0], new Guid(bucket[1..], bigEndian: true), message.Text);
+                    break;
+                case InstantDialog.TaskInventoryOffered when bucket.Length == 1:
+                    PublishInventoryOffer(message, bucket[0], null, message.Text);
+                    break;
+                case InstantDialog.InventoryAccepted or InstantDialog.InventoryDeclined when message.Conversation != Guid.Empty:
+                    _events.TryWrite(new InventoryOfferResponseEvent(message.Sender, message.Conversation, message.Dialog == InstantDialog.InventoryAccepted));
+                    break;
+                case InstantDialog.FriendshipOffered when message.FromGroup == false:
+                    PublishFriendshipOffer(message);
+                    break;
+                case InstantDialog.FriendshipAccepted when message.FromGroup == false:
+                    _events.TryWrite(new FriendshipAcceptedEvent(message.Sender, message.SenderName));
+                    break;
+                case InstantDialog.TypingStart or InstantDialog.TypingStop when message.FromGroup == false && message.IsOffline == false:
+                    _events.TryWrite(new InstantMessageTypingEvent(message.Sender, message.SenderName, message.Dialog == InstantDialog.TypingStart));
+                    break;
+                case InstantDialog.ObjectMessage or InstantDialog.ObjectAlert:
+                    Guid? objectId = message.Dialog == InstantDialog.ObjectMessage && message.Conversation != Guid.Empty ? message.Conversation : null;
+                    _events.TryWrite(new ObjectInstantMessageEvent(objectId, message.Sender, message.FromGroup, message.SenderName, message.Text,
+                        message.Dialog == InstantDialog.ObjectAlert));
+                    break;
+                case InstantDialog.DoNotDisturb:
+                    _events.TryWrite(new DoNotDisturbMessageEvent(message.Sender, message.SenderName, message.Text));
+                    break;
+                case InstantDialog.TeleportOffer when message.Conversation != Guid.Empty && _teleportOffers.Count < 128:
+                    if (_teleportOffers.TryAdd(message.Conversation, message.Sender))
+                    {
+                        _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Offer, message.Text));
+                    }
+
+                    break;
+                case InstantDialog.TeleportRequest:
+                    _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Request, message.Text));
+                    break;
+                case InstantDialog.TeleportDeclined:
+                    _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Declined, message.Text));
+                    break;
             }
         }
 
@@ -223,6 +321,7 @@ namespace LibFopSLop.Client
             Invited,
             Accepting,
             Joined,
+            Leaving,
         }
     }
 }

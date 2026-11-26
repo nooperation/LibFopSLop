@@ -15,7 +15,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **315** (40 implemented, 20 partial, 255 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **315** (40 implemented, 24 partial, 251 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
 
@@ -70,7 +70,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `TeleportLocal` | Low | `0xFFFF0040` | Handler | ❌ Not implemented |  |
 | `TeleportLandmarkRequest` | Low | `0xFFFF0041` | Send | ❌ Not implemented |  |
 | `TeleportProgress` | Low | `0xFFFF0042` | Handler | ❌ Not implemented |  |
-| `StartLure` | Low | `0xFFFF0046` | Send | ❌ Not implemented |  |
+| `StartLure` | Low | `0xFFFF0046` | Send | 🟡 Partial | Sends a single-target normal teleport lure; teleport acceptance and region handoff are not implemented. |
 | `TeleportLureRequest` | Low | `0xFFFF0047` | Send | ❌ Not implemented |  |
 | `TeleportCancel` | Low | `0xFFFF0048` | Send | ❌ Not implemented |  |
 | `TeleportStart` | Low | `0xFFFF0049` | Handler | ❌ Not implemented |  |
@@ -236,8 +236,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `AgentMovementComplete` | Low | `0xFFFF00FA` | Handler | ✅ Implemented | Validates the initial agent, session, and region before readiness. |
 | `LogoutRequest` | Low | `0xFFFF00FC` | Send | ✅ Implemented | Starts bounded orderly logout. |
 | `LogoutReply` | Low | `0xFFFF00FD` | Handler | ✅ Implemented | Validates peer-confirmed logout and flushes ACKs. |
-| `ImprovedInstantMessage` | Low | `0xFFFF00FE` | Send, Handler | 🟡 Partial | Implements direct IM, conference/group text, group invitations, and live and requested text notices; many dialog values remain unsupported. |
-| `RetrieveInstantMessages` | Low | `0xFFFF00FF` | Send | ❌ Not implemented |  |
+| `ImprovedInstantMessage` | Low | `0xFFFF00FE` | Send, Handler | 🟡 Partial | Direct IM and typing, conference and group text, group invites and notices, inventory and online friendship offers, object and DND events, and teleport request, offer, and decline. See protocol notes for unsupported dialogs and live evidence. |
+| `RetrieveInstantMessages` | Low | `0xFFFF00FF` | Send | 🟡 Partial | Explicit legacy UDP request; no HTTP inbox retrieval or completion signal. |
 | `FindAgent` | Low | `0xFFFF0100` | Send, Handler | ❌ Not implemented |  |
 | `RequestGodlikePowers` | Low | `0xFFFF0101` | Send | ❌ Not implemented |  |
 | `GrantGodlikePowers` | Low | `0xFFFF0102` | Handler | ❌ Not implemented |  |
@@ -267,8 +267,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `DeRezAck` | Low | `0xFFFF0124` | Handler | ❌ Not implemented |  |
 | `RezObject` | Low | `0xFFFF0125` | Send | ❌ Not implemented |  |
 | `RezObjectFromNotecard` | Low | `0xFFFF0126` | Send | ❌ Not implemented |  |
-| `AcceptFriendship` | Low | `0xFFFF0129` | Send | ❌ Not implemented |  |
-| `DeclineFriendship` | Low | `0xFFFF012A` | Send | ❌ Not implemented |  |
+| `AcceptFriendship` | Low | `0xFFFF0129` | Send | 🟡 Partial | Responds to a pending online offer; no offline capability or friends-list readback. |
+| `DeclineFriendship` | Low | `0xFFFF012A` | Send | 🟡 Partial | Responds to a pending online offer; no offline capability support. |
 | `TerminateFriendship` | Low | `0xFFFF012C` | Send, Handler | ❌ Not implemented |  |
 | `OfferCallingCard` | Low | `0xFFFF012D` | Handler | ❌ Not implemented |  |
 | `AcceptCallingCard` | Low | `0xFFFF012E` | Send, Handler | ❌ Not implemented |  |
