@@ -6,7 +6,7 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    internal sealed class ClientSession
+    internal sealed partial class ClientSession
     {
         private static readonly TimeSpan s_tickInterval = TimeSpan.FromMilliseconds(100);
         private static readonly TimeSpan s_startupTimeout = TimeSpan.FromSeconds(55);
@@ -146,6 +146,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
+                CloseCapabilities();
                 _inbox.Writer.TryComplete();
                 _outbox.Writer.TryComplete();
                 await _stop.CancelAsync().ConfigureAwait(false);
@@ -158,6 +159,10 @@ namespace LibFopSLop.Client
                     {
                         Interlocked.Decrement(ref _queuedChat);
                         chat.Completion.TrySetException(new InvalidOperationException("The session has closed."));
+                    }
+                    else if (pending is NamePost name)
+                    {
+                        name.Completion.TrySetResult(new(DisplayNameChangeOutcome.NotAvailable));
                     }
                 }
 
@@ -180,8 +185,14 @@ namespace LibFopSLop.Client
                     var token = _stopToken;
                     _ = Task.Run(() => GrantSeedAsync(result.Login, token));
                     break;
-                case SeedGranted when !_closing:
+                case SeedGranted seed when !_closing:
+                    _capabilities = seed.Capabilities;
                     Publish(ConnectionStage.SeedGranted);
+                    if (_capabilities is { } grants)
+                    {
+                        _events.TryWrite(new CapabilitiesGrantedEvent(grants.Names));
+                    }
+
                     OpenCircuit();
                     break;
                 case NetworkFailed failure when !_closing:
@@ -219,6 +230,9 @@ namespace LibFopSLop.Client
                     break;
                 case OutputFlushed:
                     _outcome = LogoutOutcome.PeerConfirmed;
+                    break;
+                default:
+                    HandleCapabilityInput(input);
                     break;
             }
         }
@@ -454,6 +468,7 @@ namespace LibFopSLop.Client
 
             _ready = true;
             Publish(ConnectionStage.RegionEntered);
+            StartCapabilities(movement);
             while (_startupChat.TryDequeue(out var chat))
             {
                 _events.TryWrite(chat);
@@ -519,6 +534,7 @@ namespace LibFopSLop.Client
         private void Tick()
         {
             var now = Now;
+            TickDisplayNames(now);
             if (_closing && now >= _logoutDeadline)
             {
                 _outcome = _logoutReply ? LogoutOutcome.PeerConfirmed : LogoutOutcome.TimedOut;
@@ -615,6 +631,7 @@ namespace LibFopSLop.Client
             }
 
             _closing = true;
+            CloseCapabilities();
             if (_transport is null || _login is not { } login)
             {
                 _outcome = _login is null ? LogoutOutcome.NotConnected : LogoutOutcome.TransportClosed;
@@ -713,8 +730,16 @@ namespace LibFopSLop.Client
         {
             try
             {
-                await _services.GrantSeed(login, token).ConfigureAwait(false);
-                _inbox.Writer.TryWrite(new SeedGranted());
+                if (_services.CapabilitiesHttp is { } http)
+                {
+                    var caps = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                    _inbox.Writer.TryWrite(new SeedGranted(caps));
+                }
+                else
+                {
+                    await _services.GrantSeed(login, token).ConfigureAwait(false);
+                    _inbox.Writer.TryWrite(new SeedGranted(null));
+                }
             }
             catch (GridException error)
             {
@@ -799,7 +824,7 @@ namespace LibFopSLop.Client
 
         private abstract record Input;
         private sealed record LoggedIn(LoginData Login) : Input;
-        private sealed record SeedGranted : Input;
+        private sealed record SeedGranted(RegionCapabilities? Capabilities) : Input;
         private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null,
             HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
         private sealed record CancelConnect : Input;

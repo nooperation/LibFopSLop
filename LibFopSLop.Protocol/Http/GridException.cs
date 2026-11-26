@@ -23,6 +23,8 @@ namespace LibFopSLop.Protocol.Http
         SeedResponseInvalidKey,
         SeedResponseMissingValue,
         SeedResponseUnexpectedValue,
+        InvalidCapabilityResponse,
+        CapabilityNotGranted,
     }
 
     /// <summary>A grid failure with no remote text, credentials, capability URLs, or inner exception.</summary>

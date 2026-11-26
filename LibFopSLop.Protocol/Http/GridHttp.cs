@@ -3,7 +3,7 @@ using System.Xml.Linq;
 
 namespace LibFopSLop.Protocol.Http
 {
-    public sealed class GridHttp : IDisposable
+    public sealed partial class GridHttp : IDisposable
     {
         private static readonly Uri s_loginEndpoint = new("https://login.agni.lindenlab.com/cgi-bin/login.cgi");
         private const int MaxResponseBytes = 4 * 1024 * 1024;
@@ -60,6 +60,33 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>Confirms a successful seed response before the caller starts the UDP circuit.</summary>
         public async Task GrantSeedAsync(LoginData login, CancellationToken ct)
         {
+            await ReadSeedAsync(login, ["ServerReleaseNotes"], ct).ConfigureAwait(false);
+        }
+
+        public async Task<RegionCapabilities> DiscoverCapabilitiesAsync(LoginData login, IEnumerable<string>? additionalNames, CancellationToken ct)
+        {
+            var names = RegionCapabilities.ViewerSeedNames.Concat(additionalNames ?? []).Distinct(StringComparer.Ordinal).ToArray();
+            var seed = await ReadSeedAsync(login, names, ct).ConfigureAwait(false);
+            var grants = new Dictionary<string, Uri>(StringComparer.Ordinal);
+            foreach (var entry in seed.Entries)
+            {
+                var url = entry.Value switch
+                {
+                    LlsdXml.Scalar<Uri> uri => uri.Data,
+                    LlsdXml.Scalar<string> text when Uri.TryCreate(text.Data, UriKind.Absolute, out var parsed) => parsed,
+                    _ => null,
+                };
+                if (url is not null && IsHttpsCapability(url))
+                {
+                    grants.Add(entry.Key, url);
+                }
+            }
+
+            return new RegionCapabilities(grants);
+        }
+
+        private async Task<LlsdXml.Map> ReadSeedAsync(LoginData login, string[] capabilities, CancellationToken ct)
+        {
             ArgumentNullException.ThrowIfNull(login);
             ct.ThrowIfCancellationRequested();
 
@@ -68,9 +95,7 @@ namespace LibFopSLop.Protocol.Http
                 throw new GridException(GridErrorCode.InvalidSeedEndpoint);
             }
 
-            // Request one optional viewer capability to exercise the seed exchange. Nearby chat
-            // and initial movement use UDP; no returned capability (including EventQueueGet) is consumed.
-            var request = LlsdXml.WriteStringArray("ServerReleaseNotes");
+            var request = LlsdXml.WriteStringArray(capabilities);
             var (response, status) = await PostXmlAsync(login.Seed, LlsdXml.MediaType, request, GridErrorCode.InvalidSeedResponse, ct).ConfigureAwait(false);
             LlsdXml.Value value;
             try
@@ -105,6 +130,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             ct.ThrowIfCancellationRequested();
+            return map;
         }
 
         public void Dispose()
@@ -119,9 +145,13 @@ namespace LibFopSLop.Protocol.Http
 
         private static bool IsCapabilityUri(Uri uri)
         {
-            return uri.IsAbsoluteUri && uri.IsWellFormedOriginalString() && uri.Host.Length > 0 &&
-                uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 && uri.Port > 0 &&
-                (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+            return uri.IsAbsoluteUri
+                && uri.IsWellFormedOriginalString()
+                && uri.Host.Length > 0
+                && uri.UserInfo.Length == 0
+                && uri.Fragment.Length == 0
+                && uri.Port > 0
+                && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
         }
 
         private async Task<(XDocument Document, int Status)> PostXmlAsync(Uri endpoint, string mediaType, string body,
@@ -132,7 +162,61 @@ namespace LibFopSLop.Protocol.Http
                 Content = new StringContent(body, System.Text.Encoding.UTF8, mediaType),
             };
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
-            request.Headers.Accept.ParseAdd(mediaType);
+            var (document, status) = await SendXmlAsync(request, mediaType, invalidXmlCode, ct).ConfigureAwait(false);
+            return (document!, status);
+        }
+
+        private async Task<(XDocument? Document, int Status)> SendXmlAsync(HttpRequestMessage request, string mediaType,
+            GridErrorCode invalidXmlCode, CancellationToken ct, bool headersOnly = false)
+        {
+            var response = await SendAsync(request, mediaType, ct, headersOnly).ConfigureAwait(false);
+            if (headersOnly)
+            {
+                return (null, response.Status);
+            }
+
+            try
+            {
+                return (ReadXml(response.Body), response.Status);
+            }
+            catch (XmlException)
+            {
+                throw new GridException(invalidXmlCode, httpStatus: response.Status);
+            }
+        }
+
+        private static XDocument ReadXml(byte[] body)
+        {
+            using var stream = new MemoryStream(body, writable: false);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = MaxResponseBytes,
+            });
+            return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+        }
+
+        internal static LlsdXml.Value ReadCapabilityBody(byte[] body, int status)
+        {
+            try
+            {
+                return ReadCapability(ReadXml(body), status);
+            }
+            catch (XmlException)
+            {
+                throw InvalidCapability(status);
+            }
+        }
+
+        private async Task<(byte[] Body, int Status, string? MediaType)> SendAsync(HttpRequestMessage request, string? accept,
+            CancellationToken ct, bool headersOnly = false)
+        {
+            if (accept is not null)
+            {
+                request.Headers.Accept.ParseAdd(accept);
+            }
+
             request.Headers.UserAgent.ParseAdd("LibFopSLop/0.1.0");
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -147,21 +231,21 @@ namespace LibFopSLop.Protocol.Http
                 {
                     throw new GridException(GridErrorCode.RedirectNotSupported, httpStatus: status);
                 }
+
                 if (!response.IsSuccessStatusCode)
                 {
                     throw new GridException(GridErrorCode.HttpFailure, httpStatus: status);
                 }
 
-                await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token).ConfigureAwait(false);
-                using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings
+                var mediaType = response.Content.Headers.ContentType?.MediaType;
+                if (headersOnly)
                 {
-                    DtdProcessing = DtdProcessing.Prohibit,
-                    XmlResolver = null,
-                    MaxCharactersInDocument = MaxResponseBytes,
-                });
+                    return ([], status, mediaType);
+                }
 
-                return (XDocument.Load(reader, LoadOptions.PreserveWhitespace), status);
+                await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token).ConfigureAwait(false);
+                var body = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
+                return (body, status, mediaType);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -182,10 +266,6 @@ namespace LibFopSLop.Protocol.Http
             catch (IOException)
             {
                 throw new GridException(GridErrorCode.TransportFailure, httpStatus: observedStatus);
-            }
-            catch (XmlException)
-            {
-                throw new GridException(invalidXmlCode, httpStatus: observedStatus);
             }
         }
     }

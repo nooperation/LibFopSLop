@@ -13,20 +13,33 @@ namespace LibFopSLop.Cli
         public static async Task<int> Main(string[] args)
         {
             var verifyChat = args is ["--live-smoke-test", "--verify-chat"];
+            var verifyName = args is ["--live-smoke-test", "--verify-display-name", "Beep Boop"];
+            var namePreflight = args is ["--live-smoke-test", "--check-display-name"];
+            var twoClients = verifyChat || verifyName || namePreflight;
             var protectOnly = args is ["--live-smoke-test", "--protect-credentials"];
-            var diagnostics = verifyChat || protectOnly || args is ["--live-smoke-test", "--diagnostic-json"];
+            var diagnostics = twoClients || protectOnly || args is ["--live-smoke-test", "--diagnostic-json"];
             var smoke = diagnostics || args is ["--live-smoke-test"];
             var chatStatus = args is ["--chat-status"];
             if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-chat | --protect-credentials]]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-chat | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
                 return 2;
             }
 
             using var shutdown = new CancellationTokenSource();
             if (smoke)
             {
-                shutdown.CancelAfter(TimeSpan.FromSeconds(verifyChat ? 130 : 65));
+                var timeoutSeconds = 65;
+                if (verifyName || namePreflight)
+                {
+                    timeoutSeconds = 220;
+                }
+                else if (twoClients)
+                {
+                    timeoutSeconds = 130;
+                }
+
+                shutdown.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             }
 
             void cancel(object? _, ConsoleCancelEventArgs args)
@@ -38,9 +51,12 @@ namespace LibFopSLop.Cli
             Console.CancelKeyPress += cancel;
             try
             {
-                return smoke
-                    ? await RunSmokeAsync(diagnostics, verifyChat, protectOnly, shutdown.Token)
-                    : await RunInteractiveAsync(chatStatus, shutdown.Token);
+                if (smoke)
+                {
+                    return await RunSmokeAsync(diagnostics, twoClients, protectOnly, verifyName, namePreflight, shutdown.Token);
+                }
+
+                return await RunInteractiveAsync(chatStatus, shutdown.Token);
             }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
             {
@@ -74,14 +90,15 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static async Task<int> RunSmokeAsync(bool diagnostics, bool verifyChat, bool protectOnly, CancellationToken token)
+        private static async Task<int> RunSmokeAsync(bool diagnostics, bool twoClients, bool protectOnly, bool verifyName, bool namePreflight,
+            CancellationToken token)
         {
             if (!OperatingSystem.IsWindows())
             {
                 return ReportSmokeSettingsFailure("SmokeCredentialProtectionRequiresWindows", diagnostics);
             }
 
-            var result = await ReadSmokeProfilesAsync(verifyChat, protectOnly, token);
+            var result = await ReadSmokeProfilesAsync(twoClients, protectOnly, token);
             if (result.Error is not null)
             {
                 return ReportSmokeSettingsFailure(result.Error, diagnostics);
@@ -111,13 +128,18 @@ namespace LibFopSLop.Cli
 
             var first = result.First;
             var second = result.Second;
-            if (first is null || (verifyChat && second is null))
+            if (first is null || (twoClients && second is null))
             {
                 return ReportSmokeSettingsFailure("SmokeCredentialsMissingOrInvalid", diagnostics);
             }
 
             if (second is not null)
             {
+                if (verifyName || namePreflight)
+                {
+                    return await VerifyDisplayNameAsync(first, second, verifyName, token);
+                }
+
                 return await VerifyChatAsync(first, second, token);
             }
 
@@ -158,7 +180,8 @@ namespace LibFopSLop.Cli
                 return 2;
             }
 
-            return await RunSessionAsync(username, credential, string.IsNullOrWhiteSpace(start) ? "last" : start, false, token, chatStatus: chatStatus);
+            var startLocation = string.IsNullOrWhiteSpace(start) ? "last" : start;
+            return await RunSessionAsync(username, credential, startLocation, false, token, chatStatus: chatStatus);
         }
 
         private static async Task<int> RunSessionAsync(string username, LoginCredential credential, string start, bool smoke, CancellationToken token,
@@ -220,7 +243,8 @@ namespace LibFopSLop.Cli
                 }
             }
 
-            return entered && logout == LogoutOutcome.PeerConfirmed && (!smoke || !token.IsCancellationRequested) ? 0 : 1;
+            var succeeded = entered && logout == LogoutOutcome.PeerConfirmed && (!smoke || !token.IsCancellationRequested);
+            return succeeded ? 0 : 1;
         }
 
         private static async Task RunInputAsync(SecondLifeClient client, Task closed, CancellationToken token)
@@ -316,11 +340,19 @@ namespace LibFopSLop.Cli
                 case LogoutEvent logout:
                     WriteSmokeEvent("logout", logout.Outcome.ToString(), elapsedMs: elapsedMs, circuit: logout.Circuit, client: client);
                     break;
+                case CapabilitiesGrantedEvent grants:
+                    WriteSmokeEvent("capabilities", "CapabilitiesGranted", elapsedMs: elapsedMs, client: client, count: grants.Names.Count);
+                    break;
+                case EventQueueDiagnosticEvent queue:
+                    WriteSmokeEvent("event-queue", queue.Code, elapsedMs: elapsedMs, httpStatus: queue.HttpStatus,
+                        httpError: queue.RequestError?.ToString(), client: client, count: queue.Count);
+                    break;
             }
         }
 
         private static void WriteSmokeEvent(string kind, string code, ConnectionStage? stage = null, long? elapsedMs = null,
-            int? httpStatus = null, string? httpError = null, string? socketError = null, CircuitObservations? circuit = null, int? client = null)
+            int? httpStatus = null, string? httpError = null, string? socketError = null, CircuitObservations? circuit = null, int? client = null,
+            int? count = null)
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -333,6 +365,7 @@ namespace LibFopSLop.Cli
                 httpError,
                 socketError,
                 circuit,
+                count,
             }));
         }
 

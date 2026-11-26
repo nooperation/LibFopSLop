@@ -137,8 +137,7 @@ namespace LibFopSLop.Protocol.Wire
             {
                 return true;
             }
-            if (!TryReadField(ref body, 8, 1, out _) || !TryReadField(ref body, 0, 1, out _) ||
-                !TryReadField(ref body, 0, 1, out _))
+            if (!TryReadField(ref body, 8, 1, out _) || !TryReadField(ref body, 0, 1, out _) || !TryReadField(ref body, 0, 1, out _))
             {
                 return false;
             }
@@ -190,8 +189,7 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool IsLogoutReply(ReadOnlySpan<byte> body, Guid agent, Guid session)
         {
-            return body.Length >= 33 && body.Length == 33 + body[32] * GuidSize &&
-                ReadGuid(body) == agent && ReadGuid(body[16..]) == session;
+            return body.Length >= 33 && body.Length == 33 + body[32] * GuidSize && ReadGuid(body) == agent && ReadGuid(body[16..]) == session;
         }
 
         private static bool TryReadField(ref ReadOnlySpan<byte> body, int skip, int prefixSize, out ReadOnlySpan<byte> field)
@@ -256,7 +254,12 @@ namespace LibFopSLop.Protocol.Wire
         private static Vector3 NormalizeOrDefault(Vector3 value, Vector3 fallback)
         {
             var length = value.Length();
-            return length > 0 && float.IsFinite(length) ? value / length : fallback;
+            if (length <= 0 || !float.IsFinite(length))
+            {
+                return fallback;
+            }
+
+            return value / length;
         }
     }
 }

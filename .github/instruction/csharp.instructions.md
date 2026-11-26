@@ -10,6 +10,8 @@ This is a project-agnostic C# style guide intended for use across future C# proj
 - Use blank lines to separate logical sections, not just formatting noise.
 - Do not let blocks or expressions become visually cramped.
 - Prefer guard clauses and early returns over nested branching.
+- Use the ternary operator only for a simple condition and two obvious alternatives. Never chain or nest ternaries; use guard clauses, if/else, or switch for multi-step decisions.
+- Format boolean conditions explicitly with `== true` or `== false` in `if` and `while` conditions.
 - Make validation and failure states explicit.
 - Always use `var` for local declarations when the compiler can infer the intended type from the initializer. This includes built-in types, `foreach` variables, `out` variables, and deconstruction.
 - Keep an explicit type where inference is not available or would change the intended type, such as a target-typed collection expression or a local intentionally declared as an interface. Keep types explicit in fields, parameters, and return types.
@@ -27,7 +29,7 @@ if (value == null)
     throw new ArgumentNullException(nameof(value));
 }
 
-if (isReady)
+if (isReady == true)
 {
     Run();
 }
@@ -68,7 +70,7 @@ public void Process(string? input)
         throw new ArgumentException("Input is required", nameof(input));
     }
 
-    if (!IsValid(input))
+    if (IsValid(input) == false)
     {
         return;
     }
@@ -88,9 +90,9 @@ Do not build deep chains like:
 ```csharp
 if (x != null)
 {
-    if (x.IsValid)
+    if (x.IsValid == true)
     {
-        if (x.Enabled)
+        if (x.Enabled == true)
         {
             ...
         }
@@ -99,6 +101,31 @@ if (x != null)
 ```
 
 When a method has multiple validation checks, stack them clearly and read in order.
+
+**Boolean condition formatting:** Keep the condition on one line if the full line fits within 200 columns. If it needs to wrap, put each top-level operand on its own line. Keep the first operand after `if (` and start each continuation line with `&&` or `||`. Do not put multiple top-level operands on the same line in a multiline condition. Preserve grouping and short-circuit evaluation order. A nested expression or an `or` pattern can stay together if it fits on one line.
+
+```csharp
+if (firstCondition
+    && secondCondition
+    && thirdCondition)
+{
+    // ...
+}
+```
+
+When writing boolean conditions in control flow, use explicit comparisons:
+
+```csharp
+if (isEnabled == true)
+{
+    Start();
+}
+
+if (hasErrors == false)
+{
+    Continue();
+}
+```
 
 ## 4. Blank lines are structural, not decorative
 
@@ -121,7 +148,7 @@ if (user == null)
 }
 
 var roles = await _userService.GetRoles(user.Id);
-if (!roles.Contains("Admin"))
+if (roles.Contains("Admin") == false)
 {
     return;
 }
@@ -203,6 +230,25 @@ public async Task<bool> CanAccess(int userId, int resourceId)
 
 This pattern keeps validation, working state, and return behavior easy to follow.
 
+### C# method declaration formatting
+
+- Keep the entire method signature on one line if it fits within the project's line-length limit (about 200 columns).
+- If the signature needs to wrap, break immediately after the opening `(` and put exactly one parameter on each line, including the first.
+- Indent each parameter one level relative to the declaration. Keep each parameter's type, name, and default value together.
+- Leave the closing `)` on the last parameter's line. Put the opening `{` on the next line, aligned with the method declaration.
+
+```csharp
+public async Task<CapabilityResponse> SendCapabilityAsync(
+    RegionCapabilities grants,
+    string name,
+    HttpMethod method,
+    CancellationToken ct,
+    string? resource = null)
+{
+    // Method body
+}
+```
+
 ## 7. Null checks and explicit failure states
 
 Do not rely on hidden null behavior when a value is required.
@@ -266,7 +312,7 @@ When a query is more than a simple single expression, format it as a vertical fl
 ```csharp
 var result = await _context
     .Users
-    .Where(u => u.IsActive)
+    .Where(u => u.IsActive == true)
     .OrderBy(u => u.LastName)
     .Select(u => new
     {

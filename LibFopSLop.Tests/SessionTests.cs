@@ -6,7 +6,7 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
 {
-    public sealed class SessionTests
+    public sealed partial class SessionTests
     {
         [Fact]
         public async Task PublicApiGatesChatOnPeerConfirmationsAndMaintainsTheIdleCircuit()

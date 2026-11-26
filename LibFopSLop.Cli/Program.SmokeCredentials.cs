@@ -16,9 +16,13 @@ namespace LibFopSLop.Cli
         private static Task<SmokeSettingsResult> ReadSmokeProfilesAsync(bool verifyChat, bool protectOnly, CancellationToken token)
         {
             var folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return string.IsNullOrEmpty(folder)
-                ? Task.FromResult(new SmokeSettingsResult(Error: "SmokeCredentialsMissingOrInvalid"))
-                : ReadSmokeFileAsync(Path.Combine(folder, "LibFopSLop", "smoke-test.json"), verifyChat, protectOnly, token);
+            if (string.IsNullOrEmpty(folder))
+            {
+                return Task.FromResult(new SmokeSettingsResult(Error: "SmokeCredentialsMissingOrInvalid"));
+            }
+
+            var path = Path.Combine(folder, "LibFopSLop", "smoke-test.json");
+            return ReadSmokeFileAsync(path, verifyChat, protectOnly, token);
         }
 
         [SupportedOSPlatform("windows")]
@@ -38,8 +42,9 @@ namespace LibFopSLop.Cli
                 var offset = bytes.AsSpan(0, length).StartsWith("\uFEFF"u8) ? 3 : 0;
                 using var document = JsonDocument.Parse(bytes.AsMemory(offset, length - offset), new JsonDocumentOptions { AllowTrailingCommas = true });
                 var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count(property => property.NameEquals("clients")) != 1 ||
-                    root.GetProperty("clients") is not { ValueKind: JsonValueKind.Array } clients)
+                if (root.ValueKind != JsonValueKind.Object
+                    || root.EnumerateObject().Count(property => property.NameEquals("clients")) != 1
+                    || root.GetProperty("clients") is not { ValueKind: JsonValueKind.Array } clients)
                 {
                     return new SmokeSettingsResult(Error: "SmokeCredentialsMissingOrInvalid");
                 }
@@ -57,8 +62,7 @@ namespace LibFopSLop.Cli
                             return new SmokeSettingsResult(Error: "SmokeCredentialFieldsConflict");
                         }
 
-                        if (client.TryGetProperty("password", out var password) && password.ValueKind == JsonValueKind.String &&
-                            !password.ValueEquals(ReadOnlySpan<byte>.Empty))
+                        if (client.TryGetProperty("password", out var password) && password.ValueKind == JsonValueKind.String && !password.ValueEquals(ReadOnlySpan<byte>.Empty))
                         {
                             protectedPasswords.Add(index, ProtectPassword(password));
                         }
@@ -87,9 +91,20 @@ namespace LibFopSLop.Cli
                     return new SmokeSettingsResult(Migrated: migrated);
                 }
 
-                var first = clients.GetArrayLength() > 0 ? ReadSmokeProfile(clients[0], 0, verifyChat, protectedPasswords) : null;
-                var second = verifyChat && clients.GetArrayLength() > 1 ? ReadSmokeProfile(clients[1], 1, true, protectedPasswords) : null;
-                return new SmokeSettingsResult(first, second, migrated);
+                var clientCount = clients.GetArrayLength();
+                if (clientCount == 0)
+                {
+                    return new SmokeSettingsResult(Migrated: migrated);
+                }
+
+                var first = ReadSmokeProfile(clients[0], 0, verifyChat, protectedPasswords);
+                if (verifyChat && clientCount > 1)
+                {
+                    var second = ReadSmokeProfile(clients[1], 1, true, protectedPasswords);
+                    return new SmokeSettingsResult(first, second, migrated);
+                }
+
+                return new SmokeSettingsResult(first, Migrated: migrated);
             }
             catch (CryptographicException)
             {
@@ -225,15 +240,13 @@ namespace LibFopSLop.Cli
 
             var username = ReadString(client, "username");
             var location = ReadString(client, "location");
-            if (string.IsNullOrWhiteSpace(username) ||
-                ((requireLocation || client.TryGetProperty("location", out _)) && string.IsNullOrWhiteSpace(location)))
+            if (string.IsNullOrWhiteSpace(username) || ((requireLocation || client.TryGetProperty("location", out _)) && string.IsNullOrWhiteSpace(location)))
             {
                 return null;
             }
 
-            if (!migrated.TryGetValue(index, out var encrypted) &&
-                (!client.TryGetProperty(ProtectedPasswordField, out var field) || field.ValueKind != JsonValueKind.String ||
-                    !field.TryGetBytesFromBase64(out encrypted)))
+            if (!migrated.TryGetValue(index, out var encrypted)
+                && (!client.TryGetProperty(ProtectedPasswordField, out var field) || field.ValueKind != JsonValueKind.String || !field.TryGetBytesFromBase64(out encrypted)))
             {
                 return null;
             }
@@ -253,7 +266,12 @@ namespace LibFopSLop.Cli
         {
             try
             {
-                return client.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+                if (client.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String)
+                {
+                    return field.GetString();
+                }
+
+                return null;
             }
             catch (InvalidOperationException)
             {

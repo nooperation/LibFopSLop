@@ -64,10 +64,13 @@ namespace LibFopSLop.Protocol.Http
             var circuitCode = ReadUInt32(fields, "circuit_code", allowSigned: true);
             var port = ReadUInt32(fields, "sim_port");
             var addressText = RequireScalar(fields, "sim_ip", "string");
-            if (circuitCode == 0 || port is 0 or > 65535 ||
-                !IPAddress.TryParse(addressText, out var address) ||
-                address.AddressFamily != AddressFamily.InterNetwork || address.ToString() != addressText ||
-                address.Equals(IPAddress.Any) || address.Equals(IPAddress.Broadcast))
+            if (circuitCode == 0
+                || port is 0 or > 65535
+                || !IPAddress.TryParse(addressText, out var address)
+                || address.AddressFamily != AddressFamily.InterNetwork
+                || address.ToString() != addressText
+                || address.Equals(IPAddress.Any)
+                || address.Equals(IPAddress.Broadcast))
             {
                 throw InvalidResponse();
             }
@@ -176,8 +179,7 @@ namespace LibFopSLop.Protocol.Http
 
             var parts = location.Split('/', StringSplitOptions.TrimEntries);
             var region = parts[0];
-            if (parts.Length is not (1 or 3 or 4) || region.Length == 0 ||
-                region.IndexOfAny([':', '\\', '&', '?', '#']) >= 0 || region.Any(char.IsControl))
+            if (parts.Length is not (1 or 3 or 4) || region.Length == 0 || region.IndexOfAny([':', '\\', '&', '?', '#']) >= 0 || region.Any(char.IsControl))
             {
                 throw new GridException(GridErrorCode.InvalidStart);
             }
@@ -193,8 +195,7 @@ namespace LibFopSLop.Protocol.Http
 
         private static decimal ParseCoordinate(string text, decimal max)
         {
-            if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) ||
-                number < 0 || number > max)
+            if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) || number < 0 || number > max)
             {
                 throw new GridException(GridErrorCode.InvalidStart);
             }
@@ -258,8 +259,7 @@ namespace LibFopSLop.Protocol.Http
                 }
 
                 var children = member.Elements().Take(3).ToArray();
-                if (children.Length != 2 || children[0].Name != "name" || children[0].HasElements ||
-                    children[1].Name != "value" || !fields.TryAdd(children[0].Value, children[1]))
+                if (children.Length != 2 || children[0].Name != "name" || children[0].HasElements || children[1].Name != "value" || !fields.TryAdd(children[0].Value, children[1]))
                 {
                     throw InvalidResponse();
                 }

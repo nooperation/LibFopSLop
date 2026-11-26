@@ -24,11 +24,74 @@ namespace LibFopSLop.Client
         private ClientSession? _session;
         private Task? _disposal;
 
-        public SecondLifeClient(bool receiveNearbyChat = true)
+        public SecondLifeClient(bool receiveNearbyChat = true) : this(receiveNearbyChat, enableDisplayNames: false)
+        {
+        }
+
+        public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
+            IEnumerable<string>? additionalCapabilities = null)
         {
             _http = new GridHttp();
-            _services = new SessionServices(_http.LoginAsync, _http.GrantSeedAsync, endpoint => new SocketTransport(endpoint), TimeProvider.System);
+            _services = new SessionServices(_http.LoginAsync, _http.GrantSeedAsync, endpoint => new SocketTransport(endpoint), TimeProvider.System,
+                _http, enableDisplayNames, receiveSimulatorEvents, additionalCapabilities?.ToArray());
             _receiveNearbyChat = receiveNearbyChat;
+        }
+
+        /// <summary>Lists the initial region's usable grants, without exposing their URLs.</summary>
+        public IReadOnlyList<string> GetGrantedCapabilities() => GetConnectedSession().GetGrantedCapabilities();
+
+        /// <summary>Sends one request to a granted capability. The event queue is reserved for the session.</summary>
+        public Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken cancellationToken = default,
+            ReadOnlyMemory<byte>? body = null, string? contentType = null, string? resource = null)
+        {
+            if (name is "EventQueueGet" or "SetDisplayName")
+            {
+                throw new ArgumentException("This capability is managed by the session.", nameof(name));
+            }
+
+            return GetConnectedSession().SendCapabilityAsync(name, method, cancellationToken, body, contentType, resource);
+        }
+
+        /// <summary>Waits for a valid event queue batch and looks up the connected account's current name.</summary>
+        public Task<DisplayNameSessionInfo> GetOwnDisplayNameAsync(CancellationToken cancellationToken = default)
+        {
+            return DisplayNameSession().GetOwnDisplayNameAsync(cancellationToken);
+        }
+
+        /// <summary>Submits at most one name change per circuit and waits for the simulator's separate reply.</summary>
+        public Task<DisplayNameChangeResult> SetDisplayNameAsync(string newName, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+            if (newName != newName.Trim() || newName.EnumerateRunes().Count() > 31 || newName.Any(char.IsControl))
+            {
+                throw new ArgumentException("Use 1 to 31 characters without surrounding whitespace or control characters.", nameof(newName));
+            }
+
+            return DisplayNameSession().SetDisplayNameAsync(newName, cancellationToken);
+        }
+
+        private ClientSession DisplayNameSession()
+        {
+            if (!_services.EnableDisplayNames)
+            {
+                throw new InvalidOperationException("Display names are not enabled.");
+            }
+
+            return GetConnectedSession();
+        }
+
+        private ClientSession GetConnectedSession()
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposal is not null, this);
+                if (_services.CapabilitiesHttp is null || _session is null || !_session.Connected.IsCompletedSuccessfully || _session.Finished.IsCompleted)
+                {
+                    throw new InvalidOperationException("Capabilities require a connected session.");
+                }
+
+                return _session;
+            }
         }
 
         internal SecondLifeClient(SessionServices services)
@@ -136,5 +199,9 @@ namespace LibFopSLop.Client
         Func<string, LoginCredential, string, CancellationToken, Task<LoginData>> Login,
         Func<LoginData, CancellationToken, Task> GrantSeed,
         Func<IPEndPoint, IDatagramTransport> OpenTransport,
-        TimeProvider Time);
+        TimeProvider Time,
+        GridHttp? CapabilitiesHttp = null,
+        bool EnableDisplayNames = false,
+        bool ReceiveSimulatorEvents = false,
+        IReadOnlyList<string>? AdditionalCapabilities = null);
 }

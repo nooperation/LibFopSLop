@@ -40,9 +40,26 @@ namespace LibFopSLop.Protocol
 
         public static string WriteStringArray(params string[] items)
         {
-            var array = new XElement("array", items.Select(item => new XElement("string", item)));
-            return new XElement("llsd", array).ToString(SaveOptions.DisableFormatting);
+            return Write(new Array(items.Select(item => (Value)new Scalar<string>(item)).ToArray()));
         }
+
+        public static string Write(Value value) => new XElement("llsd", WriteValue(value)).ToString(SaveOptions.DisableFormatting);
+
+        private static XElement WriteValue(Value value) => value switch
+        {
+            Map map => new XElement("map", map.Entries.Select(entry => new object[] { new XElement("key", entry.Key), WriteValue(entry.Value) })),
+            Array array => new XElement("array", array.Items.Select(WriteValue)),
+            Undefined => new XElement("undef"),
+            Scalar<string> text => new XElement("string", text.Data),
+            Scalar<int> number => new XElement("integer", number.Data),
+            Scalar<bool> flag => new XElement("boolean", flag.Data),
+            Scalar<double> real => new XElement("real", XmlConvert.ToString(real.Data)),
+            Scalar<Guid> uuid => new XElement("uuid", uuid.Data.ToString("D")),
+            Scalar<DateTimeOffset> date => new XElement("date", XmlConvert.ToString(date.Data)),
+            Scalar<Uri> uri => new XElement("uri", uri.Data.OriginalString),
+            Scalar<ReadOnlyMemory<byte>> bytes => new XElement("binary", new XAttribute("encoding", "base64"), Convert.ToBase64String(bytes.Data.Span)),
+            _ => throw new ArgumentException("Unsupported LLSD request value.", nameof(value)),
+        };
 
         public static Value Read(XDocument document)
         {
@@ -86,9 +103,13 @@ namespace LibFopSLop.Protocol
                     throw new ParseException(ParseError.InvalidValue);
                 }
 
-                return element.Name == "map"
-                    ? ReadMap(element, depth)
-                    : new Array(System.Array.AsReadOnly(element.Elements().Select(child => ReadValue(child, depth + 1)).ToArray()));
+                if (element.Name == "map")
+                {
+                    return ReadMap(element, depth);
+                }
+
+                var items = element.Elements().Select(child => ReadValue(child, depth + 1)).ToArray();
+                return new Array(System.Array.AsReadOnly(items));
             }
 
             if (element.HasElements)
@@ -107,7 +128,7 @@ namespace LibFopSLop.Protocol
                     "integer" => new Scalar<int>(text.Length == 0 ? 0 : XmlConvert.ToInt32(text)),
                     "real" => new Scalar<double>(text.Length == 0 ? 0 : XmlConvert.ToDouble(text)),
                     "uuid" => new Scalar<Guid>(text.Length == 0 ? Guid.Empty : Guid.ParseExact(text, "D")),
-                    "date" => new Scalar<DateTimeOffset>(text.Length == 0 ? DateTimeOffset.UnixEpoch : XmlConvert.ToDateTimeOffset(text)),
+                    "date" => new Scalar<DateTimeOffset>(ReadDate(text)),
                     "uri" => new Scalar<Uri>(new Uri(text, UriKind.RelativeOrAbsolute)),
                     "binary" when (string?)element.Attribute("encoding") is null or "base64" =>
                         new Scalar<ReadOnlyMemory<byte>>(Convert.FromBase64String(text)),
@@ -118,6 +139,17 @@ namespace LibFopSLop.Protocol
             {
                 throw new ParseException(ParseError.InvalidValue);
             }
+        }
+
+        private static DateTimeOffset ReadDate(string text)
+        {
+            if (text.Length == 0)
+            {
+                return DateTimeOffset.UnixEpoch;
+            }
+
+            // The viewer's People API fixture includes both a UTC offset and a trailing Z.
+            return XmlConvert.ToDateTimeOffset(text.EndsWith("+00:00Z", StringComparison.Ordinal) ? text[..^1] : text);
         }
 
         private static Map ReadMap(XElement map, int depth)

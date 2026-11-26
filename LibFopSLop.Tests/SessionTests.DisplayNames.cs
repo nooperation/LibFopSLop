@@ -1,0 +1,302 @@
+using System.Net;
+using System.Threading.Channels;
+using System.Xml.Linq;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public async Task CapabilitiesWorkWithoutDisplayNamesAndRouteOtherEventsInOrder()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false, receiveSimulatorEvents: true);
+            await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Contains("FutureCapability", client.GetGrantedCapabilities());
+                Assert.DoesNotContain("InsecureCapability", client.GetGrantedCapabilities());
+                var response = await client.SendCapabilityAsync("FutureCapability", HttpMethod.Put, token,
+                    "fixture payload"u8.ToArray(), "application/octet-stream", "child?mode=test");
+                Assert.Equal(200, response.Status);
+                Assert.Equal("ok"u8.ToArray(), response.Body.ToArray());
+                await Assert.ThrowsAsync<ArgumentException>(() => client.SendCapabilityAsync("FutureCapability", HttpMethod.Get, token, resource: "../outside"));
+                var missing = await Assert.ThrowsAsync<GridException>(() => client.SendCapabilityAsync("Missing", HttpMethod.Get, token));
+                Assert.Equal(GridErrorCode.CapabilityNotGranted, missing.Code);
+                await Assert.ThrowsAsync<ArgumentException>(() => client.SendCapabilityAsync("EventQueueGet", HttpMethod.Post, token));
+
+                var first = await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal("undef", first.Ack.Name.LocalName);
+                first.Batch.SetResult("""
+                    <llsd><map><key>id</key><string>cursor</string><key>events</key><array>
+                    <map><key>message</key><string>FutureEvent</string><key>body</key><integer>7</integer></map>
+                    <map><key>message</key><string>Malformed</string></map>
+                    <map><key>message</key><string>AnotherEvent</string><key>body</key><map /></map>
+                    </array></map></llsd>
+                    """);
+                var diagnostic = await ExpectEventAsync<EventQueueDiagnosticEvent>(events, update => update.Code == "EventQueueMalformedEntries");
+                Assert.Equal(1, diagnostic.Count);
+                var future = await ExpectEventAsync<SimulatorEvent>(events, _ => true);
+                Assert.Equal("FutureEvent", future.Message.Name);
+                Assert.Equal(7, Assert.IsType<LibFopSLop.Protocol.LlsdXml.Scalar<int>>(future.Message.Body).Data);
+                Assert.Equal("AnotherEvent", (await ExpectEventAsync<SimulatorEvent>(events, _ => true)).Message.Name);
+                var second = await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal("string", second.Ack.Name.LocalName);
+                Assert.Equal("cursor", second.Ack.Value);
+
+                grid.Clock.Advance(TimeSpan.FromSeconds(11));
+                second.Batch.SetException(new HttpRequestException(null, null, HttpStatusCode.BadGateway));
+                var third = await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal("string", third.Ack.Name.LocalName);
+                Assert.Equal("cursor", third.Ack.Value);
+
+                var logout = client.DisconnectAsync(token);
+                await grid.Simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                await third.Canceled.Task.WaitAsync(token);
+                grid.Simulator.Send(MessageId.LogoutReply, 104, LogoutBody());
+                Assert.Equal(LogoutOutcome.PeerConfirmed, await logout);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task DisplayNameChangeNeedsAReplyAndTheOtherSessionReceivesTheUpdate()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var setter = new NameGrid(GridFixture.Agent, "fixturebot");
+            using var observer = new NameGrid(Guid.Parse("00000000-0000-0000-0000-000000000042"), "observer");
+            await using var setterClient = setter.CreateClient();
+            await using var observerClient = observer.CreateClient();
+            await using var observerEvents = observerClient.ReadEventsAsync(token).GetAsyncEnumerator();
+            try
+            {
+                await Task.WhenAll(setter.ConnectAsync(setterClient, token), observer.ConnectAsync(observerClient, token));
+                var setterPoll = await setter.Polls.Reader.ReadAsync(token);
+                var observerPoll = await observer.Polls.Reader.ReadAsync(token);
+                var before = setterClient.GetOwnDisplayNameAsync(token);
+                Assert.False(before.IsCompleted);
+                Assert.Equal("undef", setterPoll.Ack.Name.LocalName);
+                Assert.Equal("undef", observerPoll.Ack.Name.LocalName);
+                setterPoll.Batch.SetResult(Batch(11));
+                observerPoll.Batch.SetResult(Batch(21));
+                Assert.Equal("Old & Name", (await before).Name.DisplayName);
+
+                var change = setterClient.SetDisplayNameAsync("Beep Boop", token);
+                var post = await setter.Posts.Reader.ReadAsync(token);
+                Assert.Equal(new[] { "Old & Name", "Beep Boop" }, post.Body.Descendants("string").Select(element => element.Value));
+                Assert.Equal("display_name", post.Body.Descendants("key").Single().Value);
+                Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await setterClient.SetDisplayNameAsync("Another name", token)).Outcome);
+                post.Response.SetResult();
+
+                var nextSetterPoll = await setter.Polls.Reader.ReadAsync(token);
+                var nextObserverPoll = await observer.Polls.Reader.ReadAsync(token);
+                Assert.Equal("11", nextSetterPoll.Ack.Value);
+                Assert.Equal("21", nextObserverPoll.Ack.Value);
+                nextObserverPoll.Batch.SetResult(Batch(22, Update(setter.Agent)));
+
+                var update = await ExpectEventAsync<DisplayNameUpdatedEvent>(observerEvents, _ => true);
+                Assert.Equal(new AvatarDisplayNameUpdate("Old & Name", new AvatarDisplayName(setter.Agent, "fixturebot", "Beep Boop", null)), update.Update);
+                Assert.False(change.IsCompleted);
+                nextSetterPoll.Batch.SetResult(Batch(12, Reply(200)));
+                Assert.Equal(new DisplayNameChangeResult(DisplayNameChangeOutcome.Confirmed, 200), await change);
+                Assert.Equal(1, setter.PostCount);
+                Assert.Equal(0, observer.PostCount);
+            }
+            finally
+            {
+                setter.Simulator.ClosePeer();
+                observer.Simulator.ClosePeer();
+            }
+        }
+
+        [Theory]
+        [InlineData("Beep Boop", "2099-01-01T00:00:00Z", DisplayNameChangeOutcome.AlreadyCurrent)]
+        [InlineData("Old", "2099-01-01T00:00:00Z", DisplayNameChangeOutcome.Cooldown)]
+        [InlineData("Old", null, DisplayNameChangeOutcome.EligibilityUnknown)]
+        public async Task DisplayNameWriteIsSkippedWhenPreflightBlocks(string oldName, string? nextUpdate, DisplayNameChangeOutcome outcome)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot", oldName, nextUpdate);
+            await using var client = grid.CreateClient();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                Assert.Equal(outcome, (await client.SetDisplayNameAsync("Beep Boop", token)).Outcome);
+                Assert.Equal(0, grid.PostCount);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Theory]
+        [InlineData(409, DisplayNameChangeOutcome.Rejected)]
+        [InlineData(null, DisplayNameChangeOutcome.Unconfirmed)]
+        public async Task DisplayNameRejectionOrMissingReplyNeverResendsTheWrite(int? replyStatus, DisplayNameChangeOutcome outcome)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                var change = client.SetDisplayNameAsync("Beep Boop", token);
+                var post = await grid.Posts.Reader.ReadAsync(token);
+                var poll = await grid.Polls.Reader.ReadAsync(token);
+                if (replyStatus is { } status)
+                {
+                    poll.Batch.SetResult(Batch(2, Reply(status)));
+                    // The next poll proves the actor consumed the reply before the POST completed.
+                    await grid.Polls.Reader.ReadAsync(token);
+                    Assert.False(change.IsCompleted);
+                }
+
+                post.Response.SetResult();
+                if (replyStatus is null)
+                {
+                    grid.Clock.Advance(TimeSpan.FromSeconds(45));
+                }
+
+                Assert.Equal(new DisplayNameChangeResult(outcome, replyStatus), await change);
+                Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await client.SetDisplayNameAsync("Beep Boop", token)).Outcome);
+                Assert.Equal(1, grid.PostCount);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static string Batch(int id, string events = "") => $"<llsd><map><key>id</key><integer>{id}</integer><key>events</key><array>{events}</array></map></llsd>";
+
+        private static string Reply(int status) => $"""
+            <map><key>message</key><string>SetDisplayNameReply</string><key>body</key><map>
+                <key>status</key><integer>{status}</integer><key>reason</key><string>private server text</string>
+            </map></map>
+            """;
+
+        private static string Update(Guid agent) => $"""
+            <map><key>message</key><string>DisplayNameUpdate</string><key>body</key><map>
+                <key>agent_id</key><uuid>{agent:D}</uuid><key>old_display_name</key><string>Old &amp; Name</string>
+                <key>agent</key><map><key>username</key><string>fixturebot</string><key>display_name</key><string>Beep Boop</string></map>
+            </map></map>
+            """;
+
+        private sealed record NamePoll(XElement Ack, TaskCompletionSource<string> Batch, TaskCompletionSource Canceled);
+        private sealed record NameWrite(XElement Body, TaskCompletionSource Response);
+
+        private sealed class NameGrid : IDisposable
+        {
+            private readonly GridHttp _http;
+            private int _postCount;
+
+            public NameGrid(Guid agent, string username, string oldName = "Old &amp; Name", string? next = "2000-01-01T00:00:00+00:00Z")
+            {
+                Agent = agent;
+                _http = new GridHttp(new StubHttpHandler(async (request, token) =>
+                {
+                    switch (request.RequestUri!.AbsolutePath)
+                    {
+                        case "/poll":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            var poll = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                            Assert.Equal("done", poll.Descendants("key").Last().Value);
+                            Assert.Equal("false", poll.Descendants("boolean").Single().Value);
+                            var batch = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            var canceled = NewSignal();
+                            await Polls.Writer.WriteAsync(new(poll.Descendants("key").First().ElementsAfterSelf().First(), batch, canceled), token);
+                            try
+                            {
+                                return GridFixture.Ok(await batch.Task.WaitAsync(token));
+                            }
+                            catch (OperationCanceledException) when (token.IsCancellationRequested)
+                            {
+                                canceled.TrySetResult();
+                                throw;
+                            }
+                            catch (HttpRequestException error) when (error.StatusCode is not null)
+                            {
+                                return new HttpResponseMessage(error.StatusCode.Value);
+                            }
+                        case "/future/child":
+                            Assert.Equal(HttpMethod.Put, request.Method);
+                            Assert.Equal("?mode=test", request.RequestUri.Query);
+                            Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType?.MediaType);
+                            Assert.Equal("fixture payload", await request.Content.ReadAsStringAsync(token));
+                            return GridFixture.Ok("ok");
+                        case "/lookup":
+                            Assert.Equal(HttpMethod.Get, request.Method);
+                            Assert.Equal($"?ids={agent:D}", request.RequestUri.Query);
+                            var eligibility = next is null ? "" : $"<key>display_name_next_update</key><date>{next}</date>";
+                            return GridFixture.Ok($"""
+                                <llsd><map><key>agents</key><array><map><key>id</key><string>{agent:D}</string>
+                                <key>username</key><string>{username}</string><key>display_name</key><string>{oldName}</string>
+                                {eligibility}</map></array></map></llsd>
+                                """);
+                        case "/set":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            Interlocked.Increment(ref _postCount);
+                            var body = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                            var response = NewSignal();
+                            await Posts.Writer.WriteAsync(new(body, response), token);
+                            await response.Task.WaitAsync(token);
+                            return GridFixture.Ok("");
+                        default:
+                            Assert.Equal(GridFixture.Seed, request.RequestUri);
+                            var names = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                            Assert.Equal(RegionCapabilities.ViewerSeedNames.Append("FutureCapability"), names.Descendants("string").Select(element => element.Value));
+                            return GridFixture.Ok("""
+                                <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
+                                <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
+                                <key>SetDisplayName</key><string>https://example.invalid/set</string>
+                                <key>FutureCapability</key><uri>https://example.invalid/future</uri>
+                                <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
+                                """);
+                    }
+                }));
+            }
+
+            public Guid Agent { get; }
+            public SimulatorFixture Simulator { get; } = new();
+            public ManualClock Clock { get; } = new();
+            public Channel<NamePoll> Polls { get; } = Channel.CreateUnbounded<NamePoll>();
+            public Channel<NameWrite> Posts { get; } = Channel.CreateUnbounded<NameWrite>();
+            public int PostCount => Volatile.Read(ref _postCount);
+
+            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false) => new(new SessionServices(
+                (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
+                    GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)), _http.GrantSeedAsync, _ => Simulator, Clock, _http,
+                enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"]));
+
+            public async Task ConnectAsync(SecondLifeClient client, CancellationToken token)
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                var opener = await Simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                Simulator.Ack(100, opener.Sequence);
+                await Simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                Simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                var handshake = await Simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                Simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(Agent));
+                Simulator.Ack(103, handshake.Sequence);
+                await connecting.WaitAsync(token);
+            }
+
+            public void Dispose() => _http.Dispose();
+        }
+    }
+}

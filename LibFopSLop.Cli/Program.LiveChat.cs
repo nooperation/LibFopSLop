@@ -47,7 +47,8 @@ namespace LibFopSLop.Cli
             }
 
             token.ThrowIfCancellationRequested();
-            return chatPassed && logout.All(outcome => outcome == LogoutOutcome.PeerConfirmed) ? 0 : 1;
+            var succeeded = chatPassed && logout.All(outcome => outcome == LogoutOutcome.PeerConfirmed);
+            return succeeded ? 0 : 1;
         }
 
         private static async Task<bool> VerifyDirectionAsync(SecondLifeClient sender, ChatProbe recipient, int client,
@@ -131,7 +132,12 @@ namespace LibFopSLop.Cli
         {
             var trimmed = name.Trim();
             var separator = trimmed.IndexOfAny([' ', '.', '_']);
-            return separator < 0 ? $"{trimmed} Resident" : $"{trimmed[..separator]} {trimmed[(separator + 1)..].Trim()}";
+            if (separator < 0)
+            {
+                return $"{trimmed} Resident";
+            }
+
+            return $"{trimmed[..separator]} {trimmed[(separator + 1)..].Trim()}";
         }
 
         private sealed class ChatProbe(string sender)

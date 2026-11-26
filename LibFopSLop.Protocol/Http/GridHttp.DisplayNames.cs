@@ -1,0 +1,101 @@
+namespace LibFopSLop.Protocol.Http
+{
+    public sealed partial class GridHttp
+    {
+        public async Task<AvatarDisplayName> GetDisplayNameAsync(RegionCapabilities grants, Guid agent, CancellationToken ct)
+        {
+            var endpoint = grants.Find("GetDisplayNames") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            var uri = new UriBuilder(endpoint);
+            var query = $"ids={agent:D}";
+            if (!string.IsNullOrEmpty(uri.Query))
+            {
+                query = $"{uri.Query.TrimStart('?')}&{query}";
+            }
+
+            uri.Query = query;
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
+            var (document, status) = await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+            if (ReadCapability(document!, status) is LlsdXml.Map map && Field(map, "agents") is LlsdXml.Array agents)
+            {
+                foreach (var item in agents.Items)
+                {
+                    if (item is LlsdXml.Map row && AgentId(row, "id") == agent && ReadName(row, agent) is { } name)
+                    {
+                        return name;
+                    }
+                }
+            }
+
+            throw InvalidCapability(status);
+        }
+
+        public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct)
+        {
+            var endpoint = grants.Find("SetDisplayName") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            var body = WriteMap("display_name", new LlsdXml.Array([new LlsdXml.Scalar<string>(oldName), new LlsdXml.Scalar<string>(newName)]));
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, LlsdXml.MediaType),
+            };
+            request.Headers.AcceptLanguage.ParseAdd("en");
+            await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct, headersOnly: true).ConfigureAwait(false);
+        }
+
+        public static AvatarDisplayNameUpdate? ReadDisplayNameUpdate(SimulatorQueueMessage message)
+        {
+            if (message.Body is not LlsdXml.Map data
+                || AgentId(data, "agent_id") is not { } agent
+                || Text(data, "old_display_name") is not { } oldName
+                || Field(data, "agent") is not LlsdXml.Map row
+                || ReadName(row, agent) is not { } name)
+            {
+                return null;
+            }
+
+            return new AvatarDisplayNameUpdate(oldName, name);
+        }
+
+        public static int? ReadDisplayNameReply(SimulatorQueueMessage message)
+        {
+            if (message.Body is LlsdXml.Map reply && Field(reply, "status") is LlsdXml.Scalar<int> code && code.Data is >= 100 and <= 599)
+            {
+                return code.Data;
+            }
+
+            return null;
+        }
+
+        private static AvatarDisplayName? ReadName(LlsdXml.Map row, Guid agent)
+        {
+            var username = Text(row, "username") ?? Text(row, "sl_id");
+            var displayName = Text(row, "display_name");
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(displayName))
+            {
+                return null;
+            }
+
+            var nextUpdate = (Field(row, "display_name_next_update") as LlsdXml.Scalar<DateTimeOffset>)?.Data;
+            return new AvatarDisplayName(agent, username, displayName, nextUpdate);
+        }
+
+        private static Guid? AgentId(LlsdXml.Map row, string key)
+        {
+            Guid id;
+            if (Field(row, key) is LlsdXml.Scalar<Guid> uuid)
+            {
+                id = uuid.Data;
+            }
+            else if (!Guid.TryParse(Text(row, key), out id))
+            {
+                return null;
+            }
+
+            return id == Guid.Empty ? null : id;
+        }
+    }
+
+    public sealed record AvatarDisplayName(Guid AgentId, string Username, string DisplayName, DateTimeOffset? NextUpdate);
+
+    public sealed record AvatarDisplayNameUpdate(string OldDisplayName, AvatarDisplayName Name);
+
+}

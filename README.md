@@ -26,10 +26,18 @@ The event stream is single-consumer and drops the oldest buffered event under su
 
 Only the official production grid and legacy Second Life agent/password credentials are supported. MFA, terms/critical-message confirmation, and login continuations that require a different endpoint or method are not implemented. A challenge is not a successful login. See [protocol notes](docs/protocol-notes.md) for the stage definitions and limitations.
 
+### Simulator capabilities
+
+- The client requests the official viewer's full base seed list. Pass `additionalCapabilities` to the `SecondLifeClient` constructor to request newer or custom names. After connecting, `GetGrantedCapabilities()` lists what the region actually granted as usable HTTPS endpoints, including unsolicited grants. `SeedGranted` means the seed exchange succeeded, not that every requested name was granted.
+- `SendCapabilityAsync(name, method, ...)` uses the grant without exposing its URL. It accepts optional request bytes, media type, and a child resource or query. The bounded response can be read as bytes or decoded with `ReadLlsdXml()`; HTTP failures and missing grants produce a `GridException`. The session manages `EventQueueGet` and `SetDisplayName` itself.
+- The session runs one event queue after initial region entry even when display names are disabled. Set `receiveSimulatorEvents: true` on the constructor overload to receive generic `SimulatorEvent` entries, including messages with no built-in handler. Without that option, unhandled events are acknowledged and ignored. Treat raw event bodies as sensitive. Watch `EventQueueDiagnosticEvent` for readiness or failure; a failed event queue does not shut down UDP chat.
+
+The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, IM, inventory, voice, and region crossings do not have built-in handlers yet.
+
 ## Where to step through login
 
 - `GridHttp.LoginAsync` sends the login request; `GridLoginXml` owns the XML-RPC request and response.
-- `GridHttp.GrantSeedAsync` calls `LlsdXml` to write the request and read the response, then checks the seed-specific rules. For future HTTP capabilities, use `LlsdXml.Read` for maps, arrays, and typed scalar values rather than reading LLSD tags in the caller.
+- `GridHttp.DiscoverCapabilitiesAsync` negotiates the seed grants; `GridHttp.Capabilities.cs` handles named requests and event queue exchanges. `LlsdXml` handles LLSD values and XML serialization for all of them.
 - `ClientSession` owns startup, UDP, and logout. To see which step completed or failed without attaching a debugger, run the smoke command with `--diagnostic-json`.
 
 ## Opt-in live smoke test (Windows)
@@ -105,6 +113,22 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-chat
 ```
 
 This submode sends one unique nearby message per account after both enter their initial regions. It succeeds only if each opposite client receives the matching normal agent chat from the expected sender within eight seconds and both logouts are peer-confirmed. The JSON identifies accounts only as `client: 1` or `client: 2`; on chat records, this is the **sending** client. `RecipientReceived` is the delivery check. `SimulatorAcknowledged` is only a transport observation. If an ACK is followed by `RecipientTimedOut`, first confirm both avatars actually landed within normal chat range in the same region. Avoid immediate retries if either logout was unconfirmed.
+
+## Opt-in display-name check
+
+Use the same two smoke profiles: the first observes, and the second must be `nopbot`. The read-only check verifies both event queues, the accounts' initial positions, and the grid's reported eligibility without sending a change:
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --check-display-name
+```
+
+The following command attempts the actual change to `Beep Boop`. It sends at most one change request, and passes only if the setter receives a successful `SetDisplayNameReply`, the first client receives the matching `DisplayNameUpdate`, and both logouts are confirmed. If the change is unconfirmed or the observer times out, check the current name before considering another attempt. A missing reply does not establish that the name stayed unchanged.
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-display-name "Beep Boop"
+```
+
+For library callers, opt in with `new SecondLifeClient(receiveNearbyChat: true, enableDisplayNames: true)`. `GetOwnDisplayNameAsync` waits for a valid event-queue batch and fetches the current account name. `SetDisplayNameAsync` fetches the old name and checks cooldown before posting. Consume `DisplayNameUpdatedEvent` on the existing event stream. Cancellation cannot undo a request already sent.
 
 ## Manual chat check
 

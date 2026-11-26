@@ -58,9 +58,8 @@ namespace LibFopSLop.Protocol.Udp
             PendingSend? pending = null;
             if (reliable)
             {
-                var interval = message is MessageId.UseCircuitCode or MessageId.RegionHandshakeReply or MessageId.CompleteAgentMovement
-                    ? s_startupRetryInterval
-                    : s_retryInterval;
+                var isStartupMessage = message is MessageId.UseCircuitCode or MessageId.RegionHandshakeReply or MessageId.CompleteAgentMovement;
+                var interval = isStartupMessage ? s_startupRetryInterval : s_retryInterval;
                 pending = new PendingSend(sequence, datagram, now, interval);
                 _pending.Add(sequence, _sendOrder.AddLast(pending));
             }
@@ -194,8 +193,7 @@ namespace LibFopSLop.Protocol.Udp
                 if (outgoing.Pending is PendingSend pending)
                 {
                     pending.Queued = false;
-                    if (!outgoing.HasAppendedAcks &&
-                        (!_pending.TryGetValue(pending.Sequence, out var node) || node.Value != pending))
+                    if (!outgoing.HasAppendedAcks && (!_pending.TryGetValue(pending.Sequence, out var node) || node.Value != pending))
                     {
                         continue;
                     }
