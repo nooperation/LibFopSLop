@@ -48,15 +48,15 @@ namespace LibFopSLop.Cli
         private static async Task RunInventoryCommandAsync(SecondLifeClient client, string input, InventorySource source, CancellationToken token)
         {
             var parts = input.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 1 && client.GetInventorySkeleton(source)?.RootId is { } root && root != Guid.Empty)
+            if (parts.Length == 1 && client.Inventory.GetSkeleton(source)?.RootId is { } root && root != Guid.Empty)
             {
-                PrintInventory(await client.FetchInventoryFolderAsync(root, source, token));
+                PrintInventory(await client.Inventory.FetchFolderAsync(root, source, token));
                 return;
             }
 
             if (parts.Length == 2 && TryParseInventoryId(parts[1], out var folder))
             {
-                PrintInventory(await client.FetchInventoryFolderAsync(folder, source, token));
+                PrintInventory(await client.Inventory.FetchFolderAsync(folder, source, token));
                 return;
             }
 
@@ -70,7 +70,7 @@ namespace LibFopSLop.Cli
                     return;
                 }
 
-                await client.PurgeInventoryTrashAsync(token);
+                await client.Inventory.PurgeTrashAsync(token);
                 Console.WriteLine("Trash emptied.");
                 return;
             }
@@ -86,13 +86,13 @@ namespace LibFopSLop.Cli
             switch (operation)
             {
                 case "details" when argument is null:
-                    PrintInventoryDetails(await client.FetchInventoryItemDetailsAsync(itemId, source, token));
+                    PrintInventoryDetails(await client.Inventory.FetchItemDetailsAsync(itemId, source, token));
                     return;
                 case "copy" when hasDestination:
-                    PrintInventoryItemResult("Copied item", await client.CopyInventoryItemAsync(itemId, destination, source, token));
+                    PrintInventoryItemResult("Copied item", await client.Inventory.CopyItemAsync(itemId, destination, source, token));
                     return;
                 case "wear" when hasDestination && source == InventorySource.Library:
-                    var (item, outfit) = await client.WearLibraryItemAsync(itemId, destination, token);
+                    var (item, outfit) = await client.Appearance.WearLibraryItemAsync(itemId, destination, token);
                     PrintInventoryItemResult("Copied Library item to wear", item);
                     Console.WriteLine($"Outfit links changed: {outfit.LinksChanged}. Bake: {outfit.BakeStage}. Simulator requests queued: {outfit.SimulatorRequestsQueued}.");
                     return;
@@ -107,24 +107,24 @@ namespace LibFopSLop.Cli
             switch (operation)
             {
                 case "edit-name" when string.IsNullOrWhiteSpace(argument) == false:
-                    PrintInventoryItemResult("Updated item", await client.UpdateInventoryItemMetadataAsync(itemId, name: argument, cancellationToken: token));
+                    PrintInventoryItemResult("Updated item", await client.Inventory.UpdateItemMetadataAsync(itemId, name: argument, cancellationToken: token));
                     return;
                 case "edit-description":
-                    PrintInventoryItemResult("Updated item", await client.UpdateInventoryItemMetadataAsync(itemId, description: argument ?? "", cancellationToken: token));
+                    PrintInventoryItemResult("Updated item", await client.Inventory.UpdateItemMetadataAsync(itemId, description: argument ?? "", cancellationToken: token));
                     return;
                 case "add-link" when hasDestination:
-                    var link = await client.CreateInventoryItemLinkAsync(destination, itemId, token);
+                    var link = await client.Inventory.CreateItemLinkAsync(destination, itemId, token);
                     Console.WriteLine($"Created link: {link.Id:D} -> {link.TargetId:D} (folder {link.ParentId:D}).");
                     return;
                 case "delete-link" when hasDestination:
-                    await client.RemoveInventoryItemLinkAsync(destination, itemId, token);
+                    await client.Inventory.RemoveItemLinkAsync(destination, itemId, token);
                     Console.WriteLine($"Deleted link: {itemId:D}. Its target was not deleted.");
                     return;
                 case "move" or "restore" when hasDestination:
-                    PrintInventoryItemResult("Moved item", await client.MoveInventoryItemAsync(itemId, destination, token));
+                    PrintInventoryItemResult("Moved item", await client.Inventory.MoveItemAsync(itemId, destination, token));
                     return;
                 case "trash" or "delete" when argument is null:
-                    PrintInventoryItemResult("Moved item to Trash", await client.TrashInventoryItemAsync(itemId, token));
+                    PrintInventoryItemResult("Moved item to Trash", await client.Inventory.TrashItemAsync(itemId, token));
                     return;
                 default:
                     PrintInventoryHelp(source);
@@ -169,14 +169,14 @@ namespace LibFopSLop.Cli
         {
             if (parts.Length == 1)
             {
-                PrintInventory(await client.FetchCurrentOutfitAsync(token));
+                PrintInventory(await client.Appearance.FetchCurrentOutfitAsync(token));
                 return;
             }
 
             var operation = parts[1].ToLowerInvariant();
             if (operation == "save" && parts.Length == 2)
             {
-                var saved = await client.SaveCurrentOutfitAsync(token);
+                var saved = await client.Appearance.SaveCurrentOutfitAsync(token);
                 Console.WriteLine($"Saved outfit: {saved.SavedOutfit.Folder.Id:D}");
                 return;
             }
@@ -185,7 +185,7 @@ namespace LibFopSLop.Cli
                 var name = string.Join(' ', parts.Skip(2));
                 try
                 {
-                    var saved = await client.SaveCurrentOutfitAsAsync(name, token);
+                    var saved = await client.Appearance.SaveCurrentOutfitAsAsync(name, token);
                     Console.WriteLine($"Saved outfit: {saved.SavedOutfit.Folder.Id:D}. Bake: {saved.CurrentOutfit.BakeStage}.");
                 }
                 catch (ArgumentException error)
@@ -203,14 +203,14 @@ namespace LibFopSLop.Cli
 
             var request = operation switch
             {
-                "replace-folder" when parts.Length == 3 => client.ApplyOutfitFolderAsync(id, OutfitFolderMode.Replace, token),
-                "add-folder" when parts.Length == 3 => client.ApplyOutfitFolderAsync(id, OutfitFolderMode.Add, token),
-                "add-item" when parts.Length == 3 => client.AddOutfitItemAsync(id, cancellationToken: token),
-                "remove-item" when parts.Length == 3 => client.RemoveOutfitItemAsync(id, token),
-                "replace-item" when parts.Length == 4 && Guid.TryParse(parts[3], out var target) && target != Guid.Empty => client.ReplaceOutfitItemAsync(id, target, token),
-                "move-layer" when parts.Length == 4 && int.TryParse(parts[3], out var layer) && layer >= 0 => client.MoveOutfitClothingLayerAsync(id, layer, token),
-                "activate-gesture" when parts.Length == 3 => client.SetOutfitGestureActiveAsync(id, true, token),
-                "deactivate-gesture" when parts.Length == 3 => client.SetOutfitGestureActiveAsync(id, false, token),
+                "replace-folder" when parts.Length == 3 => client.Appearance.ApplyFolderAsync(id, OutfitFolderMode.Replace, token),
+                "add-folder" when parts.Length == 3 => client.Appearance.ApplyFolderAsync(id, OutfitFolderMode.Add, token),
+                "add-item" when parts.Length == 3 => client.Appearance.AddItemAsync(id, cancellationToken: token),
+                "remove-item" when parts.Length == 3 => client.Appearance.RemoveItemAsync(id, token),
+                "replace-item" when parts.Length == 4 && Guid.TryParse(parts[3], out var target) && target != Guid.Empty => client.Appearance.ReplaceItemAsync(id, target, token),
+                "move-layer" when parts.Length == 4 && int.TryParse(parts[3], out var layer) && layer >= 0 => client.Appearance.MoveClothingLayerAsync(id, layer, token),
+                "activate-gesture" when parts.Length == 3 => client.Appearance.SetGestureActiveAsync(id, true, token),
+                "deactivate-gesture" when parts.Length == 3 => client.Appearance.SetGestureActiveAsync(id, false, token),
                 _ => null,
             };
             if (request is null)

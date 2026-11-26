@@ -136,10 +136,10 @@ namespace LibFopSLop.Tests
                 simulator.Ack(103, reply.Sequence);
                 await connecting.WaitAsync(token);
 
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RenameInventoryFolderAsync(s_root, "Other", token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.RenameFolderAsync(s_root, "Other", token));
                 Assert.Equal(0, writes);
-                Assert.Equal(new InventoryFolder(s_target, s_root, "Scratch", -1, 7), await client.CreateInventoryFolderAsync(s_root, "Scratch", token));
-                Assert.Equal(new InventoryFolder(s_target, s_root, "Updated", -1, 7), await client.RenameInventoryFolderAsync(s_target, "Updated", token));
+                Assert.Equal(new InventoryFolder(s_target, s_root, "Scratch", -1, 7), await client.Inventory.CreateFolderAsync(s_root, "Scratch", token));
+                Assert.Equal(new InventoryFolder(s_target, s_root, "Updated", -1, 7), await client.Inventory.RenameFolderAsync(s_target, "Updated", token));
                 Assert.Equal(2, writes);
             }
             finally
@@ -213,7 +213,7 @@ namespace LibFopSLop.Tests
                 simulator.Ack(103, reply.Sequence);
                 await connecting.WaitAsync(token);
 
-                var outfit = await client.FetchCurrentOutfitAsync(token);
+                var outfit = await client.Appearance.FetchCurrentOutfitAsync(token);
                 Assert.Equal(42, outfit.Folder.Version);
                 var link = Assert.Single(outfit.Links);
                 Assert.Equal((s_link, s_target), (link.Id, link.TargetId));

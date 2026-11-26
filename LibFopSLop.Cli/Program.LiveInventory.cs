@@ -14,17 +14,17 @@ namespace LibFopSLop.Cli
             try
             {
                 await client.ConnectAsync(profile.Username, profile.Credential, profile.Location ?? "last", token);
-                if (client.GetInventorySkeleton() is not { Folders.Count: > 0 } skeleton)
+                if (client.Inventory.GetSkeleton() is not { Folders.Count: > 0 } skeleton)
                 {
                     WriteSmokeEvent("inventory", "PersonalSkeletonMissing");
                     return 1;
                 }
 
                 WriteSmokeEvent("inventory", "PersonalSkeletonReceived", count: skeleton.Folders.Count);
-                var root = await client.FetchInventoryFolderAsync(skeleton.RootId, cancellationToken: token);
+                var root = await client.Inventory.FetchFolderAsync(skeleton.RootId, cancellationToken: token);
                 WriteSmokeEvent("inventory", "PersonalRootFetched", count: root.Folders.Count + root.Items.Count + root.Links.Count);
 
-                var libraryObjects = await client.FetchInventoryFolderAsync(libraryObjectsId, InventorySource.Library, token);
+                var libraryObjects = await client.Inventory.FetchFolderAsync(libraryObjectsId, InventorySource.Library, token);
                 WriteSmokeEvent("inventory", "LibraryObjectsFetched", count: libraryObjects.Folders.Count + libraryObjects.Items.Count + libraryObjects.Links.Count);
 
                 await foreach (var update in client.ReadEventsAsync(token))

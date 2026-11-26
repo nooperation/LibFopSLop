@@ -80,7 +80,7 @@ namespace LibFopSLop.Cli
 
         private static async Task<bool> VerifyJumpAsync(SecondLifeClient client, IAsyncEnumerator<ClientEvent> events, AvatarPositionEvent initial, CancellationToken token)
         {
-            await client.JumpAsync(token);
+            await client.Movement.JumpAsync(token);
             var airborne = false;
             var landed = false;
             var descended = false;
@@ -127,7 +127,7 @@ namespace LibFopSLop.Cli
             AvatarPositionEvent initial,
             CancellationToken token)
         {
-            await client.SetMovementAsync(MovementControls.Forward, TimeSpan.FromMilliseconds(450), token);
+            await client.Movement.PulseAsync(MovementControls.Forward, TimeSpan.FromMilliseconds(450), token);
             while (await events.MoveNextAsync() == true)
             {
                 if (events.Current is ConnectionEvent { Stage: ConnectionStage.Closed })
@@ -141,7 +141,7 @@ namespace LibFopSLop.Cli
                     var delta = next.Position - initial.Position;
                     if (new Vector2(delta.X, delta.Y).LengthSquared() >= 0.0625f)
                     {
-                        await client.StopMovementAsync(token);
+                        await client.Movement.StopAsync(token);
                         WriteSmokeEvent("avatar", "HorizontalMovementObserved");
                         return true;
                     }

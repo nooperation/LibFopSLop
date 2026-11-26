@@ -6,7 +6,8 @@ namespace LibFopSLop.Cli
     internal static partial class Program
     {
         private const string MovementHelp = "Movement: /move <100-5000 ms> <forward|back|left|right|up|down|turn-left|turn-right|look-up|look-down> [...]. "
-            + "Short steps: nudge-forward, nudge-back, nudge-left, nudge-right. Other commands: /jump; /stop; /run on|off; /fly on|off; /sit (ground); /stand.";
+            + "Use /hold <directions> to keep moving until /stop. Short steps: nudge-forward, nudge-back, nudge-left, nudge-right. "
+            + "Other commands: /jump; /run on|off; /fly on|off; /sit (ground); /stand.";
 
         private static async Task<bool> TryRunMovementCommandAsync(SecondLifeClient client, string line, CancellationToken token)
         {
@@ -17,7 +18,7 @@ namespace LibFopSLop.Cli
 
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var command = parts[0].ToLowerInvariant();
-            if (command is not ("/movement" or "/move" or "/jump" or "/stop" or "/run" or "/fly" or "/sit" or "/stand"))
+            if (command is not ("/movement" or "/move" or "/hold" or "/jump" or "/stop" or "/run" or "/fly" or "/sit" or "/stand"))
             {
                 return false;
             }
@@ -27,25 +28,28 @@ namespace LibFopSLop.Cli
                 switch (command)
                 {
                     case "/move" when TryParseMovement(parts, out var duration, out var controls):
-                        await client.SetMovementAsync(controls, duration, token);
+                        await client.Movement.PulseAsync(controls, duration, token);
+                        break;
+                    case "/hold" when TryParseControls(parts.AsSpan(1), out var held):
+                        await client.Movement.SetInputAsync(held, token);
                         break;
                     case "/jump" when parts.Length == 1:
-                        await client.JumpAsync(token);
+                        await client.Movement.JumpAsync(token);
                         break;
                     case "/stop" when parts.Length == 1:
-                        await client.StopMovementAsync(token);
+                        await client.Movement.StopAsync(token);
                         break;
                     case "/run" when parts.Length == 2 && TryParseSwitch(parts[1], out var running):
-                        await client.SetRunningAsync(running, token);
+                        await client.Movement.SetRunningAsync(running, token);
                         break;
                     case "/fly" when parts.Length == 2 && TryParseSwitch(parts[1], out var flying):
-                        await client.SetFlyingAsync(flying, token);
+                        await client.Movement.SetFlyingAsync(flying, token);
                         break;
                     case "/sit" when parts.Length == 1:
-                        await client.SitOnGroundAsync(token);
+                        await client.Movement.SitOnGroundAsync(token);
                         break;
                     case "/stand" when parts.Length == 1:
-                        await client.StandUpAsync(token);
+                        await client.Movement.StandAsync(token);
                         break;
                     default:
                         Console.WriteLine(MovementHelp);
@@ -69,7 +73,19 @@ namespace LibFopSLop.Cli
                 return false;
             }
 
-            foreach (var word in parts.AsSpan(2))
+            duration = TimeSpan.FromMilliseconds(milliseconds);
+            return TryParseControls(parts.AsSpan(2), out controls);
+        }
+
+        private static bool TryParseControls(ReadOnlySpan<string> words, out MovementControls controls)
+        {
+            controls = MovementControls.None;
+            if (words.IsEmpty)
+            {
+                return false;
+            }
+
+            foreach (var word in words)
             {
                 var control = word.ToLowerInvariant() switch
                 {
@@ -98,7 +114,6 @@ namespace LibFopSLop.Cli
                 controls |= control;
             }
 
-            duration = TimeSpan.FromMilliseconds(milliseconds);
             return true;
         }
 

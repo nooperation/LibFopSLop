@@ -1,15 +1,13 @@
-using System.Net;
 using System.Text;
+using System.Net;
 using System.Threading.Channels;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
 
 namespace LibFopSLop.Client
 {
-    public sealed partial class SecondLifeClient : IAsyncDisposable
+    public sealed class SecondLifeClient : IAsyncDisposable
     {
-        internal const int MaxChatBytes = 1023;
-
         private readonly Lock _gate = new();
         private readonly Channel<ClientEvent> _events = Channel.CreateBounded<ClientEvent>(
             new BoundedChannelOptions(512)
@@ -24,80 +22,70 @@ namespace LibFopSLop.Client
         private ClientSession? _session;
         private Task? _disposal;
 
+        public AppearanceClient Appearance { get; }
+        public AvatarClient Avatar { get; }
+        public CapabilitiesClient Capabilities { get; }
+        public ChatClient Chat { get; }
+        public FriendsClient Friends { get; }
+        public GroupsClient Groups { get; }
+        public InventoryClient Inventory { get; }
+        public MovementClient Movement { get; }
+        public NamesClient Names { get; }
+        public TeleportClient Teleport { get; }
+
+        internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
+
         public SecondLifeClient(bool receiveNearbyChat = true) : this(receiveNearbyChat, enableDisplayNames: false)
         {
         }
 
         public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
-            IEnumerable<string>? additionalCapabilities = null)
+            IEnumerable<string>? additionalCapabilities = null) : this(
+                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities), receiveNearbyChat, ownsHttp: true)
         {
-            _http = new GridHttp();
-            _services = new SessionServices(_http.LoginAsync, _http.GrantSeedAsync, endpoint => new SocketTransport(endpoint), TimeProvider.System,
-                _http, enableDisplayNames, receiveSimulatorEvents, additionalCapabilities?.ToArray());
-            _receiveNearbyChat = receiveNearbyChat;
         }
 
-        /// <summary>Lists the initial region's usable grants, without exposing their URLs.</summary>
-        public IReadOnlyList<string> GetGrantedCapabilities() => GetConnectedSession().GetGrantedCapabilities();
-
-        /// <summary>Sends one request to a granted capability. The event queue is reserved for the session.</summary>
-        public Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken cancellationToken = default,
-            ReadOnlyMemory<byte>? body = null, string? contentType = null, string? resource = null)
-        {
-            if (name is "EventQueueGet" or "SetDisplayName")
-            {
-                throw new ArgumentException("This capability is managed by the session.", nameof(name));
-            }
-
-            return GetConnectedSession().SendCapabilityAsync(name, method, cancellationToken, body, contentType, resource);
-        }
-
-        /// <summary>Waits for a valid event queue batch and looks up the connected account's current name.</summary>
-        public Task<DisplayNameSessionInfo> GetOwnDisplayNameAsync(CancellationToken cancellationToken = default)
-        {
-            return DisplayNameSession().GetOwnDisplayNameAsync(cancellationToken);
-        }
-
-        /// <summary>Submits at most one name change per circuit and waits for the simulator's separate reply.</summary>
-        public Task<DisplayNameChangeResult> SetDisplayNameAsync(string newName, CancellationToken cancellationToken = default)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(newName);
-            if (newName != newName.Trim() || newName.EnumerateRunes().Count() > 31 || newName.Any(char.IsControl))
-            {
-                throw new ArgumentException("Use 1 to 31 characters without surrounding whitespace or control characters.", nameof(newName));
-            }
-
-            return DisplayNameSession().SetDisplayNameAsync(newName, cancellationToken);
-        }
-
-        private ClientSession DisplayNameSession()
-        {
-            if (!_services.EnableDisplayNames)
-            {
-                throw new InvalidOperationException("Display names are not enabled.");
-            }
-
-            return GetConnectedSession();
-        }
-
-        private ClientSession GetConnectedSession()
+        internal ClientSession GetConnectedSession()
         {
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposal is not null, this);
-                if (_services.CapabilitiesHttp is null || _session is null || !_session.Connected.IsCompletedSuccessfully || _session.Finished.IsCompleted)
+                if (_session is null || _session.Connected.IsCompletedSuccessfully == false || _session.Finished.IsCompleted)
                 {
-                    throw new InvalidOperationException("Capabilities require a connected session.");
+                    throw new InvalidOperationException("This operation requires a connected session.");
                 }
 
                 return _session;
             }
         }
 
-        internal SecondLifeClient(SessionServices services)
+        internal SecondLifeClient(SessionServices services) : this(services, receiveNearbyChat: true, ownsHttp: false)
+        {
+        }
+
+        private SecondLifeClient(SessionServices services, bool receiveNearbyChat, bool ownsHttp)
         {
             _services = services;
-            _receiveNearbyChat = true;
+            _http = ownsHttp ? services.CapabilitiesHttp : null;
+            _receiveNearbyChat = receiveNearbyChat;
+            Appearance = new AppearanceClient(this);
+            Avatar = new AvatarClient(this);
+            Capabilities = new CapabilitiesClient(this);
+            Chat = new ChatClient(this);
+            Friends = new FriendsClient(this);
+            Groups = new GroupsClient(this);
+            Inventory = new InventoryClient(this);
+            Movement = new MovementClient(this);
+            Names = new NamesClient(this);
+            Teleport = new TeleportClient(this);
+        }
+
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities)
+        {
+            var requested = additionalCapabilities?.ToArray();
+            var http = new GridHttp();
+            return new SessionServices(http.LoginAsync, http.GrantSeedAsync, endpoint => new SocketTransport(endpoint), TimeProvider.System,
+                http, enableDisplayNames, receiveSimulatorEvents, requested);
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -129,29 +117,8 @@ namespace LibFopSLop.Client
             }
         }
 
-        /// <summary>Queues reliable channel-zero speech locally; it does not confirm reception or display.</summary>
-        public Task SendNearbyChatAsync(string text, CancellationToken cancellationToken = default) => SendNearbyChatAsync(text, NearbyChatKind.Normal, cancellationToken);
-
-        public Task SendNearbyChatAsync(string text, NearbyChatKind kind, CancellationToken cancellationToken = default)
+        internal ClientSession GetActiveSession()
         {
-            if (kind is not (NearbyChatKind.Normal or NearbyChatKind.Whisper or NearbyChatKind.Shout))
-            {
-                throw new ArgumentOutOfRangeException(nameof(kind));
-            }
-
-            return QueueChat(text, kind, Guid.Empty, false, cancellationToken);
-        }
-
-        private Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, CancellationToken cancellationToken)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(text);
-            if (text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxChatBytes)
-            {
-                throw new ArgumentException("Chat must contain no NUL and fit in 1023 UTF-8 bytes.", nameof(text));
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposal is not null, this);
@@ -160,7 +127,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("No active session.");
                 }
 
-                return _session.SendChatAsync(text, kind, target, conference, cancellationToken);
+                return _session;
             }
         }
 

@@ -17,6 +17,8 @@ namespace LibFopSLop.Client
         private const int StartupChatLimit = 32;
 
         private readonly SessionServices _services;
+        private readonly DisplayNameController _names;
+        internal GroupAdministration GroupAdministration { get; }
         private readonly ChannelWriter<ClientEvent> _events;
         private readonly bool _receiveNearbyChat;
         private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(
@@ -30,6 +32,7 @@ namespace LibFopSLop.Client
         private readonly CancellationTokenSource _stop = new();
         private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ReliableCircuit _circuit = new();
+        private readonly MovementController _motion;
         private readonly HashSet<uint> _chatInFlight = [];
         private readonly Queue<NearbyChatEvent> _startupChat = new();
         private readonly HashSet<byte> _pingsInFlight = [];
@@ -64,7 +67,6 @@ namespace LibFopSLop.Client
         private LogoutOutcome? _outcome;
         private TimeSpan _logoutDeadline;
         private TimeSpan _nextPing;
-        private TimeSpan _nextAgentUpdate;
         private TimeSpan _lastPingReply;
         private byte _pingId;
 
@@ -82,6 +84,9 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken)
         {
             _services = services;
+            _names = new DisplayNameController(this);
+            GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
+                update => events.TryWrite(update));
             _events = events;
             _receiveNearbyChat = receiveNearbyChat;
             _accountName = username.Trim().Replace('.', ' ').Replace('_', ' ');
@@ -92,6 +97,7 @@ namespace LibFopSLop.Client
 
             _connectCancellation = cancellationToken;
             _started = services.Time.GetTimestamp();
+            _motion = new MovementController(this);
 
             Finished = Task.Run(() => RunAsync(username, credential, start));
         }
@@ -101,6 +107,9 @@ namespace LibFopSLop.Client
 
         public Task Connected => _connected.Task;
         public Task<LogoutOutcome> Finished { get; }
+
+        public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token) =>
+            _motion.QueueMotionAsync(command, controls, duration, enabled, token);
 
         public void RequestDisconnect()
         {
@@ -176,7 +185,7 @@ namespace LibFopSLop.Client
                     }
                     else if (pending is ChangeMotion motion)
                     {
-                        motion.Completion.TrySetException(new InvalidOperationException("The session has closed."));
+                        _motion.RejectClosed(motion);
                     }
                 }
 
@@ -246,7 +255,7 @@ namespace LibFopSLop.Client
                     HandleGroupCommand(group);
                     break;
                 case ChangeMotion motion:
-                    HandleMotion(motion);
+                    _motion.Handle(motion);
                     break;
                 case HoverInitialized hover when !_closing:
                     _events.TryWrite(hover.Outcome);
@@ -466,7 +475,7 @@ namespace LibFopSLop.Client
                     ObserveKilledAttachmentObjects(packet, login);
                     break;
                 case MessageId.AvatarAnimation when _ready == true:
-                    ObserveJumpAnimations(packet, login);
+                    ObserveAvatarAnimations(packet, login);
                     break;
                 case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
                     ObserveSelfAppearance(packet, login.Agent);
@@ -481,7 +490,7 @@ namespace LibFopSLop.Client
                     HandleGroupPacket(packet, login.Agent);
                     break;
                 case MessageId.GroupProfileReply or MessageId.GroupRoleMembersReply or MessageId.EjectGroupMemberReply or MessageId.GroupNoticesListReply when _ready && !_closing:
-                    HandleGroupAdministrationReply(packet, login.Agent);
+                    GroupAdministration.HandleReply(packet, login.Agent);
                     break;
             }
         }
@@ -512,7 +521,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            InitializeAvatar(login, movement);
+            _motion.InitializeAvatar(login, movement);
             DrainOutput();
             if (_outcome is not null)
             {
@@ -649,7 +658,7 @@ namespace LibFopSLop.Client
 
             if (_ready && _movement is { } movement)
             {
-                TickMotion(login, movement, now);
+                _motion.Tick(login, movement, now);
             }
         }
 
@@ -891,6 +900,13 @@ namespace LibFopSLop.Client
         private sealed record Incoming(byte[] Datagram, TaskCompletionSource Consumed) : Input;
         private sealed record ClockTick : Input;
         private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, CancellationToken Token, TaskCompletionSource Completion) : Input;
+        private sealed record ChangeMotion(
+            MotionCommand Command,
+            MovementControls Controls,
+            TimeSpan? Duration,
+            bool Enabled,
+            CancellationToken Token,
+            TaskCompletionSource Completion) : Input;
         private sealed record OutputFlushed : Input;
         private sealed record Output(byte[]? Datagram);
     }

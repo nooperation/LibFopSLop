@@ -24,9 +24,23 @@ Closing a Windows console window (including Alt+F4 when the host sends a console
 
 ## Headless API
 
-Use `await using var client = new SecondLifeClient();`. Consume `ReadEventsAsync()` on one independent task, then call `ConnectAsync(username, password, start, token)`. `ConnectAsync` completes only after the initial simulator's circuit ACK, region handshake reply ACK, and a matching movement confirmation. Do not send before completion. `SendNearbyChatAsync(text, token)` queues channel-zero normal speech in the reliable local circuit. `ChatAcknowledgedEvent` reports a simulator ACK for one or more queued sends; it does **not** confirm that another viewer displayed them. A `ChatDeliveryUnconfirmedEvent` indicates local retries expired without an ACK.
+Use `await using var client = new SecondLifeClient();`. Consume `ReadEventsAsync()` on one independent task, then call `ConnectAsync(username, password, start, token)`. `ConnectAsync` completes only after the initial simulator's circuit ACK, region handshake reply ACK, and a matching movement confirmation. Do not send before completion. `client.Chat.SendNearbyAsync(text, token)` queues channel-zero normal speech in the reliable local circuit. `ChatAcknowledgedEvent` reports a simulator ACK for one or more queued sends; it does **not** confirm that another viewer displayed them. A `ChatDeliveryUnconfirmedEvent` indicates local retries expired without an ACK.
+
+Feature clients are stable properties on `SecondLifeClient`. Use `Chat` for nearby chat, direct IM and conferences; `Movement` for controls and locomotion modes; `Inventory` for personal and Library folders, items, and offers; and `Appearance` for wearing items and managing outfits. `Groups`, `Friends`, `Teleport`, `Names`, `Avatar`, and `Capabilities` cover their respective features. The old flat feature methods have been removed; for example, migrate `SendInstantMessageAsync` to `client.Chat.SendDirectAsync` and `FetchInventoryFolderAsync` to `client.Inventory.FetchFolderAsync`.
+
+```csharp
+// Submit the full set of held controls whenever it changes.
+await client.Movement.SetInputAsync(MovementControls.Forward, token);
+await client.Movement.SetInputAsync(MovementControls.Forward | MovementControls.TurnLeft, token);
+await client.Movement.SetInputAsync(MovementControls.Forward, token); // Turn released.
+await client.Movement.SetInputAsync(MovementControls.None, token);    // Forward released.
+```
+
+No timer or periodic caller update is needed. Release input on focus loss as well as key-up. Cancellation does not undo already-applied input; call `SetInputAsync(None)` or `StopAsync()` to stop. `PulseAsync` is an optional short, self-releasing input for scripts and the text console, not the movement model for a viewer.
 
 The event stream is single-consumer and drops the oldest buffered event under sustained backlog rather than slowing protocol traffic. The same client can start another connection after the old one finishes closing. `DisconnectAsync()` returns a `LogoutOutcome`; canceling its wait does not cancel the bounded logout attempt. Canceling startup initiates best-effort cleanup. Disposal also logs out if possible and ends the event stream.
+
+Internally, each connection has one actor responsible for circuit ordering and teardown. Movement, display names, and group administration have connection-scoped state owners; the public feature objects do not retain state from a disconnected session.
 
 Only the official production grid and legacy Second Life agent/password credentials are supported. MFA, terms/critical-message confirmation, and login continuations that require a different endpoint or method are not implemented. A challenge is not a successful login. See [protocol notes](docs/protocol-notes.md) for the stage definitions and limitations.
 
@@ -34,8 +48,8 @@ Only the official production grid and legacy Second Life agent/password credenti
 
 - `/move 800 forward` walks forward for 800 ms. Combine inputs, e.g. `/move 500 forward turn-left`. Use `back`, `left` and `right` (strafe), `turn-left` and `turn-right`, `look-up` and `look-down`, or `up` and `down` (jump/crouch on land, ascend/descend in flight). `/movement` lists the controls.
 - `/run on|off` toggles running; `/fly on|off` starts flight or lets the simulator land the avatar. `/stop` releases movement input, `/sit` sits on the ground, and `/stand` stands up.
-- `/jump` (or `JumpAsync()` in the library) replaces the current held input with a short upward press. It jumps on land or briefly ascends if already flying, without turning flight on or off.
-- The library equivalents are `SetMovementAsync`, `SetRunningAsync`, `SetFlyingAsync`, `StopMovementAsync`, `SitOnGroundAsync`, and `StandUpAsync`. Movement input expires automatically after the requested 100–5,000 ms hold. These calls queue local input; they do not guarantee that the simulator allowed it. `AvatarPositionEvent` reports region-local self positions supplied by the simulator, not predicted positions.
+- `/hold forward` holds forward input until another movement command replaces it or `/stop` clears it. `/jump` (or `client.Movement.JumpAsync()`) replaces held input with a short upward press, without changing flight mode.
+- The library equivalents are on `client.Movement`: `SetInputAsync`, `PulseAsync`, `SetRunningAsync`, `SetFlyingAsync`, `StopAsync`, `SitOnGroundAsync`, and `StandAsync`. These calls apply local input; they do not guarantee that the simulator allowed it. `AvatarPositionEvent` reports region-local self positions supplied by the simulator, not predicted positions.
 - The client initializes hover height to the official viewer's neutral default (`0`) when the region grants `AgentPreferences`. This does not change the official viewer's local settings. `AvatarHoverInitializationEvent` reports the HTTP outcome independently of region entry. The opt-in `--live-smoke-test --verify-avatar` check waits for hover acceptance and a self-avatar position before logging out; it does not send movement input.
 - `--live-smoke-test --verify-movement` also takes a short forward step with the first smoke profile and waits for simulator-reported horizontal displacement. Use an unobstructed starting location; the check can leave the avatar at a different position.
 - `--live-smoke-test --verify-jump` uses the first smoke profile and checks for the simulator's airborne and landing transitions plus a drop in avatar height after the jump. Use a clear starting location on solid ground.
@@ -44,15 +58,15 @@ Object seating, click-to-walk, pathfinding, region crossings, and teleport are n
 
 ### Simulator capabilities
 
-- The client requests the official viewer's full base seed list. Pass `additionalCapabilities` to the `SecondLifeClient` constructor to request newer or custom names. After connecting, `GetGrantedCapabilities()` lists what the region actually granted as usable HTTPS endpoints, including unsolicited grants. `SeedGranted` means the seed exchange succeeded, not that every requested name was granted.
-- `SendCapabilityAsync(name, method, ...)` uses the grant without exposing its URL. It accepts optional request bytes, media type, and a child resource or query. The bounded response can be read as bytes or decoded with `ReadLlsdXml()`; HTTP failures and missing grants produce a `GridException`. The session manages `EventQueueGet` and `SetDisplayName` itself.
+- The client requests the official viewer's full base seed list. Pass `additionalCapabilities` to the `SecondLifeClient` constructor to request newer or custom names. After connecting, `client.Capabilities.GetGranted()` lists what the region actually granted as usable HTTPS endpoints, including unsolicited grants. `SeedGranted` means the seed exchange succeeded, not that every requested name was granted.
+- `client.Capabilities.SendAsync(name, method, ...)` uses the grant without exposing its URL. It accepts optional request bytes, media type, and a child resource or query. The bounded response can be read as bytes or decoded with `ReadLlsdXml()`; HTTP failures and missing grants produce a `GridException`. The session manages `EventQueueGet` and `SetDisplayName` itself.
 - The session runs one event queue after initial region entry even when display names are disabled. Set `receiveSimulatorEvents: true` on the constructor overload to receive generic `SimulatorEvent` entries, including messages with no built-in handler. Without that option, unhandled events are acknowledged and ignored. Treat raw event bodies as sensitive. Watch `EventQueueDiagnosticEvent` for readiness or failure; a failed event queue does not shut down UDP chat.
 
 The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, voice, and region crossings do not have built-in handlers yet.
 
 ### Inventory and current outfit
 
-`GetInventorySkeleton()` returns the personal root ID and folder metadata from login, not cached item contents. `FetchInventoryFolderAsync(folderId)` fetches one level of versioned contents on demand. Select `InventorySource.Library` for the separate read-only library. `FetchCurrentOutfitAsync()` uses the special Current Outfit Folder (COF) endpoint and returns its links and any embedded targets separately. A link's ID identifies the link, not the item or folder it points to.
+`client.Inventory.GetSkeleton()` returns the personal root ID and folder metadata from login, not cached item contents. `client.Inventory.FetchFolderAsync(folderId)` fetches one level of versioned contents on demand. Select `InventorySource.Library` for the separate read-only library. `client.Appearance.FetchCurrentOutfitAsync()` uses the special Current Outfit Folder (COF) endpoint and returns its links and any embedded targets separately. A link's ID identifies the link, not the item or folder it points to.
 
 Personal inventory supports ordinary folder creation/rename, item details, copy, name/description edits, item links, moves, Trash, and permanent Trash purge. Library items can be inspected, copied, or copied and worn using the new personal item ID. Reads and supported writes use AISv3; copy and move use the viewer's simulator messages with AIS readback. Optional item details are shown only when the grid provides them.
 
@@ -97,15 +111,15 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-inventory-mana
 | `/outfit activate-gesture <item-id>` / `/outfit deactivate-gesture <item-id>` | Change the gesture's COF membership and queue the corresponding simulator request when the membership changes. |
 | `/outfit save` / `/outfit save-as <name>` | Update the base outfit, or create a new linked outfit in My Outfits and make it the base. |
 
-The matching headless APIs are on `SecondLifeClient`. Folder edits follow physical subfolders, not folder links, and are bounded. `/outfit` distinguishes the link ID on the left from the target item ID on the right. Re-fetch after editing; the AIS links replacement can change link IDs.
+The matching headless APIs are on `client.Appearance`. Folder edits follow physical subfolders, not folder links, and are bounded. `/outfit` distinguishes the link ID on the left from the target item ID on the right. Re-fetch after editing; the AIS links replacement can change link IDs.
 
 An edit checks that the COF has not changed before writing, replaces links via AISv3, and reads back the new version and contents. This is not an atomic compare-and-swap against another viewer. The simulator commands for attachments and gestures and the appearance bake are separate steps. **Queued** does not mean an object is attached or a gesture is active; bake acceptance is not simulator appearance confirmation. The client does not implement gesture playback or choosing attachment points. After a write error or cancellation, fetch the COF or saved folder before retrying: the grid may have applied part or all of the write. Save As can leave a new folder behind if a later step fails.
 
 ### Text messaging
 
-- `SendNearbyChatAsync(text, kind, token)` supports `NearbyChatKind.Normal` (say), `Whisper`, and `Shout` on channel zero. Omitting the kind still sends say.
-- `SendInstantMessageAsync(agentId, text, token)` addresses an avatar by UUID. Look for `InstantMessageReceivedEvent` in the client event stream. `GetAgentId()` returns the connected account's UUID.
-- `StartConferenceAsync(inviteeIds, token)` returns the confirmed conference UUID. The creator can send with `SendConferenceMessageAsync`. The invitee handles `ConferenceInvitationEvent`, calls `AcceptConferenceAsync`, and can then send too. The invitation can contain the first message; subsequent messages arrive as `ConferenceMessageReceivedEvent`.
+- `client.Chat.SendNearbyAsync(text, kind, token)` supports `NearbyChatKind.Normal` (say), `Whisper`, and `Shout` on channel zero. Omitting the kind still sends say.
+- `client.Chat.SendDirectAsync(agentId, text, token)` addresses an avatar by UUID. Look for `InstantMessageReceivedEvent` in the client event stream. `client.Avatar.Id` returns the connected account's UUID.
+- `client.Chat.StartConferenceAsync(inviteeIds, token)` returns the confirmed conference UUID. The creator can send with `client.Chat.SendConferenceMessageAsync`. The invitee handles `ConferenceInvitationEvent`, calls `client.Chat.AcceptConferenceAsync`, and can then send too. The invitation can contain the first message; subsequent messages arrive as `ConferenceMessageReceivedEvent`.
 
 To verify all three nearby modes, direct IMs, and an ad-hoc text conference using the same two smoke profiles, place the accounts within whisper distance and run:
 
@@ -117,11 +131,11 @@ The check matches unique text at the recipient, exercises typing and teleport of
 
 ### Groups
 
-`InviteToGroupAsync` invites an avatar into a group, optionally into a specified role. Handle `GroupInvitationEvent` and call `RespondToGroupInvitationAsync` to accept a free invitation or decline. A queued response is not proof of membership; look for `GroupMembershipEvent` or read the roster. `LeaveGroupAsync` waits for a matching successful server reply. Open a group conversation with `StartGroupChatAsync`, then use `SendGroupChatAsync` and read `GroupChatMessageEvent`.
+On `client.Groups`, `InviteAsync` invites an avatar into a group, optionally into a specified role. Handle `GroupInvitationEvent` and call `RespondToInvitationAsync` to accept a free invitation or decline. A queued response is not proof of membership; look for `GroupMembershipEvent` or read the roster. `LeaveAsync` waits for a matching successful server reply. Open a group conversation with `StartChatAsync`, then use `SendChatAsync` and read `GroupChatMessageEvent`.
 
-The client supports roster, role and title reads, active-group selection, and ban-list reads and updates (`GetGroupBansAsync` and `SetGroupBanAsync`). `SendGroupNoticeAsync` sends text notices; `GroupNoticeEvent` reports incoming notices. Sending or accepting inventory attachments, paid or offline invitations, and ownership changes are not supported.
+The client supports roster, role and title reads, active-group selection, and ban-list reads and updates (`GetBansAsync` and `SetBanAsync`). `SendNoticeAsync` sends text notices; `GroupNoticeEvent` reports incoming notices. Posting attachments, paid or offline invitations, and ownership changes are not supported. See the protocol notes for incoming attachment response support and verification limits.
 
-The headless group administration API also reads group profiles and role assignments, creates/edits/deletes custom roles, assigns or removes members from roles, selects a group title, and ejects individual members. Role creation returns the server-assigned ID. Role edits, settings changes (`UpdateGroupSettingsAsync`), and title selection queue packets; read the corresponding state back before treating a change as applied. `RequestGroupNoticeHistoryAsync` streams `GroupNoticePageEvent` pages without a final-page marker; `RequestGroupNoticeAsync` requests a stored notice and reports it separately as `RequestedGroupNoticeEvent`.
+The headless group administration API also reads group profiles and role assignments, creates/edits/deletes custom roles, assigns or removes members from roles, selects a group title, and ejects individual members. Role creation returns the server-assigned ID. Role edits, settings changes (`UpdateSettingsAsync`), and title selection queue packets; read the corresponding state back before treating a change as applied. `RequestNoticeHistoryAsync` streams `GroupNoticePageEvent` pages without a final-page marker; `RequestNoticeAsync` requests a stored notice and reports it separately as `RequestedGroupNoticeEvent`.
 
 `--live-smoke-test --verify-group-administration` is pinned to Bad Coders, `badcoder` and `nopbot`. It reads an existing notice, creates and removes a temporary zero-power role, tests assignment and title selection on `nopbot`, then ejects and reinvites only `nopbot`. It restores the recorded roles, title and active group where applicable. It does not post notices, edit group settings, ban anyone, or disband the group. Run only when the accounts are not otherwise logged in.
 
@@ -223,7 +237,7 @@ The following command attempts the actual change to `Beep Boop`. It sends at mos
 dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-display-name "Beep Boop"
 ```
 
-For library callers, opt in with `new SecondLifeClient(receiveNearbyChat: true, enableDisplayNames: true)`. `GetOwnDisplayNameAsync` waits for a valid event-queue batch and fetches the current account name. `SetDisplayNameAsync` fetches the old name and checks cooldown before posting. Consume `DisplayNameUpdatedEvent` on the existing event stream. Cancellation cannot undo a request already sent.
+For library callers, opt in with `new SecondLifeClient(receiveNearbyChat: true, enableDisplayNames: true)`. `client.Names.GetOwnAsync()` waits for a valid event-queue batch and fetches the current account name. `client.Names.SetOwnAsync()` fetches the old name and checks cooldown before posting. Consume `DisplayNameUpdatedEvent` on the existing event stream. Cancellation cannot undo a request already sent.
 
 ## Manual chat check
 

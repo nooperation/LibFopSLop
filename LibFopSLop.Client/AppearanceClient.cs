@@ -1,15 +1,31 @@
+using LibFopSLop.Protocol.Http;
+
 namespace LibFopSLop.Client
 {
-    public sealed partial class SecondLifeClient
+    public sealed class AppearanceClient
     {
-        public Task<InventoryItem> FetchInventoryItemAsync(Guid itemId, CancellationToken cancellationToken = default)
+        private readonly SecondLifeClient _client;
+
+        internal AppearanceClient(SecondLifeClient client)
         {
-            ValidateOutfitId(itemId);
-            return GetConnectedSession().FetchInventoryItemAsync(itemId, cancellationToken);
+            _client = client;
+        }
+
+        private ClientSession GetConnectedSession() => _client.GetConnectedSession();
+
+        public Task<InventoryContents> FetchCurrentOutfitAsync(CancellationToken cancellationToken = default) => GetConnectedSession().FetchCurrentOutfitAsync(cancellationToken);
+
+        /// <summary>Copies a wearable Library item and adds the new personal item to the current outfit.</summary>
+        /// <remarks>If the outfit edit fails or is canceled, the copy may remain in the destination.</remarks>
+        public Task<(InventoryItem Item, OutfitChangeResult Outfit)> WearLibraryItemAsync(Guid itemId, Guid destinationFolderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            return GetConnectedSession().WearLibraryItemAsync(itemId, destinationFolderId, cancellationToken);
         }
 
         /// <summary>Changes the stored outfit, queues simulator changes for attachments and gestures, and requests a bake.</summary>
-        public Task<OutfitChangeResult> ApplyOutfitFolderAsync(Guid folderId, OutfitFolderMode mode, CancellationToken cancellationToken = default)
+        public Task<OutfitChangeResult> ApplyFolderAsync(Guid folderId, OutfitFolderMode mode, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(folderId);
             if (mode is not (OutfitFolderMode.Add or OutfitFolderMode.Replace))
@@ -21,21 +37,21 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Adds a personal inventory item to the COF; with replace, replaces layers of the same clothing type.</summary>
-        public Task<OutfitChangeResult> AddOutfitItemAsync(Guid itemId, bool replace = false, CancellationToken cancellationToken = default)
+        public Task<OutfitChangeResult> AddItemAsync(Guid itemId, bool replace = false, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(itemId);
             return GetConnectedSession().AddOutfitItemAsync(itemId, replace, cancellationToken);
         }
 
         /// <summary>Removes a COF link by its link ID, never deleting the target item.</summary>
-        public Task<OutfitChangeResult> RemoveOutfitItemAsync(Guid linkId, CancellationToken cancellationToken = default)
+        public Task<OutfitChangeResult> RemoveItemAsync(Guid linkId, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(linkId);
             return GetConnectedSession().RemoveOutfitItemAsync(linkId, cancellationToken);
         }
 
         /// <summary>Replaces the specified COF item link with a compatible personal inventory item.</summary>
-        public Task<OutfitChangeResult> ReplaceOutfitItemAsync(Guid linkId, Guid itemId, CancellationToken cancellationToken = default)
+        public Task<OutfitChangeResult> ReplaceItemAsync(Guid linkId, Guid itemId, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(linkId);
             ValidateOutfitId(itemId);
@@ -43,7 +59,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Moves a linked clothing layer to a zero-based index within the same wearable type.</summary>
-        public Task<OutfitChangeResult> MoveOutfitClothingLayerAsync(Guid linkId, int index, CancellationToken cancellationToken = default)
+        public Task<OutfitChangeResult> MoveClothingLayerAsync(Guid linkId, int index, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(linkId);
             ArgumentOutOfRangeException.ThrowIfNegative(index);
@@ -51,7 +67,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Toggles a gesture in the outfit and queues its simulator activation or deactivation on a change.</summary>
-        public Task<OutfitChangeResult> SetOutfitGestureActiveAsync(Guid itemId, bool active, CancellationToken cancellationToken = default)
+        public Task<OutfitChangeResult> SetGestureActiveAsync(Guid itemId, bool active, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(itemId);
             return GetConnectedSession().SetOutfitGestureActiveAsync(itemId, active, cancellationToken);
@@ -65,7 +81,7 @@ namespace LibFopSLop.Client
         /// <summary>Creates a saved outfit in My Outfits and sets it as the base. The folder may remain if a later step fails.</summary>
         public Task<SavedOutfitResult> SaveCurrentOutfitAsAsync(string name, CancellationToken cancellationToken = default)
         {
-            ValidateInventoryName(name);
+            InventoryClient.ValidateInventoryName(name);
             return GetConnectedSession().SaveOutfitAsync(name, cancellationToken);
         }
 

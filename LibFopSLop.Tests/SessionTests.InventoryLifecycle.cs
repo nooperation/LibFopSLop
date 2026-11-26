@@ -53,7 +53,7 @@ namespace LibFopSLop.Tests
                 return ManagementOrdinaryFolder(request);
             }, async (client, token) =>
             {
-                var wearing = client.WearLibraryItemAsync(s_managementItem, s_managementFolder, token);
+                var wearing = client.Appearance.WearLibraryItemAsync(s_managementItem, s_managementFolder, token);
                 var copy = await peer.ExpectAsync(MessageId.CopyInventoryItem, token);
                 var callback = BinaryPrimitives.ReadUInt32LittleEndian(copy.Body.AsSpan(33));
                 peer.Ack(110, copy.Sequence);
@@ -104,12 +104,12 @@ namespace LibFopSLop.Tests
                 return ManagementOrdinaryFolder(request);
             }, async (client, token) =>
             {
-                var details = await client.FetchInventoryItemDetailsAsync(s_managementItem, InventorySource.Library, token);
+                var details = await client.Inventory.FetchItemDetailsAsync(s_managementItem, InventorySource.Library, token);
                 Assert.Equal(GridFixture.Session, details.OwnerId);
                 Assert.Equal(uint.MaxValue, details.BaseMask);
                 Assert.Equal("object", details.AssetTypeName);
 
-                var copying = client.CopyInventoryItemAsync(s_managementItem, s_managementFolder, InventorySource.Library, token);
+                var copying = client.Inventory.CopyItemAsync(s_managementItem, s_managementFolder, InventorySource.Library, token);
                 var request = await peer.ExpectAsync(MessageId.CopyInventoryItem, token);
                 Assert.Equal(86, request.Body.Length);
                 Assert.Equal(PacketFlags.Reliable | PacketFlags.ZeroCoded, request.Flags & (PacketFlags.Reliable | PacketFlags.ZeroCoded));
@@ -196,7 +196,7 @@ namespace LibFopSLop.Tests
                 return ManagementOrdinaryFolder(request);
             }, async (client, token) =>
             {
-                var moving = client.TrashInventoryItemAsync(s_managementItem, token);
+                var moving = client.Inventory.TrashItemAsync(s_managementItem, token);
                 var intoTrash = await peer.ExpectAsync(MessageId.MoveInventoryItem, token);
                 Assert.Equal((byte)1, intoTrash.Body[32]);
                 Assert.Equal(s_managementSpecial, new Guid(intoTrash.Body.AsSpan(50, 16), bigEndian: true));
@@ -204,7 +204,7 @@ namespace LibFopSLop.Tests
                 peer.Ack(110, intoTrash.Sequence);
                 Assert.Equal(s_managementSpecial, (await moving.WaitAsync(token)).ParentId);
 
-                var restoring = client.MoveInventoryItemAsync(s_managementItem, s_managementFolder, token);
+                var restoring = client.Inventory.MoveItemAsync(s_managementItem, s_managementFolder, token);
                 var outOfTrash = await peer.ExpectAsync(MessageId.MoveInventoryItem, token);
                 Assert.Equal((byte)0, outOfTrash.Body[32]);
                 Assert.Equal(s_managementFolder, new Guid(outOfTrash.Body.AsSpan(50, 16), bigEndian: true));
@@ -212,7 +212,7 @@ namespace LibFopSLop.Tests
                 peer.Ack(111, outOfTrash.Sequence);
                 Assert.Equal(s_managementFolder, (await restoring.WaitAsync(token)).ParentId);
 
-                await client.PurgeInventoryTrashAsync(token);
+                await client.Inventory.PurgeTrashAsync(token);
                 Assert.True(purged);
             }, peer, login, TimeProvider.System);
         }

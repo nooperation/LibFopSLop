@@ -325,7 +325,7 @@ namespace LibFopSLop.Cli
 
                 try
                 {
-                    await client.SendNearbyChatAsync(line, token);
+                    await client.Chat.SendNearbyAsync(line, token);
                 }
                 catch (ArgumentException)
                 {

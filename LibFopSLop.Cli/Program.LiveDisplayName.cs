@@ -36,7 +36,7 @@ namespace LibFopSLop.Cli
 
                 using var preflight = CancellationTokenSource.CreateLinkedTokenSource(token);
                 preflight.CancelAfter(TimeSpan.FromSeconds(55));
-                var names = await Task.WhenAll(observer.GetOwnDisplayNameAsync(preflight.Token), setter.GetOwnDisplayNameAsync(preflight.Token));
+                var names = await Task.WhenAll(observer.Names.GetOwnAsync(preflight.Token), setter.Names.GetOwnAsync(preflight.Token));
                 var before = names[1].Name;
                 var block = GetDisplayNamePreflightBlock(names[0], names[1]);
                 if (block is not null)
@@ -48,7 +48,7 @@ namespace LibFopSLop.Cli
                     WriteSmokeEvent("display-name", "DisplayNamePreflightPassed", elapsedMs: timer.ElapsedMilliseconds, client: 2);
                     if (write)
                     {
-                        var result = await setter.SetDisplayNameAsync(DisplayNameTarget, token);
+                        var result = await setter.Names.SetOwnAsync(DisplayNameTarget, token);
                         WriteSmokeEvent("display-name", result.Outcome.ToString(), elapsedMs: timer.ElapsedMilliseconds, httpStatus: result.Status, client: 2);
                         if (result.Outcome == DisplayNameChangeOutcome.Confirmed)
                         {

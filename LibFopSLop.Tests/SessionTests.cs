@@ -37,7 +37,7 @@ namespace LibFopSLop.Tests
                 await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.LoginAccepted);
                 await seedRequested.Task.WaitAsync(token);
                 Assert.False(connect.IsCompleted);
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendNearbyChatAsync("premature", token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Chat.SendNearbyAsync("premature", token));
 
                 grantSeed.SetResult();
                 var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
@@ -71,7 +71,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(new NearbyChatEvent("Pat", GridFixture.Agent, GridFixture.Session, ChatSource.Agent,
                     NearbyChatKind.Normal, ChatAudibility.Fully, "Hi"), chat);
 
-                await client.SendNearbyChatAsync("Hello", token);
+                await client.Chat.SendNearbyAsync("Hello", token);
                 var outbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);
                 Assert.True(outbound.Flags.HasFlag(PacketFlags.Reliable));
                 Assert.Equal(Convert.FromHexString("060048656C6C6F000100000000"), outbound.Body[32..]);
@@ -91,7 +91,7 @@ namespace LibFopSLop.Tests
                 simulator.Send(MessageId.ChatFromSimulator, 113, laterChat);
                 Assert.Equal("By", (await ExpectEventAsync<NearbyChatEvent>(events, _ => true)).Text);
 
-                await client.SendNearbyChatAsync("caf\u00e9", token);
+                await client.Chat.SendNearbyAsync("caf\u00e9", token);
                 var laterOutbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);
                 Assert.Equal(Convert.FromHexString("0600636166C3A9000100000000"), laterOutbound.Body[32..]);
                 simulator.Ack(114, laterOutbound.Sequence);

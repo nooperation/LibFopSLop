@@ -33,7 +33,7 @@ namespace LibFopSLop.Tests
                 Send(107, 38, "Peer", "Friendship offer");
                 Assert.Equal(new FriendshipOfferEvent(sender, "Peer", id, "Friendship offer"),
                     await ExpectEventAsync<FriendshipOfferEvent>(events, _ => true));
-                await client.RespondToFriendshipOfferAsync(id, false, token);
+                await client.Friends.RespondToOfferAsync(id, false, token);
                 var response = await grid.Simulator.ExpectAsync((MessageId)0xFFFF012A, token);
                 Assert.Equal(48, response.Body.Length);
                 Assert.Equal(id, new Guid(response.Body.AsSpan(32), bigEndian: true));
@@ -70,13 +70,13 @@ namespace LibFopSLop.Tests
 
                 var received = await ExpectEventAsync<InventoryOfferEvent>(events, _ => true);
                 Assert.Equal(new InventoryOfferEvent(sender, "Scripted object", transaction, InventoryOfferSource.Object, 6, null, "A fixture"), received);
-                await client.RespondToInventoryOfferAsync(transaction, null, token);
+                await client.Inventory.RespondToOfferAsync(transaction, null, token);
                 var response = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.Equal(11, response.Body[82]);
                 Assert.Equal(sender, new Guid(response.Body.AsSpan(33, 16), bigEndian: true));
                 Assert.Equal(transaction, new Guid(response.Body.AsSpan(83, 16), bigEndian: true));
                 Assert.Equal(new byte[] { 1, 0, 0 }, response.Body[^8..^5]);
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RespondToInventoryOfferAsync(transaction, null, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.RespondToOfferAsync(transaction, null, token));
             }
             finally
             {
@@ -96,7 +96,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await client.RequestOfflineMessagesAsync(token);
+                await client.Chat.RequestOfflineMessagesAsync(token);
                 var retrieval = await grid.Simulator.ExpectAsync(MessageId.RetrieveInstantMessages, token);
                 Assert.Equal(32, retrieval.Body.Length);
 
@@ -134,7 +134,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
 
-                var start = client.StartConferenceAsync([peer], token);
+                var start = client.Chat.StartConferenceAsync([peer], token);
                 var startPost = await grid.ConferencePosts.Reader.ReadAsync(token);
                 Assert.Equal("start conference", startPost.Body.Descendants("string").Single().Value);
                 Assert.Equal(peer.ToString("D"), startPost.Body.Descendants("array").Single().Element("uuid")?.Value);
@@ -155,16 +155,16 @@ namespace LibFopSLop.Tests
                 Assert.Equal(created, await start);
                 Assert.Equal(new ConferenceInvitationEvent(invited, peer, "Peer", "Invitation text"), await ExpectEventAsync<ConferenceInvitationEvent>(events, _ => true));
 
-                var pending = await Assert.ThrowsAsync<ConferenceException>(() => client.SendConferenceMessageAsync(invited, "not joined yet", token));
+                var pending = await Assert.ThrowsAsync<ConferenceException>(() => client.Chat.SendConferenceMessageAsync(invited, "not joined yet", token));
                 Assert.Equal("ConferenceNotJoined", pending.Code);
-                var accept = client.AcceptConferenceAsync(invited, token);
+                var accept = client.Chat.AcceptConferenceAsync(invited, token);
                 var acceptPost = await grid.ConferencePosts.Reader.ReadAsync(token);
                 Assert.Equal("accept invitation", acceptPost.Body.Descendants("string").Single().Value);
                 Assert.Equal(invited.ToString("D"), acceptPost.Body.Descendants("uuid").Single().Value);
                 acceptPost.Response.SetResult();
                 await accept;
 
-                await client.SendConferenceMessageAsync(invited, "joined", token);
+                await client.Chat.SendConferenceMessageAsync(invited, "joined", token);
                 var packet = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out var outgoing));
                 Assert.Equal(InstantDialog.SessionMessage, outgoing.Dialog);

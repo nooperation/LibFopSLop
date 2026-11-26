@@ -1,26 +1,32 @@
 using System.Collections.Concurrent;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    internal sealed partial class ClientSession
+    internal sealed class GroupAdministration(
+        Func<LoginData> getLogin,
+        Func<CancellationToken> getRegionToken,
+        Func<MessageId, Guid, Guid, CancellationToken, Task> queueCommand,
+        Func<MessageId, byte[], CancellationToken, Task> queuePacket,
+        Action<ClientEvent> publish)
     {
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<GroupProfile>> _groupProfiles = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupEjects = new();
         private readonly ConcurrentDictionary<Guid, RoleMemberRead> _groupRoleMembers = new();
 
         public Task<GroupProfile> GetGroupProfileAsync(Guid group, CancellationToken token) =>
-            RequestGroupReplyAsync(_groupProfiles, group, stop => QueueGroupCommandAsync(MessageId.GroupProfileRequest, group, default, stop), token);
+            RequestGroupReplyAsync(_groupProfiles, group, stop => queueCommand(MessageId.GroupProfileRequest, group, default, stop), token);
 
         public async Task<IReadOnlyList<GroupRoleMember>> GetGroupRoleMembersAsync(Guid group, CancellationToken token)
         {
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(GetRegionContext().Token, token);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(getRegionToken(), token);
             var request = Guid.NewGuid();
             var read = new RoleMemberRead(group);
             _groupRoleMembers[request] = read;
             try
             {
-                await QueueGroupCommandAsync(MessageId.GroupRoleMembersRequest, group, request, stop.Token).ConfigureAwait(false);
+                await queueCommand(MessageId.GroupRoleMembersRequest, group, request, stop.Token).ConfigureAwait(false);
                 return await read.Reply.Task.WaitAsync(TimeSpan.FromSeconds(15), stop.Token).ConfigureAwait(false);
             }
             finally
@@ -31,14 +37,14 @@ namespace LibFopSLop.Client
 
         public async Task EjectGroupMemberAsync(Guid group, Guid member, CancellationToken token)
         {
-            var login = _login!;
+            var login = getLogin();
             if (member == login.Agent)
             {
                 throw new GroupException("UseLeaveGroupForSelf");
             }
 
             var body = SimMessages.EjectGroupMember(login.Agent, login.Session, group, member);
-            if (await RequestGroupReplyAsync(_groupEjects, group, stop => QueueGroupPacketAsync(MessageId.EjectGroupMemberRequest, body, stop), token).ConfigureAwait(false) == false)
+            if (await RequestGroupReplyAsync(_groupEjects, group, stop => queuePacket(MessageId.EjectGroupMemberRequest, body, stop), token).ConfigureAwait(false) == false)
             {
                 throw new GroupException("GroupEjectRejected");
             }
@@ -46,31 +52,31 @@ namespace LibFopSLop.Client
 
         public Task SelectGroupTitleAsync(Guid group, Guid role, CancellationToken token)
         {
-            var login = _login!;
-            return QueueGroupPacketAsync(MessageId.GroupTitleUpdate, SimMessages.GroupRequest(login.Agent, login.Session, group, role), token);
+            var login = getLogin();
+            return queuePacket(MessageId.GroupTitleUpdate, SimMessages.GroupRequest(login.Agent, login.Session, group, role), token);
         }
 
         public Task SetGroupRoleMembershipAsync(Guid group, Guid role, Guid member, bool add, CancellationToken token)
         {
-            var login = _login!;
-            return QueueGroupPacketAsync(MessageId.GroupRoleChanges, SimMessages.GroupRoleMembership(login.Agent, login.Session, group, role, member, add), token);
+            var login = getLogin();
+            return queuePacket(MessageId.GroupRoleChanges, SimMessages.GroupRoleMembership(login.Agent, login.Session, group, role, member, add), token);
         }
 
         public Task WriteGroupRoleAsync(Guid group, Guid role, string name, string description, string title, ulong powers, byte change, CancellationToken token)
         {
-            var login = _login!;
-            return QueueGroupPacketAsync(MessageId.GroupRoleUpdate, SimMessages.GroupRoleUpdate(login.Agent, login.Session, group, role, name, description, title, powers, change), token);
+            var login = getLogin();
+            return queuePacket(MessageId.GroupRoleUpdate, SimMessages.GroupRoleUpdate(login.Agent, login.Session, group, role, name, description, title, powers, change), token);
         }
 
         public Task UpdateGroupSettingsAsync(Guid group, GroupSettings settings, CancellationToken token)
         {
-            var login = _login!;
-            return QueueGroupPacketAsync(MessageId.UpdateGroupInfo, SimMessages.UpdateGroupSettings(login.Agent, login.Session, group, settings), token);
+            var login = getLogin();
+            return queuePacket(MessageId.UpdateGroupInfo, SimMessages.UpdateGroupSettings(login.Agent, login.Session, group, settings), token);
         }
 
         private async Task<T> RequestGroupReplyAsync<T>(ConcurrentDictionary<Guid, TaskCompletionSource<T>> pending, Guid group, Func<CancellationToken, Task> send, CancellationToken token)
         {
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(GetRegionContext().Token, token);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(getRegionToken(), token);
             var reply = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (pending.TryAdd(group, reply) == false)
             {
@@ -88,7 +94,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void HandleGroupAdministrationReply(Packet packet, Guid agent)
+        public void HandleReply(Packet packet, Guid agent)
         {
             var body = packet.Body.AsSpan();
             if (body.Length < 32 || new Guid(body[..16], bigEndian: true) != agent)
@@ -102,7 +108,7 @@ namespace LibFopSLop.Client
                 case MessageId.GroupNoticesListReply when group != Guid.Empty:
                     if (SimMessages.TryReadGroupNoticePage(body, out var notices))
                     {
-                        _events.TryWrite(new GroupNoticePageEvent(group, Array.AsReadOnly(notices)));
+                        publish(new GroupNoticePageEvent(group, Array.AsReadOnly(notices)));
                     }
 
                     break;

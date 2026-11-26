@@ -112,13 +112,13 @@ namespace LibFopSLop.Tests
 
                 if (conflict)
                 {
-                    await Assert.ThrowsAsync<InvalidOperationException>(() => client.SetOutfitGestureActiveAsync(gesture.TargetId, true, token));
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token));
                     Assert.False(written);
                     Assert.Equal(2, readCount);
                     return;
                 }
 
-                var result = await client.SetOutfitGestureActiveAsync(gesture.TargetId, true, token);
+                var result = await client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token);
                 Assert.True(result.LinksChanged);
                 Assert.Equal(18, result.CurrentOutfit.Folder.Version);
                 Assert.Equal(gesture.TargetId, Assert.Single(result.CurrentOutfit.Links, link => link.TargetId == gesture.TargetId).TargetId);

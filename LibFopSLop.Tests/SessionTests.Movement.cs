@@ -53,7 +53,7 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106, terse);
                 Assert.Equal(new AvatarPositionEvent(GridFixture.RegionHandle, new Vector3(129, 0, 0)), await ExpectEventAsync<AvatarPositionEvent>(events, _ => true));
 
-                await client.StopMovementAsync(token);
+                await client.Movement.StopAsync(token);
                 var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 Assert.Equal(129f, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(57)));
                 Assert.Equal(0x4000u, Controls(update));
@@ -77,14 +77,14 @@ namespace LibFopSLop.Tests
                 await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 var walk = await grid.Simulator.ExpectAsync(MessageId.SetAlwaysRun, token);
                 grid.Simulator.Ack(104, walk.Sequence);
-                await client.SetRunningAsync(true, token);
+                await client.Movement.SetRunningAsync(true, token);
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
                 var run = await grid.Simulator.ExpectAsync(MessageId.SetAlwaysRun, token);
                 Assert.Equal(new byte[] { 1 }, run.Body[32..]);
 
-                await client.SetFlyingAsync(true, token);
+                await client.Movement.SetFlyingAsync(true, token);
                 Assert.Equal(0x2000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
-                await client.SetMovementAsync(MovementControls.Forward | MovementControls.Up | MovementControls.TurnLeft, TimeSpan.FromMilliseconds(500), token);
+                await client.Movement.PulseAsync(MovementControls.Forward | MovementControls.Up | MovementControls.TurnLeft, TimeSpan.FromMilliseconds(500), token);
                 var moving = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 Assert.Equal(0x3511u, Controls(moving));
 
@@ -97,12 +97,43 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0x2000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
                 Assert.Equal(0x2000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
-                await client.SitOnGroundAsync(token);
+                await client.Movement.SitOnGroundAsync(token);
                 Assert.Equal(0x20000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
-                await client.StandUpAsync(token);
+                await client.Movement.StandAsync(token);
                 Assert.Equal(0x10000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
-                await client.SetMovementAsync(MovementControls.NudgeRight, TimeSpan.FromMilliseconds(100), token);
+                await client.Movement.PulseAsync(MovementControls.NudgeRight, TimeSpan.FromMilliseconds(100), token);
                 Assert.Equal(0x400000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task HeldMovementSurvivesThePulseLimitAndStopsOnRelease()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var startup = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                grid.Simulator.Ack(104, startup.Sequence);
+
+                await client.Movement.SetInputAsync(MovementControls.Forward, token);
+                Assert.Equal(0x401u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromSeconds(6));
+                Assert.Equal(0x401u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                await client.Movement.SetInputAsync(MovementControls.None, token);
+                Assert.Equal(0u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.Equal(0u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
             }
             finally
             {
@@ -123,10 +154,10 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
-                await client.SetFlyingAsync(flying, token);
+                await client.Movement.SetFlyingAsync(flying, token);
                 Assert.Equal(flightControl, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
 
-                await client.JumpAsync(token);
+                await client.Movement.JumpAsync(token);
                 const uint upwards = 0x1010;
                 Assert.Equal(flightControl | upwards, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
 
@@ -157,7 +188,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
-                await client.JumpAsync(token);
+                await client.Movement.JumpAsync(token);
                 Assert.Equal(0x1010u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
 
                 var preJump = new Guid("7a4e87fe-de39-6fcb-6223-024b00893244");

@@ -54,14 +54,14 @@ namespace LibFopSLop.Tests
                 return ManagementOrdinaryFolder(request);
             }, async (client, token) =>
             {
-                await Assert.ThrowsAsync<ArgumentException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, cancellationToken: token));
-                await Assert.ThrowsAsync<ArgumentException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, description: "Bad|description", cancellationToken: token));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementItem, cancellationToken: token));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementItem, description: "Bad|description", cancellationToken: token));
 
-                var changed = await client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", "", token);
+                var changed = await client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", "", token);
                 Assert.Equal((s_managementItem, s_managementFolder, "After", ""), (changed.Id, changed.ParentId, changed.Name, changed.Description));
-                Assert.Equal(changed, await client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", "", token));
+                Assert.Equal(changed, await client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", "", token));
 
-                var described = await client.UpdateInventoryItemMetadataAsync(s_managementItem, description: "New description", cancellationToken: token);
+                var described = await client.Inventory.UpdateItemMetadataAsync(s_managementItem, description: "New description", cancellationToken: token);
                 Assert.Equal(("After", "New description"), (described.Name, described.Description));
                 Assert.Equal(2, writes);
                 Assert.Equal(5, reads);
@@ -89,7 +89,7 @@ namespace LibFopSLop.Tests
                 return Task.FromResult(GridFixture.Ok("<llsd><map/></llsd>"));
             }, async (client, token) =>
             {
-                var error = await Assert.ThrowsAsync<GridException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
+                var error = await Assert.ThrowsAsync<GridException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
                 Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
                 Assert.Equal(1, writes);
             });
@@ -136,10 +136,10 @@ namespace LibFopSLop.Tests
                 return GridFixture.Ok("<llsd><map/></llsd>");
             }, async (client, token) =>
             {
-                var link = await client.CreateInventoryItemLinkAsync(s_managementFolder, s_managementItem, token);
+                var link = await client.Inventory.CreateItemLinkAsync(s_managementFolder, s_managementItem, token);
                 Assert.Equal((s_managementLink, s_managementFolder, s_managementItem, false), (link.Id, link.ParentId, link.TargetId, link.IsFolderLink));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RemoveInventoryItemLinkAsync(s_managementFolder, s_managementItem, token));
-                await client.RemoveInventoryItemLinkAsync(s_managementFolder, link.Id, token);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.RemoveItemLinkAsync(s_managementFolder, s_managementItem, token));
+                await client.Inventory.RemoveItemLinkAsync(s_managementFolder, link.Id, token);
 
                 Assert.Equal(new[] { HttpMethod.Post, HttpMethod.Delete }, writes);
             });
@@ -165,9 +165,9 @@ namespace LibFopSLop.Tests
                 return Task.FromResult(response);
             }, async (client, token) =>
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.CreateInventoryItemLinkAsync(s_managementFolder, s_managementItem, token));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.RemoveInventoryItemLinkAsync(s_managementFolder, s_managementLink, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.CreateItemLinkAsync(s_managementFolder, s_managementItem, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.RemoveItemLinkAsync(s_managementFolder, s_managementLink, token));
             });
         }
 
@@ -187,9 +187,9 @@ namespace LibFopSLop.Tests
                 return Task.FromResult(response);
             }, async (client, token) =>
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.CreateInventoryItemLinkAsync(s_managementFolder, s_managementLink, token));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.UpdateInventoryItemMetadataAsync(s_managementLink, "After", cancellationToken: token));
-                var error = await Assert.ThrowsAsync<GridException>(() => client.UpdateInventoryItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.CreateItemLinkAsync(s_managementFolder, s_managementLink, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementLink, "After", cancellationToken: token));
+                var error = await Assert.ThrowsAsync<GridException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
                 Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
             });
         }

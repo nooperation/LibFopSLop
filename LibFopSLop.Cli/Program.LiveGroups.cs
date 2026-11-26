@@ -69,10 +69,10 @@ namespace LibFopSLop.Cli
 
             async Task VerifyGroupMessagingAndMembershipAsync()
             {
-                var ownerId = owner.GetAgentId();
-                var memberId = member.GetAgentId();
+                var ownerId = owner.Avatar.Id;
+                var memberId = member.Avatar.Id;
                 stage = "OwnerRoster";
-                var roster = await owner.GetGroupMembersAsync(s_smokeGroup, token);
+                var roster = await owner.Groups.GetMembersAsync(s_smokeGroup, token);
                 var ownerRow = roster.FirstOrDefault(row => row.AgentId == ownerId);
                 if (ownerRow is null)
                 {
@@ -84,11 +84,11 @@ namespace LibFopSLop.Cli
                 if (!roster.Any(row => row.AgentId == memberId))
                 {
                     stage = "Invitation";
-                    await owner.InviteToGroupAsync(s_smokeGroup, memberId, cancellationToken: token);
+                    await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: token);
                     var invite = await ReadGroupProbeAsync<GroupInvitationEvent>(memberEvents.Reader, item => item.GroupId == s_smokeGroup, token);
                     WriteSmokeEvent("group", "InvitationReceived", elapsedMs: clock.ElapsedMilliseconds, client: 2);
                     stage = "Membership";
-                    await member.RespondToGroupInvitationAsync(invite.InvitationId, true, token);
+                    await member.Groups.RespondToInvitationAsync(invite.InvitationId, true, token);
                     await ReadGroupProbeAsync<GroupMembershipEvent>(memberEvents.Reader, item => item.GroupId == s_smokeGroup, token);
                     WriteSmokeEvent("group", "MembershipConfirmed", elapsedMs: clock.ElapsedMilliseconds, client: 2);
                 }
@@ -98,7 +98,7 @@ namespace LibFopSLop.Cli
                 }
 
                 stage = "GroupChatStart";
-                await Task.WhenAll(owner.StartGroupChatAsync(s_smokeGroup, token), member.StartGroupChatAsync(s_smokeGroup, token));
+                await Task.WhenAll(owner.Groups.StartChatAsync(s_smokeGroup, token), member.Groups.StartChatAsync(s_smokeGroup, token));
                 WriteSmokeEvent("group", "BothChatsOpened", elapsedMs: clock.ElapsedMilliseconds);
                 stage = "OwnerChat";
                 await VerifyGroupTextAsync(owner, ownerId, memberEvents.Reader, 1, clock, token);
@@ -106,14 +106,14 @@ namespace LibFopSLop.Cli
                 await VerifyGroupTextAsync(member, memberId, ownerEvents.Reader, 2, clock, token);
 
                 stage = "RosterAndRoles";
-                var memberRoster = await member.GetGroupMembersAsync(s_smokeGroup, token);
+                var memberRoster = await member.Groups.GetMembersAsync(s_smokeGroup, token);
                 if (!memberRoster.Any(row => row.AgentId == ownerId) || !memberRoster.Any(row => row.AgentId == memberId && !row.IsOwner))
                 {
                     throw new GroupException("JoinedRosterNotVerified");
                 }
 
-                var roles = await owner.GetGroupRolesAsync(s_smokeGroup, token);
-                var titles = await member.GetGroupTitlesAsync(s_smokeGroup, token);
+                var roles = await owner.Groups.GetRolesAsync(s_smokeGroup, token);
+                var titles = await member.Groups.GetTitlesAsync(s_smokeGroup, token);
                 if (roles.Count == 0 || titles.Count == 0 || !titles.All(title => roles.Any(role => role.Id == title.RoleId)))
                 {
                     throw new GroupException("GroupRoleTitlesNotVerified");
@@ -125,7 +125,7 @@ namespace LibFopSLop.Cli
                 stage = "GroupNotice";
                 var subject = ProbeText();
                 var notice = ProbeText();
-                await owner.SendGroupNoticeAsync(s_smokeGroup, subject, notice, token);
+                await owner.Groups.SendNoticeAsync(s_smokeGroup, subject, notice, token);
                 await ReadGroupProbeAsync<GroupNoticeEvent>(
                     memberEvents.Reader,
                     item => item.GroupId == s_smokeGroup
@@ -148,23 +148,23 @@ namespace LibFopSLop.Cli
             Stopwatch clock,
             CancellationToken token)
         {
-            var memberId = member.GetAgentId();
-            var bans = await owner.GetGroupBansAsync(s_smokeGroup, token);
+            var memberId = member.Avatar.Id;
+            var bans = await owner.Groups.GetBansAsync(s_smokeGroup, token);
             if (bans.Contains(memberId))
             {
                 throw new GroupException("SmokeTargetAlreadyBanned");
             }
 
-            await member.RequestActiveGroupAsync(token);
+            await member.Groups.RequestActiveAsync(token);
             var original = await ReadGroupProbeAsync<ActiveGroupEvent>(events, _ => true, token);
-            await member.LeaveGroupAsync(s_smokeGroup, token);
+            await member.Groups.LeaveAsync(s_smokeGroup, token);
             await VerifyRosterMembershipAsync(owner, memberId, false, token);
             WriteSmokeEvent("group", "LeaveConfirmed", elapsedMs: clock.ElapsedMilliseconds, client: 2);
 
             try
             {
-                await owner.SetGroupBanAsync(s_smokeGroup, memberId, true, token);
-                if (!(await owner.GetGroupBansAsync(s_smokeGroup, token)).Contains(memberId))
+                await owner.Groups.SetBanAsync(s_smokeGroup, memberId, true, token);
+                if (!(await owner.Groups.GetBansAsync(s_smokeGroup, token)).Contains(memberId))
                 {
                     throw new GroupException("GroupBanNotConfirmed");
                 }
@@ -176,8 +176,8 @@ namespace LibFopSLop.Cli
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 try
                 {
-                    await owner.SetGroupBanAsync(s_smokeGroup, memberId, false, cleanup.Token);
-                    if ((await owner.GetGroupBansAsync(s_smokeGroup, cleanup.Token)).Contains(memberId))
+                    await owner.Groups.SetBanAsync(s_smokeGroup, memberId, false, cleanup.Token);
+                    if ((await owner.Groups.GetBansAsync(s_smokeGroup, cleanup.Token)).Contains(memberId))
                     {
                         throw new GroupException("GroupUnbanNotConfirmed");
                     }
@@ -190,23 +190,23 @@ namespace LibFopSLop.Cli
                 WriteSmokeEvent("group", "UnbanConfirmed", elapsedMs: clock.ElapsedMilliseconds, client: 2);
             }
 
-            await owner.InviteToGroupAsync(s_smokeGroup, memberId, cancellationToken: token);
+            await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: token);
             var declined = await ReadGroupProbeAsync<GroupInvitationEvent>(events, item => item.GroupId == s_smokeGroup, token);
-            await member.RespondToGroupInvitationAsync(declined.InvitationId, false, token);
+            await member.Groups.RespondToInvitationAsync(declined.InvitationId, false, token);
             await VerifyRosterMembershipAsync(owner, memberId, false, token);
 
-            await owner.InviteToGroupAsync(s_smokeGroup, memberId, cancellationToken: token);
+            await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: token);
             var replacement = await ReadGroupProbeAsync<GroupInvitationEvent>(events,
                 item => item.GroupId == s_smokeGroup && item.InvitationId != declined.InvitationId, token);
             WriteSmokeEvent("group", "DeclineAndFreshInvitationObserved", elapsedMs: clock.ElapsedMilliseconds, client: 2);
-            await member.RespondToGroupInvitationAsync(replacement.InvitationId, true, token);
+            await member.Groups.RespondToInvitationAsync(replacement.InvitationId, true, token);
             await ReadGroupProbeAsync<GroupMembershipEvent>(events, item => item.GroupId == s_smokeGroup, token);
             await VerifyRosterMembershipAsync(owner, memberId, true, token);
             WriteSmokeEvent("group", "MembershipRestored", elapsedMs: clock.ElapsedMilliseconds, client: 2);
 
             if (original.GroupId == s_smokeGroup)
             {
-                await member.ActivateGroupAsync(original.GroupId, token);
+                await member.Groups.ActivateAsync(original.GroupId, token);
                 await ReadGroupProbeAsync<ActiveGroupEvent>(events, item => item.GroupId == original.GroupId, token);
                 WriteSmokeEvent("group", "ActiveGroupRestoredAfterRejoin", elapsedMs: clock.ElapsedMilliseconds, client: 2);
             }
@@ -216,7 +216,7 @@ namespace LibFopSLop.Cli
         {
             for (var attempt = 0; attempt < 4; attempt++)
             {
-                var roster = await owner.GetGroupMembersAsync(s_smokeGroup, token);
+                var roster = await owner.Groups.GetMembersAsync(s_smokeGroup, token);
                 if (roster.Any(row => row.AgentId == member) == expected)
                 {
                     return;
@@ -230,19 +230,19 @@ namespace LibFopSLop.Cli
 
         private static async Task VerifyActiveGroupAsync(SecondLifeClient member, ChannelReader<ClientEvent> events, Stopwatch clock, CancellationToken token)
         {
-            await member.RequestActiveGroupAsync(token);
+            await member.Groups.RequestActiveAsync(token);
             var original = await ReadGroupProbeAsync<ActiveGroupEvent>(events, _ => true, token);
             var target = original.GroupId == s_smokeGroup ? Guid.Empty : s_smokeGroup;
             try
             {
-                await member.ActivateGroupAsync(target, token);
+                await member.Groups.ActivateAsync(target, token);
                 await ReadGroupProbeAsync<ActiveGroupEvent>(events, update => update.GroupId == target, token);
                 WriteSmokeEvent("group", "ActiveGroupChangeConfirmed", elapsedMs: clock.ElapsedMilliseconds, client: 2);
             }
             finally
             {
                 using var restore = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await member.ActivateGroupAsync(original.GroupId, restore.Token);
+                await member.Groups.ActivateAsync(original.GroupId, restore.Token);
                 await ReadGroupProbeAsync<ActiveGroupEvent>(events, update => update.GroupId == original.GroupId, restore.Token);
                 WriteSmokeEvent("group", "ActiveGroupRestored", elapsedMs: clock.ElapsedMilliseconds, client: 2);
             }
@@ -251,7 +251,7 @@ namespace LibFopSLop.Cli
         private static async Task VerifyGroupTextAsync(SecondLifeClient sender, Guid agent, ChannelReader<ClientEvent> recipient, int role, Stopwatch clock, CancellationToken token)
         {
             var text = ProbeText();
-            await sender.SendGroupChatAsync(s_smokeGroup, text, token);
+            await sender.Groups.SendChatAsync(s_smokeGroup, text, token);
             await ReadGroupProbeAsync<GroupChatMessageEvent>(recipient, item => item.GroupId == s_smokeGroup && item.SenderId == agent && item.Text == text, token);
             WriteSmokeEvent("group", "RecipientReceived", elapsedMs: clock.ElapsedMilliseconds, client: role);
         }

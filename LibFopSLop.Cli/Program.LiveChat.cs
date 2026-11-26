@@ -83,7 +83,7 @@ namespace LibFopSLop.Cli
         {
             try
             {
-                await sender.SendNearbyChatAsync(recipient.Text, token);
+                await sender.Chat.SendNearbyAsync(recipient.Text, token);
                 WriteSmokeEvent("chat", "Queued", elapsedMs: timer.ElapsedMilliseconds, client: client);
             }
             catch (InvalidOperationException)

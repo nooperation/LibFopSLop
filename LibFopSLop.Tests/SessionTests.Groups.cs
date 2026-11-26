@@ -19,7 +19,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var lookup = client.GetGroupRoleMembersAsync(group, token);
+                var lookup = client.Groups.GetRoleMembersAsync(group, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.GroupRoleMembersRequest, token);
                 var page = new byte[85];
                 request.Body.AsSpan(0, 16).CopyTo(page);
@@ -64,7 +64,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var create = client.CreateGroupRoleAsync(group, "Test", string.Empty, string.Empty, 0, token);
+                var create = client.Groups.CreateRoleAsync(group, "Test", string.Empty, string.Empty, 0, token);
                 var baseline = await grid.Simulator.ExpectAsync(MessageId.GroupRoleDataRequest, token);
                 var reply = new byte[53];
                 baseline.Body.AsSpan(0, 16).CopyTo(reply);
@@ -105,7 +105,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await client.UpdateGroupSettingsAsync(group, new GroupSettings("Rules", true, insignia, 25, false, true, false), token);
+                await client.Groups.UpdateSettingsAsync(group, new GroupSettings("Rules", true, insignia, 25, false, true, false), token);
                 var update = await grid.Simulator.ExpectAsync(MessageId.UpdateGroupInfo, token);
                 Assert.Equal(group, new Guid(update.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal(new byte[] { 6, 0, 82, 117, 108, 101, 115, 0, 1 }, update.Body[48..57]);
@@ -113,7 +113,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(25, BinaryPrimitives.ReadInt32LittleEndian(update.Body.AsSpan(73, 4)));
                 Assert.Equal(new byte[] { 0, 1, 0 }, update.Body[77..]);
 
-                var eject = client.EjectGroupMemberAsync(group, target, token);
+                var eject = client.Groups.EjectMemberAsync(group, target, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.EjectGroupMemberRequest, token);
                 Assert.Equal(65, request.Body.Length);
                 Assert.Equal(1, request.Body[48]);
@@ -144,7 +144,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var leave = client.LeaveGroupAsync(group, token);
+                var leave = client.Groups.LeaveAsync(group, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.LeaveGroupRequest, token);
                 Assert.Equal(48, request.Body.Length);
                 Assert.Equal(group, new Guid(request.Body.AsSpan(32), bigEndian: true));
@@ -175,7 +175,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await client.SendGroupNoticeAsync(group, "Subject", "Text", token);
+                await client.Groups.SendNoticeAsync(group, "Subject", "Text", token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(request.Body, out var notice));
                 Assert.Equal(InstantDialog.GroupNotice, notice.Dialog);
@@ -215,14 +215,14 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
 
-                var start = client.StartGroupChatAsync(group, token);
+                var start = client.Groups.StartChatAsync(group, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(request.Body, out var im));
                 Assert.Equal(InstantDialog.GroupChatStart, im.Dialog);
                 Assert.Equal(group, im.Recipient);
                 Assert.Equal(group, im.Conversation);
                 Assert.False(start.IsCompleted);
-                var notOpen = Assert.Throws<GroupException>(() => { _ = client.SendGroupChatAsync(group, "hello", token); });
+                var notOpen = Assert.Throws<GroupException>(() => { _ = client.Groups.SendChatAsync(group, "hello", token); });
                 Assert.Equal("GroupChatNotOpen", notOpen.Code);
 
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(2, $"""
@@ -231,7 +231,7 @@ namespace LibFopSLop.Tests
                     <key>session_id</key><uuid>{session:D}</uuid></map></map>
                     """));
                 await start;
-                await client.SendGroupChatAsync(group, "hello", token);
+                await client.Groups.SendChatAsync(group, "hello", token);
                 var delivery = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(delivery.Body, out var text));
                 Assert.Equal(InstantDialog.SessionMessage, text.Dialog);
@@ -246,7 +246,7 @@ namespace LibFopSLop.Tests
                     """));
                 var ended = await ExpectEventAsync<GroupMembershipEndedEvent>(events, _ => true);
                 Assert.Equal(group, ended.GroupId);
-                var removed = Assert.Throws<GroupException>(() => { _ = client.SendGroupChatAsync(group, "hello", token); });
+                var removed = Assert.Throws<GroupException>(() => { _ = client.Groups.SendChatAsync(group, "hello", token); });
                 Assert.Equal("GroupChatNotOpen", removed.Code);
             }
             finally

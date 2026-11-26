@@ -20,16 +20,16 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                Assert.Contains("FutureCapability", client.GetGrantedCapabilities());
-                Assert.DoesNotContain("InsecureCapability", client.GetGrantedCapabilities());
-                var response = await client.SendCapabilityAsync("FutureCapability", HttpMethod.Put, token,
+                Assert.Contains("FutureCapability", client.Capabilities.GetGranted());
+                Assert.DoesNotContain("InsecureCapability", client.Capabilities.GetGranted());
+                var response = await client.Capabilities.SendAsync("FutureCapability", HttpMethod.Put, token,
                     "fixture payload"u8.ToArray(), "application/octet-stream", "child?mode=test");
                 Assert.Equal(200, response.Status);
                 Assert.Equal("ok"u8.ToArray(), response.Body.ToArray());
-                await Assert.ThrowsAsync<ArgumentException>(() => client.SendCapabilityAsync("FutureCapability", HttpMethod.Get, token, resource: "../outside"));
-                var missing = await Assert.ThrowsAsync<GridException>(() => client.SendCapabilityAsync("Missing", HttpMethod.Get, token));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.Capabilities.SendAsync("FutureCapability", HttpMethod.Get, token, resource: "../outside"));
+                var missing = await Assert.ThrowsAsync<GridException>(() => client.Capabilities.SendAsync("Missing", HttpMethod.Get, token));
                 Assert.Equal(GridErrorCode.CapabilityNotGranted, missing.Code);
-                await Assert.ThrowsAsync<ArgumentException>(() => client.SendCapabilityAsync("EventQueueGet", HttpMethod.Post, token));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.Capabilities.SendAsync("EventQueueGet", HttpMethod.Post, token));
 
                 var first = await grid.Polls.Reader.ReadAsync(token);
                 Assert.Equal("undef", first.Ack.Name.LocalName);
@@ -83,7 +83,7 @@ namespace LibFopSLop.Tests
                 await Task.WhenAll(setter.ConnectAsync(setterClient, token), observer.ConnectAsync(observerClient, token));
                 var setterPoll = await setter.Polls.Reader.ReadAsync(token);
                 var observerPoll = await observer.Polls.Reader.ReadAsync(token);
-                var before = setterClient.GetOwnDisplayNameAsync(token);
+                var before = setterClient.Names.GetOwnAsync(token);
                 Assert.False(before.IsCompleted);
                 Assert.Equal("undef", setterPoll.Ack.Name.LocalName);
                 Assert.Equal("undef", observerPoll.Ack.Name.LocalName);
@@ -91,11 +91,11 @@ namespace LibFopSLop.Tests
                 observerPoll.Batch.SetResult(Batch(21));
                 Assert.Equal("Old & Name", (await before).Name.DisplayName);
 
-                var change = setterClient.SetDisplayNameAsync("Beep Boop", token);
+                var change = setterClient.Names.SetOwnAsync("Beep Boop", token);
                 var post = await setter.Posts.Reader.ReadAsync(token);
                 Assert.Equal(new[] { "Old & Name", "Beep Boop" }, post.Body.Descendants("string").Select(element => element.Value));
                 Assert.Equal("display_name", post.Body.Descendants("key").Single().Value);
-                Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await setterClient.SetDisplayNameAsync("Another name", token)).Outcome);
+                Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await setterClient.Names.SetOwnAsync("Another name", token)).Outcome);
                 post.Response.SetResult();
 
                 var nextSetterPoll = await setter.Polls.Reader.ReadAsync(token);
@@ -133,7 +133,7 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
-                Assert.Equal(outcome, (await client.SetDisplayNameAsync("Beep Boop", token)).Outcome);
+                Assert.Equal(outcome, (await client.Names.SetOwnAsync("Beep Boop", token)).Outcome);
                 Assert.Equal(0, grid.PostCount);
             }
             finally
@@ -155,7 +155,7 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
-                var change = client.SetDisplayNameAsync("Beep Boop", token);
+                var change = client.Names.SetOwnAsync("Beep Boop", token);
                 var post = await grid.Posts.Reader.ReadAsync(token);
                 var poll = await grid.Polls.Reader.ReadAsync(token);
                 if (replyStatus is { } status)
@@ -173,7 +173,7 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal(new DisplayNameChangeResult(outcome, replyStatus), await change);
-                Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await client.SetDisplayNameAsync("Beep Boop", token)).Outcome);
+                Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await client.Names.SetOwnAsync("Beep Boop", token)).Outcome);
                 Assert.Equal(1, grid.PostCount);
             }
             finally
