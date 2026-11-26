@@ -239,6 +239,13 @@ namespace LibFopSLop.Tests
                             Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType?.MediaType);
                             Assert.Equal("fixture payload", await request.Content.ReadAsStringAsync(token));
                             return GridFixture.Ok("ok");
+                        case "/preferences":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType?.MediaType);
+                            var preferences = XElement.Parse(await request.Content.ReadAsStringAsync(token));
+                            Assert.Equal("hover_height", preferences.Element("map")?.Element("key")?.Value);
+                            Assert.Equal(0d, (double?)preferences.Element("map")?.Element("real"));
+                            return GridFixture.Ok("");
                         case "/lookup":
                             Assert.Equal(HttpMethod.Get, request.Method);
                             Assert.Equal($"?ids={agent:D}", request.RequestUri.Query);
@@ -272,6 +279,7 @@ namespace LibFopSLop.Tests
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
                                 <key>SetDisplayName</key><string>https://example.invalid/set</string>
                                 <key>ChatSessionRequest</key><uri>https://example.invalid/conference</uri>
+                                <key>AgentPreferences</key><uri>https://example.invalid/preferences</uri>
                                 <key>FutureCapability</key><uri>https://example.invalid/future</uri>
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);

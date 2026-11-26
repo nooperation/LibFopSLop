@@ -174,6 +174,10 @@ namespace LibFopSLop.Client
                     {
                         group.Sent.TrySetException(new GroupException("GroupSessionClosed"));
                     }
+                    else if (pending is ChangeMotion motion)
+                    {
+                        motion.Completion.TrySetException(new InvalidOperationException("The session has closed."));
+                    }
                 }
 
                 _connected.TrySetException(new ConnectionException(_stage, "SessionClosed"));
@@ -240,6 +244,12 @@ namespace LibFopSLop.Client
                     break;
                 case GroupCommand group:
                     HandleGroupCommand(group);
+                    break;
+                case ChangeMotion motion:
+                    HandleMotion(motion);
+                    break;
+                case HoverInitialized hover when !_closing:
+                    _events.TryWrite(hover.Outcome);
                     break;
                 case OutputFlushed:
                     _outcome = LogoutOutcome.PeerConfirmed;
@@ -442,6 +452,12 @@ namespace LibFopSLop.Client
                 case MessageId.ChatFromSimulator when _receiveNearbyChat && _movement is not null:
                     PublishChat(packet.Body);
                     break;
+                case MessageId.ObjectUpdate or MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
+                    ObserveAvatar(packet, login);
+                    break;
+                case MessageId.AvatarAnimation when _ready == true:
+                    ObserveJumpAnimations(packet, login);
+                    break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent);
                     break;
@@ -477,8 +493,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _circuit.Send(MessageId.AgentThrottle, SimMessages.Throttle(login.CircuitCode, login.Agent, login.Session), true, true, Now);
-            SendAgentUpdate(login, movement, true);
+            InitializeAvatar(login, movement);
             DrainOutput();
             if (_outcome is not null)
             {
@@ -487,6 +502,10 @@ namespace LibFopSLop.Client
 
             _ready = true;
             Publish(ConnectionStage.RegionEntered);
+            if (_avatarPosition is { } position)
+            {
+                _events.TryWrite(new AvatarPositionEvent(login.RegionHandle, position));
+            }
             StartCapabilities(movement);
             while (_startupChat.TryDequeue(out var chat))
             {
@@ -607,17 +626,10 @@ namespace LibFopSLop.Client
                 _nextPing = now + s_pingInterval;
             }
 
-            if (_ready && _movement is { } movement && now >= _nextAgentUpdate)
+            if (_ready && _movement is { } movement)
             {
-                SendAgentUpdate(login, movement, false);
+                TickMotion(login, movement, now);
             }
-        }
-
-        private void SendAgentUpdate(LoginData login, Movement movement, bool reliable)
-        {
-            var now = Now;
-            _circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, movement.Position, movement.LookAt), reliable, true, now);
-            _nextAgentUpdate = now + TimeSpan.FromSeconds(1);
         }
 
         private void HandleExpired(uint sequence)

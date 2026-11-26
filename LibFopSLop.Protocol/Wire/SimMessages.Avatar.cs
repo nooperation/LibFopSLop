@@ -1,0 +1,118 @@
+using System.Buffers.Binary;
+using System.Numerics;
+
+namespace LibFopSLop.Protocol.Wire
+{
+    public readonly record struct AvatarTransform(uint LocalId, uint ParentId, Vector3 Position);
+
+    public static partial class SimMessages
+    {
+        public static byte[] Viewport(uint circuitCode, Guid agent, Guid session)
+        {
+            var body = AgentBody(agent, session, 12);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(32), circuitCode);
+            // A virtual viewport for the headless camera, not the avatar's dimensions.
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(40), 720);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(42), 1280);
+            return body;
+        }
+
+        public static byte[] WalkRun(Guid agent, Guid session, bool running)
+        {
+            var body = AgentBody(agent, session, 1);
+            body[32] = running ? (byte)1 : (byte)0;
+            return body;
+        }
+
+        public static byte[] StopAnimation(Guid agent, Guid session, Guid animation)
+        {
+            var body = AgentBody(agent, session, 20);
+            body[32] = 1;
+            WriteGuid(body.AsSpan(33), animation);
+            body[50] = 1; // One empty physical-avatar event, as in sendAnimationRequest.
+            return body;
+        }
+
+        public static bool TryReadSelfTransform(ReadOnlySpan<byte> body, ulong region, Guid agent, out AvatarTransform avatar)
+        {
+            avatar = default;
+            if (!ReadObjectHeader(ref body, region, out var count))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                var header = body;
+                if (!TryReadField(ref body, 40, 1, out var transform) || body.Length < 4)
+                {
+                    return false;
+                }
+
+                if (header[25] == 47 && ReadGuid(header[5..]) == agent && transform.Length is 76 or 140)
+                {
+                    avatar = new AvatarTransform(BinaryPrimitives.ReadUInt32LittleEndian(header), BinaryPrimitives.ReadUInt32LittleEndian(body), ReadVector(transform[16..]));
+                }
+
+                // Skip the remaining ObjectData fields before inspecting any next block.
+                if (!TryReadField(ref body, 31, 2, out _)
+                    || !TryReadField(ref body, 0, 1, out _)
+                    || !TryReadField(ref body, 0, 2, out _)
+                    || !TryReadField(ref body, 0, 2, out _)
+                    || !TryReadField(ref body, 0, 1, out _)
+                    || !TryReadField(ref body, 4, 1, out _)
+                    || !TryReadField(ref body, 0, 1, out _)
+                    || !TryReadField(ref body, 0, 1, out _)
+                    || body.Length < 66)
+                {
+                    return false;
+                }
+
+                body = body[66..];
+            }
+
+            return body.IsEmpty && avatar.LocalId != 0 && IsFinitePosition(avatar.Position);
+        }
+
+        public static bool TryReadSelfTersePosition(ReadOnlySpan<byte> body, ulong region, uint localId, out Vector3 position)
+        {
+            position = default;
+            if (localId == 0 || !ReadObjectHeader(ref body, region, out var count))
+            {
+                return false;
+            }
+
+            var matched = false;
+            for (var i = 0; i < count; i++)
+            {
+                if (!TryReadField(ref body, 0, 1, out var transform) || !TryReadField(ref body, 0, 2, out _))
+                {
+                    return false;
+                }
+
+                if (transform.Length >= 60 && transform[5] == 1 && BinaryPrimitives.ReadUInt32LittleEndian(transform) == localId)
+                {
+                    position = ReadVector(transform[22..]);
+                    matched = true;
+                }
+            }
+
+            return body.IsEmpty && matched && IsFinitePosition(position);
+        }
+
+        private static bool ReadObjectHeader(ref ReadOnlySpan<byte> body, ulong region, out int count)
+        {
+            count = 0;
+            if (body.Length < 11 || BinaryPrimitives.ReadUInt64LittleEndian(body) != region)
+            {
+                return false;
+            }
+
+            count = body[10];
+            body = body[11..];
+            return true;
+        }
+
+        private static bool IsFinitePosition(Vector3 position) => float.IsFinite(position.X) && float.IsFinite(position.Y) && float.IsFinite(position.Z);
+    }
+}

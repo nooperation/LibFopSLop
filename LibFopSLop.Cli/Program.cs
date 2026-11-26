@@ -13,22 +13,27 @@ namespace LibFopSLop.Cli
         public static async Task<int> Main(string[] args)
         {
             var verifyMessaging = args is ["--live-smoke-test", "--verify-messaging"];
+            var verifyAvatar = args is ["--live-smoke-test", "--verify-avatar"];
+            var verifyMovement = args is ["--live-smoke-test", "--verify-movement"];
+            var verifyJump = args is ["--live-smoke-test", "--verify-jump"];
             var verifyGroups = args is ["--live-smoke-test", "--verify-groups"];
             var verifyChat = verifyMessaging || args is ["--live-smoke-test", "--verify-chat"];
             var verifyName = args is ["--live-smoke-test", "--verify-display-name", "Beep Boop"];
             var namePreflight = args is ["--live-smoke-test", "--check-display-name"];
             var twoClients = verifyChat || verifyName || namePreflight || verifyGroups;
             var protectOnly = args is ["--live-smoke-test", "--protect-credentials"];
-            var diagnostics = twoClients || protectOnly || args is ["--live-smoke-test", "--diagnostic-json"];
+            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || args is ["--live-smoke-test", "--diagnostic-json"];
             var smoke = diagnostics || args is ["--live-smoke-test"];
             var chatStatus = args is ["--chat-status"];
             if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-chat | --verify-messaging | --verify-groups | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-avatar | --verify-movement | --verify-jump | --verify-chat | --verify-messaging | --verify-groups | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
                 return 2;
             }
 
             using var shutdown = new CancellationTokenSource();
+            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var close = new ConsoleCloseRegistration(shutdown, finished.Task);
             if (smoke)
             {
                 var timeoutSeconds = 65;
@@ -55,7 +60,7 @@ namespace LibFopSLop.Cli
             {
                 if (smoke)
                 {
-                    return await RunSmokeAsync(diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, shutdown.Token);
+                    return await RunSmokeAsync(diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, verifyAvatar, verifyMovement, verifyJump, shutdown.Token);
                 }
 
                 return await RunInteractiveAsync(chatStatus, shutdown.Token);
@@ -89,6 +94,7 @@ namespace LibFopSLop.Cli
             finally
             {
                 Console.CancelKeyPress -= cancel;
+                finished.TrySetResult();
             }
         }
 
@@ -100,6 +106,9 @@ namespace LibFopSLop.Cli
             bool namePreflight,
             bool verifyMessaging,
             bool verifyGroups,
+            bool verifyAvatar,
+            bool verifyMovement,
+            bool verifyJump,
             CancellationToken token)
         {
             if (!OperatingSystem.IsWindows())
@@ -155,6 +164,11 @@ namespace LibFopSLop.Cli
                 }
 
                 return await VerifyChatAsync(first, second, verifyMessaging, token);
+            }
+
+            if (verifyAvatar || verifyMovement || verifyJump)
+            {
+                return await VerifyAvatarAsync(first, verifyMovement, verifyJump, token);
             }
 
             return await RunSessionAsync(first.Username, first.Credential, first.Location ?? "last", true, token, diagnostics);
@@ -213,7 +227,7 @@ namespace LibFopSLop.Cli
                 entered = true;
                 if (!smoke)
                 {
-                    Console.WriteLine("Type nearby chat, or /quit to log out.");
+                    Console.WriteLine("Type nearby chat, /movement for controls, or /quit to log out.");
                     await RunInputAsync(client, closed.Task, token);
                 }
             }
@@ -278,6 +292,11 @@ namespace LibFopSLop.Cli
                 }
 
                 if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                if (await TryRunMovementCommandAsync(client, line.Trim(), token))
                 {
                     continue;
                 }

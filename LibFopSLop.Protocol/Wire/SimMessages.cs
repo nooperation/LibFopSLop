@@ -88,7 +88,9 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt)
+        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt) => Update(agent, session, position, lookAt, 0);
+
+        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls)
         {
             var forward = NormalizeOrDefault(lookAt, Vector3.UnitX);
             var left = NormalizeOrDefault(Vector3.Cross(Vector3.UnitZ, forward), Vector3.UnitY);
@@ -105,6 +107,7 @@ namespace LibFopSLop.Protocol.Wire
             WriteVector(body.AsSpan(81), left);
             WriteVector(body.AsSpan(93), up);
             BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(105), 64f);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(109), controls);
             return body;
         }
 
@@ -159,7 +162,7 @@ namespace LibFopSLop.Protocol.Wire
                 BinaryPrimitives.ReadUInt64LittleEndian(body[56..]),
                 ReadVector(body[32..]),
                 ReadVector(body[44..]));
-            return true;
+            return IsFinitePosition(movement.Position) && IsFinitePosition(movement.LookAt);
         }
 
         public static bool TryReadChat(ReadOnlySpan<byte> body, out SimChat chat)

@@ -49,6 +49,15 @@ namespace LibFopSLop.Client
             _capabilityStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
             var context = new RegionContext(movement, grants, _capabilityStop.Token);
             _regionContext = context;
+            if (grants.Contains("AgentPreferences"))
+            {
+                _ = Task.Run(() => InitializeHoverHeightAsync(http, context));
+            }
+            else
+            {
+                _events.TryWrite(new AvatarHoverInitializationEvent(false, "AgentPreferencesNotGranted"));
+            }
+
             if (!grants.Contains("EventQueueGet"))
             {
                 StopEventQueue("EventQueueNotGranted");

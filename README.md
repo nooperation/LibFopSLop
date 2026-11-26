@@ -1,6 +1,6 @@
 # LibFopSLop
 
-LibFopSLop is a headless Second Life client for text chat in the initial region. The existing `LibFopSLop.slnx` contains `Protocol` (LLUDP and HTTP), `Client` (session and chat API), `Cli` (terminal UI), and `Tests`. All projects target `net11.0` using the installed .NET SDK 11.0.100. The libraries do not need the official viewer or its template at runtime.
+LibFopSLop is a headless Second Life client for text chat and avatar movement in the initial region. The existing `LibFopSLop.slnx` contains `Protocol` (LLUDP and HTTP), `Client` (headless session API), `Cli` (terminal UI), and `Tests`. All projects target `net11.0` using the installed .NET SDK 11.0.100. The libraries do not need the official viewer or its template at runtime.
 
 ## Build and run
 
@@ -18,6 +18,8 @@ Enter a Second Life username (`Resident` is implied for a one-part name) and a p
 
 The CLI collects interactive passwords in `SecureString`, hashes them before starting a session, and clears the temporary plaintext buffers. The session and HTTPS login request still need the legacy password-equivalent verifier; do not log it or the request body.
 
+Closing a Windows console window (including Alt+F4 when the host sends a console close event) gives the CLI up to three seconds to attempt logout. SIGTERM also requests orderly shutdown on Unix. An immediate process kill, debugger stop, or power loss can bypass cleanup: the simulator may continue to show the avatar until it detects that the circuit is gone. Use `/quit` or Ctrl+C when you need to see the logout result.
+
 ## Headless API
 
 Use `await using var client = new SecondLifeClient();`. Consume `ReadEventsAsync()` on one independent task, then call `ConnectAsync(username, password, start, token)`. `ConnectAsync` completes only after the initial simulator's circuit ACK, region handshake reply ACK, and a matching movement confirmation. Do not send before completion. `SendNearbyChatAsync(text, token)` queues channel-zero normal speech in the reliable local circuit. `ChatAcknowledgedEvent` reports a simulator ACK for one or more queued sends; it does **not** confirm that another viewer displayed them. A `ChatDeliveryUnconfirmedEvent` indicates local retries expired without an ACK.
@@ -25,6 +27,18 @@ Use `await using var client = new SecondLifeClient();`. Consume `ReadEventsAsync
 The event stream is single-consumer and drops the oldest buffered event under sustained backlog rather than slowing protocol traffic. The same client can start another connection after the old one finishes closing. `DisconnectAsync()` returns a `LogoutOutcome`; canceling its wait does not cancel the bounded logout attempt. Canceling startup initiates best-effort cleanup. Disposal also logs out if possible and ends the event stream.
 
 Only the official production grid and legacy Second Life agent/password credentials are supported. MFA, terms/critical-message confirmation, and login continuations that require a different endpoint or method are not implemented. A challenge is not a successful login. See [protocol notes](docs/protocol-notes.md) for the stage definitions and limitations.
+
+### Avatar movement
+
+- `/move 800 forward` walks forward for 800 ms. Combine inputs, e.g. `/move 500 forward turn-left`. Use `back`, `left` and `right` (strafe), `turn-left` and `turn-right`, `look-up` and `look-down`, or `up` and `down` (jump/crouch on land, ascend/descend in flight). `/movement` lists the controls.
+- `/run on|off` toggles running; `/fly on|off` starts flight or lets the simulator land the avatar. `/stop` releases movement input, `/sit` sits on the ground, and `/stand` stands up.
+- `/jump` (or `JumpAsync()` in the library) replaces the current held input with a short upward press. It jumps on land or briefly ascends if already flying, without turning flight on or off.
+- The library equivalents are `SetMovementAsync`, `SetRunningAsync`, `SetFlyingAsync`, `StopMovementAsync`, `SitOnGroundAsync`, and `StandUpAsync`. Movement input expires automatically after the requested 100–5,000 ms hold. These calls queue local input; they do not guarantee that the simulator allowed it. `AvatarPositionEvent` reports region-local self positions supplied by the simulator, not predicted positions.
+- The client initializes hover height to the official viewer's neutral default (`0`) when the region grants `AgentPreferences`. This does not change the official viewer's local settings. `AvatarHoverInitializationEvent` reports the HTTP outcome independently of region entry. The opt-in `--live-smoke-test --verify-avatar` check waits for hover acceptance and a self-avatar position before logging out; it does not send movement input.
+- `--live-smoke-test --verify-movement` also takes a short forward step with the first smoke profile and waits for simulator-reported horizontal displacement. Use an unobstructed starting location; the check can leave the avatar at a different position.
+- `--live-smoke-test --verify-jump` uses the first smoke profile and checks for the simulator's airborne and landing transitions plus a drop in avatar height after the jump. Use a clear starting location on solid ground.
+
+Object seating, click-to-walk, pathfinding, region crossings, and teleport are not implemented. This client does not load inventory, bake outfits, or render the avatar.
 
 ### Simulator capabilities
 

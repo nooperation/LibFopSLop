@@ -1,0 +1,195 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public async Task AvatarStartupSendsViewportAndWalkModeAndUsesTheLatestSimulatorPosition()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var viewport = await grid.Simulator.ExpectAsync(MessageId.AgentHeightWidth, token);
+                Assert.Equal(Convert.FromHexString("1234567800000000D0020005"), viewport.Body[32..]);
+                Assert.True(viewport.Flags.HasFlag(PacketFlags.Reliable));
+                var initial = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(0u, Controls(initial));
+                var animation = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Convert.FromHexString("01EFCF670C2D188128973A034EBC806B67000100"), animation.Body[32..]);
+                var walk = await grid.Simulator.ExpectAsync(MessageId.SetAlwaysRun, token);
+                Assert.Equal(new byte[] { 0 }, walk.Body[32..]);
+                Assert.Equal(new AvatarHoverInitializationEvent(true), await ExpectEventAsync<AvatarHoverInitializationEvent>(events, _ => true));
+
+                var full = new byte[240];
+                BinaryPrimitives.WriteUInt64LittleEndian(full, GridFixture.RegionHandle);
+                full[10] = 1;
+                full[11] = 42;
+                GridFixture.Agent.TryWriteBytes(full.AsSpan(16), bigEndian: true, out _);
+                full[36] = 47;
+                full[51] = 76;
+                BinaryPrimitives.WriteSingleLittleEndian(full.AsSpan(68), 128);
+                const int positionSequence = 104;
+                grid.Simulator.Send(MessageId.ObjectUpdate, positionSequence, full);
+                Assert.Equal(new Vector3(128, 0, 0), (await ExpectEventAsync<AvatarPositionEvent>(events, _ => true)).Position);
+
+                var terse = new byte[74];
+                BinaryPrimitives.WriteUInt64LittleEndian(terse, GridFixture.RegionHandle);
+                terse[10] = 1;
+                terse[11] = 60;
+                terse[12] = 42;
+                terse[17] = 1;
+                BinaryPrimitives.WriteSingleLittleEndian(terse.AsSpan(34), 99);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 105, terse[..^1]);
+                BinaryPrimitives.WriteSingleLittleEndian(terse.AsSpan(34), 129);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106, terse);
+                Assert.Equal(new AvatarPositionEvent(GridFixture.RegionHandle, new Vector3(129, 0, 0)), await ExpectEventAsync<AvatarPositionEvent>(events, _ => true));
+
+                await client.StopMovementAsync(token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(129f, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(57)));
+                Assert.Equal(0x4000u, Controls(update));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MovementEndsOnTimeButFlightPersistsUntilDisabled()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                var walk = await grid.Simulator.ExpectAsync(MessageId.SetAlwaysRun, token);
+                grid.Simulator.Ack(104, walk.Sequence);
+                await client.SetRunningAsync(true, token);
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                var run = await grid.Simulator.ExpectAsync(MessageId.SetAlwaysRun, token);
+                Assert.Equal(new byte[] { 1 }, run.Body[32..]);
+
+                await client.SetFlyingAsync(true, token);
+                Assert.Equal(0x2000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                await client.SetMovementAsync(MovementControls.Forward | MovementControls.Up | MovementControls.TurnLeft, TimeSpan.FromMilliseconds(500), token);
+                var moving = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(0x3511u, Controls(moving));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(200));
+                var turning = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(Controls(moving), Controls(turning));
+                Assert.NotEqual(BinaryPrimitives.ReadSingleLittleEndian(moving.Body.AsSpan(40)), BinaryPrimitives.ReadSingleLittleEndian(turning.Body.AsSpan(40)));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(300));
+                Assert.Equal(0x2000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                Assert.Equal(0x2000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                await client.SitOnGroundAsync(token);
+                Assert.Equal(0x20000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                await client.StandUpAsync(token);
+                Assert.Equal(0x10000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                await client.SetMovementAsync(MovementControls.NudgeRight, TimeSpan.FromMilliseconds(100), token);
+                Assert.Equal(0x400000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Theory]
+        [InlineData(false, 0u)]
+        [InlineData(true, 0x2000u)]
+        public async Task JumpSendsAndReleasesUpwardInputWithoutChangingFlight(bool flying, uint flightControl)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.SetFlyingAsync(flying, token);
+                Assert.Equal(flightControl, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                await client.JumpAsync(token);
+                const uint upwards = 0x1010;
+                Assert.Equal(flightControl | upwards, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                Assert.Equal(flightControl | upwards, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                Assert.Equal(flightControl, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                Assert.Equal(flightControl, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroundJumpCompletesTheSimulatorSignaledPreJumpAfterInputRelease()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                await client.JumpAsync(token);
+                Assert.Equal(0x1010u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                var preJump = new Guid("7a4e87fe-de39-6fcb-6223-024b00893244");
+                var body = new byte[39];
+                GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
+                body[16] = 1;
+                preJump.TryWriteBytes(body.AsSpan(17), bigEndian: true, out _);
+                BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(33), 14);
+                grid.Simulator.Send(MessageId.AvatarAnimation, 104, body);
+                grid.Simulator.Send(MessageId.StartPingCheck, 105, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(150));
+                Assert.Equal(0x1010u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(50));
+                Assert.Equal(0u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                var stop = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.True(stop.Flags.HasFlag(PacketFlags.Reliable));
+                Assert.Equal(preJump, new Guid(stop.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal((byte)0, stop.Body[49]);
+                Assert.Equal(0x8000u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                Assert.Equal(0u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static uint Controls(Packet update) => BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(109));
+    }
+}
