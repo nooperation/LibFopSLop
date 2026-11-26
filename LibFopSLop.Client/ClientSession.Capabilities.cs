@@ -177,6 +177,7 @@ namespace LibFopSLop.Client
 
             foreach (var message in input.Batch.Messages)
             {
+                ObserveInventoryCopyEvent(message);
                 HandleConversationEvent(message);
                 if (_services.EnableDisplayNames)
                 {

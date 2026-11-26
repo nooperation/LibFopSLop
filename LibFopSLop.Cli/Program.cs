@@ -17,18 +17,19 @@ namespace LibFopSLop.Cli
             var verifyMovement = args is ["--live-smoke-test", "--verify-movement"];
             var verifyJump = args is ["--live-smoke-test", "--verify-jump"];
             var verifyInventory = args is ["--live-smoke-test", "--verify-inventory"];
+            var verifyInventoryManagement = args is ["--live-smoke-test", "--verify-inventory-management"];
             var verifyGroups = args is ["--live-smoke-test", "--verify-groups"];
             var verifyChat = verifyMessaging || args is ["--live-smoke-test", "--verify-chat"];
             var verifyName = args is ["--live-smoke-test", "--verify-display-name", "Beep Boop"];
             var namePreflight = args is ["--live-smoke-test", "--check-display-name"];
             var twoClients = verifyChat || verifyName || namePreflight || verifyGroups;
             var protectOnly = args is ["--live-smoke-test", "--protect-credentials"];
-            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || verifyInventory || args is ["--live-smoke-test", "--diagnostic-json"];
+            var diagnostics = twoClients || protectOnly || verifyAvatar || verifyMovement || verifyJump || verifyInventory || verifyInventoryManagement || args is ["--live-smoke-test", "--diagnostic-json"];
             var smoke = diagnostics || args is ["--live-smoke-test"];
             var chatStatus = args is ["--chat-status"];
             if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-avatar | --verify-movement | --verify-jump | --verify-inventory | --verify-chat | --verify-messaging | --verify-groups | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-avatar | --verify-movement | --verify-jump | --verify-inventory | --verify-inventory-management | --verify-chat | --verify-messaging | --verify-groups | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
                 return 2;
             }
 
@@ -46,6 +47,10 @@ namespace LibFopSLop.Cli
                 {
                     timeoutSeconds = verifyMessaging || verifyGroups ? 240 : 130;
                 }
+                else if (verifyInventoryManagement == true)
+                {
+                    timeoutSeconds = 180;
+                }
 
                 shutdown.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             }
@@ -62,7 +67,8 @@ namespace LibFopSLop.Cli
                 if (smoke)
                 {
                     return await RunSmokeAsync(
-                        diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, verifyAvatar, verifyMovement, verifyJump, verifyInventory, shutdown.Token);
+                        diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, verifyGroups, verifyAvatar, verifyMovement, verifyJump,
+                        verifyInventory, verifyInventoryManagement, shutdown.Token);
                 }
 
                 return await RunInteractiveAsync(chatStatus, shutdown.Token);
@@ -112,6 +118,7 @@ namespace LibFopSLop.Cli
             bool verifyMovement,
             bool verifyJump,
             bool verifyInventory,
+            bool verifyInventoryManagement,
             CancellationToken token)
         {
             if (!OperatingSystem.IsWindows())
@@ -172,6 +179,11 @@ namespace LibFopSLop.Cli
             if (verifyInventory)
             {
                 return await VerifyInventoryAsync(first, token);
+            }
+
+            if (verifyInventoryManagement == true)
+            {
+                return await VerifyInventoryManagementAsync(first, token);
             }
 
             if (verifyAvatar || verifyMovement || verifyJump)

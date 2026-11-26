@@ -471,6 +471,9 @@ namespace LibFopSLop.Client
                 case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
                     ObserveSelfAppearance(packet, login.Agent);
                     break;
+                case MessageId.UpdateCreateInventoryItem or MessageId.BulkUpdateInventory when _ready == true && _closing == false:
+                    ObserveInventoryCopies(packet, login.Agent);
+                    break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent);
                     break;

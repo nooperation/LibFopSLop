@@ -16,9 +16,14 @@ namespace LibFopSLop.Client
             (0, "texture", 0, "texture"),
             (0, "texture", 15, "snapshot"),
             (1, "sound", 1, "sound"),
+            (2, "callcard", 2, "callcard"),
             (3, "landmark", 3, "landmark"),
             (5, "clothing", 18, "wearable"),
+            (6, "object", 6, "object"),
+            (6, "object", 17, "attach"),
             (7, "notecard", 7, "notecard"),
+            (10, "lsltext", 10, "script"),
+            (11, "lslbyte", 10, "script"),
             (13, "bodypart", 18, "wearable"),
             (20, "animatn", 19, "animation"),
             (21, "gesture", 20, "gesture"),
@@ -112,9 +117,9 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task<(InventoryItem Item, LlsdXml.Map Map)> ReadInventoryManagementItemAsync(Guid itemId, CancellationToken token)
+        private async Task<(InventoryItem Item, LlsdXml.Map Map)> ReadInventoryManagementItemAsync(Guid itemId, CancellationToken token, InventorySource source = InventorySource.Personal)
         {
-            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Get, token, null, null, $"item/{itemId:D}").ConfigureAwait(false);
+            var reply = await SendCapabilityAsync(InventoryCapability(source), HttpMethod.Get, token, null, null, $"item/{itemId:D}").ConfigureAwait(false);
             var map = InventoryAis.Map(reply.ReadLlsdXml());
             if (InventoryAis.Id(map, "item_id") != itemId)
             {
@@ -137,7 +142,7 @@ namespace LibFopSLop.Client
             return (InventoryAis.ReadItem(map), map);
         }
 
-        private async Task<InventoryContents> ReadInventoryManagementFolderAsync(Guid folderId, CancellationToken token)
+        private async Task<InventoryContents> ReadInventoryManagementFolderAsync(Guid folderId, CancellationToken token, Guid? allowedTrash = null)
         {
             var snapshot = await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false);
             var folder = snapshot.Folder;
@@ -152,7 +157,8 @@ namespace LibFopSLop.Client
                     return snapshot;
                 }
 
-                if (folder.ParentId == Guid.Empty || IsInventoryManagementContainer(folder.PreferredType) == false)
+                var isAllowedTrash = folder.Id == allowedTrash && folder.PreferredType == TrashFolder && folder.ParentId == loginRoot;
+                if (folder.ParentId == Guid.Empty || (isAllowedTrash == false && IsInventoryManagementContainer(folder.PreferredType) == false))
                 {
                     throw new InvalidOperationException("Inventory management requires a folder in ordinary personal inventory.");
                 }

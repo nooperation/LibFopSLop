@@ -47,9 +47,8 @@ namespace LibFopSLop.Client
                 var item = InventoryAis.ReadItem(map);
                 var permissions = InventoryAis.Map(InventoryAis.Field(map, "permissions"));
                 var attachment = new InventoryAttachment(item.Id, InventoryAis.Id(permissions, "owner_id"),
-                    item.Flags ?? throw InventoryAis.Invalid(), InventoryAis.Number(permissions, "group_mask") ?? throw InventoryAis.Invalid(),
-                    InventoryAis.Number(permissions, "everyone_mask") ?? throw InventoryAis.Invalid(),
-                    InventoryAis.Number(permissions, "next_owner_mask") ?? throw InventoryAis.Invalid(), item.Name, item.Description);
+                    item.Flags ?? throw InventoryAis.Invalid(), ReadAttachmentMask(permissions, "group_mask"), ReadAttachmentMask(permissions, "everyone_mask"),
+                    ReadAttachmentMask(permissions, "next_owner_mask"), item.Name, item.Description);
                 changes.Add(new OutfitPacket(MessageId.RezMultipleAttachmentsFromInv, SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment)));
             }
 
@@ -57,6 +56,8 @@ namespace LibFopSLop.Client
         }
 
         private static bool IsRuntimeEntry(OutfitEntry entry) => entry.AssetType is InventoryAis.Object or InventoryAis.Gesture;
+
+        private static int ReadAttachmentMask(Protocol.LlsdXml.Map permissions, string key) => unchecked((int)(InventoryAis.Bits(permissions, key) ?? throw InventoryAis.Invalid()));
 
         private Task QueueOutfitPacketAsync(OutfitPacket packet, CancellationToken token)
         {
@@ -89,7 +90,8 @@ namespace LibFopSLop.Client
                 packet = new OutfitPacket(MessageId.ObjectDetach, SimMessages.DetachObject(login.Agent, login.Session, localId));
             }
 
-            _circuit.Send(packet.Kind, packet.Body, true, packet.Kind == MessageId.RezMultipleAttachmentsFromInv, Now);
+            var zeroCoded = packet.Kind is MessageId.RezMultipleAttachmentsFromInv or MessageId.CopyInventoryItem or MessageId.MoveInventoryItem;
+            _circuit.Send(packet.Kind, packet.Body, true, zeroCoded, Now);
             command.Queued.TrySetResult();
         }
 

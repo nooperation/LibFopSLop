@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
@@ -20,7 +19,7 @@ namespace LibFopSLop.Client
 
     public sealed record InventoryContents(InventoryFolder Folder, IReadOnlyList<InventoryFolder> Folders, IReadOnlyList<InventoryItem> Items, IReadOnlyList<InventoryLink> Links);
 
-    internal static class InventoryAis
+    internal static partial class InventoryAis
     {
         internal const int OrdinaryFolder = -1;
         internal const int CurrentOutfit = 46;
@@ -97,9 +96,7 @@ namespace LibFopSLop.Client
                 LlsdXml.Scalar<string> { Data: "gesture" } => Gesture,
                 _ => (int?)null,
             };
-            var flags = Field(map, "flags") is LlsdXml.Scalar<ReadOnlyMemory<byte>> { Data.Length: 4 } binary
-                ? BinaryPrimitives.ReadInt32BigEndian(binary.Data.Span)
-                : Number(map, "flags");
+            var flags = unchecked((int?)Bits(map, "flags"));
 
             return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, Number(map, "inv_type"), flags);
         }
@@ -136,7 +133,7 @@ namespace LibFopSLop.Client
             return new InventoryLink(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), target, kind, item, folder);
         }
 
-        internal static LlsdXml.Value? Field(LlsdXml.Map map, string key) => map.Entries.GetValueOrDefault(key);
+        internal static LlsdXml.Value? Field(LlsdXml.Map? map, string key) => map?.Entries.GetValueOrDefault(key);
 
         internal static LlsdXml.Map Map(LlsdXml.Value? value) => value as LlsdXml.Map ?? throw Invalid();
 

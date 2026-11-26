@@ -52,7 +52,20 @@ The framework covers the initial region only. Negotiating a capability does not 
 
 `GetInventorySkeleton()` returns the personal root ID and folder metadata from login, not cached item contents. `FetchInventoryFolderAsync(folderId)` fetches one level of versioned contents on demand. Select `InventorySource.Library` for the separate read-only library. `FetchCurrentOutfitAsync()` uses the special Current Outfit Folder (COF) endpoint and returns its links and any embedded targets separately. A link's ID identifies the link, not the item or folder it points to.
 
-Personal inventory supports ordinary folder creation/rename, item name/description edits, and creating/removing item links. These operations use AISv3 and read back canonical state. Removing a link never deletes its target. Moves, trash/purge, asset uploads/editing, object contents, and transfers are not implemented.
+Personal inventory supports ordinary folder creation/rename, item details, copy, name/description edits, item links, moves, Trash, and permanent Trash purge. Library items can be inspected, copied, or copied and worn using the new personal item ID. Reads and supported writes use AISv3; copy and move use the viewer's simulator messages with AIS readback. Optional item details are shown only when the grid provides them.
+
+| Console command | Behavior |
+| --- | --- |
+| `/inventory details <item-id>` or `/library details <item-id>` | Show available item metadata, including owner, permissions, sale data, and asset identifiers. |
+| `/inventory copy <item-id> <folder-id>` or `/library copy <item-id> <personal-folder-id>` | Copy a base item; return the new item ID. |
+| `/inventory edit-name <item-id> <name>` or `/inventory edit-description <item-id> [description]` | Update a personal item's name or description. Omit the description to clear it. |
+| `/inventory add-link <item-id> <folder-id>` or `/inventory delete-link <link-id> <folder-id>` | Create or remove an ordinary item link. Removing a link never deletes its target. |
+| `/inventory move <item-id> <folder-id>` or `/inventory restore <item-id> <folder-id>` | Move a personal item, including out of Trash. |
+| `/inventory delete <item-id>` or `/inventory trash <item-id>` | Move the item to Trash without explicitly removing its links. Remove worn items from the outfit first. |
+| `/inventory purge-trash` | Permanently empty the entire personal Trash after explicit confirmation. |
+| `/library wear <item-id> <personal-folder-id>` | Copy the Library item, then add the personal copy to the outfit. A failed wear can leave the copy behind. |
+
+This is not full viewer inventory parity: asset upload/editing, object contents, transfers, and editing permission, sale, or thumbnail fields are not implemented. Re-fetch from the grid before retrying a timed-out copy or move; the original operation may have succeeded.
 
 On login, the client waits for its own avatar object, fetches the existing COF, and requests server-side baking for the actual fetched version when the region supports it. `OutfitInitializationEvent` reports `BakeAccepted` separately from `SimulatorConfirmed`, which requires a self-appearance packet with the matching version. Chat and movement do not wait for this. An empty outfit is not modified or baked; initializing a brand-new account and legacy baking are not supported.
 
@@ -63,6 +76,12 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-inventory
 ```
 
 The smoke reads the personal skeleton and root and the public Library's Objects folder. It bakes the existing outfit without editing it and requires simulator confirmation of both appearance and logout. It does not verify visual pose.
+
+The separate inventory-management smoke uses the first Windows profile and requires `badcoder`. **It permanently purges all of badcoder's Trash, including pre-existing contents.** It exercises copies of the Library torch and leaves an empty scratch folder for inspection.
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-inventory-management
+```
 
 #### Editing outfits
 

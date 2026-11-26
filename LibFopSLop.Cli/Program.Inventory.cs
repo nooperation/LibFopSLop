@@ -23,20 +23,7 @@ namespace LibFopSLop.Cli
                 }
 
                 var source = command == "/library" ? InventorySource.Library : InventorySource.Personal;
-                var id = parts.Length == 1 ? client.GetInventorySkeleton(source)?.RootId : null;
-                if (parts.Length == 2 && Guid.TryParse(parts[1], out var parsed) && parsed != Guid.Empty)
-                {
-                    id = parsed;
-                }
-
-                if (id is { } folder)
-                {
-                    PrintInventory(await client.FetchInventoryFolderAsync(folder, source, token));
-                }
-                else
-                {
-                    Console.Error.WriteLine("Use /inventory [folder-id] or /library [folder-id]. A missing root ID must be supplied explicitly.");
-                }
+                await RunInventoryCommandAsync(client, input, source, token);
             }
             catch (GridException error)
             {
@@ -46,8 +33,136 @@ namespace LibFopSLop.Cli
             {
                 Console.Error.WriteLine($"Inventory operation stopped: {error.Message}");
             }
+            catch (ArgumentException error)
+            {
+                Console.Error.WriteLine($"Invalid inventory input: {error.Message}");
+            }
+            catch (TimeoutException)
+            {
+                Console.Error.WriteLine("Inventory operation timed out before it could be confirmed. Recheck inventory before retrying.");
+            }
 
             return true;
+        }
+
+        private static async Task RunInventoryCommandAsync(SecondLifeClient client, string input, InventorySource source, CancellationToken token)
+        {
+            var parts = input.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 1 && client.GetInventorySkeleton(source)?.RootId is { } root && root != Guid.Empty)
+            {
+                PrintInventory(await client.FetchInventoryFolderAsync(root, source, token));
+                return;
+            }
+
+            if (parts.Length == 2 && TryParseInventoryId(parts[1], out var folder))
+            {
+                PrintInventory(await client.FetchInventoryFolderAsync(folder, source, token));
+                return;
+            }
+
+            var operation = parts.Length > 1 ? parts[1].ToLowerInvariant() : "help";
+            if (operation == "purge-trash" && source == InventorySource.Personal && parts.Length == 2)
+            {
+                Console.Write("Permanently remove ALL items and folders in Trash? Type PURGE to confirm: ");
+                if (await ReadLineAsync(token) != "PURGE")
+                {
+                    Console.WriteLine("Trash purge canceled.");
+                    return;
+                }
+
+                await client.PurgeInventoryTrashAsync(token);
+                Console.WriteLine("Trash emptied.");
+                return;
+            }
+
+            if (parts.Length < 3 || TryParseInventoryId(parts[2], out var itemId) == false)
+            {
+                PrintInventoryHelp(source);
+                return;
+            }
+
+            var argument = parts.Length == 4 ? parts[3] : null;
+            var hasDestination = TryParseInventoryId(argument, out var destination);
+            switch (operation)
+            {
+                case "details" when argument is null:
+                    PrintInventoryDetails(await client.FetchInventoryItemDetailsAsync(itemId, source, token));
+                    return;
+                case "copy" when hasDestination:
+                    PrintInventoryItemResult("Copied item", await client.CopyInventoryItemAsync(itemId, destination, source, token));
+                    return;
+                case "wear" when hasDestination && source == InventorySource.Library:
+                    var (item, outfit) = await client.WearLibraryItemAsync(itemId, destination, token);
+                    PrintInventoryItemResult("Copied Library item to wear", item);
+                    Console.WriteLine($"Outfit links changed: {outfit.LinksChanged}. Bake: {outfit.BakeStage}. Simulator requests queued: {outfit.SimulatorRequestsQueued}.");
+                    return;
+            }
+
+            if (source == InventorySource.Library)
+            {
+                PrintInventoryHelp(source);
+                return;
+            }
+
+            switch (operation)
+            {
+                case "edit-name" when string.IsNullOrWhiteSpace(argument) == false:
+                    PrintInventoryItemResult("Updated item", await client.UpdateInventoryItemMetadataAsync(itemId, name: argument, cancellationToken: token));
+                    return;
+                case "edit-description":
+                    PrintInventoryItemResult("Updated item", await client.UpdateInventoryItemMetadataAsync(itemId, description: argument ?? "", cancellationToken: token));
+                    return;
+                case "add-link" when hasDestination:
+                    var link = await client.CreateInventoryItemLinkAsync(destination, itemId, token);
+                    Console.WriteLine($"Created link: {link.Id:D} -> {link.TargetId:D} (folder {link.ParentId:D}).");
+                    return;
+                case "delete-link" when hasDestination:
+                    await client.RemoveInventoryItemLinkAsync(destination, itemId, token);
+                    Console.WriteLine($"Deleted link: {itemId:D}. Its target was not deleted.");
+                    return;
+                case "move" or "restore" when hasDestination:
+                    PrintInventoryItemResult("Moved item", await client.MoveInventoryItemAsync(itemId, destination, token));
+                    return;
+                case "trash" or "delete" when argument is null:
+                    PrintInventoryItemResult("Moved item to Trash", await client.TrashInventoryItemAsync(itemId, token));
+                    return;
+                default:
+                    PrintInventoryHelp(source);
+                    return;
+            }
+        }
+
+        private static bool TryParseInventoryId(string? value, out Guid id) => Guid.TryParse(value, out id) && id != Guid.Empty;
+
+        private static void PrintInventoryItemResult(string operation, InventoryItem item)
+        {
+            Console.WriteLine($"{operation}: {DisplayText(item.Name, "(unnamed)")} ({item.Id:D}, folder {item.ParentId:D}).");
+        }
+
+        private static void PrintInventoryDetails(InventoryItemDetails details)
+        {
+            var item = details.Item;
+            PrintInventoryItemResult("Item", item);
+            Console.WriteLine($"Description: {DisplayText(item.Description, "(empty)")}");
+            Console.WriteLine($"Asset: {details.AssetId:D} ({DisplayText(details.AssetTypeName ?? item.AssetType?.ToString() ?? "unknown")})");
+            Console.WriteLine($"Inventory type: {DisplayText(details.InventoryTypeName ?? item.InventoryType?.ToString() ?? "unknown")}; flags: {item.Flags:X8}");
+            Console.WriteLine($"Creator: {details.CreatorId:D}; Owner: {details.OwnerId:D}; Last owner: {details.LastOwnerId:D}; Group: {details.GroupId:D}; Group owned: {details.IsGroupOwned}");
+            Console.WriteLine($"Permissions (hex): base {details.BaseMask:X8}; owner {details.OwnerMask:X8}; group {details.GroupMask:X8}; everyone {details.EveryoneMask:X8}; next owner {details.NextOwnerMask:X8}");
+            Console.WriteLine($"Sale: {DisplayText(details.SaleType ?? "(unknown)")}; Price: {details.SalePrice}; Created: {details.CreatedAt:O}; Thumbnail: {details.ThumbnailId:D}");
+        }
+
+        private static void PrintInventoryHelp(InventorySource source)
+        {
+            if (source == InventorySource.Library)
+            {
+                Console.Error.WriteLine("Use /library [folder-id], /library details <item-id>, or /library copy|wear <item-id> <personal-folder-id>.");
+                return;
+            }
+
+            Console.Error.WriteLine("Use /inventory [folder-id], /inventory details <item-id>, or /inventory copy|move|restore <item-id> <folder-id>.");
+            Console.Error.WriteLine("Use /inventory edit-name <item-id> <name> or /inventory edit-description <item-id> [description] (omit the description to clear it).");
+            Console.Error.WriteLine("Use /inventory add-link <item-id> <folder-id> or /inventory delete-link <link-id> <folder-id>.");
+            Console.Error.WriteLine("Use /inventory trash|delete <item-id> to move an item to Trash, or /inventory purge-trash to permanently empty all of Trash after confirmation.");
         }
 
         private static async Task RunOutfitCommandAsync(SecondLifeClient client, string[] parts, CancellationToken token)

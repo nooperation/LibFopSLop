@@ -29,15 +29,15 @@ namespace LibFopSLop.Client
 
         public Task<InventoryContents> FetchInventoryFolderAsync(Guid folderId, InventorySource source, CancellationToken token)
         {
-            var capability = source switch
-            {
-                InventorySource.Personal => AgentInventoryCapability,
-                InventorySource.Library => "LibraryAPIv3",
-                _ => throw new ArgumentOutOfRangeException(nameof(source)),
-            };
-
-            return FetchInventoryContentsAsync(capability, $"category/{folderId:D}/children?depth=0", folderId, false, token);
+            return FetchInventoryContentsAsync(InventoryCapability(source), $"category/{folderId:D}/children?depth=0", folderId, false, token);
         }
+
+        private static string InventoryCapability(InventorySource source) => source switch
+        {
+            InventorySource.Personal => AgentInventoryCapability,
+            InventorySource.Library => "LibraryAPIv3",
+            _ => throw new ArgumentOutOfRangeException(nameof(source)),
+        };
 
         public Task<InventoryContents> FetchCurrentOutfitAsync(CancellationToken token)
         {

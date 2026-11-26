@@ -196,16 +196,24 @@ namespace LibFopSLop.Tests
 
         private static async Task WithInventoryManagementClientAsync(
             Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> ais,
-            Func<SecondLifeClient, CancellationToken, Task> exercise)
+            Func<SecondLifeClient, CancellationToken, Task> exercise,
+            SimulatorFixture? peer = null,
+            LoginData? login = null,
+            TimeProvider? time = null,
+            bool eventQueue = false)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
-            var simulator = new SimulatorFixture();
+            var simulator = peer ?? new SimulatorFixture();
             using var http = new GridHttp(new StubHttpHandler((request, ct) => request.RequestUri == GridFixture.Seed
-                ? Task.FromResult(GridFixture.Ok("<llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri></map></llsd>"))
+                ? Task.FromResult(GridFixture.Ok($"""
+                    <llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri>
+                    <key>LibraryAPIv3</key><uri>https://example.invalid/library</uri>
+                    {(eventQueue ? "<key>EventQueueGet</key><uri>https://example.invalid/queue</uri>" : "")}</map></llsd>
+                    """))
                 : ais(request, ct)));
             await using var client = new SecondLifeClient(new SessionServices(
-                (_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+                (_, _, _, _) => Task.FromResult(login ?? GridFixture.Login()), http.GrantSeedAsync, _ => simulator, time ?? new ManualClock(), http));
 
             try
             {
