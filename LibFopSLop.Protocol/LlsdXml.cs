@@ -52,6 +52,7 @@ namespace LibFopSLop.Protocol
             Undefined => new XElement("undef"),
             Scalar<string> text => new XElement("string", text.Data),
             Scalar<int> number => new XElement("integer", number.Data),
+            Scalar<uint> number => new XElement("integer", number.Data),
             Scalar<bool> flag => new XElement("boolean", flag.Data),
             Scalar<double> real => new XElement("real", XmlConvert.ToString(real.Data)),
             Scalar<Guid> uuid => new XElement("uuid", uuid.Data.ToString("D")),
@@ -125,7 +126,7 @@ namespace LibFopSLop.Protocol
                     "undef" when string.IsNullOrWhiteSpace(text) => new Undefined(),
                     "string" => new Scalar<string>(text),
                     "boolean" => new Scalar<bool>(text.Length != 0 && XmlConvert.ToBoolean(text)),
-                    "integer" => new Scalar<int>(text.Length == 0 ? 0 : XmlConvert.ToInt32(text)),
+                    "integer" => ReadInteger(text),
                     "real" => new Scalar<double>(text.Length == 0 ? 0 : XmlConvert.ToDouble(text)),
                     "uuid" => new Scalar<Guid>(text.Length == 0 ? Guid.Empty : Guid.ParseExact(text, "D")),
                     "date" => new Scalar<DateTimeOffset>(ReadDate(text)),
@@ -139,6 +140,23 @@ namespace LibFopSLop.Protocol
             {
                 throw new ParseException(ParseError.InvalidValue);
             }
+        }
+
+        private static Value ReadInteger(string text)
+        {
+            var number = text.Length == 0 ? 0 : XmlConvert.ToInt64(text);
+            if (number is >= int.MinValue and <= int.MaxValue)
+            {
+                return new Scalar<int>((int)number);
+            }
+
+            // Library AIS can serialize unsigned permission masks as positive LLSD integers.
+            if (number is > int.MaxValue and <= uint.MaxValue)
+            {
+                return new Scalar<uint>((uint)number);
+            }
+
+            throw new ParseException(ParseError.InvalidValue);
         }
 
         private static DateTimeOffset ReadDate(string text)

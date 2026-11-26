@@ -62,7 +62,7 @@ The console supports `/inventory [folder-id]`, `/library [folder-id]`, and `/out
 dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-inventory
 ```
 
-The smoke reads the personal skeleton and root, bakes the existing outfit without editing it, and requires simulator confirmation of both appearance and logout. It does not verify visual pose.
+The smoke reads the personal skeleton and root and the public Library's Objects folder. It bakes the existing outfit without editing it and requires simulator confirmation of both appearance and logout. It does not verify visual pose.
 
 #### Editing outfits
 

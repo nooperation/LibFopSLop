@@ -7,6 +7,7 @@ namespace LibFopSLop.Cli
     {
         private static async Task<int> VerifyInventoryAsync(SmokeClientProfile profile, CancellationToken token)
         {
+            var libraryObjectsId = new Guid("6371a71c-7fc2-c38f-f87c-f0933868fd73");
             await using var client = new SecondLifeClient(receiveNearbyChat: false);
             var confirmed = false;
             var logout = LogoutOutcome.NotConnected;
@@ -22,6 +23,10 @@ namespace LibFopSLop.Cli
                 WriteSmokeEvent("inventory", "PersonalSkeletonReceived", count: skeleton.Folders.Count);
                 var root = await client.FetchInventoryFolderAsync(skeleton.RootId, cancellationToken: token);
                 WriteSmokeEvent("inventory", "PersonalRootFetched", count: root.Folders.Count + root.Items.Count + root.Links.Count);
+
+                var libraryObjects = await client.FetchInventoryFolderAsync(libraryObjectsId, InventorySource.Library, token);
+                WriteSmokeEvent("inventory", "LibraryObjectsFetched", count: libraryObjects.Folders.Count + libraryObjects.Items.Count + libraryObjects.Links.Count);
+
                 await foreach (var update in client.ReadEventsAsync(token))
                 {
                     if (update is ConnectionFailureEvent failure)

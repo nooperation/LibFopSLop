@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Threading.Channels;
 using System.Xml.Linq;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -13,6 +14,29 @@ namespace LibFopSLop.Tests
         private static readonly Guid s_cof = new("7e5e6e8f-6935-44e7-bae6-65977f0c1a32");
         private static readonly Guid s_link = new("5cec6cee-234b-428f-a38c-506e3474e242");
         private static readonly Guid s_target = new("8d8fda54-9f7b-4ea2-a4f3-07d96743c8f3");
+
+        [Fact]
+        public void LibraryFolderContentsRetainItemsWithUnsignedPermissionMasks()
+        {
+            var document = XDocument.Parse($"""
+                <llsd><map>{FolderFields(s_root, Guid.Empty, "Objects", 6, 12)}
+                <key>_embedded</key><map>
+                    <key>categories</key><map/><key>links</key><map/>
+                    <key>items</key><map><key>{s_target:D}</key><map>
+                        <key>item_id</key><uuid>{s_target:D}</uuid><key>parent_id</key><uuid>{s_root:D}</uuid>
+                        <key>name</key><string>Library object</string><key>type</key><string>object</string>
+                        <key>permissions</key><map><key>base_mask</key><integer>4294967295</integer></map>
+                    </map></map>
+                </map></map></llsd>
+                """);
+
+            var contents = InventoryAis.ReadContents(LlsdXml.Read(document), s_root, currentOutfit: false);
+
+            Assert.Equal(new InventoryFolder(s_root, Guid.Empty, "Objects", 6, 12), contents.Folder);
+            Assert.Equal(new InventoryItem(s_target, s_root, "Library object", string.Empty, 6, null, null), Assert.Single(contents.Items));
+            Assert.Empty(contents.Folders);
+            Assert.Empty(contents.Links);
+        }
 
         [Fact]
         public async Task InventoryLoginRequestsAndParsesFolderSkeleton()

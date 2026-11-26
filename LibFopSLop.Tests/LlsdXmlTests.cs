@@ -34,11 +34,25 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
+        [InlineData("2147483648", 2147483648u)]
+        [InlineData("4294967295", uint.MaxValue)]
+        public void PreservesUnsignedIntegersAboveTheSignedLimit(string text, uint expected)
+        {
+            var document = XDocument.Parse($"<llsd><integer>{text}</integer></llsd>");
+
+            var value = Assert.IsType<LlsdXml.Scalar<uint>>(LlsdXml.Read(document));
+
+            Assert.Equal(expected, value.Data);
+            Assert.Equal(document.Root!.ToString(SaveOptions.DisableFormatting), LlsdXml.Write(value));
+        }
+
+        [Theory]
         [InlineData("<llsd><undef /><undef /></llsd>", LlsdXml.ParseError.InvalidEnvelope)]
         [InlineData("<llsd><map><key>x</key><undef /><key>x</key><undef /></map></llsd>", LlsdXml.ParseError.InvalidKey)]
         [InlineData("<llsd><map><key>x</key></map></llsd>", LlsdXml.ParseError.MissingValue)]
         [InlineData("<llsd><integer>private-value</integer></llsd>", LlsdXml.ParseError.InvalidValue)]
-        [InlineData("<llsd><integer>2147483648</integer></llsd>", LlsdXml.ParseError.InvalidValue)]
+        [InlineData("<llsd><integer>4294967296</integer></llsd>", LlsdXml.ParseError.InvalidValue)]
+        [InlineData("<llsd><integer>-2147483649</integer></llsd>", LlsdXml.ParseError.InvalidValue)]
         [InlineData("<llsd><binary encoding=\"base16\">01</binary></llsd>", LlsdXml.ParseError.InvalidValue)]
         public void RejectsInvalidDocumentsWithoutEchoingValues(string xml, LlsdXml.ParseError expected)
         {
