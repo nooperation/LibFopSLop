@@ -6,8 +6,13 @@ namespace LibFopSLop.Protocol.Wire
     public enum InstantDialog : byte
     {
         Direct = 0,
+        GroupInvitation = 3,
+        GroupChatStart = 15,
         SessionMessage = 17,
         SessionLeave = 18,
+        GroupNotice = 32,
+        GroupInvitationAccept = 35,
+        GroupInvitationDecline = 36,
     }
 
     public readonly record struct SimInstantMessage(Guid Sender, Guid Recipient, Guid Conversation, InstantDialog Dialog, string SenderName, string Text, bool FromGroup);
@@ -58,15 +63,19 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message)
+        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message) => TryReadInstantMessage(body, out message, out _);
+
+        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message, out ReadOnlySpan<byte> bucket)
         {
             message = default;
+            bucket = default;
             var fields = body;
-            if (!TryReadField(ref body, InstantFixedSize, 1, out var name) || !TryReadField(ref body, 0, 2, out var text) || !TryReadField(ref body, 0, 2, out _))
+            if (!TryReadField(ref body, InstantFixedSize, 1, out var name) || !TryReadField(ref body, 0, 2, out var text) || !TryReadField(ref body, 0, 2, out var bucketField))
             {
                 return false;
             }
 
+            var bucketOffset = fields.Length - body.Length - bucketField.Length;
             if (!body.IsEmpty)
             {
                 if (body.Length < sizeof(uint))
@@ -95,6 +104,7 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             message = new(ReadGuid(fields), ReadGuid(fields[33..]), ReadGuid(fields[83..]), (InstantDialog)fields[82], ReadString(name), ReadString(text), fields[32] != 0);
+            bucket = fields.Slice(bucketOffset, bucketField.Length);
             return true;
         }
     }

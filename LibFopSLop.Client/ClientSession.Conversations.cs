@@ -75,7 +75,8 @@ namespace LibFopSLop.Client
         private uint? SendInstantMessage(SendChat request, LoginData login)
         {
             var target = request.Target;
-            if (request.Conference && (!_conferences.TryGetValue(target, out var state) || state != ConferenceState.Joined))
+            var groupSession = _groupChats.GetValueOrDefault(target);
+            if (request.Conference && groupSession == Guid.Empty && (!_conferences.TryGetValue(target, out var state) || state != ConferenceState.Joined))
             {
                 request.Completion.TrySetException(new ConferenceException("ConferenceNotJoined"));
                 return null;
@@ -83,6 +84,11 @@ namespace LibFopSLop.Client
 
             var dialog = request.Conference ? InstantDialog.SessionMessage : InstantDialog.Direct;
             var conversation = request.Conference ? target : SimMessages.DirectConversation(login.Agent, target);
+            if (request.Conference && groupSession != Guid.Empty)
+            {
+                conversation = groupSession;
+            }
+
             var name = Encoding.UTF8.GetByteCount(_accountName) < byte.MaxValue ? _accountName : string.Empty;
             var message = new SimInstantMessage(login.Agent, target, conversation, dialog, name, request.Text, false);
             return _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message), true, true, Now);
@@ -90,18 +96,34 @@ namespace LibFopSLop.Client
 
         private void PublishInstantMessage(byte[] body, Guid ownAgent)
         {
-            if (!SimMessages.TryReadInstantMessage(body, out var message) || message.FromGroup || message.Sender == Guid.Empty)
+            if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket) || message.Sender == Guid.Empty)
             {
                 return;
             }
 
-            if (message.Dialog == InstantDialog.Direct && message.Recipient == ownAgent)
+            if (message.Dialog == InstantDialog.GroupInvitation)
+            {
+                PublishGroupInvitation(message, bucket, ownAgent);
+            }
+            else if (message.Dialog == InstantDialog.GroupNotice)
+            {
+                PublishGroupNotice(message, bucket);
+            }
+            else if (message.Dialog == InstantDialog.Direct && !message.FromGroup && message.Recipient == ownAgent)
             {
                 _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text));
             }
-            else if (message.Dialog == InstantDialog.SessionMessage && _conferences.TryGetValue(message.Conversation, out var state) && state != ConferenceState.Invited)
+            else if (message.Dialog == InstantDialog.SessionMessage)
             {
-                _events.TryWrite(new ConferenceMessageReceivedEvent(message.Conversation, message.Sender, message.SenderName, message.Text));
+                var group = _groupChats.FirstOrDefault(pair => pair.Value == message.Conversation).Key;
+                if (group != Guid.Empty)
+                {
+                    _events.TryWrite(new GroupChatMessageEvent(group, message.Sender, message.SenderName, message.Text));
+                }
+                else if (_conferences.TryGetValue(message.Conversation, out var state) && state != ConferenceState.Invited)
+                {
+                    _events.TryWrite(new ConferenceMessageReceivedEvent(message.Conversation, message.Sender, message.SenderName, message.Text));
+                }
             }
         }
 
@@ -116,13 +138,19 @@ namespace LibFopSLop.Client
             {
                 case "ChatterBoxSessionStartReply":
                     var temporaryId = ConversationId(body, "temp_session_id");
+                    var sessionId = ConversationId(body, "session_id");
+                    var success = body.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<bool> { Data: true };
+                    if (CompleteGroupStart(temporaryId, sessionId, success))
+                    {
+                        break;
+                    }
+
                     if (!_conferenceStarts.TryGetValue(temporaryId, out var start))
                     {
                         break;
                     }
 
-                    var sessionId = ConversationId(body, "session_id");
-                    if (body.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<bool> { Data: true } && sessionId != Guid.Empty)
+                    if (success && sessionId != Guid.Empty)
                     {
                         _conferences[sessionId] = ConferenceState.Joined;
                         start.TrySetResult(sessionId);
@@ -137,7 +165,16 @@ namespace LibFopSLop.Client
                     PublishConferenceInvitation(body);
                     break;
                 case "ForceCloseChatterBoxSession":
-                    _conferences.TryRemove(ConversationId(body, "session_id"), out _);
+                    var closed = ConversationId(body, "session_id");
+                    _conferences.TryRemove(closed, out _);
+                    foreach (var group in _groupChats.Where(pair => pair.Value == closed))
+                    {
+                        _groupChats.TryRemove(group);
+                    }
+
+                    break;
+                case "AgentGroupDataUpdate":
+                    PublishGroupMembership(body);
                     break;
             }
         }

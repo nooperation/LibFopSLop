@@ -48,6 +48,14 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-messaging
 
 Each test message is a bare GUID. The check matches recipient events in both directions and requires both logouts to be peer-confirmed. It does not verify voice, group chat, or offline IM retrieval.
 
+### Groups
+
+`InviteToGroupAsync` invites an avatar into a group, optionally into a specified role. Handle `GroupInvitationEvent` and call `RespondToGroupInvitationAsync` to accept a free invitation or decline. A queued response is not proof of membership; look for `GroupMembershipEvent` or read the roster. `LeaveGroupAsync` waits for a matching successful server reply. Open a group conversation with `StartGroupChatAsync`, then use `SendGroupChatAsync` and read `GroupChatMessageEvent`.
+
+The client supports roster, role and title reads, active-group selection, and ban-list reads and updates (`GetGroupBansAsync` and `SetGroupBanAsync`). `SendGroupNoticeAsync` sends text notices; `GroupNoticeEvent` reports incoming notices. Sending or accepting inventory attachments, paid or offline invitations, and ownership changes are not supported.
+
+The explicit `--live-smoke-test --verify-groups` mode is pinned to the `badcoder` and `nopbot` smoke profiles and the Bad Coders group. In addition to checking group chat and roster/roles/titles, it **posts one real group notice**. It has only `nopbot` leave, verifies a temporary ban and its removal, declines an invitation, and accepts a fresh invitation to restore membership. A failed run may require checking `nopbot`'s membership or active group before retrying. The smoke never has `badcoder` leave or attempts to disband the group.
+
 ## Where to step through login
 
 - `GridHttp.LoginAsync` sends the login request; `GridLoginXml` owns the XML-RPC request and response.

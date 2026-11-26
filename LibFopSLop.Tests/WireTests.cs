@@ -17,6 +17,21 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void GroupInviteUsesOneRolePairAndReadsTheNetworkOrderFee()
+        {
+            var group = Guid.Parse("11111111-2222-3333-4444-555555555555");
+            var invitee = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+            var body = SimMessages.InviteGroup(GridFixture.Agent, GridFixture.Session, group, invitee, Guid.Empty);
+
+            Assert.Equal(Convert.FromHexString("1111111122223333444455555555555501AAAAAAAABBBBCCCCDDDDEEEEEEEEEEEE00000000000000000000000000000000"), body[32..]);
+            var bucket = Convert.FromHexString("0000012C11111111222233334444555555555555");
+            Assert.True(SimMessages.TryReadGroupInvitation(bucket, out var fee, out var role));
+            Assert.Equal(300, fee);
+            Assert.Equal(group, role);
+            Assert.False(SimMessages.TryReadGroupInvitation(bucket.AsSpan(0, 19), out _, out _));
+        }
+
+        [Fact]
         public void DirectInstantMessageUsesCanonicalIdsAndBoundedStringFields()
         {
             var peer = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");

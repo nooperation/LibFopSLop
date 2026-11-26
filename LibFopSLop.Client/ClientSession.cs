@@ -170,6 +170,10 @@ namespace LibFopSLop.Client
                     {
                         name.Completion.TrySetResult(new(DisplayNameChangeOutcome.NotAvailable));
                     }
+                    else if (pending is GroupCommand group)
+                    {
+                        group.Sent.TrySetException(new GroupException("GroupSessionClosed"));
+                    }
                 }
 
                 _connected.TrySetException(new ConnectionException(_stage, "SessionClosed"));
@@ -233,6 +237,9 @@ namespace LibFopSLop.Client
                 case SendChat chat:
                     Interlocked.Decrement(ref _queuedChat);
                     HandleChat(chat);
+                    break;
+                case GroupCommand group:
+                    HandleGroupCommand(group);
                     break;
                 case OutputFlushed:
                     _outcome = LogoutOutcome.PeerConfirmed;
@@ -437,6 +444,9 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent);
+                    break;
+                case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.LeaveGroupReply when _ready && !_closing:
+                    HandleGroupPacket(packet, login.Agent);
                     break;
             }
         }

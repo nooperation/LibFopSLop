@@ -123,8 +123,7 @@ namespace LibFopSLop.Cli
                         WriteSmokeEvent("chat-transport", "SimulatorAckExpired", elapsedMs: timer.ElapsedMilliseconds, client: role);
                         break;
                     case NearbyChatEvent { Source: ChatSource.Agent, Kind: NearbyChatKind.Normal } chat when chat.Text == inbound.Text:
-                        if (chat.SourceId != Guid.Empty && string.Equals(NormalizeChatAccount(chat.SenderName), inbound.Sender,
-                            StringComparison.OrdinalIgnoreCase))
+                        if (chat.SourceId != Guid.Empty && string.Equals(NormalizeChatAccount(chat.SenderName), inbound.Sender, StringComparison.OrdinalIgnoreCase))
                         {
                             inbound.Result.TrySetResult("RecipientReceived");
                         }
