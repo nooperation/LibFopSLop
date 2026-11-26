@@ -12,7 +12,8 @@ namespace LibFopSLop.Cli
     {
         public static async Task<int> Main(string[] args)
         {
-            var verifyChat = args is ["--live-smoke-test", "--verify-chat"];
+            var verifyMessaging = args is ["--live-smoke-test", "--verify-messaging"];
+            var verifyChat = verifyMessaging || args is ["--live-smoke-test", "--verify-chat"];
             var verifyName = args is ["--live-smoke-test", "--verify-display-name", "Beep Boop"];
             var namePreflight = args is ["--live-smoke-test", "--check-display-name"];
             var twoClients = verifyChat || verifyName || namePreflight;
@@ -22,7 +23,7 @@ namespace LibFopSLop.Cli
             var chatStatus = args is ["--chat-status"];
             if (args.Length != 0 && !smoke && !chatStatus)
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-chat | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
+                Console.Error.WriteLine("Usage: LibFopSLop.Cli [--chat-status | --live-smoke-test [--diagnostic-json | --verify-chat | --verify-messaging | --protect-credentials | --check-display-name | --verify-display-name \"Beep Boop\"]]");
                 return 2;
             }
 
@@ -36,7 +37,7 @@ namespace LibFopSLop.Cli
                 }
                 else if (twoClients)
                 {
-                    timeoutSeconds = 130;
+                    timeoutSeconds = verifyMessaging ? 240 : 130;
                 }
 
                 shutdown.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
@@ -53,7 +54,7 @@ namespace LibFopSLop.Cli
             {
                 if (smoke)
                 {
-                    return await RunSmokeAsync(diagnostics, twoClients, protectOnly, verifyName, namePreflight, shutdown.Token);
+                    return await RunSmokeAsync(diagnostics, twoClients, protectOnly, verifyName, namePreflight, verifyMessaging, shutdown.Token);
                 }
 
                 return await RunInteractiveAsync(chatStatus, shutdown.Token);
@@ -90,8 +91,7 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static async Task<int> RunSmokeAsync(bool diagnostics, bool twoClients, bool protectOnly, bool verifyName, bool namePreflight,
-            CancellationToken token)
+        private static async Task<int> RunSmokeAsync(bool diagnostics, bool twoClients, bool protectOnly, bool verifyName, bool namePreflight, bool verifyMessaging, CancellationToken token)
         {
             if (!OperatingSystem.IsWindows())
             {
@@ -140,7 +140,7 @@ namespace LibFopSLop.Cli
                     return await VerifyDisplayNameAsync(first, second, verifyName, token);
                 }
 
-                return await VerifyChatAsync(first, second, token);
+                return await VerifyChatAsync(first, second, verifyMessaging, token);
             }
 
             return await RunSessionAsync(first.Username, first.Credential, first.Location ?? "last", true, token, diagnostics);

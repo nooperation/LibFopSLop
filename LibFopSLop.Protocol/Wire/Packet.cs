@@ -18,6 +18,7 @@ namespace LibFopSLop.Protocol.Wire
         AgentMovementComplete = 0xFFFF00FA,
         LogoutRequest = 0xFFFF00FC,
         LogoutReply = 0xFFFF00FD,
+        ImprovedInstantMessage = 0xFFFF00FE,
         PacketAck = 0xFFFFFFFB,
         CloseCircuit = 0xFFFFFFFD,
     }

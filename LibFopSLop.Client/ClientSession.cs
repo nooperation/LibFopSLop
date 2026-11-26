@@ -84,6 +84,12 @@ namespace LibFopSLop.Client
             _services = services;
             _events = events;
             _receiveNearbyChat = receiveNearbyChat;
+            _accountName = username.Trim().Replace('.', ' ').Replace('_', ' ');
+            if (!_accountName.Contains(' '))
+            {
+                _accountName += " Resident";
+            }
+
             _connectCancellation = cancellationToken;
             _started = services.Time.GetTimestamp();
 
@@ -104,15 +110,15 @@ namespace LibFopSLop.Client
             }
         }
 
-        public Task SendChatAsync(string text, CancellationToken cancellationToken)
+        public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _queuedChat) > ChatLimit)
             {
                 Interlocked.Decrement(ref _queuedChat);
-                throw new InvalidOperationException("The nearby chat queue is full.");
+                throw new InvalidOperationException("The chat queue is full.");
             }
 
-            var request = new SendChat(text, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            var request = new SendChat(text, kind, target, conference, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
             if (!_inbox.Writer.TryWrite(request))
             {
                 Interlocked.Decrement(ref _queuedChat);
@@ -429,6 +435,9 @@ namespace LibFopSLop.Client
                 case MessageId.ChatFromSimulator when _receiveNearbyChat && _movement is not null:
                     PublishChat(packet.Body);
                     break;
+                case MessageId.ImprovedInstantMessage when _ready && !_closing:
+                    PublishInstantMessage(packet.Body, login.Agent);
+                    break;
             }
         }
 
@@ -516,18 +525,25 @@ namespace LibFopSLop.Client
 
             if (!_ready || _closing || _login is not { } login)
             {
-                request.Completion.TrySetException(new InvalidOperationException("Nearby chat requires a ready session."));
+                request.Completion.TrySetException(new InvalidOperationException("Chat requires a ready session."));
                 return;
             }
 
             if (_chatInFlight.Count >= ChatLimit)
             {
-                request.Completion.TrySetException(new InvalidOperationException("Too many nearby chat messages are awaiting simulator ACKs."));
+                request.Completion.TrySetException(new InvalidOperationException("Too many chat messages are awaiting simulator ACKs."));
                 return;
             }
 
-            var sequence = _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text), true, true, Now);
-            _chatInFlight.Add(sequence);
+            var sequence = request.Target == Guid.Empty
+                ? _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text, (byte)request.Kind), true, true, Now)
+                : SendInstantMessage(request, login);
+            if (sequence is null)
+            {
+                return;
+            }
+
+            _chatInFlight.Add(sequence.Value);
             request.Completion.TrySetResult();
         }
 
@@ -831,7 +847,7 @@ namespace LibFopSLop.Client
         private sealed record Disconnect : Input;
         private sealed record Incoming(byte[] Datagram, TaskCompletionSource Consumed) : Input;
         private sealed record ClockTick : Input;
-        private sealed record SendChat(string Text, CancellationToken Token, TaskCompletionSource Completion) : Input;
+        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, CancellationToken Token, TaskCompletionSource Completion) : Input;
         private sealed record OutputFlushed : Input;
         private sealed record Output(byte[]? Datagram);
     }

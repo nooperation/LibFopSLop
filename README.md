@@ -32,7 +32,21 @@ Only the official production grid and legacy Second Life agent/password credenti
 - `SendCapabilityAsync(name, method, ...)` uses the grant without exposing its URL. It accepts optional request bytes, media type, and a child resource or query. The bounded response can be read as bytes or decoded with `ReadLlsdXml()`; HTTP failures and missing grants produce a `GridException`. The session manages `EventQueueGet` and `SetDisplayName` itself.
 - The session runs one event queue after initial region entry even when display names are disabled. Set `receiveSimulatorEvents: true` on the constructor overload to receive generic `SimulatorEvent` entries, including messages with no built-in handler. Without that option, unhandled events are acknowledged and ignored. Treat raw event bodies as sensitive. Watch `EventQueueDiagnosticEvent` for readiness or failure; a failed event queue does not shut down UDP chat.
 
-The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, IM, inventory, voice, and region crossings do not have built-in handlers yet.
+The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, inventory, voice, and region crossings do not have built-in handlers yet.
+
+### Text messaging
+
+- `SendNearbyChatAsync(text, kind, token)` supports `NearbyChatKind.Normal` (say), `Whisper`, and `Shout` on channel zero. Omitting the kind still sends say.
+- `SendInstantMessageAsync(agentId, text, token)` addresses an avatar by UUID. Look for `InstantMessageReceivedEvent` in the client event stream. `GetAgentId()` returns the connected account's UUID.
+- `StartConferenceAsync(inviteeIds, token)` returns the confirmed conference UUID. The creator can send with `SendConferenceMessageAsync`. The invitee handles `ConferenceInvitationEvent`, calls `AcceptConferenceAsync`, and can then send too. The invitation can contain the first message; subsequent messages arrive as `ConferenceMessageReceivedEvent`.
+
+To verify all three nearby modes, direct IMs, and an ad-hoc text conference using the same two smoke profiles, place the accounts within whisper distance and run:
+
+```powershell
+dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-messaging
+```
+
+Each test message is a bare GUID. The check matches recipient events in both directions and requires both logouts to be peer-confirmed. It does not verify voice, group chat, or offline IM retrieval.
 
 ## Where to step through login
 

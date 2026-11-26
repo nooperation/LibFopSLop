@@ -17,7 +17,7 @@ namespace LibFopSLop.Client
         private RegionCapabilities? _capabilities;
         private RegionContext? _regionContext;
         private CancellationTokenSource? _capabilityStop;
-        private bool _eventQueueReady;
+        private volatile bool _eventQueueReady;
 
         public IReadOnlyList<string> GetGrantedCapabilities() => GetRegionContext().Grants.Names;
 
@@ -162,6 +162,7 @@ namespace LibFopSLop.Client
 
             foreach (var message in input.Batch.Messages)
             {
+                HandleConversationEvent(message);
                 if (_services.EnableDisplayNames)
                 {
                     HandleDisplayNameMessage(message);

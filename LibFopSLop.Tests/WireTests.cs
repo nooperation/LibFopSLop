@@ -5,6 +5,35 @@ namespace LibFopSLop.Tests
 {
     public sealed class WireTests
     {
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void NearbyChatWritesKindOnChannelZero(byte kind)
+        {
+            var body = SimMessages.Chat(GridFixture.Agent, GridFixture.Session, "hi", kind);
+
+            Assert.Equal(new byte[] { 3, 0, (byte)'h', (byte)'i', 0, kind, 0, 0, 0, 0 }, body[32..]);
+        }
+
+        [Fact]
+        public void DirectInstantMessageUsesCanonicalIdsAndBoundedStringFields()
+        {
+            var peer = Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");
+            var conversation = SimMessages.DirectConversation(GridFixture.Agent, peer);
+            Assert.Equal(Guid.Parse("11331177-1133-11ff-1133-1177113311ff"), conversation);
+
+            var message = new SimInstantMessage(GridFixture.Agent, peer, conversation, InstantDialog.Direct, "Bot", "hi", false);
+            var body = SimMessages.InstantMessage(GridFixture.Agent, GridFixture.Session, message);
+
+            Assert.Equal(Convert.FromHexString("112233445566778899AABBCCDDEEFF00"), body[33..49]);
+            Assert.Equal(0, body[82]);
+            Assert.Equal(Convert.FromHexString("04426F740003006869000100000000000000"), body[103..]);
+            Assert.True(SimMessages.TryReadInstantMessage(body, out var parsed));
+            Assert.Equal(message, parsed);
+            Assert.False(SimMessages.TryReadInstantMessage(body.AsSpan(0, 112), out _));
+        }
+
         [Fact]
         public void CircuitOpenerUsesNetworkSequenceAndCanonicalUuids()
         {

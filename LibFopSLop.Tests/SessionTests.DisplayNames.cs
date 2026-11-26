@@ -248,6 +248,13 @@ namespace LibFopSLop.Tests
                                 <key>username</key><string>{username}</string><key>display_name</key><string>{oldName}</string>
                                 {eligibility}</map></array></map></llsd>
                                 """);
+                        case "/conference":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            var conferenceBody = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                            var conferenceResponse = NewSignal();
+                            await ConferencePosts.Writer.WriteAsync(new(conferenceBody, conferenceResponse), token);
+                            await conferenceResponse.Task.WaitAsync(token);
+                            return GridFixture.Ok("");
                         case "/set":
                             Assert.Equal(HttpMethod.Post, request.Method);
                             Interlocked.Increment(ref _postCount);
@@ -264,6 +271,7 @@ namespace LibFopSLop.Tests
                                 <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
                                 <key>SetDisplayName</key><string>https://example.invalid/set</string>
+                                <key>ChatSessionRequest</key><uri>https://example.invalid/conference</uri>
                                 <key>FutureCapability</key><uri>https://example.invalid/future</uri>
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);
@@ -276,6 +284,7 @@ namespace LibFopSLop.Tests
             public ManualClock Clock { get; } = new();
             public Channel<NamePoll> Polls { get; } = Channel.CreateUnbounded<NamePoll>();
             public Channel<NameWrite> Posts { get; } = Channel.CreateUnbounded<NameWrite>();
+            public Channel<NameWrite> ConferencePosts { get; } = Channel.CreateUnbounded<NameWrite>();
             public int PostCount => Volatile.Read(ref _postCount);
 
             public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false) => new(new SessionServices(

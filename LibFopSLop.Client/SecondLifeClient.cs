@@ -6,7 +6,7 @@ using LibFopSLop.Protocol.Udp;
 
 namespace LibFopSLop.Client
 {
-    public sealed class SecondLifeClient : IAsyncDisposable
+    public sealed partial class SecondLifeClient : IAsyncDisposable
     {
         internal const int MaxChatBytes = 1023;
 
@@ -130,7 +130,19 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Queues reliable channel-zero speech locally; it does not confirm reception or display.</summary>
-        public Task SendNearbyChatAsync(string text, CancellationToken cancellationToken = default)
+        public Task SendNearbyChatAsync(string text, CancellationToken cancellationToken = default) => SendNearbyChatAsync(text, NearbyChatKind.Normal, cancellationToken);
+
+        public Task SendNearbyChatAsync(string text, NearbyChatKind kind, CancellationToken cancellationToken = default)
+        {
+            if (kind is not (NearbyChatKind.Normal or NearbyChatKind.Whisper or NearbyChatKind.Shout))
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            return QueueChat(text, kind, Guid.Empty, false, cancellationToken);
+        }
+
+        private Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(text);
             if (text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxChatBytes)
@@ -148,7 +160,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("No active session.");
                 }
 
-                return _session.SendChatAsync(text, cancellationToken);
+                return _session.SendChatAsync(text, kind, target, conference, cancellationToken);
             }
         }
 

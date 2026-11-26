@@ -42,6 +42,10 @@ References below are relative to the official viewer checkout examined locally (
 
 ## Offline verification vs. live checks
 
+For text messaging, `indra/llui/llchat.h` and the viewer's nearby-chat send path define whisper/say/shout as 0/1/2 on channel zero. `indra/llmessage/llinstantmessage.cpp` (`pack_instant_message_block`), `llinstantmessage.h`, and the message template define the reliable `ImprovedInstantMessage` packet. `indra/newview/llimview.cpp` (`computeSessionID`, `LLIMModel::sendMessage`) uses the XOR of avatar UUIDs for direct conversations and dialog 17 for conference text. Its `startConferenceCoro`, `chatterBoxInvitationCoro`, and ChatterBox event handlers establish the `ChatSessionRequest` start/accept POSTs, the separate start reply, and the text invitation on the simulator event queue. The client does not run the viewer's voice, history, or legacy conference fallback paths.
+
+The two-account `--verify-messaging` live smoke exited 0: say, whisper, shout, direct IM, and conference text arrived in both directions. Client 1 started the conference, client 2 received and accepted its invitation, and both logouts were peer-confirmed.
+
 The persistent `LibFopSLop.Tests` suite runs offline via `dotnet test .\LibFopSLop.slnx`. `WireTests` checks independent byte fixtures, both ACK formats, same-sequence retry, duplicate suppression and re-ACKs, and malformed frame rejection. `GridHttpTests` checks request formatting, login result parsing, sanitized failures and challenges, redirects, and seed handling against a fake HTTP responder. `SessionTests` drives the public API from the real HTTP parser through a fake simulator. It verifies readiness gates, typed inbound and channel-zero outbound chat, idle pings and stationary updates, cancellation, isolation from a late seed completion, and both peer-confirmed and simulated timeout logout.
 
 `LlsdXmlTests` checks typed nested values, malformed entries, duplicate keys, and the nesting limit. After extracting the codec, the live diagnostic smoke again exited 0 with `LoginAccepted`, `SeedGranted`, `CircuitEstablished`, `RegionEntered`, and `PeerConfirmed` logout. That run did not send chat.

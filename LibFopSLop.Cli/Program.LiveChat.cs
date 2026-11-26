@@ -1,11 +1,13 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Cli
 {
     internal static partial class Program
     {
-        private static async Task<int> VerifyChatAsync(SmokeClientProfile first, SmokeClientProfile second, CancellationToken token)
+        private static async Task<int> VerifyChatAsync(SmokeClientProfile first, SmokeClientProfile second, bool verifyMessaging, CancellationToken token)
         {
             var firstName = NormalizeChatAccount(first.Username);
             var secondName = NormalizeChatAccount(second.Username);
@@ -35,10 +37,30 @@ namespace LibFopSLop.Cli
                 var forward = await VerifyDirectionAsync(firstClient, toSecond, 1, timer, token);
                 var reverse = await VerifyDirectionAsync(secondClient, toFirst, 2, timer, token);
                 chatPassed = forward && reverse;
+                if (verifyMessaging)
+                {
+                    var messagingPassed = await VerifyMessagingAsync(firstClient, secondClient, toFirst, toSecond, timer, token);
+                    chatPassed &= messagingPassed;
+                }
             }
             catch (ConnectionException error)
             {
                 WriteSmokeEvent("startup-result", error.Code, error.Stage, timer.ElapsedMilliseconds, client: activeClient);
+            }
+            catch (GridException error)
+            {
+                WriteSmokeEvent("messaging", error.Code.ToString(), elapsedMs: timer.ElapsedMilliseconds, httpStatus: error.HttpStatus);
+                chatPassed = false;
+            }
+            catch (ConferenceException error)
+            {
+                WriteSmokeEvent("messaging", error.Code, elapsedMs: timer.ElapsedMilliseconds);
+                chatPassed = false;
+            }
+            catch (TimeoutException)
+            {
+                WriteSmokeEvent("messaging", "ConferenceStartTimedOut", elapsedMs: timer.ElapsedMilliseconds);
+                chatPassed = false;
             }
             finally
             {
@@ -84,6 +106,11 @@ namespace LibFopSLop.Cli
             await foreach (var update in client.ReadEventsAsync())
             {
                 WriteSmokeUpdate(update, timer.ElapsedMilliseconds, role);
+                if (update is NearbyChatEvent or InstantMessageReceivedEvent or ConferenceInvitationEvent or ConferenceMessageReceivedEvent)
+                {
+                    inbound.Messages.Writer.TryWrite(update);
+                }
+
                 switch (update)
                 {
                     case ConnectionEvent { Stage: ConnectionStage.Closed }:
@@ -143,8 +170,14 @@ namespace LibFopSLop.Cli
         private sealed class ChatProbe(string sender)
         {
             public string Sender { get; } = sender;
-            public string Text { get; } = $"LibFopSLop nearby chat check {Guid.NewGuid():N}";
+            public string Text { get; } = ProbeText();
             public TaskCompletionSource<string> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public Channel<ClientEvent> Messages { get; } = Channel.CreateBounded<ClientEvent>(new BoundedChannelOptions(128)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = true,
+            });
             public bool SenderMismatch;
         }
     }

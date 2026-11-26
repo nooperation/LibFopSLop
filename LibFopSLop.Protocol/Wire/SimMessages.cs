@@ -15,7 +15,7 @@ namespace LibFopSLop.Protocol.Wire
         byte Audible,
         string Text);
 
-    public static class SimMessages
+    public static partial class SimMessages
     {
         public const int MaxChatUtf8Bytes = 1023;
 
@@ -46,7 +46,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static byte[] Chat(Guid agent, Guid session, string text)
+        public static byte[] Chat(Guid agent, Guid session, string text, byte kind = 1)
         {
             ArgumentNullException.ThrowIfNull(text);
             if (text.Contains('\0'))
@@ -64,7 +64,7 @@ namespace LibFopSLop.Protocol.Wire
             var body = AgentBody(agent, session, sizeof(ushort) + fieldLength + sizeof(byte) + sizeof(int));
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(32), (ushort)fieldLength);
             Encoding.UTF8.GetBytes(text.AsSpan(), body.AsSpan(34, utf8Length));
-            body[34 + fieldLength] = 1; // CHAT_TYPE_NORMAL; public channel is zero.
+            body[34 + fieldLength] = kind; // Public channel is zero.
             return body;
         }
 
