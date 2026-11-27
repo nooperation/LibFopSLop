@@ -15,9 +15,6 @@ namespace LibFopSLop.Client
     /// <summary>One legacy directory event row; <see cref="Status"/> is the paired DirEventsReply status flags.</summary>
     public sealed record DirectoryEvent(Guid OwnerId, string Name, uint EventId, string Date, uint UnixTime, uint EventFlags, uint Status);
 
-    /// <summary>One legacy land-for-sale row (DirLandReply).</summary>
-    public sealed record DirectoryLand(Guid ParcelId, string Name, bool Auction, bool ForSale, int SalePrice, int ActualArea);
-
     /// <summary>One legacy directory place row; <see cref="Status"/> is the paired DirPlacesReply status flags.</summary>
     public sealed record DirectoryPlace(Guid ParcelId, string Name, bool ForSale, bool Auction, float Dwell, uint Status);
 
@@ -65,17 +62,6 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Searches land for sale (DirLandQuery). <paramref name="searchType"/> uses <see cref="DirLandSearchType"/>; price and
-        /// area only apply with the matching limit flags. The template marks DirLandReply UDPDeprecated.
-        /// </summary>
-        public async Task<IReadOnlyList<DirectoryLand>> FindLandAsync(uint searchType = DirLandSearchType.All, uint flags = 0,
-            int price = 0, int area = 0, int start = 0, CancellationToken cancellationToken = default)
-        {
-            var rows = await _client.GetConnectedSession().QueryDirectoryLandAsync(searchType, flags, price, area, start, cancellationToken).ConfigureAwait(false);
-            return rows.Select(row => new DirectoryLand(row.ParcelId, row.Name, row.Auction, row.ForSale, row.SalePrice, row.ActualArea)).ToArray();
-        }
-
-        /// <summary>
         /// Searches places through the legacy directory (DirPlacesQuery). The viewer documents that region-name filtering is
         /// gone, so the region name is always empty; category -1 means "any".
         /// </summary>
@@ -93,7 +79,6 @@ namespace LibFopSLop.Client
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirPerson>>> _directoryPeople = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirGroup>>> _directoryGroups = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirPlace>>> _directoryPlaces = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirLand>>> _directoryLand = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirEvent>>> _directoryEvents = new();
 
         internal async Task<IReadOnlyList<SimDirPerson>> QueryDirectoryPeopleAsync(string query, uint flags, int start, CancellationToken token)
@@ -164,27 +149,6 @@ namespace LibFopSLop.Client
             }
         }
 
-        internal async Task<IReadOnlyList<SimDirLand>> QueryDirectoryLandAsync(uint searchType, uint flags, int price, int area, int start,
-            CancellationToken token)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegative(start);
-            var login = _login!;
-            var queryId = Guid.NewGuid();
-            var completion = new TaskCompletionSource<IReadOnlyList<SimDirLand>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _directoryLand[queryId] = completion;
-            try
-            {
-                await SendRawAsync(MessageId.DirLandQuery,
-                    SimMessages.DirLandQuery(login.Agent, login.Session, queryId, flags, searchType, price, area, start),
-                    true, true, token).ConfigureAwait(false);
-                return await AwaitDirectoryReplyAsync(completion.Task, token, queryId).ConfigureAwait(false);
-            }
-            finally
-            {
-                _directoryLand.TryRemove(queryId, out _);
-            }
-        }
-
         private static Guid PrepareDirectoryQuery(string query, int start)
         {
             ArgumentNullException.ThrowIfNull(query);
@@ -249,15 +213,6 @@ namespace LibFopSLop.Client
                         && _directoryEvents.TryGetValue(eventsQuery, out var waitingEvents) == true)
                     {
                         waitingEvents.TrySetResult(events);
-                    }
-
-                    break;
-                case MessageId.DirLandReply:
-                    if (SimMessages.TryReadDirLandReply(packet.Body, out var landAgent, out var landQuery, out var land) == true
-                        && landAgent == login.Agent
-                        && _directoryLand.TryGetValue(landQuery, out var waitingLand) == true)
-                    {
-                        waitingLand.TrySetResult(land);
                     }
 
                     break;

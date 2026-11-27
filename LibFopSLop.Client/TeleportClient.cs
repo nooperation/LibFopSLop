@@ -51,17 +51,6 @@ namespace LibFopSLop.Client
             return GetConnectedSession().TeleportToLureAsync(lureId, teleportFlags, cancellationToken);
         }
 
-        /// <summary>
-        /// Teleports by destination region UUID using the template's TeleportRequest. The viewer checkout has no send path for
-        /// that message, so prefer <see cref="ToRegionAsync"/> unless a handle is unavailable.
-        /// </summary>
-        public Task<RegionEnteredEvent> ToRegionIdAsync(Guid regionId, System.Numerics.Vector3 position,
-            System.Numerics.Vector3 lookAt, CancellationToken cancellationToken = default)
-        {
-            ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
-            return GetConnectedSession().TeleportToRegionIdAsync(regionId, position, lookAt, cancellationToken);
-        }
-
         /// <summary>Declines an observed offer. Accepting it requires teleport support.</summary>
         public Task DeclineOfferAsync(Guid transactionId, CancellationToken cancellationToken = default)
         {

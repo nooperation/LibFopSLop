@@ -31,20 +31,6 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        /// <summary>
-        /// TeleportRequest: the destination is named by region UUID instead of region handle. The template defines it, but no
-        /// viewer send path exists in the checkout, so treat it as an unconfirmed alternative to TeleportLocationRequest.
-        /// </summary>
-        internal static byte[] TeleportByRegionId(Guid agent, Guid session, Guid regionId, Vector3 position, Vector3 lookAt)
-        {
-            var body = AgentBody(agent, session, GuidSize + 2 * VectorSize);
-            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            writer.Guid(regionId);
-            writer.Vector(position);
-            writer.Vector(lookAt);
-            return body;
-        }
-
         internal static bool TryReadTeleportProgress(ReadOnlySpan<byte> body, out SimTeleportProgress progress)
         {
             progress = null!;

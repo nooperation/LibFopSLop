@@ -626,7 +626,7 @@ namespace LibFopSLop.Client
                 case MessageId.EstateCovenantReply when _ready == true && _closing == false:
                     ObserveEstateCovenant(packet);
                     break;
-                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirLandReply or MessageId.DirEventsReply when _ready == true && _closing == false:
+                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirEventsReply when _ready == true && _closing == false:
                     ObserveDirectoryReply(packet, login);
                     break;
                 case MessageId.AvatarGroupsReply when _ready == true && _closing == false:
@@ -710,6 +710,9 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
                     ObserveSelfAppearance(packet, login.Agent);
+                    break;
+                case MessageId.SaveAssetIntoInventory or MessageId.RemoveInventoryFolder or MessageId.RemoveInventoryObjects or MessageId.DerezContainer when _ready == true && _closing == false:
+                    ObserveInventoryNotifications(packet, login);
                     break;
                 case MessageId.RemoveInventoryItem when _ready == true && _closing == false:
                     PublishInventoryRemovals(packet, login.Agent, login.Session);

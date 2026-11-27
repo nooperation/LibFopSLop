@@ -69,8 +69,8 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Accepts a teleport lure. The template keeps TeleportFlags for compatibility, but the viewer documents it as
-        /// derived simulator-side and sends 0 unless the agent is godlike.
+        /// Accepts a teleport lure. The template keeps TeleportFlags for compatibility, but the viewer documents it as derived
+        /// simulator-side and sends 0 unless the agent is godlike.
         /// </summary>
         public Task<RegionEnteredEvent> TeleportToLureAsync(Guid lureId, uint teleportFlags, CancellationToken token)
         {
@@ -79,24 +79,6 @@ namespace LibFopSLop.Client
             return RunTeleportAsync(MessageId.TeleportLureRequest,
                 () => SimMessages.TeleportByLure(login.Agent, login.Session, lureId, teleportFlags), false, null, default, token);
         }
-
-        /// <summary>
-        /// Teleports using the destination region UUID instead of its handle. The template defines TeleportRequest, but the
-        /// viewer checkout has no send path for it, so this is offered as an unconfirmed alternative only.
-        /// </summary>
-        public Task<RegionEnteredEvent> TeleportToRegionIdAsync(Guid regionId, Vector3 position, Vector3 lookAt, CancellationToken token)
-        {
-            ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
-            if (IsFiniteTeleportVector(position) == false || IsFiniteTeleportVector(lookAt) == false)
-            {
-                throw new ArgumentOutOfRangeException(nameof(position));
-            }
-
-            var login = RequireTeleportSession();
-            return RunTeleportAsync(MessageId.TeleportRequest,
-                () => SimMessages.TeleportByRegionId(login.Agent, login.Session, regionId, position, lookAt), false, null, position, token);
-        }
-
         private LoginData RequireTeleportSession()
         {
             var login = _login ?? throw new InvalidOperationException("Teleport requires a ready session.");

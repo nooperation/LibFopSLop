@@ -39,7 +39,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task LureAndRegionIdTeleportsSendTheirViewerBodies()
+        public async Task LureTeleportSendsTheViewerBodyAndSurfacesFailure()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -58,15 +58,6 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.TeleportFailed, 107, TeleportFailedBody(GridFixture.Agent, "no loot"), PacketFlags.Reliable);
                 await Assert.ThrowsAsync<RemoteTeleportException>(() => luring);
 
-                var regionId = new Guid("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-                var byId = client.Teleport.ToRegionIdAsync(regionId, new Vector3(4, 5, 6), new Vector3(0, 1, 0), token);
-                var regionRequest = await grid.Simulator.ExpectAsync(MessageId.TeleportRequest, token);
-                Assert.Equal(72, regionRequest.Body.Length);
-                Assert.Equal(regionId, new Guid(regionRequest.Body.AsSpan(32, 16), bigEndian: true));
-                Assert.Equal(6f, BitConverter.ToSingle(regionRequest.Body, 56));
-                Assert.Equal(1f, BitConverter.ToSingle(regionRequest.Body, 64));
-                grid.Simulator.Send(MessageId.TeleportFailed, 108, TeleportFailedBody(GridFixture.Agent, "offline"), PacketFlags.Reliable);
-                await Assert.ThrowsAsync<RemoteTeleportException>(() => byId);
             }
             finally
             {

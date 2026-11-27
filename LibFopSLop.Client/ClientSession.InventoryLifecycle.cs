@@ -110,6 +110,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            PublishInventoryNotifications(packet.Message == MessageId.BulkUpdateInventory, transactionId, replies);
             foreach (var reply in replies)
             {
                 CompleteInventoryCopy(reply);

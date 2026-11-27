@@ -15,9 +15,10 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **315** (91 implemented, 108 partial, 116 not implemented)
-- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
-- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
+- [Viewer coverage](#viewer-coverage-matrix): **310** (91 implemented, 113 partial, 106 not implemented)
+- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **27**
+- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **126**
+- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **21**
 
 ## Regeneration
 
@@ -52,14 +53,11 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `DirPeopleReply` | Low | `0xFFFF0024` | Handler | ✅ Implemented | Reads the agent and query id plus variable person rows (name parts, group, online, reputation), matching the pending query and ignoring other agents. |
 | `DirEventsReply` | Low | `0xFFFF0025` | Handler | 🟡 Partial | Reads the agent and query id plus variable event rows (owner, name, event id, date text, unix time, flags) and pairs each row with its status by index; a live query was answered. |
 | `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ✅ Implemented | Reads the agent and query id plus variable group rows (name, members, search order), matching the pending query. |
-| `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented |  |
-| `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented |  |
 | `AvatarClassifiedReply` | Low | `0xFFFF002A` | Handler | 🟡 Partial | Reads the target avatar id and classified id/name rows, resolves only the matching pending classifieds request, publishes unsolicited replies as immutable events, and rejects truncated or trailing bodies. |
 | `ClassifiedInfoRequest` | Low | `0xFFFF002B` | Send | 🟡 Partial | Requests one classified detail by id and correlates the reply by classified id. |
 | `ClassifiedInfoReply` | Low | `0xFFFF002C` | Handler | 🟡 Partial | Reads the full classified record including the String16 description, global position, parcel name, flags and listing price, resolving only the matching pending read. |
 | `ClassifiedInfoUpdate` | Low | `0xFFFF002D` | Send | ❌ Not implemented |  |
 | `ClassifiedDelete` | Low | `0xFFFF002E` | Send | ❌ Not implemented |  |
-| `DirLandQuery` | Low | `0xFFFF0030` | Send | 🟡 Partial | Sends the viewer land-for-sale query (sell-type flags, optional price/area limits, QueryStart paging). Offline test covers framing; a live mainland search was not answered, consistent with the UDPDeprecated reply. |
 | `ParcelInfoRequest` | Low | `0xFFFF0036` | Send | ❌ Not implemented |  |
 | `ParcelInfoReply` | Low | `0xFFFF0037` | Handler | ❌ Not implemented |  |
 | `ParcelObjectOwnersRequest` | Low | `0xFFFF0038` | Send | ❌ Not implemented |  |
@@ -106,7 +104,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ObjectOwner` | Low | `0xFFFF0064` | Send | 🟡 Partial | Claims, deeds or releases one owned root with the viewer's self/null-owner header combinations and confirms owner/group through properties readback; group-power and land authority stay server-enforced and no override bit is set. |
 | `ObjectGroup` | Low | `0xFFFF0065` | Send | 🟡 Partial | Associates or clears one owned root's group with group readback; root-only and ownership-required. |
 | `ObjectBuy` | Low | `0xFFFF0066` | Send | ❌ Not implemented |  |
-| `DerezContainer` | Low | `0xFFFF0068` | Handler | ❌ Not implemented |  |
+| `DerezContainer` | Low | `0xFFFF0068` | Handler | 🟡 Partial | Reads the object id and the simulator delete flag and publishes a typed event; the viewer uses it to refresh received items. |
 | `ObjectPermissions` | Low | `0xFFFF0069` | Send | ✅ Implemented | Changes supported group/everyone/next-owner bits on an owned root with Override false, rights/policy validation and exact affected-mask properties readback. |
 | `ObjectSaleInfo` | Low | `0xFFFF006A` | Send | ✅ Implemented | Sets owned modifiable root sale type/price with a fresh local identity and matching ObjectProperties readback; no purchases, listings or money transfers. |
 | `ObjectName` | Low | `0xFFFF006B` | Send | ✅ Implemented | Changes an owned modifiable object name and verifies properties readback. |
@@ -252,17 +250,15 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `MoveInventoryItem` | Low | `0xFFFF010C` | Send, Handler | ✅ Implemented | Moves, trashes, and restores personal items with AIS readback. |
 | `CopyInventoryItem` | Low | `0xFFFF010D` | Send | ✅ Implemented | Copies personal or Library items and correlates the callback. |
 | `RemoveInventoryItem` | Low | `0xFFFF010E` | Handler | 🟡 Partial | Publishes personal inventory removal notifications; not used to delete items. |
-| `ChangeInventoryItemFlags` | Low | `0xFFFF010F` | Send | ❌ Not implemented |  |
-| `SaveAssetIntoInventory` | Low | `0xFFFF0110` | Handler | ❌ Not implemented |  |
-| `MoveInventoryFolder` | Low | `0xFFFF0113` | Send | ❌ Not implemented |  |
-| `RemoveInventoryFolder` | Low | `0xFFFF0114` | Handler | ❌ Not implemented |  |
+| `ChangeInventoryItemFlags` | Low | `0xFFFF010F` | Send | 🟡 Partial | Sends the viewer landmark-visited flag write (LLTracker::setLandmarkVisited sends it unconditionally) with item/flag rows; AIS stays authoritative, so readback is required. |
+| `SaveAssetIntoInventory` | Low | `0xFFFF0110` | Handler | 🟡 Partial | Reads the agent, item and new asset id and publishes a typed event; the simulator sends it when an existing item gained a new asset. Offline-verified only. |
+| `MoveInventoryFolder` | Low | `0xFFFF0113` | Send | 🟡 Partial | Sends the viewer folder move with the re-timestamp stamp (LLViewerInventoryCategory::updateParentOnServer sends it unconditionally, and folder-to-trash moves do too). |
+| `RemoveInventoryFolder` | Low | `0xFFFF0114` | Handler | 🟡 Partial | Reads the agent plus variable folder ids and publishes a typed removal event; folders carry their contents, so no per-item event is fabricated. |
 | `BulkUpdateInventory` | Low | `0xFFFF0119` | Handler | 🟡 Partial | Reads own-agent inventory creation/copy rows, transaction and optional asset identity for callbacks and owned-world take-copy; verifies actual inventory state. Not a full inventory sync engine. |
-| `RemoveInventoryObjects` | Low | `0xFFFF011C` | Handler | ❌ Not implemented |  |
+| `RemoveInventoryObjects` | Low | `0xFFFF011C` | Handler | 🟡 Partial | Reads the agent with variable folder and item id blocks and publishes both lists as one immutable event. |
 | `UpdateTaskInventory` | Low | `0xFFFF011E` | Send | 🟡 Partial | Edits owned modifiable task-item name/description or inserts an owned copyable plain personal notecard into an owned modifiable world root using item key 0 and preserved wire metadata; insertions require exact authorized task/personal bytes and retained origins. No asset-key updates, group authority or permission edits. |
 | `RemoveTaskInventory` | Low | `0xFFFF011F` | Send | ✅ Implemented | Removes one item from an owned modifiable object and confirms absence through full RequestTaskInventory capability readback; no personal Trash mutation or ACK-only completion. |
 | `MoveTaskInventory` | Low | `0xFFFF0120` | Send | ✅ Implemented | Copies one owned copyable task item into ordinary personal inventory, requiring new-item notification/readback and unchanged source. No-copy moves, non-owned items and attachment/child sources are excluded. |
-| `RequestTaskInventory` | Low | `0xFFFF0121` | Send | ❌ Not implemented |  |
-| `ReplyTaskInventory` | Low | `0xFFFF0122` | Handler | ❌ Not implemented |  |
 | `DeRezObject` | Low | `0xFFFF0123` | Send | 🟡 Partial | Owned copyable world-root take-copy to ordinary personal inventory only. Requires a new matching item and world retention; no destructive take, return, task save, attachment, or god destinations. |
 | `DeRezAck` | Low | `0xFFFF0124` | Handler | 🟡 Partial | Matching transaction failures reject pending take-copy. Success is not inventory creation confirmation; actual new item and AIS readback are required. |
 | `RezObject` | Low | `0xFFFF0125` | Send | 🟡 Partial | Rezzes owned copyable personal single-root inventory objects with viewer ray/metadata fields and original retention. Requires selected world-root/property readback; excludes no-copy, coalesced, Library/Trash/task/notecard sources. |
@@ -360,7 +356,6 @@ The template flags these messages even if a viewer handler still exists, for exa
 | `OpenCircuit` | Fixed | `0xFFFFFFFC` | UDPBlackListed | Handler | ❌ Not implemented |  |
 | `SetSimPresenceInDatabase` | Low | `0xFFFF0017` | UDPDeprecated | None found | ❌ Not implemented |  |
 | `PlacesReply` | Low | `0xFFFF001E` | UDPDeprecated | Handler | ❌ Not implemented |  |
-| `DirLandReply` | Low | `0xFFFF0032` | UDPDeprecated | Handler | 🟡 Partial | Reads the agent and query id plus variable land rows (parcel id, name, auction/for-sale, price, area) and matches the pending query; no live reply has been observed. |
 | `DirPopularQuery` | Low | `0xFFFF0033` | Deprecated | None found | ❌ Not implemented |  |
 | `DirPopularQueryBackend` | Low | `0xFFFF0034` | Deprecated | None found | ❌ Not implemented |  |
 | `DirPopularReply` | Low | `0xFFFF0035` | Deprecated | None found | ❌ Not implemented |  |
@@ -385,6 +380,34 @@ The template flags these messages even if a viewer handler still exists, for exa
 | `RpcScriptRequestInboundForward` | Low | `0xFFFF01A0` | UDPDeprecated | None found | ❌ Not implemented |  |
 | `LandStatReply` | Low | `0xFFFF01A6` | UDPDeprecated | Handler | ❌ Not implemented |  |
 | `RezRestoreToWorld` | Low | `0xFFFF01A9` | UDPDeprecated | Send | ❌ Not implemented |  |
+
+## Legacy or unused, out of scope matrix
+
+Deliberately out of scope: legacy UDP transport that current official Second Life servers replace with capabilities, or viewer paths that no longer exist. This client targets current official servers only and implements no fallbacks for these messages.
+
+| Message | Frequency | Wire ID | Viewer evidence | Status | Notes |
+|---|---|---|---|---|---|
+| `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented | Legacy classified directory query; classifieds are served through the agent profile capabilities. |
+| `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented | Legacy classified directory reply; classifieds are served through the agent profile capabilities. |
+| `DirLandQuery` | Low | `0xFFFF0030` | Send | ❌ Not implemented | Legacy land-for-sale query; the reply is UDPDeprecated, and a live mainland query was never answered. |
+| `DirLandReply` | Low | `0xFFFF0032` | Handler | ❌ Not implemented | UDPDeprecated in the template and never observed live, so the land directory stays out of scope. |
+| `TeleportRequest` | Low | `0xFFFF003E` | None found | ❌ Not implemented | No viewer send path in the current checkout; the client uses TeleportLocationRequest. |
+| `BuyObjectInventory` | Low | `0xFFFF0067` | None found | ❌ Not implemented | No viewer caller in the current checkout. |
+| `UpdateInventoryItem` | Low | `0xFFFF010A` | None found | ❌ Not implemented | Legacy UDP item edit; replaced by the AIS inventory-service capabilities. |
+| `CreateInventoryFolder` | Low | `0xFFFF0111` | None found | ❌ Not implemented | Legacy UDP folder creation; replaced by the AIS CreateInventoryFolder capability. |
+| `UpdateInventoryFolder` | Low | `0xFFFF0112` | None found | ❌ Not implemented | Legacy UDP folder edit; replaced by the AIS inventory-service capabilities. |
+| `FetchInventoryDescendents` | Low | `0xFFFF0115` | None found | ❌ Not implemented | Legacy UDP folder fetch; replaced by the AIS FetchInventoryDescendents2 capability. |
+| `InventoryDescendents` | Low | `0xFFFF0116` | None found | ❌ Not implemented | Legacy UDP folder reply; replaced by AIS replies. |
+| `FetchInventory` | Low | `0xFFFF0117` | None found | ❌ Not implemented | Legacy UDP inventory fetch; replaced by the AIS FetchInventoryDescendents2 capabilities. |
+| `FetchInventoryReply` | Low | `0xFFFF0118` | None found | ❌ Not implemented | Legacy UDP inventory reply; replaced by AIS replies. |
+| `RequestInventoryAsset` | Low | `0xFFFF011A` | None found | ❌ Not implemented | No viewer caller in the current checkout; assets are fetched over HTTP. |
+| `InventoryAssetResponse` | Low | `0xFFFF011B` | None found | ❌ Not implemented | No viewer caller in the current checkout; assets are fetched over HTTP. |
+| `PurgeInventoryDescendents` | Low | `0xFFFF011D` | None found | ❌ Not implemented | Legacy UDP purge; replaced by the AIS inventory-service capabilities. |
+| `RequestTaskInventory` | Low | `0xFFFF0121` | Send | ❌ Not implemented | Legacy task-inventory request; current viewers use the RequestTaskInventory capability and log "Using old task inventory path!" only when it is missing. |
+| `ReplyTaskInventory` | Low | `0xFFFF0122` | Handler | ❌ Not implemented | Legacy reply plus xfer of an inv_item text stream; superseded by the RequestTaskInventory capability, which the viewer refetches over HTTP even when the UDP reply arrives. |
+| `TransferInventory` | Low | `0xFFFF0127` | None found | ❌ Not implemented | No viewer caller in the current checkout; inventory offers use improved instant messages. |
+| `TransferInventoryAck` | Low | `0xFFFF0128` | None found | ❌ Not implemented | No viewer caller in the current checkout; inventory offers use improved instant messages. |
+| `LinkInventoryItem` | Low | `0xFFFF01AA` | None found | ❌ Not implemented | No viewer caller in the current checkout; links are created through the AIS capability. |
 
 ## No confirmed viewer LLUDP path coverage matrix
 
@@ -420,7 +443,6 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `ClassifiedGodDelete` | Low | `0xFFFF002F` | None found | ❌ Not implemented |  |
 | `DirLandQueryBackend` | Low | `0xFFFF0031` | None found | ❌ Not implemented |  |
 | `GroupNoticeAdd` | Low | `0xFFFF003D` | None found | ❌ Not implemented |  |
-| `TeleportRequest` | Low | `0xFFFF003E` | None found | ✅ Implemented | Sends a destination named by region UUID; the template defines it but the viewer has no send path, so it is offered only as an unconfirmed alternative. |
 | `DataHomeLocationRequest` | Low | `0xFFFF0043` | None found | ❌ Not implemented |  |
 | `DataHomeLocationReply` | Low | `0xFFFF0044` | None found | ❌ Not implemented |  |
 | `AgentSetAppearance` | Low | `0xFFFF0054` | None found | ❌ Not implemented |  |
@@ -428,7 +450,6 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `RebakeAvatarTextures` | Low | `0xFFFF0057` | None found | ❌ Not implemented |  |
 | `ObjectRotation` | Low | `0xFFFF005D` | None found | ❌ Not implemented |  |
 | `ObjectBypassModUpdate` | Low | `0xFFFF01AF` | None found | ❌ Not implemented |  |
-| `BuyObjectInventory` | Low | `0xFFFF0067` | None found | ❌ Not implemented |  |
 | `ObjectExportSelected` | Low | `0xFFFF007B` | None found | ❌ Not implemented |  |
 | `ReportAutosaveCrash` | Low | `0xFFFF0080` | None found | ❌ Not implemented |  |
 | `NearestLandingRegionRequest` | Low | `0xFFFF0090` | None found | ❌ Not implemented |  |
@@ -472,18 +493,6 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `ScriptSensorRequest` | Low | `0xFFFF00F7` | None found | ❌ Not implemented |  |
 | `ScriptSensorReply` | Low | `0xFFFF00F8` | None found | ❌ Not implemented |  |
 | `DataServerLogout` | Low | `0xFFFF00FB` | None found | ❌ Not implemented |  |
-| `UpdateInventoryItem` | Low | `0xFFFF010A` | None found | ❌ Not implemented |  |
-| `CreateInventoryFolder` | Low | `0xFFFF0111` | None found | ❌ Not implemented |  |
-| `UpdateInventoryFolder` | Low | `0xFFFF0112` | None found | ❌ Not implemented |  |
-| `FetchInventoryDescendents` | Low | `0xFFFF0115` | None found | ❌ Not implemented |  |
-| `InventoryDescendents` | Low | `0xFFFF0116` | None found | ❌ Not implemented |  |
-| `FetchInventory` | Low | `0xFFFF0117` | None found | ❌ Not implemented |  |
-| `FetchInventoryReply` | Low | `0xFFFF0118` | None found | ❌ Not implemented |  |
-| `RequestInventoryAsset` | Low | `0xFFFF011A` | None found | ❌ Not implemented |  |
-| `InventoryAssetResponse` | Low | `0xFFFF011B` | None found | ❌ Not implemented |  |
-| `PurgeInventoryDescendents` | Low | `0xFFFF011D` | None found | ❌ Not implemented |  |
-| `TransferInventory` | Low | `0xFFFF0127` | None found | ❌ Not implemented |  |
-| `TransferInventoryAck` | Low | `0xFFFF0128` | None found | ❌ Not implemented |  |
 | `FormFriendship` | Low | `0xFFFF012B` | None found | ❌ Not implemented |  |
 | `CreateLandmarkForEvent` | Low | `0xFFFF0132` | None found | ❌ Not implemented |  |
 | `EventLocationRequest` | Low | `0xFFFF0133` | None found | ❌ Not implemented |  |
@@ -528,7 +537,6 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `RpcScriptRequestInbound` | Low | `0xFFFF019F` | None found | ❌ Not implemented |  |
 | `RpcScriptReplyInbound` | Low | `0xFFFF01A1` | None found | ❌ Not implemented |  |
 | `ScriptMailRegistration` | Low | `0xFFFF01A2` | None found | ❌ Not implemented |  |
-| `LinkInventoryItem` | Low | `0xFFFF01AA` | None found | ❌ Not implemented |  |
 | `RetrieveIMsExtended` | Low | `0xFFFF01AB` | None found | ❌ Not implemented |  |
 | `JoinGroupRequestExtended` | Low | `0xFFFF01AC` | None found | ❌ Not implemented |  |
 | `CreateGroupRequestExtended` | Low | `0xFFFF01AD` | None found | ❌ Not implemented |  |

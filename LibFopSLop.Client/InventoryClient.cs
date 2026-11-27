@@ -149,6 +149,26 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Permanently deletes only the specified owned base item already in Trash, then confirms folder absence.</summary>
+        /// <summary>
+        /// Marks one inventory item with new flags using the viewer's unconditional UDP message (the landmark-visited flag is
+        /// the viewer's own use). AIS stays authoritative, so confirm with <see cref="FetchItemDetailsAsync"/>.
+        /// </summary>
+        public Task ChangeItemFlagsAsync(Guid itemId, uint flags, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().ChangeInventoryItemFlagsAsync([(itemId, flags)], cancellationToken);
+        }
+
+        /// <summary>
+        /// Reparents a folder with the viewer's unconditional UDP message, matching
+        /// <c>LLViewerInventoryCategory::updateParentOnServer</c>; <paramref name="stamp"/> asks for re-timestamped children.
+        /// </summary>
+        public Task MoveFolderAsync(Guid folderId, Guid parentId, bool stamp = true, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(parentId, Guid.Empty);
+            return GetConnectedSession().MoveInventoryFoldersAsync([(folderId, parentId)], stamp, cancellationToken);
+        }
         public Task DeleteTrashedItemAsync(Guid itemId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);

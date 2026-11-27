@@ -15,7 +15,31 @@ namespace LibFopSLop.LiveTests.Features
                 var nonce = Guid.NewGuid().ToString("N");
                 var name = "LibFopSLop note " + nonce;
                 var text = "LibFopSLop plain note " + nonce + "\nUnicode: \u20AC and +\nNo trailing newline";
+                using var notified = client.Subscribe<InventoryItemNotifiedEvent>();
+                await using var notifiedReader = notified.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var item = await client.Inventory.CreateNotecardAsync(folder.Id, name, "Temporary live notecard check", token);
+                // The dataserver still sends UpdateCreateInventoryItem over UDP for a creation made through the legacy message.
+                string? notification = null;
+                using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                using (var waitLinked = CancellationTokenSource.CreateLinkedTokenSource(token, wait.Token))
+                {
+                    try
+                    {
+                        while (await notifiedReader.MoveNextAsync())
+                        {
+                            if (notifiedReader.Current.ItemId == item.Id)
+                            {
+                                notification = notifiedReader.Current.Bulk ? "Bulk" : "UpdateCreateInventoryItem";
+                                break;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (wait.IsCancellationRequested == true && token.IsCancellationRequested == false)
+                    {
+                    }
+                }
+
+                Console.WriteLine(JsonSerializer.Serialize(new { kind = "inventory-notifications", code = notification ?? "NoUdpCreateNotification", item = item.Id }));
                 try
                 {
                     foreach (var content in new[] { text, text + "\nEdited existing asset" })

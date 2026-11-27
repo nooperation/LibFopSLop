@@ -76,7 +76,6 @@ $implemented = @{
     'TeleportLureRequest' = 'Accepts a lure with the viewer body including the legacy TeleportFlags field; the simulator derives the real flags.'
     'TeleportProgress' = 'Reads the agent, flags and stage text and publishes an immutable progress event only for this agent.'
     'ScriptTeleportRequest' = 'Reads the object name, sim name, position, look at and optional Options flags and publishes a typed offer event; no teleport is implied.'
-    'TeleportRequest' = 'Sends a destination named by region UUID; the template defines it but the viewer has no send path, so it is offered only as an unconfirmed alternative.'
     'TeleportLocationRequest' = 'Requests a same-region teleport with own-agent local arrival confirmation.'
     'TeleportLocal' = 'Validates local arrival and updates position, heading and flight before a reliable camera update.'
     'TeleportFailed' = 'Rejects a pending same-region teleport on an own-agent failure reply.'
@@ -133,9 +132,13 @@ $implemented = @{
 }
 
 $partial = @{
+    'ChangeInventoryItemFlags' = 'Sends the viewer landmark-visited flag write (LLTracker::setLandmarkVisited sends it unconditionally) with item/flag rows; AIS stays authoritative, so readback is required.'
+    'MoveInventoryFolder' = 'Sends the viewer folder move with the re-timestamp stamp (LLViewerInventoryCategory::updateParentOnServer sends it unconditionally, and folder-to-trash moves do too).'
+    'SaveAssetIntoInventory' = 'Reads the agent, item and new asset id and publishes a typed event; the simulator sends it when an existing item gained a new asset. Offline-verified only.'
+    'RemoveInventoryFolder' = 'Reads the agent plus variable folder ids and publishes a typed removal event; folders carry their contents, so no per-item event is fabricated.'
+    'RemoveInventoryObjects' = 'Reads the agent with variable folder and item id blocks and publishes both lists as one immutable event.'
+    'DerezContainer' = 'Reads the object id and the simulator delete flag and publishes a typed event; the viewer uses it to refresh received items.'
     'DirEventsReply' = 'Reads the agent and query id plus variable event rows (owner, name, event id, date text, unix time, flags) and pairs each row with its status by index; a live query was answered.'
-    'DirLandQuery' = 'Sends the viewer land-for-sale query (sell-type flags, optional price/area limits, QueryStart paging). Offline test covers framing; a live mainland search was not answered, consistent with the UDPDeprecated reply.'
-    'DirLandReply' = 'Reads the agent and query id plus variable land rows (parcel id, name, auction/for-sale, price, area) and matches the pending query; no live reply has been observed.'
     'MoneyBalanceRequest' = 'Read-only own-agent balance query using the viewer null transaction ID; serialized, actor-bound pre-send snapshot and newer pure reply required. No uniquely correlated transaction or transfers.'
     'MoneyBalanceReply' = 'Typed own-agent currency/land-credit updates and optional raw transaction metadata, with stale rejection and redacted diagnostics. No payment workflow, transaction history or purchase notifications.'
     'RevokePermissions' = 'Queues object-scoped revocation of the authenticated avatar animation/override grants only; rejects server-unsupported bits. Script mask readback proves revocation, not ACK. No combined region-wide stop/reset/stand workflow.'
@@ -385,6 +388,32 @@ foreach ($name in @('UUIDNameRequest', 'UUIDGroupNameRequest', 'GodlikeMessage',
     [void] $viewerSends.Add($name)
 }
 
+# Messages deliberately out of scope: legacy transport replaced by capabilities on current official Second Life servers,
+# or viewer paths that no longer exist. Nothing here is implemented and nothing here is a fallback this client needs.
+$legacyOutOfScope = @{
+    'RequestTaskInventory' = 'Legacy task-inventory request; current viewers use the RequestTaskInventory capability and log "Using old task inventory path!" only when it is missing.'
+    'ReplyTaskInventory' = 'Legacy reply plus xfer of an inv_item text stream; superseded by the RequestTaskInventory capability, which the viewer refetches over HTTP even when the UDP reply arrives.'
+    'FetchInventory' = 'Legacy UDP inventory fetch; replaced by the AIS FetchInventoryDescendents2 capabilities.'
+    'FetchInventoryReply' = 'Legacy UDP inventory reply; replaced by AIS replies.'
+    'FetchInventoryDescendents' = 'Legacy UDP folder fetch; replaced by the AIS FetchInventoryDescendents2 capability.'
+    'InventoryDescendents' = 'Legacy UDP folder reply; replaced by AIS replies.'
+    'UpdateInventoryItem' = 'Legacy UDP item edit; replaced by the AIS inventory-service capabilities.'
+    'UpdateInventoryFolder' = 'Legacy UDP folder edit; replaced by the AIS inventory-service capabilities.'
+    'CreateInventoryFolder' = 'Legacy UDP folder creation; replaced by the AIS CreateInventoryFolder capability.'
+    'PurgeInventoryDescendents' = 'Legacy UDP purge; replaced by the AIS inventory-service capabilities.'
+    'LinkInventoryItem' = 'No viewer caller in the current checkout; links are created through the AIS capability.'
+    'RequestInventoryAsset' = 'No viewer caller in the current checkout; assets are fetched over HTTP.'
+    'InventoryAssetResponse' = 'No viewer caller in the current checkout; assets are fetched over HTTP.'
+    'TransferInventory' = 'No viewer caller in the current checkout; inventory offers use improved instant messages.'
+    'TransferInventoryAck' = 'No viewer caller in the current checkout; inventory offers use improved instant messages.'
+    'BuyObjectInventory' = 'No viewer caller in the current checkout.'
+    'DirLandQuery' = 'Legacy land-for-sale query; the reply is UDPDeprecated, and a live mainland query was never answered.'
+    'DirLandReply' = 'UDPDeprecated in the template and never observed live, so the land directory stays out of scope.'
+    'DirClassifiedQuery' = 'Legacy classified directory query; classifieds are served through the agent profile capabilities.'
+    'DirClassifiedReply' = 'Legacy classified directory reply; classifieds are served through the agent profile capabilities.'
+    'TeleportRequest' = 'No viewer send path in the current checkout; the client uses TeleportLocationRequest.'
+}
+
 $sharedOnly = @{
     'AddCircuitCode' = 'Shared circuit registration; the template identifies the sender and recipient as servers.'
     'CreateTrustedCircuit' = 'Shared transport trust handshake requires a server shared secret.'
@@ -445,7 +474,12 @@ $rows = foreach ($message in $messages)
     if ($viewerReceives.Contains($message.Name)) { $evidence += 'Handler' }
     if ($viewerHttp.Contains($message.Name)) { $evidence += 'HTTP handler' }
     $section = 'Viewer'
-    if ($message.Lifecycle)
+    if ($legacyOutOfScope.ContainsKey($message.Name) -eq $true)
+    {
+        $section = 'OutOfScope'
+        $notes = $legacyOutOfScope[$message.Name]
+    }
+    elseif ($message.Lifecycle)
     {
         $section = 'Deprecated'
     }
@@ -479,6 +513,7 @@ $rows = foreach ($message in $messages)
 $viewerRows = @($rows | Where-Object Section -eq 'Viewer')
 $deprecatedRows = @($rows | Where-Object Section -eq 'Deprecated')
 $unverifiedRows = @($rows | Where-Object Section -eq 'Unverified')
+$outOfScopeRows = @($rows | Where-Object Section -eq 'OutOfScope')
 $implementedCount = @($viewerRows | Where-Object Status -eq 'Implemented').Count
 $partialCount = @($viewerRows | Where-Object Status -eq 'Partial').Count
 $missingCount = @($viewerRows | Where-Object Status -eq 'Not implemented').Count
@@ -509,6 +544,7 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine("- [Viewer coverage](#viewer-coverage-matrix): **$($viewerRows.Count)** ($implementedCount implemented, $partialCount partial, $missingCount not implemented)")
 [void] $builder.AppendLine("- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **$($deprecatedRows.Count)**")
 [void] $builder.AppendLine("- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **$($unverifiedRows.Count)**")
+[void] $builder.AppendLine("- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **$($outOfScopeRows.Count)**")
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Regeneration')
 [void] $builder.AppendLine()
@@ -549,6 +585,7 @@ function Add-CoverageMatrix($title, $description, $sectionRows, [switch] $showLi
 
 Add-CoverageMatrix 'Viewer coverage matrix' 'The viewer has a send or receive path in source. This includes rendering and other features outside the headless backlog.' $viewerRows
 Add-CoverageMatrix 'Deprecated or UDP-blacklisted coverage matrix' 'The template flags these messages even if a viewer handler still exists, for example when a message can arrive over HTTP.' $deprecatedRows -ShowLifecycle
+Add-CoverageMatrix 'Legacy or unused, out of scope matrix' 'Deliberately out of scope: legacy UDP transport that current official Second Life servers replace with capabilities, or viewer paths that no longer exist. This client targets current official servers only and implements no fallbacks for these messages.' $outOfScopeRows
 Add-CoverageMatrix 'No confirmed viewer LLUDP path coverage matrix' 'No viewer LLUDP send or handler was confirmed. These entries can include server traffic, test messages, and unused or legacy definitions.' $unverifiedRows
 
 $outputDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($OutputPath))
