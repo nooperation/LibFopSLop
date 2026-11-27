@@ -623,8 +623,14 @@ namespace LibFopSLop.Client
                 case MessageId.TeleportLocal when _ready == true && _closing == false:
                     ObserveLocalTeleport(packet);
                     break;
-                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply when _ready == true && _closing == false:
+                case MessageId.EstateCovenantReply when _ready == true && _closing == false:
+                    ObserveEstateCovenant(packet);
+                    break;
+                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirLandReply or MessageId.DirEventsReply when _ready == true && _closing == false:
                     ObserveDirectoryReply(packet, login);
+                    break;
+                case MessageId.AvatarGroupsReply when _ready == true && _closing == false:
+                    ObserveAvatarGroups(packet, login);
                     break;
                 case MessageId.AvatarPropertiesReply when _ready == true && _closing == false:
                     ObserveLegacyAvatarProfile(packet, login);

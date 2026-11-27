@@ -11,6 +11,16 @@ namespace LibFopSLop.Client
         string AboutText, string FirstLifeAboutText, string BornOn, string ProfileUrl, byte CharterMemberIndex,
         string CharterMemberText, uint Flags);
 
+    /// <summary>One group another resident lists in their profile, with the title they use in it.</summary>
+    public sealed record LegacyAvatarGroup(ulong GroupPowers, bool AcceptNotices, string GroupTitle, Guid GroupId,
+        string GroupName, Guid GroupInsigniaId);
+
+    /// <summary>The groups another resident lists, from AvatarGroupsReply (sent alongside AvatarPropertiesReply).</summary>
+    public sealed record LegacyAvatarGroups(Guid AvatarId, IReadOnlyList<LegacyAvatarGroup> Groups, bool ListInProfile);
+
+    /// <summary>Published when an AvatarGroupsReply arrives.</summary>
+    public sealed record AvatarGroupsEvent(LegacyAvatarGroups Groups) : ClientEvent;
+
     /// <summary>Published when an AvatarPropertiesReply arrives.</summary>
     public sealed record LegacyAvatarProfileEvent(LegacyAvatarProfile Profile) : ClientEvent;
 
@@ -50,6 +60,50 @@ namespace LibFopSLop.Client
             {
                 _legacyProfiles.TryRemove(avatarId, out _);
             }
+        }
+
+        /// <summary>
+        /// Requests another resident's listed groups. The simulator sends AvatarGroupsReply alongside the legacy profile
+        /// reply, so this reuses AvatarPropertiesRequest and waits for the groups message only.
+        /// </summary>
+        public async Task<LegacyAvatarGroups> GetLegacyAvatarGroupsAsync(Guid avatarId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
+            var login = _login!;
+            using var subscription = _events.Subscribe<AvatarGroupsEvent>(4);
+            await SendRawAsync(MessageId.AvatarPropertiesRequest,
+                SimMessages.AvatarPropertiesRequest(login.Agent, login.Session, avatarId), true, false, token).ConfigureAwait(false);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                await foreach (var update in subscription.ReadAllAsync(linked.Token).ConfigureAwait(false))
+                {
+                    if (update.Groups.AvatarId == avatarId)
+                    {
+                        return update.Groups;
+                    }
+                }
+
+                throw new ObjectException("AvatarGroupsClosed", avatarId);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+                throw new ObjectException("AvatarGroupsTimeout", avatarId);
+            }
+        }
+
+        private void ObserveAvatarGroups(Packet packet, LoginData login)
+        {
+            if (SimMessages.TryReadAvatarGroupsReply(packet.Body, out var read) == false || read.AgentId != login.Agent)
+            {
+                return;
+            }
+
+            var groups = read.Groups
+                .Select(row => new LegacyAvatarGroup(row.GroupPowers, row.AcceptNotices, row.GroupTitle, row.GroupId, row.GroupName, row.GroupInsigniaId))
+                .ToArray();
+            _events.TryWrite(new AvatarGroupsEvent(new LegacyAvatarGroups(read.AvatarId, groups, read.ListInProfile)));
         }
 
         private void ObserveLegacyAvatarProfile(Packet packet, LoginData login)

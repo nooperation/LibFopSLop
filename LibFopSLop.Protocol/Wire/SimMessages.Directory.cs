@@ -1,5 +1,23 @@
 namespace LibFopSLop.Protocol.Wire
 {
+    /// <summary>One DirLandReply row.</summary>
+    public sealed record SimDirLand(Guid ParcelId, string Name, bool Auction, bool ForSale, int SalePrice, int ActualArea)
+    {
+        public override string ToString()
+        {
+            return nameof(SimDirLand);
+        }
+    }
+
+    /// <summary>One DirEventsReply row, paired with its DirEventsReply status by index.</summary>
+    public sealed record SimDirEvent(Guid OwnerId, string Name, uint EventId, string Date, uint UnixTime, uint EventFlags, uint Status)
+    {
+        public override string ToString()
+        {
+            return nameof(SimDirEvent);
+        }
+    }
+
     /// <summary>One DirPeopleReply row.</summary>
     public sealed record SimDirPerson(Guid AgentId, string FirstName, string LastName, string Group, bool Online, int Reputation)
     {
@@ -27,6 +45,16 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
+    /// <summary>Land search types shared with the viewer's llqueryflags.h sell-type flags.</summary>
+    public static class DirLandSearchType
+    {
+        public const uint Auction = 1u << 1;
+        public const uint Newbie = 1u << 2;
+        public const uint Mainland = 1u << 3;
+        public const uint Estate = 1u << 4;
+        public const uint All = uint.MaxValue;
+    }
+
     /// <summary>DirFindQuery flags shared with the viewer's llqueryflags.h.</summary>
     public static class DirFindFlags
     {
@@ -39,6 +67,8 @@ namespace LibFopSLop.Protocol.Wire
         public const uint DwellSort = 1u << 10;
         public const uint PicturesOnly = 1u << 12;
         public const uint NameSort = 1u << 19;
+        public const uint LimitByPrice = 1u << 20;
+        public const uint LimitByArea = 1u << 21;
         public const uint IncludePg = 1u << 24;
         public const uint IncludeMature = 1u << 25;
         public const uint IncludeAdult = 1u << 26;
@@ -141,6 +171,128 @@ namespace LibFopSLop.Protocol.Wire
         /// <summary>
         /// DirPlacesReply: QueryData, QueryReplies and StatusData are all variable blocks, so rows pair with statuses by index.
         /// </summary>
+        /// <summary>
+        /// DirLandQuery: the land-for-sale search (Zerocoded, Low 48) with sell-type flags, optional price/area limits and
+        /// QueryStart paging. The reply is marked UDPDeprecated in the template, so a timeout is reported as such.
+        /// </summary>
+        internal static byte[] DirLandQuery(Guid agent, Guid session, Guid queryId, uint queryFlags, uint searchType,
+            int price, int area, int queryStart)
+        {
+            var body = AgentBody(agent, session, GuidSize + sizeof(uint) * 2 + sizeof(int) * 3);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(queryId);
+            writer.UInt32(queryFlags);
+            writer.UInt32(searchType);
+            writer.Int32(price);
+            writer.Int32(area);
+            writer.Int32(queryStart);
+            return body;
+        }
+
+        internal static bool TryReadDirEventsReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
+            out IReadOnlyList<SimDirEvent> events)
+        {
+            agentId = default;
+            queryId = default;
+            events = Array.Empty<SimDirEvent>();
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var readAgent) == false
+                || reader.TryGuid(out var readQuery) == false
+                || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimDirEvent[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryGuid(out var ownerId) == false
+                    || reader.TryString8(out var name) == false
+                    || reader.TryUInt32(out var eventId) == false
+                    || reader.TryString8(out var date) == false
+                    || reader.TryUInt32(out var unixTime) == false
+                    || reader.TryUInt32(out var eventFlags) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = new SimDirEvent(ownerId, name, eventId, date, unixTime, eventFlags, 0);
+            }
+
+            if (reader.TryBlockCount(out var statusCount) == false)
+            {
+                return false;
+            }
+
+            var statuses = new uint[statusCount];
+            for (var index = 0; index < statusCount; index++)
+            {
+                if (reader.TryUInt32(out var status) == false)
+                {
+                    return false;
+                }
+
+                statuses[index] = status;
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            var paired = new SimDirEvent[rows.Length];
+            for (var index = 0; index < rows.Length; index++)
+            {
+                paired[index] = rows[index] with { Status = index < statuses.Length ? statuses[index] : 0 };
+            }
+
+            agentId = readAgent;
+            queryId = readQuery;
+            events = Array.AsReadOnly(paired);
+            return true;
+        }
+
+        internal static bool TryReadDirLandReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
+            out IReadOnlyList<SimDirLand> land)
+        {
+            agentId = default;
+            queryId = default;
+            land = Array.Empty<SimDirLand>();
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var readAgent) == false
+                || reader.TryGuid(out var readQuery) == false
+                || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimDirLand[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryGuid(out var parcelId) == false
+                    || reader.TryString8(out var name) == false
+                    || reader.TryBool(out var auction) == false
+                    || reader.TryBool(out var forSale) == false
+                    || reader.TryInt32(out var salePrice) == false
+                    || reader.TryInt32(out var actualArea) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = new SimDirLand(parcelId, name, auction, forSale, salePrice, actualArea);
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            agentId = readAgent;
+            queryId = readQuery;
+            land = Array.AsReadOnly(rows);
+            return true;
+        }
+
         internal static bool TryReadDirPlacesReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
             out IReadOnlyList<SimDirPlace> places, out IReadOnlyList<uint> statuses)
         {

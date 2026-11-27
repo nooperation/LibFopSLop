@@ -22,6 +22,19 @@ namespace LibFopSLop.LiveTests.Features
                 code = error is ObjectException { Code: "LegacyProfileTimeout" } ? "LegacyProfileNotOffered" : "LegacyProfileFailed";
             }
 
+            var groupsCount = -1;
+            var groupsCode = "AvatarGroupsNotAnswered";
+            try
+            {
+                var groups = await owner.Avatar.GetLegacyGroupsAsync(target, token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                groupsCount = groups.Groups.Count;
+                groupsCode = "AvatarGroupsReceived";
+            }
+            catch (Exception error) when (error is ObjectException or TimeoutException)
+            {
+                groupsCode = "AvatarGroupsNotAnswered";
+            }
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "avatar-legacy-profile",
@@ -33,6 +46,8 @@ namespace LibFopSLop.LiveTests.Features
                 flags = profile?.Flags,
                 hasProfileImage = profile?.ImageId != Guid.Empty,
                 partner = profile?.PartnerId == Guid.Empty ? null : profile?.PartnerId.ToString(),
+                groupsCode,
+                groupsCount,
             }));
         }
     }

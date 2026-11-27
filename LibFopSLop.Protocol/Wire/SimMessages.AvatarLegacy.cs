@@ -14,6 +14,28 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
+    /// <summary>One AvatarGroupsReply row.</summary>
+    public sealed record SimAvatarGroup(ulong GroupPowers, bool AcceptNotices, string GroupTitle, Guid GroupId,
+        string GroupName, Guid GroupInsigniaId)
+    {
+        public override string ToString()
+        {
+            return nameof(SimAvatarGroup);
+        }
+    }
+
+    /// <summary>
+    /// AvatarGroupsReply (Low 173): the groups another resident lists in their profile. The simulator sends it alongside
+    /// AvatarPropertiesReply; the viewer only logs it, but it is the only UDP source of another avatar's group titles.
+    /// </summary>
+    public sealed record SimAvatarGroups(Guid AgentId, Guid AvatarId, IReadOnlyList<SimAvatarGroup> Groups, bool ListInProfile)
+    {
+        public override string ToString()
+        {
+            return nameof(SimAvatarGroups);
+        }
+    }
+
     public static partial class SimMessages
     {
         /// <summary>AvatarPropertiesRequest: agent, session and the avatar being asked about; the viewer sends it reliable.</summary>
@@ -22,6 +44,42 @@ namespace LibFopSLop.Protocol.Wire
             var body = AgentBody(agent, session, GuidSize);
             WriteGuid(body.AsSpan(AgentDataSize), avatarId);
             return body;
+        }
+
+        internal static bool TryReadAvatarGroupsReply(ReadOnlySpan<byte> body, out SimAvatarGroups groups)
+        {
+            groups = null!;
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var agentId) == false
+                || reader.TryGuid(out var avatarId) == false
+                || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimAvatarGroup[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryUInt64(out var powers) == false
+                    || reader.TryBool(out var acceptNotices) == false
+                    || reader.TryString8(out var title) == false
+                    || reader.TryGuid(out var groupId) == false
+                    || reader.TryString8(out var groupName) == false
+                    || reader.TryGuid(out var insignia) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = new SimAvatarGroup(powers, acceptNotices, title, groupId, groupName, insignia);
+            }
+
+            if (reader.TryBool(out var listInProfile) == false || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            groups = new SimAvatarGroups(agentId, avatarId, Array.AsReadOnly(rows), listInProfile);
+            return true;
         }
 
         internal static bool TryReadLegacyAvatarProfile(ReadOnlySpan<byte> body, out SimLegacyAvatarProfile profile)

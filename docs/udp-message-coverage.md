@@ -15,7 +15,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **315** (88 implemented, 106 partial, 121 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **315** (91 implemented, 108 partial, 116 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
 
@@ -50,7 +50,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `DirPlacesQuery` | Low | `0xFFFF0021` | Send | ✅ Implemented | Sends the viewer place query with the category byte, the always-empty region name and QueryStart paging, then correlates the reply by query id. |
 | `DirPlacesReply` | Low | `0xFFFF0023` | Handler | ✅ Implemented | Reads the variable QueryData id, place rows and status rows, pairs each row with its status by index and matches the pending query. |
 | `DirPeopleReply` | Low | `0xFFFF0024` | Handler | ✅ Implemented | Reads the agent and query id plus variable person rows (name parts, group, online, reputation), matching the pending query and ignoring other agents. |
-| `DirEventsReply` | Low | `0xFFFF0025` | Handler | ❌ Not implemented |  |
+| `DirEventsReply` | Low | `0xFFFF0025` | Handler | 🟡 Partial | Reads the agent and query id plus variable event rows (owner, name, event id, date text, unix time, flags) and pairs each row with its status by index; a live query was answered. |
 | `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ✅ Implemented | Reads the agent and query id plus variable group rows (name, members, search order), matching the pending query. |
 | `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented |  |
 | `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented |  |
@@ -59,7 +59,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ClassifiedInfoReply` | Low | `0xFFFF002C` | Handler | 🟡 Partial | Reads the full classified record including the String16 description, global position, parcel name, flags and listing price, resolving only the matching pending read. |
 | `ClassifiedInfoUpdate` | Low | `0xFFFF002D` | Send | ❌ Not implemented |  |
 | `ClassifiedDelete` | Low | `0xFFFF002E` | Send | ❌ Not implemented |  |
-| `DirLandQuery` | Low | `0xFFFF0030` | Send | ❌ Not implemented |  |
+| `DirLandQuery` | Low | `0xFFFF0030` | Send | 🟡 Partial | Sends the viewer land-for-sale query (sell-type flags, optional price/area limits, QueryStart paging). Offline test covers framing; a live mainland search was not answered, consistent with the UDPDeprecated reply. |
 | `ParcelInfoRequest` | Low | `0xFFFF0036` | Send | ❌ Not implemented |  |
 | `ParcelInfoReply` | Low | `0xFFFF0037` | Handler | ❌ Not implemented |  |
 | `ParcelObjectOwnersRequest` | Low | `0xFFFF0038` | Send | ❌ Not implemented |  |
@@ -180,7 +180,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `AvatarPropertiesRequest` | Low | `0xFFFF00A9` | Send | ✅ Implemented | Sends the legacy profile request (agent, session, avatar) reliably and unencoded, matching the reply by avatar id with a 20 s deadline. |
 | `AvatarPropertiesReply` | Low | `0xFFFF00AB` | Handler | ✅ Implemented | Reads the legacy profile text (Variable 2 about text, first-life text, born-on, URL, charter-member index or text, flags), filters the agent and publishes unsolicited replies. |
 | `AvatarInterestsReply` | Low | `0xFFFF00AC` | Handler | ❌ Not implemented |  |
-| `AvatarGroupsReply` | Low | `0xFFFF00AD` | Handler | ❌ Not implemented |  |
+| `AvatarGroupsReply` | Low | `0xFFFF00AD` | Handler | ✅ Implemented | Reads the target avatar's listed groups (powers, notices, title, id, name, insignia) plus the listed-in-profile flag, filters the agent and publishes a typed event; requested through AvatarPropertiesRequest. |
 | `AvatarNotesReply` | Low | `0xFFFF00B0` | Handler | ❌ Not implemented |  |
 | `AvatarPicksReply` | Low | `0xFFFF00B2` | Handler | ❌ Not implemented |  |
 | `EventInfoRequest` | Low | `0xFFFF00B3` | Send | ❌ Not implemented |  |
@@ -206,8 +206,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ParcelReturnObjects` | Low | `0xFFFF00C7` | Send | ❌ Not implemented |  |
 | `ParcelSetOtherCleanTime` | Low | `0xFFFF00C8` | Send | ❌ Not implemented |  |
 | `ParcelSelectObjects` | Low | `0xFFFF00CA` | Send | ❌ Not implemented |  |
-| `EstateCovenantRequest` | Low | `0xFFFF00CB` | Send | ❌ Not implemented |  |
-| `EstateCovenantReply` | Low | `0xFFFF00CC` | Handler | ❌ Not implemented |  |
+| `EstateCovenantRequest` | Low | `0xFFFF00CB` | Send | ✅ Implemented | Sends the viewer covenant request (AgentData only) reliably and unencoded and resolves the next EstateCovenantReply with a 20 s deadline. |
+| `EstateCovenantReply` | Low | `0xFFFF00CC` | Handler | ✅ Implemented | Reads the covenant id and timestamp, the estate name and the estate owner, publishes an immutable event and reports a null covenant id as an estate without a covenant asset. |
 | `ForceObjectSelect` | Low | `0xFFFF00CD` | Handler | ❌ Not implemented |  |
 | `ParcelBuyPass` | Low | `0xFFFF00CE` | Send | ❌ Not implemented |  |
 | `ParcelDeedToGroup` | Low | `0xFFFF00CF` | Send | ❌ Not implemented |  |
@@ -360,7 +360,7 @@ The template flags these messages even if a viewer handler still exists, for exa
 | `OpenCircuit` | Fixed | `0xFFFFFFFC` | UDPBlackListed | Handler | ❌ Not implemented |  |
 | `SetSimPresenceInDatabase` | Low | `0xFFFF0017` | UDPDeprecated | None found | ❌ Not implemented |  |
 | `PlacesReply` | Low | `0xFFFF001E` | UDPDeprecated | Handler | ❌ Not implemented |  |
-| `DirLandReply` | Low | `0xFFFF0032` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `DirLandReply` | Low | `0xFFFF0032` | UDPDeprecated | Handler | 🟡 Partial | Reads the agent and query id plus variable land rows (parcel id, name, auction/for-sale, price, area) and matches the pending query; no live reply has been observed. |
 | `DirPopularQuery` | Low | `0xFFFF0033` | Deprecated | None found | ❌ Not implemented |  |
 | `DirPopularQueryBackend` | Low | `0xFFFF0034` | Deprecated | None found | ❌ Not implemented |  |
 | `DirPopularReply` | Low | `0xFFFF0035` | Deprecated | None found | ❌ Not implemented |  |

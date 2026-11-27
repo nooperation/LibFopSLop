@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.LiveTests.Features
 {
@@ -51,6 +52,36 @@ namespace LibFopSLop.LiveTests.Features
                 placesCode = "LegacyDirectoryPlacesNotAnswered";
             }
 
+            var landCode = "LegacyDirectoryLandNotAnswered";
+            var land = 0;
+            string? landName = null;
+            try
+            {
+                var found = await owner.Directory.FindLandAsync(DirLandSearchType.Mainland, cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                land = found.Count;
+                landName = found.FirstOrDefault()?.Name;
+                landCode = "LegacyDirectoryLandAnswered";
+            }
+            catch (Exception error) when (error is ObjectException or TimeoutException)
+            {
+                landCode = "LegacyDirectoryLandNotAnswered";
+            }
+
+            var eventsCode = "LegacyDirectoryEventsNotAnswered";
+            var events = 0;
+            string? eventName = null;
+            try
+            {
+                var found = await owner.Directory.FindEventsAsync("0|music", cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                events = found.Count;
+                eventName = found.FirstOrDefault()?.Name;
+                eventsCode = "LegacyDirectoryEventsAnswered";
+            }
+            catch (Exception error) when (error is ObjectException or TimeoutException)
+            {
+                eventsCode = "LegacyDirectoryEventsNotAnswered";
+            }
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "directory-search",
@@ -62,6 +93,12 @@ namespace LibFopSLop.LiveTests.Features
                 placesCode,
                 placesFound = places,
                 placeName,
+                landCode,
+                landFound = land,
+                landName,
+                eventsCode,
+                eventsFound = events,
+                eventName,
             }));
         }
     }

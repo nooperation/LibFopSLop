@@ -352,6 +352,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Copies an owned copyable modifiable personal script into an owned modifiable world root and confirms source, runtime and original retention.</summary>
+
         public Task<ObjectScriptInsertionResult> InsertScriptAsync(Guid objectId, Guid inventoryItemId, bool running = false, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);

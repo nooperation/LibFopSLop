@@ -49,6 +49,16 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetLegacyAvatarProfileAsync(agentId, cancellationToken);
         }
 
+        /// <summary>
+        /// Requests the groups another resident lists in their profile (AvatarGroupsReply, sent alongside the legacy profile
+        /// reply). Group titles and listed-in-profile state come back; nothing is changed.
+        /// </summary>
+        public Task<LegacyAvatarGroups> GetLegacyGroupsAsync(Guid agentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            return GetConnectedSession().GetLegacyAvatarGroupsAsync(agentId, cancellationToken);
+        }
+
         /// <summary>Changes only the logged-in avatar's Second Life description and confirms exact profile readback.</summary>
         public Task<ResidentProfile> SetAboutAsync(string text, CancellationToken cancellationToken = default)
         {

@@ -48,12 +48,15 @@ $implemented = @{
     'AgentThrottle' = 'Sends the headless client throttle profile after entry.'
     'AgentHeightWidth' = 'Sends the world view size the viewer reports (height, then width) with the circuit code and a zero generation counter; replies nothing.'
     'AvatarPropertiesRequest' = 'Sends the legacy profile request (agent, session, avatar) reliably and unencoded, matching the reply by avatar id with a 20 s deadline.'
+    'AvatarGroupsReply' = 'Reads the target avatar''s listed groups (powers, notices, title, id, name, insignia) plus the listed-in-profile flag, filters the agent and publishes a typed event; requested through AvatarPropertiesRequest.'
     'AvatarPropertiesReply' = 'Reads the legacy profile text (Variable 2 about text, first-life text, born-on, URL, charter-member index or text, flags), filters the agent and publishes unsolicited replies.'
     'DirPlacesQuery' = 'Sends the viewer place query with the category byte, the always-empty region name and QueryStart paging, then correlates the reply by query id.'
     'DirPlacesReply' = 'Reads the variable QueryData id, place rows and status rows, pairs each row with its status by index and matches the pending query.'
     'DirFindQuery' = 'Sends the viewer directory query (Zerocoded when it shortens the datagram, QueryStart paging, DFQ flag masks) and correlates the reply by query id with a 20 s timeout.'
     'DirPeopleReply' = 'Reads the agent and query id plus variable person rows (name parts, group, online, reputation), matching the pending query and ignoring other agents.'
     'DirGroupsReply' = 'Reads the agent and query id plus variable group rows (name, members, search order), matching the pending query.'
+    'EstateCovenantRequest' = 'Sends the viewer covenant request (AgentData only) reliably and unencoded and resolves the next EstateCovenantReply with a 20 s deadline.'
+    'EstateCovenantReply' = 'Reads the covenant id and timestamp, the estate name and the estate owner, publishes an immutable event and reports a null covenant id as an estate without a covenant asset.'
     'EconomyData' = 'Reads the seventeen published economy values, caches them on the session and publishes an immutable event; the simulator sends it unprompted.'
     'TelehubInfo' = 'Reads the telehub object, its fallback transform and the spawn points, caches the hub and publishes it; a null object id clears the cached hub without an event.'
     'FeatureDisabled' = 'Reads the error text, agent and transaction and publishes a typed event only for this agent.'
@@ -130,6 +133,9 @@ $implemented = @{
 }
 
 $partial = @{
+    'DirEventsReply' = 'Reads the agent and query id plus variable event rows (owner, name, event id, date text, unix time, flags) and pairs each row with its status by index; a live query was answered.'
+    'DirLandQuery' = 'Sends the viewer land-for-sale query (sell-type flags, optional price/area limits, QueryStart paging). Offline test covers framing; a live mainland search was not answered, consistent with the UDPDeprecated reply.'
+    'DirLandReply' = 'Reads the agent and query id plus variable land rows (parcel id, name, auction/for-sale, price, area) and matches the pending query; no live reply has been observed.'
     'MoneyBalanceRequest' = 'Read-only own-agent balance query using the viewer null transaction ID; serialized, actor-bound pre-send snapshot and newer pure reply required. No uniquely correlated transaction or transfers.'
     'MoneyBalanceReply' = 'Typed own-agent currency/land-credit updates and optional raw transaction metadata, with stale rejection and redacted diagnostics. No payment workflow, transaction history or purchase notifications.'
     'RevokePermissions' = 'Queues object-scoped revocation of the authenticated avatar animation/override grants only; rejects server-unsupported bits. Script mask readback proves revocation, not ACK. No combined region-wide stop/reset/stand workflow.'

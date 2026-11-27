@@ -12,6 +12,17 @@ namespace LibFopSLop.LiveTests.Features
             // Both messages are simulator-initiated, so this waits a bounded window instead of requesting them. A region may
             // legitimately never send either one, which is reported rather than treated as a failure.
             var economy = (await TryWaitAsync(economies, TimeSpan.FromSeconds(20), token))?.Economy ?? owner.Regions.Economy;
+            EstateCovenant? covenant = null;
+            string covenantCode;
+            try
+            {
+                covenant = await owner.Parcels.GetCovenantAsync(token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                covenantCode = covenant.HasCovenant ? "EstateCovenantReceived" : "EstateHasNoCovenant";
+            }
+            catch (Exception error) when (error is ParcelException or TimeoutException)
+            {
+                covenantCode = "EstateCovenantNotAnswered";
+            }
             var telehub = (await TryWaitAsync(telehubs, TimeSpan.FromSeconds(5), token))?.Telehub ?? owner.Regions.Telehub;
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -27,6 +38,10 @@ namespace LibFopSLop.LiveTests.Features
                 telehubObject = telehub?.ObjectId,
                 telehubName = telehub?.Name,
                 spawnPoints = telehub?.SpawnPoints.Count,
+                covenantCode,
+                covenantId = covenant?.CovenantId,
+                estateName = covenant?.EstateName,
+                estateOwner = covenant?.EstateOwnerId,
             }));
         }
 

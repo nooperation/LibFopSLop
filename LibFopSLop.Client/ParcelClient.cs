@@ -39,6 +39,12 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Requests the parcel dwell counter by parcel local id and waits for the reply.</summary>
+        /// <summary>Requests the region estate covenant (EstateCovenantRequest) and reads EstateCovenantReply.</summary>
+        public Task<EstateCovenant> GetCovenantAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetEstateCovenantAsync(cancellationToken);
+        }
+
         public Task<SimParcelDwell> GetDwellAsync(int parcelLocalId, CancellationToken cancellationToken = default)
         {
             if (parcelLocalId <= 0)

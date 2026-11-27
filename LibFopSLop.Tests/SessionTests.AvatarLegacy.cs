@@ -73,6 +73,60 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task AvatarGroupsReplyIsRequestedThroughTheLegacyProfileAndPublished()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var target = new Guid("aaaa1111-bbbb-2222-cccc-3333dddd4444");
+                var requesting = client.Avatar.GetLegacyGroupsAsync(target, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.AvatarPropertiesRequest, token);
+                Assert.Equal(target, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+
+                var groupId = new Guid("1234abcd-5678-90ab-cdef-1234567890ab");
+                grid.Simulator.Send(MessageId.AvatarGroupsReply, 106, GroupsBody(GridFixture.Agent, target,
+                    [(0x1000UL, true, "Member", groupId, "Bad Coders", Guid.Empty)], listInProfile: true), PacketFlags.Reliable);
+                var groups = await requesting;
+                Assert.Equal(target, groups.AvatarId);
+                Assert.True(groups.ListInProfile);
+                Assert.Single(groups.Groups);
+                Assert.Equal("Bad Coders", groups.Groups[0].GroupName);
+                Assert.Equal("Member", groups.Groups[0].GroupTitle);
+                Assert.Equal(0x1000UL, groups.Groups[0].GroupPowers);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] GroupsBody(Guid agent, Guid avatar,
+            (ulong Powers, bool AcceptNotices, string Title, Guid GroupId, string GroupName, Guid Insignia)[] rows, bool listInProfile)
+        {
+            var body = new System.Collections.Generic.List<byte>();
+            body.AddRange(agent.ToByteArray(bigEndian: true));
+            body.AddRange(avatar.ToByteArray(bigEndian: true));
+            body.Add(checked((byte)rows.Length));
+            foreach (var row in rows)
+            {
+                body.AddRange(BitConverter.GetBytes(row.Powers));
+                body.Add(row.AcceptNotices ? (byte)1 : (byte)0);
+                AddString8(body, row.Title);
+                body.AddRange(row.GroupId.ToByteArray(bigEndian: true));
+                AddString8(body, row.GroupName);
+                body.AddRange(row.Insignia.ToByteArray(bigEndian: true));
+            }
+
+            body.Add(listInProfile ? (byte)1 : (byte)0);
+            return body.ToArray();
+        }
+
+
         private static byte[] LegacyProfileBody(Guid agent, Guid avatar, string about, string firstLifeAbout, string bornOn,
             string profileUrl, byte charterIndex, string charterText)
         {
