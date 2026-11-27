@@ -1,6 +1,8 @@
 using System.Text;
 using System.Collections.Concurrent;
 
+using LibFopSLop.Protocol.Http;
+
 namespace LibFopSLop.Client
 {
     public sealed class ChatClient
@@ -20,6 +22,20 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession();
         }
 
+        /// <summary>
+        /// Reads the pending offline messages through the ReadOfflineMsgs capability. Reading them marks them delivered,
+        /// so call once after login and use the returned list instead of polling.
+        /// </summary>
+        public async Task<IReadOnlyList<OfflineMessage>> FetchOfflineMessagesAsync(CancellationToken cancellationToken = default)
+        {
+            return await GetConnectedSession().FetchOfflineMessagesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Sends the legacy RetrieveInstantMessages request; any pending messages then arrive as normal IM events.</summary>
+        public Task RequestLegacyOfflineMessagesAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RequestLegacyOfflineMessagesAsync(cancellationToken);
+        }
         /// <summary>Locally suppresses text from a resident or object, including nearby chat from objects owned by that resident. Does not change the grid mute list.</summary>
         public void Mute(Guid id)
         {
@@ -28,6 +44,31 @@ namespace LibFopSLop.Client
             _muted.TryAdd(id, 0);
         }
 
+        /// <summary>
+        /// Persists a mute entry on the grid and applies it to local filtering. Server-side mute-list loading needs the legacy
+        /// xfer download this client does not run, so only entries created here are known and can be removed again.
+        /// </summary>
+        public async Task<ObjectMuteEntry> AddServerMuteAsync(Guid id, string name, ObjectMuteType type = ObjectMuteType.Agent,
+            uint flags = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(name);
+            var entry = await GetConnectedSession().ApplyMuteAsync(new ObjectMuteEntry(id, name, type, flags), cancellationToken).ConfigureAwait(false);
+            _muted.TryAdd(id, 0);
+            return entry;
+        }
+
+        /// <summary>Removes only a server mute this client applied, and stops filtering it locally.</summary>
+        public async Task RemoveServerMuteAsync(Guid id, string name, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(name);
+            await GetConnectedSession().RemoveMuteAsync(id, name, cancellationToken).ConfigureAwait(false);
+            _muted.TryRemove(id, out _);
+        }
+
+        /// <summary>Server mute entries this client applied during this session, not the grid's whole list.</summary>
+        public IReadOnlyList<ObjectMuteEntry> AppliedServerMutes => GetConnectedSession().AppliedMutes;
         public void Unmute(Guid id)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);

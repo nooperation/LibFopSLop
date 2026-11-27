@@ -31,6 +31,14 @@ namespace LibFopSLop.Client
         private async Task<ObjectPhysicsSnapshot> SetObjectPhysicsCoreAsync(Guid objectId, ObjectPhysicsChange change, CancellationToken token)
         {
             var context = GetRegionContext();
+            if (change.ShapeType == ObjectPhysicsShapeType.ConvexHull
+                && _simulatorFeatures is { PhysicsShapeTypesReported: true } features
+                && features.SupportsPhysicsShapeType("Convex") == false
+                && features.SupportsPhysicsShapeType("ConvexHull") == false)
+            {
+                throw new ObjectException("ObjectPhysicsShapeUnsupportedByRegion", objectId);
+            }
+
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var ct = regionStop.Token;
             await Objects.EnsureOwnedAsync(objectId, ct, requireModify: true).ConfigureAwait(false);

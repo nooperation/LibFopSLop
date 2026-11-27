@@ -54,11 +54,35 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "object-take-copy"] or ["--bots", "2", "--feature", "object-take-copy"] => (2, "object-take-copy"),
                 ["--feature", "object-rez-inventory"] or ["--bots", "2", "--feature", "object-rez-inventory"] => (2, "object-rez-inventory"),
                 ["--feature", "object-inventory-metadata"] or ["--bots", "2", "--feature", "object-inventory-metadata"] => (2, "object-inventory-metadata"),
+                ["--feature", "object-sale-info"] or ["--bots", "2", "--feature", "object-sale-info"] => (2, "object-sale-info"),
+                ["--feature", "object-drag"] or ["--bots", "2", "--feature", "object-drag"] => (2, "object-drag"),
+                ["--feature", "object-surface"] or ["--bots", "2", "--feature", "object-surface"] => (2, "object-surface"),
+                ["--feature", "object-shape-parameters"] or ["--bots", "2", "--feature", "object-shape-parameters"] => (2, "object-shape-parameters"),
+                ["--feature", "object-extra-params"] or ["--bots", "2", "--feature", "object-extra-params"] => (2, "object-extra-params"),
+                ["--feature", "object-duplicate"] or ["--bots", "2", "--feature", "object-duplicate"] => (2, "object-duplicate"),
+                ["--feature", "object-ownership"] or ["--bots", "2", "--feature", "object-ownership"] => (2, "object-ownership"),
+                ["--feature", "object-properties-family"] or ["--bots", "2", "--feature", "object-properties-family"] => (2, "object-properties-family"),
+                ["--feature", "sound-observation"] or ["--bots", "2", "--feature", "sound-observation"] => (2, "sound-observation"),
+                ["--feature", "object-attach-drop"] or ["--bots", "2", "--feature", "object-attach-drop"] => (2, "object-attach-drop"),
+                ["--feature", "simulator-features"] or ["--bots", "2", "--feature", "simulator-features"] => (2, "simulator-features"),
+                ["--feature", "profile-image"] or ["--bots", "2", "--feature", "profile-image"] => (2, "profile-image"),
+                ["--feature", "coarse-location"] or ["--bots", "2", "--feature", "coarse-location"] => (2, "coarse-location"),
+                ["--feature", "region-diagnostics"] or ["--bots", "2", "--feature", "region-diagnostics"] => (2, "region-diagnostics"),
+                ["--feature", "mute-list"] or ["--bots", "2", "--feature", "mute-list"] => (2, "mute-list"),
+                ["--feature", "parcel-read"] or ["--bots", "2", "--feature", "parcel-read"] => (2, "parcel-read"),
+                ["--feature", "offline-messages"] or ["--bots", "2", "--feature", "offline-messages"] => (2, "offline-messages"),
+                ["--feature", "asset-upload"] or ["--bots", "2", "--feature", "asset-upload"] => (2, "asset-upload"),
+                ["--feature", "profile-picks-classifieds"] or ["--bots", "2", "--feature", "profile-picks-classifieds"] => (2, "profile-picks-classifieds"),
+                ["--feature", "environment-eep"] or ["--bots", "2", "--feature", "environment-eep"] => (2, "environment-eep"),
+                ["--feature", "group-account"] or ["--bots", "2", "--feature", "group-account"] => (2, "group-account"),
+                ["--feature", "object-media"] or ["--bots", "2", "--feature", "object-media"] => (2, "object-media"),
+                ["--feature", "pbr-material"] or ["--bots", "2", "--feature", "pbr-material"] => (2, "pbr-material"),
                 ["--feature", "object-physics"] or ["--bots", "2", "--feature", "object-physics"] => (2, "object-physics"),
                 ["--feature", "object-click-action"] or ["--bots", "2", "--feature", "object-click-action"] => (2, "object-click-action"),
                 ["--feature", "task-inventory-copy"] or ["--bots", "2", "--feature", "task-inventory-copy"] => (2, "task-inventory-copy"),
                 ["--feature", "personal-script-upload"] or ["--bots", "2", "--feature", "personal-script-upload"] => (2, "personal-script-upload"),
                 ["--feature", "personal-task-script"] or ["--bots", "2", "--feature", "personal-task-script"] => (2, "personal-task-script"),
+                ["--feature", "personal-task-notecard"] or ["--bots", "2", "--feature", "personal-task-notecard"] => (2, "personal-task-notecard"),
                 ["--feature", "script-controls"] or ["--bots", "2", "--feature", "script-controls"] => (2, "script-controls"),
                 ["--feature", "teleport-local"] or ["--bots", "2", "--feature", "teleport-local"] => (2, "teleport-local"),
                 ["--feature", "object-script-control"] or ["--bots", "2", "--feature", "object-script-control"] => (2, "object-script-control"),
@@ -84,7 +108,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|script-controls|teleport-local"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|coarse-location|region-diagnostics|mute-list|parcel-read|offline-messages|asset-upload|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -165,6 +189,7 @@ namespace LibFopSLop.LiveTests
             }
 
             using var firstPositions = clients[0].Subscribe<AvatarPositionEvent>();
+            using var firstMemberships = clients[0].Subscribe<GroupMembershipEvent>();
             using var firstRegion = clients[0].Subscribe<RegionEnteredEvent>();
             var observers = clients.Select((client, index) => ObserveAsync(client, index + 1)).ToArray();
             var activeBot = 1;
@@ -185,10 +210,11 @@ namespace LibFopSLop.LiveTests
                 if (feature is "objects" or "object-editing" or "object-linking" or "object-inventory" or "object-scripts"
                     or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
                     or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "object-inventory-metadata"
-                    or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload" or "personal-task-script")
+                    or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload" or "personal-task-script" or "personal-task-notecard" or "object-sale-info"
+                    or "object-drag" or "object-surface" or "object-shape-parameters" or "object-extra-params" or "object-duplicate" or "object-ownership" or "object-properties-family" or "sound-observation" or "object-attach-drop" or "object-media" or "pbr-material")
                 {
                     if (feature is "object-scripts" or "object-script-upload" or "object-script-control" or "object-touch" or "object-seating" or "script-permissions" or "script-dialogs"
-                        or "script-permission-revoke" or "script-controls" or "personal-task-script")
+                        or "script-permission-revoke" or "script-controls" or "personal-task-script" or "personal-task-notecard" or "sound-observation")
                     {
                         await using var regionReader = firstRegion.ReadAllAsync(token).GetAsyncEnumerator(token);
                         if (await regionReader.MoveNextAsync() == false)
@@ -210,11 +236,24 @@ namespace LibFopSLop.LiveTests
                         "object-take-copy" => (id, cancellationToken) => ObjectInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-rez-inventory" => (id, cancellationToken) => InventoryObjectRezChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-inventory-metadata" => (id, cancellationToken) => ObjectInventoryMetadataChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-sale-info" => (id, cancellationToken) => ObjectSaleInfoChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-drag" => (id, cancellationToken) => ObjectDragChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-surface" => (id, cancellationToken) => ObjectSurfaceChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-shape-parameters" => (id, cancellationToken) => ObjectShapeParameterChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-extra-params" => (id, cancellationToken) => ObjectExtraParamChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-duplicate" => (id, cancellationToken) => ObjectDuplicateChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-media" => (id, cancellationToken) => ObjectMediaChecks.RunAsync(clients[0], id, cancellationToken),
+                        "pbr-material" => (id, cancellationToken) => PbrMaterialChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-ownership" => (id, cancellationToken) => ObjectOwnershipChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-properties-family" => (id, cancellationToken) => ObjectPropertiesFamilyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "sound-observation" => (id, cancellationToken) => SoundObservationChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-attach-drop" => (id, cancellationToken) => ObjectAttachDropChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-physics" => (id, cancellationToken) => ObjectPhysicsChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-click-action" => (id, cancellationToken) => ObjectClickActionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "task-inventory-copy" => (id, cancellationToken) => TaskInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "personal-script-upload" => (id, cancellationToken) => PersonalScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "personal-task-script" => (id, cancellationToken) => PersonalTaskScriptInsertionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "personal-task-notecard" => (id, cancellationToken) => TaskNotecardChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-scripts" => (id, cancellationToken) => ObjectScriptChecks.RunAsync(clients[0], id, cancellationToken),
                         "object-script-upload" => (id, cancellationToken) => ObjectScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-script-source" => (id, cancellationToken) => ObjectScriptSourceChecks.RunAsync(clients[0], id, cancellationToken),
@@ -230,6 +269,50 @@ namespace LibFopSLop.LiveTests
                         _ => null,
                     };
                     await ObjectLifecycleChecks.RunAsync(clients[0], clients[1], firstPositions, token, experiment);
+                }
+                else if (feature == "simulator-features")
+                {
+                    await FeaturesChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "offline-messages")
+                {
+                    await OfflineMessageChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "parcel-read")
+                {
+                    await ParcelReadChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "mute-list")
+                {
+                    await MuteListChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "region-diagnostics")
+                {
+                    await RegionDiagnosticsChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "coarse-location")
+                {
+                    await CoarseLocationChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "profile-image")
+                {
+                    await ProfileImageChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "group-account")
+                {
+                    await GroupAccountChecks.RunAsync(clients[0], clients[1], firstMemberships, token);
+                }
+                else if (feature == "environment-eep")
+                {
+                    await EnvironmentChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "profile-picks-classifieds")
+                {
+                    await AvatarPropertiesChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "asset-upload")
+                {
+                    await AssetUploadChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "animations")
                 {

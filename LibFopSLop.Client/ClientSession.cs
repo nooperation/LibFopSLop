@@ -20,7 +20,7 @@ namespace LibFopSLop.Client
         private readonly SceneTracker _scene;
         private readonly DisplayNameController _names;
         internal GroupAdministration GroupAdministration { get; }
-        private readonly ChannelWriter<ClientEvent> _events;
+        private readonly ClientEventHub _events;
         private readonly bool _receiveNearbyChat;
         private readonly Func<Guid, bool> _isChatMuted;
         private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(
@@ -80,7 +80,7 @@ namespace LibFopSLop.Client
 
         public ClientSession(
             SessionServices services,
-            ChannelWriter<ClientEvent> events,
+            ClientEventHub events,
             bool receiveNearbyChat,
             string username,
             LoginCredential credential,
@@ -543,6 +543,9 @@ namespace LibFopSLop.Client
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAttachmentObjects(packet, login);
                     break;
+                case MessageId.ObjectUpdateCached when _circuitConfirmed == true:
+                    Objects.Observe(packet, login.RegionHandle);
+                    break;
                 case MessageId.KillObject when _circuitConfirmed && _closing == false:
                     Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
@@ -582,6 +585,36 @@ namespace LibFopSLop.Client
                     }
 
                     break;
+                case MessageId.ParcelProperties or MessageId.ParcelDwellReply when _circuitConfirmed == true:
+                    ObserveParcels(packet);
+                    break;
+                case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _circuitConfirmed == true:
+                    ObserveMuteListNotifications(packet);
+                    break;
+                case MessageId.RegionInfo or MessageId.SimStats or MessageId.SimulatorViewerTimeMessage when _circuitConfirmed == true:
+                    ObserveRegionDiagnostics(packet);
+                    break;
+                case MessageId.ObjectAnimation when _circuitConfirmed == true:
+                    ObserveObjectAnimation(packet);
+                    break;
+                case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound when _circuitConfirmed == true:
+                    ObserveSounds(packet);
+                    break;
+                case MessageId.CoarseLocationUpdate when _circuitConfirmed == true:
+                    ObserveCoarseLocations(packet);
+                    break;
+                case MessageId.ObjectPropertiesFamily when _circuitConfirmed == true:
+                    ObserveObjectPropertiesFamily(packet);
+                    break;
+                case MessageId.AvatarClassifiedReply or MessageId.PickInfoReply or MessageId.ClassifiedInfoReply when _circuitConfirmed == true:
+                    ObserveAvatarProperties(packet);
+                    break;
+                case MessageId.GenericMessage when _circuitConfirmed == true:
+                    ObserveGenericMessage(packet);
+                    break;
+                case MessageId.GenericStreamingMessage when _circuitConfirmed == true:
+                    ObserveGenericStreamingMessage(packet);
+                    break;
                 case MessageId.ObjectProperties when _ready == true && _closing == false:
                     Objects.Observe(packet, login.RegionHandle);
                     break;
@@ -610,6 +643,9 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.LeaveGroupReply when _ready && !_closing:
                     HandleGroupPacket(packet, login.Agent);
+                    break;
+                case MessageId.GroupAccountSummaryReply or MessageId.GroupAccountDetailsReply or MessageId.GroupAccountTransactionsReply when _ready && !_closing:
+                    ObserveGroupAccount(packet);
                     break;
                 case MessageId.GroupProfileReply or MessageId.GroupRoleMembersReply or MessageId.EjectGroupMemberReply or MessageId.GroupNoticesListReply when _ready && !_closing:
                     GroupAdministration.HandleReply(packet, login.Agent);

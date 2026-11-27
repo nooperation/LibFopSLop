@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Numerics;
+using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
@@ -257,6 +259,85 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        internal static byte[] ObjectDuplicate(Guid agent, Guid session, Guid groupId, Vector3 offset, uint flags, ReadOnlySpan<uint> localIds)
+        {
+            const int GroupAndOffsetSize = GuidSize + 3 * sizeof(float) + sizeof(uint);
+            var body = AgentBody(agent, session, GroupAndOffsetSize + BlockCountSize + localIds.Length * sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId); // AgentData.GroupID, the viewer's active group
+            writer.Vector(offset); // SharedData.Offset
+            writer.UInt32(flags); // SharedData.DuplicateFlags
+            writer.BlockCount(checked((byte)localIds.Length));
+            foreach (var localId in localIds)
+            {
+                writer.UInt32(localId);
+            }
+
+            return body;
+        }
+
+        internal static byte[] ObjectDuplicateOnRay(Guid agent, Guid session, Guid groupId, Vector3 rayStart, Vector3 rayEnd,
+            bool bypassRaycast, bool rayEndIsIntersection, bool copyCenters, bool copyRotates, Guid rayTargetId, uint flags,
+            ReadOnlySpan<uint> localIds)
+        {
+            const int AgentDataSizeWithRay = GuidSize + 2 * 3 * sizeof(float) + 4 * sizeof(byte) + GuidSize + sizeof(uint);
+            var body = AgentBody(agent, session, AgentDataSizeWithRay + BlockCountSize + localIds.Length * sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId);
+            writer.Vector(rayStart);
+            writer.Vector(rayEnd);
+            writer.Bool(bypassRaycast);
+            writer.Bool(rayEndIsIntersection);
+            writer.Bool(copyCenters);
+            writer.Bool(copyRotates);
+            writer.Guid(rayTargetId);
+            writer.UInt32(flags);
+            writer.BlockCount(checked((byte)localIds.Length));
+            foreach (var localId in localIds)
+            {
+                writer.UInt32(localId);
+            }
+
+            return body;
+        }
+        internal static byte[] RequestObjects(Guid agent, Guid session, ReadOnlySpan<uint> localIds)        {
+            const byte FullCacheMiss = 0;
+            var body = AgentBody(agent, session, BlockCountSize + localIds.Length * (sizeof(byte) + sizeof(uint)));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(checked((byte)localIds.Length));
+            foreach (var localId in localIds)
+            {
+                writer.UInt8(FullCacheMiss);
+                writer.UInt32(localId);
+            }
+
+            return body;
+        }
+
+        internal static bool TryReadCachedObjectIds(ReadOnlySpan<byte> body, ulong region, out uint[] localIds)
+        {
+            localIds = [];
+            if (ReadObjectHeader(ref body, region, out var count) == false)
+            {
+                return false;
+            }
+
+            const int CachedRowSize = sizeof(uint) + sizeof(uint) + sizeof(uint);
+            if (body.Length != count * CachedRowSize)
+            {
+                return false;
+            }
+
+            var ids = new uint[count];
+            for (var index = 0; index < count; index++)
+            {
+                ids[index] = BinaryPrimitives.ReadUInt32LittleEndian(body[(index * CachedRowSize)..]);
+            }
+
+            localIds = ids;
+            return true;
+        }
+
         internal static byte[] ObjectTransform(Guid agent, Guid session, uint localId, Vector3? position, Quaternion? rotation, Vector3? scale, bool linkedSet, bool uniformScale)
         {
             const byte PositionFlag = 1;
@@ -286,6 +367,29 @@ namespace LibFopSLop.Protocol.Wire
                 writer.Vector(newScale);
             }
 
+            return body;
+        }
+
+        internal static byte[] ObjectSaleInfo(Guid agent, Guid session, uint localId, byte saleType, int salePrice)
+        {
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + sizeof(byte) + sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            writer.UInt8(saleType);
+            writer.Int32(salePrice);
+            return body;
+        }
+
+        internal static byte[] ObjectImage(Guid agent, Guid session, uint localId, string mediaUrl, ReadOnlySpan<byte> textureEntry)
+        {
+            var mediaSize = mediaUrl.Length == 0 ? 0 : Encoding.UTF8.GetByteCount(mediaUrl) + 1;
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + sizeof(byte) + mediaSize + sizeof(ushort) + textureEntry.Length);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            writer.String8(mediaUrl);
+            writer.Binary16(textureEntry);
             return body;
         }
 

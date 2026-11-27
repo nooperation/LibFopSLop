@@ -1,0 +1,81 @@
+using System.Buffers.Binary;
+using System.Text;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed class SimTextureEntryTests
+    {
+        [Fact]
+        public void SingleFaceTextureEntryMatchesTheViewerFieldLayoutAndRoundTrips()
+        {
+            var texture = new Guid("11111111-2222-3333-4444-555555555555");
+            var material = new Guid("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+            var face = new SimTextureFace(texture, 10, 20, 30, 40, 1.5f, 2.5f, 100, -200, 500, 0x0A, 0x0B, 0x0C, material);
+            var encoded = SimTextureEntries.Encode([face]);
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            writer.Write(texture.ToByteArray(bigEndian: true));
+            writer.Write((byte)0);
+            writer.Write(new byte[] { 245, 235, 225, 215 });
+            writer.Write((byte)0);
+            writer.Write(1.5f);
+            writer.Write((byte)0);
+            writer.Write(2.5f);
+            writer.Write((byte)0);
+            writer.Write((short)100);
+            writer.Write((byte)0);
+            writer.Write((short)-200);
+            writer.Write((byte)0);
+            writer.Write((short)500);
+            writer.Write((byte)0);
+            writer.Write((byte)0x0A);
+            writer.Write((byte)0);
+            writer.Write((byte)0x0B);
+            writer.Write((byte)0);
+            writer.Write((byte)0x0C);
+            writer.Write((byte)0);
+            writer.Write(material.ToByteArray(bigEndian: true));
+            Assert.Equal(stream.ToArray(), encoded);
+            Assert.Equal(new[] { face }, SimTextureEntries.Decode(encoded, 1));
+        }
+
+        [Fact]
+        public void MultiFaceTextureEntryUsesDefaultAndExceptionGroupsAndRoundTrips()
+        {
+            var first = new Guid("00000000-0000-0000-0000-0000000000a1");
+            var second = new Guid("00000000-0000-0000-0000-0000000000a2");
+            SimTextureFace Make(Guid texture, byte red)
+            {
+                return new SimTextureFace(texture, red, 0, 0, 255, 1, 1, 0, 0, 0, 0, 0, 0, Guid.Empty);
+            }
+
+            SimTextureFace[] faces = [Make(first, 10), Make(first, 10), Make(first, 10), Make(second, 20), Make(second, 20), Make(second, 20)];
+            var encoded = SimTextureEntries.Encode(faces);
+            Assert.Equal(second, new Guid(encoded.AsSpan(0, 16), bigEndian: true));
+            Assert.Equal((byte)0x07, encoded[16]);
+            Assert.Equal(first, new Guid(encoded.AsSpan(17, 16), bigEndian: true));
+            Assert.Equal((byte)0, encoded[33]);
+            Assert.Equal(faces, SimTextureEntries.Decode(encoded, faces.Length));
+        }
+
+        [Theory]
+        [InlineData(0, 1)]
+        [InlineData(4, 1)]
+        [InlineData(8, 1)]
+        [InlineData(16, 1)]
+        [InlineData(65, 2)]
+        public void TextureEntryRejectsTruncatedOrUnsupportedBlobs(int length, int faceCount)
+        {
+            Assert.Throws<SimTextureEntryException>(() => SimTextureEntries.Decode(new byte[length], faceCount));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(46)]
+        public void TextureEntryEncodeRejectsUnsupportedFaceCounts(int faceCount)
+        {
+            Assert.Throws<SimTextureEntryException>(() => SimTextureEntries.Encode(new SimTextureFace[faceCount]));
+        }
+    }
+}

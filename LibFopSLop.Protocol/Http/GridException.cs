@@ -29,6 +29,7 @@ namespace LibFopSLop.Protocol.Http
         UploadChargeNotAllowed,
         ResidentSearchRejected,
         ObjectPhysicsRequestRejected,
+        ObjectMediaRejected,
     }
 
     /// <summary>A grid failure with no remote text, credentials, capability URLs, or inner exception.</summary>
@@ -74,6 +75,7 @@ namespace LibFopSLop.Protocol.Http
                 GridErrorCode.UploadChargeNotAllowed => "Paid uploads are not authorized by this client.",
                 GridErrorCode.ObjectPhysicsRequestRejected => "The simulator rejected the object physics query.",
                 GridErrorCode.ResidentSearchRejected => "The resident search service rejected the query.",
+                GridErrorCode.ObjectMediaRejected => "The region media service rejected the request.",
                 _ => "The grid request failed.",
             };
         }

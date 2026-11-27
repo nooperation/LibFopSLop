@@ -22,6 +22,18 @@ namespace LibFopSLop.Client
 
     public sealed class AnimationsClient
     {
+        /// <summary>Latest signaled object-animation state for one animated object, or null when none has arrived.</summary>
+        public ObjectAnimationState? GetObjectState(Guid objectId)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectAnimationState(objectId);
+        }
+
+        /// <summary>Every animated object whose signaled state the simulator has reported, bounded to 1024 objects.</summary>
+        public IReadOnlyList<ObjectAnimationState> GetObjectStates()
+        {
+            return _client.GetConnectedSession().GetObjectAnimationStates();
+        }
         private readonly SecondLifeClient _client;
 
         internal AnimationsClient(SecondLifeClient client)

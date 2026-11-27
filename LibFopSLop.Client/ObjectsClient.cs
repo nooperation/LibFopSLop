@@ -70,6 +70,12 @@ namespace LibFopSLop.Client
         public bool UniformScale { get; init; }
     }
 
+    /// <summary>Parent-relative transform for one linked child part; roots use <see cref="ObjectTransform"/>.</summary>
+    public sealed record ObjectPartTransform(Vector3? Position = null, Quaternion? Rotation = null, Vector3? Scale = null)
+    {
+        public bool UniformScale { get; init; }
+    }
+
     /// <summary>Position is the requested surface/raycast endpoint, not a forced stored-object center or transform.</summary>
     public sealed record InventoryObjectPlacement(Vector3 Position)
     {
@@ -140,6 +146,42 @@ namespace LibFopSLop.Client
         Ignore = 9,
     }
 
+    public enum ObjectSaleType : byte
+    {
+        NotForSale = 0,
+        Original = 1,
+        Copy = 2,
+        Contents = 3,
+    }
+
+    /// <summary>Viewer volume parameters in wire quanta. Prefer PrimitiveKind presets for the four basic shapes.</summary>
+    public sealed record ObjectShapeParameters
+    {
+        public byte PathCurve { get; init; } = 0x10;
+        public byte ProfileCurve { get; init; } = 1;
+        public ushort PathBegin { get; init; }
+        public ushort PathEnd { get; init; }
+        public byte PathScaleX { get; init; } = 100;
+        public byte PathScaleY { get; init; } = 100;
+        public byte PathShearX { get; init; }
+        public byte PathShearY { get; init; }
+        public sbyte PathTwist { get; init; }
+        public sbyte PathTwistBegin { get; init; }
+        public sbyte PathRadiusOffset { get; init; }
+        public sbyte PathTaperX { get; init; }
+        public sbyte PathTaperY { get; init; }
+        public byte PathRevolutions { get; init; }
+        public sbyte PathSkew { get; init; }
+        public ushort ProfileBegin { get; init; }
+        public ushort ProfileEnd { get; init; }
+        public ushort ProfileHollow { get; init; }
+    }
+
+    /// <summary>Sale type and non-negative price; NotForSale sends the supplied price unchanged.</summary>
+    public sealed record ObjectSale(ObjectSaleType Type, int Price);
+
+    public sealed record ObjectSaleUpdatedEvent(Guid ObjectId, ObjectSale Sale) : ClientEvent;
+
     public sealed record WorldObjectSnapshot(
         Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3? Position,
         Quaternion? Rotation, Vector3? Scale, ObjectFlags Flags, ObjectProperties? Properties)
@@ -148,10 +190,18 @@ namespace LibFopSLop.Client
         public byte? MaterialFlags { get; init; }
         public ObjectClickAction? ClickAction { get; init; }
         public PrimitiveKind? Kind { get; init; }
+        public ObjectShapeParameters? Shape { get; init; }
+        public SimExtraParams? ExtraParams { get; init; }
     }
 
     public sealed record ObjectChangedEvent(SceneChange Change, WorldObjectSnapshot Object) : ClientEvent;
     public sealed record ObjectOperationUnconfirmedEvent(string Operation, Guid? ObjectId, string Code) : ClientEvent;
+    public sealed record ObjectDraggedEvent(Guid ObjectId, Vector3 RequestedDestination, WorldObjectSnapshot Result) : ClientEvent;
+
+    /// <summary>Confirmed texture UUID on one face of a legacy texture-entry block.</summary>
+    public sealed record ObjectSurface(Guid ObjectId, int Face, Guid TextureId, int FaceCount);
+
+    public sealed record ObjectSurfaceUpdatedEvent(ObjectSurface Surface) : ClientEvent;
 
     public sealed class ObjectException(string code, Guid? objectId = null) : Exception(code)
     {
@@ -343,6 +393,225 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetClickActionAsync(objectId, action, cancellationToken);
         }
 
+        /// <summary>Sets an owned modifiable root's for-sale state and confirms the properties readback.</summary>
+        public Task<ObjectProperties> SetSaleInfoAsync(Guid objectId, ObjectSale sale, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(sale);
+            if (Enum.IsDefined(sale.Type) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(sale), "Use a defined sale type.");
+            }
+            if (sale.Price < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(sale), "Use a non-negative sale price.");
+            }
+
+            return _client.GetConnectedSession().Objects.SetSaleInfoAsync(objectId, sale, cancellationToken);
+        }
+
+        /// <summary>Drags an owned modifiable world root toward a region position and requires observed movement.</summary>
+        public Task<WorldObjectSnapshot> DragAsync(Guid objectId, Vector3 destination, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ValidatePosition(destination);
+            return _client.GetConnectedSession().Objects.DragAsync(objectId, destination, cancellationToken);
+        }
+
+        /// <summary>Sets one face texture on an owned modifiable root while preserving the other faces' texture-entry fields.</summary>
+        public Task<ObjectSurface> SetSurfaceTextureAsync(Guid objectId, int face, Guid textureId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            ArgumentOutOfRangeException.ThrowIfEqual(textureId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.SetSurfaceTextureAsync(objectId, face, textureId, cancellationToken);
+        }
+
+        /// <summary>Edits an owned modifiable root's packed viewer volume parameters and requires matching full-state readback.</summary>
+        public Task<WorldObjectSnapshot> SetShapeParametersAsync(Guid objectId, ObjectShapeParameters shape, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(shape);
+            return _client.GetConnectedSession().Objects.SetShapeParametersAsync(objectId, shape, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends the viewer's raw ObjectOwner header: a null owner with a group deeds to that group, a null owner and group
+        /// releases ownership, and a non-null owner claims it. Requires object-deed group power for deeding.
+        /// </summary>
+        public Task<ObjectProperties> SetOwnerAsync(Guid objectId, Guid ownerId, Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (ownerId != Guid.Empty && groupId != Guid.Empty && ownerId != groupId)
+            {
+                throw new ArgumentException("An agent owner cannot be combined with an unrelated group; clear the group or deed the object to it.", nameof(groupId));
+            }
+
+            return _client.GetConnectedSession().Objects.SetOwnerAsync(objectId, ownerId, groupId, cancellationToken);
+        }
+
+        /// <summary>Claims an owned root for the logged-in agent, optionally associating it with a group.</summary>
+        public Task<ObjectProperties> ClaimAsync(Guid objectId, Guid? groupId = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return SetOwnerAsync(objectId, _client.GetConnectedSession().AgentId, groupId ?? Guid.Empty, cancellationToken);
+        }
+
+        /// <summary>Deeds an owned root to a group with the viewer's null-owner header; needs object-deed power in that group.</summary>
+        public Task<ObjectProperties> DelegateToGroupAsync(Guid objectId, Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return SetOwnerAsync(objectId, Guid.Empty, groupId, cancellationToken);
+        }
+
+        /// <summary>Releases ownership with the viewer's null owner and null group; estate or god powers normally apply.</summary>
+        public Task<ObjectProperties> ReleaseOwnershipAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return SetOwnerAsync(objectId, Guid.Empty, Guid.Empty, cancellationToken);
+        }
+
+        /// <summary>Attaches an owned world root to an attachment point and confirms that it became an attachment.</summary>
+        public Task<WorldObjectSnapshot> AttachAsync(Guid objectId, AttachmentPoint point, Quaternion? rotation = null,
+            bool addToExisting = true, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().AttachObjectAsync(objectId, point, rotation, addToExisting, cancellationToken);
+        }
+
+        /// <summary>Drops an attachment as a world root at its current position and confirms the parent is cleared.</summary>
+        public Task<WorldObjectSnapshot> DropAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().DropAttachmentAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Detaches an attachment back into inventory; the new inventory item is not identified by any reply.</summary>
+        public Task DetachAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().DetachAttachmentAsync(objectId, cancellationToken);
+        }
+        /// <summary>Requests the hover/pay identity document for one object and waits for its matching reply.</summary>
+        public Task<ObjectPropertiesFamily> GetPropertiesFamilyAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectPropertiesFamilyAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Sets the object's group association, or clears it with an empty ID.</summary>
+        public Task<ObjectProperties> SetGroupAsync(Guid objectId, Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.SetGroupAsync(objectId, groupId, cancellationToken);
+        }
+
+
+        /// <summary>Toggles the search-inclusion object flag and confirms it through full-update flags.</summary>
+        /// <summary>Sets one face's PBR material override JSON through the ModifyMaterialParams capability.</summary>
+        public Task SetMaterialOverrideAsync(Guid objectId, int face, string gltfJson, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            ArgumentNullException.ThrowIfNull(gltfJson);
+            return _client.GetConnectedSession().SetMaterialOverrideAsync(objectId, face, gltfJson, cancellationToken);
+        }
+
+        /// <summary>Clears one face's PBR material override.</summary>
+        public Task ClearMaterialOverrideAsync(Guid objectId, int face, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            return _client.GetConnectedSession().ClearMaterialOverrideAsync(objectId, face, cancellationToken);
+        }
+        /// <summary>Reads every face's media settings through the ObjectMedia capability.</summary>
+        public Task<Protocol.Http.ObjectMedia> GetMediaAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectMediaAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Replaces every face's media settings and confirms them through a fresh read.</summary>
+        public Task<Protocol.Http.ObjectMedia> SetMediaAsync(Guid objectId, IReadOnlyList<Protocol.Http.ObjectMediaEntry> faces, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(faces);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().SetObjectMediaAsync(objectId, faces, cancellationToken);
+        }
+
+        /// <summary>Asks the region to navigate one media face to a URL; the simulator broadcasts the new URL.</summary>
+        public Task NavigateMediaAsync(Guid objectId, int face, string url, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            ArgumentNullException.ThrowIfNull(url);
+            return _client.GetConnectedSession().NavigateObjectMediaAsync(objectId, face, url, cancellationToken);
+        }
+        public Task<WorldObjectSnapshot> SetIncludeInSearchAsync(Guid objectId, bool includeInSearch, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.SetIncludeInSearchAsync(objectId, includeInSearch, cancellationToken);
+        }
+        /// <summary>Duplicates an owned copyable root with a region-local offset and returns the new owned root.</summary>
+        public Task<WorldObjectSnapshot> DuplicateAsync(Guid objectId, Vector3 offset, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().DuplicateObjectAsync(objectId, offset, cancellationToken);
+        }
+
+        /// <summary>Duplicates an owned copyable root along the create tool's ray; the server decides the final placement.</summary>
+        public Task<WorldObjectSnapshot> DuplicateOnRayAsync(Guid objectId, ObjectDuplicateRay ray, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(ray);
+            return _client.GetConnectedSession().DuplicateObjectOnRayAsync(objectId, ray, cancellationToken);
+        }
+        /// <summary>Enables the object light extra parameter and confirms the packed values through full-update readback.</summary>
+        public Task<WorldObjectSnapshot> SetLightAsync(Guid objectId, ObjectLight light, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(light);
+            return _client.GetConnectedSession().SetObjectLightAsync(objectId, light, cancellationToken);
+        }
+
+        /// <summary>Turns the object light off using the parameter data the simulator last reported.</summary>
+        public Task<WorldObjectSnapshot> ClearLightAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().ClearObjectLightAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Enables flexible-path parameters; the grid stores tension, drag, gravity and wind in tenths.</summary>
+        public Task<WorldObjectSnapshot> SetFlexibleAsync(Guid objectId, ObjectFlexible flexible, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(flexible);
+            return _client.GetConnectedSession().SetObjectFlexibleAsync(objectId, flexible, cancellationToken);
+        }
+
+        /// <summary>Turns flexible-path off using the parameter data the simulator last reported.</summary>
+        public Task<WorldObjectSnapshot> ClearFlexibleAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().ClearObjectFlexibleAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Assigns a sculpt map and sculpt type to a primitive and confirms both by readback.</summary>
+        public Task<WorldObjectSnapshot> SetSculptAsync(Guid objectId, ObjectSculpt sculpt, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(sculpt);
+            return _client.GetConnectedSession().SetObjectSculptAsync(objectId, sculpt, cancellationToken);
+        }
+
+        /// <summary>Assigns a projector light texture and its direction vector to a primitive.</summary>
+        public Task<WorldObjectSnapshot> SetLightImageAsync(Guid objectId, ObjectLightImage lightImage, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(lightImage);
+            return _client.GetConnectedSession().SetObjectLightImageAsync(objectId, lightImage, cancellationToken);
+        }
+
         public Task<WorldObjectSnapshot> SetBehaviorAsync(Guid objectId, ObjectBehavior behavior, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
@@ -415,6 +684,35 @@ namespace LibFopSLop.Client
             }
 
             return _client.GetConnectedSession().Objects.SetTransformAsync(objectId, transform, cancellationToken);
+        }
+
+        /// <summary>Edits one linked child part relative to its root; the root itself uses SetTransformAsync.</summary>
+        public Task<WorldObjectSnapshot> SetPartTransformAsync(Guid objectId, ObjectPartTransform transform, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(transform);
+            if (transform.Position is null && transform.Rotation is null && transform.Scale is null)
+            {
+                throw new ArgumentException("Supply a position, rotation, or scale.", nameof(transform));
+            }
+            if (transform.UniformScale == true && transform.Scale is null)
+            {
+                throw new ArgumentException("Uniform scale requires a new scale.", nameof(transform));
+            }
+            if (transform.Position is { } position)
+            {
+                ValidatePartPosition(position);
+            }
+            if (transform.Rotation is { } rotation)
+            {
+                ValidateRotation(rotation);
+            }
+            if (transform.Scale is { } scale)
+            {
+                ValidateScale(scale);
+            }
+
+            return _client.GetConnectedSession().Objects.SetPartTransformAsync(objectId, transform, cancellationToken);
         }
 
         public Task<ObjectProperties> GetPropertiesAsync(Guid objectId, CancellationToken cancellationToken = default)
@@ -549,6 +847,16 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(position), "Use finite coordinates within the current region.");
             }
 
+        }
+
+        internal static void ValidatePartPosition(Vector3 position)
+        {
+            // Linked part positions are parent-relative offsets, so negative components are valid.
+            const float MaximumOffset = 4096;
+            if (IsFinite(position) == false || MathF.Abs(position.X) > MaximumOffset || MathF.Abs(position.Y) > MaximumOffset || MathF.Abs(position.Z) > MaximumOffset)
+            {
+                throw new ArgumentOutOfRangeException(nameof(position), "Use a finite parent-relative offset within 4096 meters per axis.");
+            }
         }
 
         internal static bool IsCanonicalTaskInventoryText(string text, bool isName)

@@ -8,6 +8,7 @@ namespace LibFopSLop.Protocol.Wire
     {
         private const int BlockCountSize = sizeof(byte);
         private const int VectorSize = 3 * sizeof(float);
+        private const int Vector3dSize = 3 * sizeof(double);
 
         private static int StringPayloadSize(string value, bool terminateEmpty = false)
         {
@@ -77,6 +78,19 @@ namespace LibFopSLop.Protocol.Wire
             {
                 WriteVector(_remaining, value);
                 _remaining = _remaining[VectorSize..];
+            }
+
+            public void Double(double value)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(_remaining, BitConverter.DoubleToUInt64Bits(value));
+                _remaining = _remaining[sizeof(double)..];
+            }
+
+            public void Vector3d(double x, double y, double z)
+            {
+                Double(x);
+                Double(y);
+                Double(z);
             }
 
             public void String8(string value, bool terminateEmpty = false)
@@ -195,6 +209,29 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 value = new Vector3(x, y, z);
+                return true;
+            }
+
+            public bool TryDouble(out double value)
+            {
+                var read = TryTake(sizeof(double), out var field);
+                value = read ? BitConverter.UInt64BitsToDouble(BinaryPrimitives.ReadUInt64LittleEndian(field)) : default;
+                return read;
+            }
+
+            public bool TryVector3d(out double x, out double y, out double z)
+            {
+                x = 0;
+                y = 0;
+                z = 0;
+                if (TryDouble(out var readX) == false || TryDouble(out var readY) == false || TryDouble(out var readZ) == false)
+                {
+                    return false;
+                }
+
+                x = readX;
+                y = readY;
+                z = readZ;
                 return true;
             }
 

@@ -13,6 +13,8 @@ namespace LibFopSLop.Client
     {
         private const byte MaterialTypeMask = 0x0F;
         private const byte MaterialFlagsMask = 0xF0;
+        private const int MaximumCachedRequests = 4096;
+        private const int MaximumCachedRequestBatch = 64;
         private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(20);
         private static readonly Dictionary<PrimitiveKind, SimPrimitiveShape> s_shapes = new()
         {
@@ -31,6 +33,9 @@ namespace LibFopSLop.Client
         private readonly Dictionary<Guid, TaskCompletionSource<ObjectProperties>> _reads = [];
         private readonly Dictionary<Guid, TaskCompletionSource> _deletes = [];
         private readonly Dictionary<Guid, uint> _propertySequences = [];
+        private readonly Dictionary<Guid, byte[]> _textureEntries = [];
+        private readonly Dictionary<Guid, string> _mediaUrls = [];
+        private readonly HashSet<uint> _cachedRequests = [];
         private TaskCompletionSource<WorldObjectSnapshot>? _created;
         private Vector3 _creationRayStart;
         private Vector3 _creationRayEnd;
@@ -196,6 +201,52 @@ namespace LibFopSLop.Client
             }
         }
 
+        public async Task<WorldObjectSnapshot> SetPartTransformAsync(Guid id, ObjectPartTransform transform, CancellationToken cancellationToken)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var observed = Find(id);
+                if (observed.ParentLocalId == 0)
+                {
+                    throw new ObjectException("PartTransformRequiresLinkedChild", id);
+                }
+
+                Guid parentId;
+                lock (_gate)
+                {
+                    if (_localIds.TryGetValue(observed.ParentLocalId, out var parent) == false)
+                    {
+                        throw new ObjectException("PartTransformParentNotObserved", id);
+                    }
+
+                    parentId = parent;
+                }
+
+                // Linked-set permissions are checked on the root, which owns the whole object.
+                await EnsureOwnedAsync(parentId, linked.Token, requireModify: true).ConfigureAwait(false);
+                var agent = login();
+                // The viewer's linked-part edit sends only the selected part and omits the linked-set flag.
+                var separateRotation = transform.UniformScale == true && transform.Rotation is not null;
+                var body = SimMessages.ObjectTransform(agent.Agent, agent.Session, observed.LocalId, transform.Position, separateRotation ? null : transform.Rotation,
+                    transform.Scale, false, transform.UniformScale);
+                await send(MessageId.MultipleObjectUpdate, body, linked.Token).ConfigureAwait(false);
+                if (separateRotation == true)
+                {
+                    var rotationBody = SimMessages.ObjectTransform(agent.Agent, agent.Session, observed.LocalId, null, transform.Rotation, null, false, false);
+                    await send(MessageId.MultipleObjectUpdate, rotationBody, linked.Token).ConfigureAwait(false);
+                }
+
+                return await ConfirmStateAsync(id, "SetPartTransform",
+                    state => state.ParentLocalId == observed.ParentLocalId && MatchesTransform(state, transform), linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
         public async Task<ObjectLinksetSnapshot> LinkAsync(Guid[] ids, CancellationToken token)
         {
             var parts = await EditHierarchyAsync(ids, link: true, token).ConfigureAwait(false);
@@ -291,6 +342,63 @@ namespace LibFopSLop.Client
                 state => state.Kind == kind, token);
         }
 
+        public Task<WorldObjectSnapshot> SetShapeParametersAsync(Guid id, ObjectShapeParameters shape, CancellationToken token)
+        {
+            return EditStateAsync(id, "SetShapeParameters", MessageId.ObjectShape,
+                (agent, state) => SimMessages.ObjectShape(agent.Agent, agent.Session, state.LocalId, ToSimShape(shape)),
+                state => state.Shape == shape, token);
+        }
+
+        private static ObjectShapeParameters ToShapeParameters(SimPrimitiveShape shape)
+        {
+            return new ObjectShapeParameters
+            {
+                PathCurve = shape.PathCurve,
+                ProfileCurve = shape.ProfileCurve,
+                PathBegin = shape.PathBegin,
+                PathEnd = shape.PathEnd,
+                PathScaleX = shape.PathScaleX,
+                PathScaleY = shape.PathScaleY,
+                PathShearX = shape.PathShearX,
+                PathShearY = shape.PathShearY,
+                PathTwist = shape.PathTwist,
+                PathTwistBegin = shape.PathTwistBegin,
+                PathRadiusOffset = shape.PathRadiusOffset,
+                PathTaperX = shape.PathTaperX,
+                PathTaperY = shape.PathTaperY,
+                PathRevolutions = shape.PathRevolutions,
+                PathSkew = shape.PathSkew,
+                ProfileBegin = shape.ProfileBegin,
+                ProfileEnd = shape.ProfileEnd,
+                ProfileHollow = shape.ProfileHollow,
+            };
+        }
+
+        private static SimPrimitiveShape ToSimShape(ObjectShapeParameters shape)
+        {
+            return new SimPrimitiveShape
+            {
+                PathCurve = shape.PathCurve,
+                ProfileCurve = shape.ProfileCurve,
+                PathBegin = shape.PathBegin,
+                PathEnd = shape.PathEnd,
+                PathScaleX = shape.PathScaleX,
+                PathScaleY = shape.PathScaleY,
+                PathShearX = shape.PathShearX,
+                PathShearY = shape.PathShearY,
+                PathTwist = shape.PathTwist,
+                PathTwistBegin = shape.PathTwistBegin,
+                PathRadiusOffset = shape.PathRadiusOffset,
+                PathTaperX = shape.PathTaperX,
+                PathTaperY = shape.PathTaperY,
+                PathRevolutions = shape.PathRevolutions,
+                PathSkew = shape.PathSkew,
+                ProfileBegin = shape.ProfileBegin,
+                ProfileEnd = shape.ProfileEnd,
+                ProfileHollow = shape.ProfileHollow,
+            };
+        }
+
         private static PrimitiveKind? IdentifyShape(SimPrimitiveShape? shape)
         {
             foreach (var (kind, preset) in s_shapes)
@@ -331,6 +439,298 @@ namespace LibFopSLop.Client
                 return SimMessages.ObjectClickAction(agent.Agent, agent.Session, state.LocalId, (byte)action);
             }
             return EditStateAsync(id, "SetClickAction", MessageId.ObjectClickAction, Encode, state => state.ClickAction == action, token);
+        }
+
+        public async Task<ObjectProperties> SetSaleInfoAsync(Guid id, ObjectSale sale, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                if (state.ParentLocalId != 0)
+                {
+                    throw new ObjectException("SaleInfoRequiresRootObject", id);
+                }
+
+                var agent = login();
+                await send(MessageId.ObjectSaleInfo, SimMessages.ObjectSaleInfo(agent.Agent, agent.Session, state.LocalId, (byte)sale.Type, sale.Price),
+                    linked.Token).ConfigureAwait(false);
+                var confirmed = await ConfirmPropertiesAsync(id, "SetSaleInfo",
+                    properties => properties.SaleType == (byte)sale.Type && properties.SalePrice == sale.Price, linked.Token).ConfigureAwait(false);
+                publish(new ObjectSaleUpdatedEvent(id, sale));
+                return confirmed;
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        public async Task<ObjectProperties> SetOwnerAsync(Guid id, Guid ownerId, Guid groupId, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                if (state.ParentLocalId != 0)
+                {
+                    throw new ObjectException("ObjectOwnerRequiresRootObject", id);
+                }
+
+                var agent = login();
+                await send(MessageId.ObjectOwner, SimMessages.ObjectOwner(agent.Agent, agent.Session, state.LocalId, ownerId, groupId, bypassPermissions: false),
+                    linked.Token).ConfigureAwait(false);
+                // A null-owner header with a group deeds to that group; the simulator reports the group as the owner.
+                var expectedOwner = ownerId == Guid.Empty && groupId != Guid.Empty ? groupId : ownerId;
+                return await ConfirmPropertiesAsync(id, "SetOwner",
+                    properties => properties.OwnerId == expectedOwner && properties.GroupId == groupId, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        public async Task<ObjectProperties> SetGroupAsync(Guid id, Guid groupId, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                if (state.ParentLocalId != 0)
+                {
+                    throw new ObjectException("ObjectGroupRequiresRootObject", id);
+                }
+
+                var agent = login();
+                await send(MessageId.ObjectGroup, SimMessages.ObjectGroup(agent.Agent, agent.Session, groupId, state.LocalId),
+                    linked.Token).ConfigureAwait(false);
+                return await ConfirmPropertiesAsync(id, "SetGroup", properties => properties.GroupId == groupId, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+
+        public async Task<WorldObjectSnapshot> SetIncludeInSearchAsync(Guid id, bool includeInSearch, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                if (state.ParentLocalId != 0)
+                {
+                    throw new ObjectException("ObjectSearchRequiresRootObject", id);
+                }
+
+                var agent = login();
+                await send(MessageId.ObjectIncludeInSearch,
+                    SimMessages.ObjectIncludeInSearch(agent.Agent, agent.Session, state.LocalId, includeInSearch), linked.Token).ConfigureAwait(false);
+                return await ConfirmStateAsync(id, "SetIncludeInSearch",
+                    snapshot => SimMessages.HasFlag((uint)snapshot.Flags, 15) == includeInSearch, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+        public async Task<WorldObjectSnapshot> DragAsync(Guid id, Vector3 destination, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                if (state.ParentLocalId != 0)
+                {
+                    throw new ObjectException("DragRequiresRootObject", id);
+                }
+                if (state.Position is not { } start)
+                {
+                    throw new ObjectException("DragPositionUnavailable", id);
+                }
+
+                var agent = login();
+                await send(MessageId.ObjectGrab, SimMessages.ObjectGrab(agent.Agent, agent.Session, state.LocalId), linked.Token).ConfigureAwait(false);
+                try
+                {
+                    const int StepCount = 3;
+                    for (var step = 1; step <= StepCount; step++)
+                    {
+                        // The viewer streams grab updates while the pointer moves; a grabbed root follows the target point.
+                        var grabPosition = Vector3.Lerp(start, destination, step / (float)StepCount);
+                        await send(MessageId.ObjectGrabUpdate,
+                            SimMessages.ObjectGrabUpdate(agent.Agent, agent.Session, id, Vector3.Zero, grabPosition, 50), linked.Token).ConfigureAwait(false);
+                        await Task.Delay(TimeSpan.FromMilliseconds(100), time, linked.Token).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    await ReleaseGrabAsync(id, state.LocalId).ConfigureAwait(false);
+                }
+
+                const float ToleranceSquared = 0.25f * 0.25f;
+                var confirmed = await ConfirmStateAsync(id, "Drag",
+                    current => current.Position is { } position && Vector3.DistanceSquared(position, destination) <= ToleranceSquared, linked.Token).ConfigureAwait(false);
+                publish(new ObjectDraggedEvent(id, destination, confirmed));
+                return confirmed;
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        public async Task<ObjectSurface> SetSurfaceTextureAsync(Guid id, int face, Guid textureId, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var properties = await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
+                if (properties.TextureIds.Count == 0)
+                {
+                    throw new ObjectException("SurfaceTextureFacesUnavailable", id);
+                }
+                if (face >= properties.TextureIds.Count)
+                {
+                    throw new ObjectException("SurfaceTextureFaceOutOfRange", id);
+                }
+
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                if (state.ParentLocalId != 0)
+                {
+                    throw new ObjectException("SurfaceTextureRequiresRootObject", id);
+                }
+
+                SimTextureFace[] faces;
+                string mediaUrl;
+                lock (_gate)
+                {
+                    if (_textureEntries.TryGetValue(id, out var entry) == false)
+                    {
+                        throw new ObjectException("SurfaceTextureEntryUnavailable", id);
+                    }
+
+                    mediaUrl = _mediaUrls.TryGetValue(id, out var url) == true ? url : "";
+                    try
+                    {
+                        faces = SimTextureEntries.Decode(entry, properties.TextureIds.Count);
+                    }
+                    catch (SimTextureEntryException error)
+                    {
+                        throw new ObjectException(error.Code, id);
+                    }
+                }
+
+                faces[face] = faces[face] with { TextureId = textureId };
+                byte[] encoded;
+                try
+                {
+                    encoded = SimTextureEntries.Encode(faces);
+                }
+                catch (SimTextureEntryException error)
+                {
+                    throw new ObjectException(error.Code, id);
+                }
+
+                var agent = login();
+                await send(MessageId.ObjectImage, SimMessages.ObjectImage(agent.Agent, agent.Session, state.LocalId, mediaUrl, encoded),
+                    linked.Token).ConfigureAwait(false);
+                await ConfirmSurfaceAsync(id, face, textureId, faces, linked.Token).ConfigureAwait(false);
+                var surface = new ObjectSurface(id, face, textureId, faces.Length);
+                publish(new ObjectSurfaceUpdatedEvent(surface));
+                return surface;
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        private async Task ConfirmSurfaceAsync(Guid id, int face, Guid textureId, SimTextureFace[] expected, CancellationToken token)
+        {
+            using var deadline = new CancellationTokenSource(s_timeout, time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                while (true)
+                {
+                    await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                    byte[]? entry;
+                    lock (_gate)
+                    {
+                        entry = _textureEntries.TryGetValue(id, out var stored) == true ? stored : null;
+                    }
+
+                    if (entry is not null && MatchesSurfaces(entry, expected) == true)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), time, linked.Token).ConfigureAwait(false);
+                }
+
+                var properties = await GetPropertiesAsync(id, linked.Token).ConfigureAwait(false);
+                if (properties.TextureIds.Count <= face || properties.TextureIds[face] != textureId)
+                {
+                    throw ReadbackTimeout(id, "SetSurfaceTexture");
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == false)
+            {
+                throw ReadbackTimeout(id, "SetSurfaceTexture");
+            }
+            catch (ObjectException error) when (error.Code == "ObjectStateTimeout")
+            {
+                throw ReadbackTimeout(id, "SetSurfaceTexture");
+            }
+            catch (ObjectException error) when (error.Code == "ObjectPropertiesTimeout")
+            {
+                throw ReadbackTimeout(id, "SetSurfaceTexture");
+            }
+        }
+
+        private static bool MatchesSurfaces(ReadOnlySpan<byte> entry, SimTextureFace[] expected)
+        {
+            try
+            {
+                var faces = SimTextureEntries.Decode(entry, expected.Length);
+                return faces.AsSpan().SequenceEqual(expected);
+            }
+            catch (SimTextureEntryException)
+            {
+                return false;
+            }
+        }
+
+        private async Task ReleaseGrabAsync(Guid id, uint localId)
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2), time);
+            var agent = login();
+            try
+            {
+                await send(MessageId.ObjectDeGrab, SimMessages.ObjectDeGrab(agent.Agent, agent.Session, localId), cleanup.Token).ConfigureAwait(false);
+            }
+            catch (ObjectException error)
+            {
+                publish(new ObjectOperationUnconfirmedEvent("DeGrab", id, error.Code));
+            }
+            catch (OperationCanceledException) when (cleanup.IsCancellationRequested == true)
+            {
+                publish(new ObjectOperationUnconfirmedEvent("DeGrab", id, "DeGrabQueueTimeout"));
+            }
         }
 
         public Task<WorldObjectSnapshot> SetBehaviorAsync(Guid id, ObjectBehavior behavior, CancellationToken token)
@@ -414,8 +814,18 @@ namespace LibFopSLop.Client
                 "SetTransform" => "ObjectTransformReadbackTimeout",
                 "SetMaterial" => "ObjectMaterialReadbackTimeout",
                 "SetClickAction" => "ObjectClickActionReadbackTimeout",
+                "SetSaleInfo" => "ObjectSaleInfoReadbackTimeout",
+                "Drag" => "ObjectDragReadbackTimeout",
+                "SetSurfaceTexture" => "ObjectSurfaceReadbackTimeout",
                 "SetBehavior" => "ObjectBehaviorReadbackTimeout",
                 "SetPrimitiveKind" => "ObjectShapeReadbackTimeout",
+                "SetShapeParameters" => "ObjectShapeParametersReadbackTimeout",
+                "SetExtraParams" => "ObjectExtraParamsReadbackTimeout",
+                "SetOwner" => "ObjectOwnerReadbackTimeout",
+                "SetGroup" => "ObjectGroupReadbackTimeout",
+                "SetIncludeInSearch" => "ObjectSearchReadbackTimeout",
+                "Attach" => "ObjectAttachReadbackTimeout",
+                "DropAttachment" => "ObjectDropReadbackTimeout",
                 "Link" => "ObjectLinkReadbackTimeout",
                 "Unlink" => "ObjectUnlinkReadbackTimeout",
                 "SetPermissions" => "ObjectPermissionsReadbackTimeout",
@@ -428,20 +838,30 @@ namespace LibFopSLop.Client
 
         private static bool MatchesTransform(WorldObjectSnapshot current, ObjectTransform requested)
         {
+            return MatchesTransform(current, requested.Position, requested.Rotation, requested.Scale);
+        }
+
+        private static bool MatchesTransform(WorldObjectSnapshot current, ObjectPartTransform requested)
+        {
+            return MatchesTransform(current, requested.Position, requested.Rotation, requested.Scale);
+        }
+
+        private static bool MatchesTransform(WorldObjectSnapshot current, Vector3? position, Quaternion? rotation, Vector3? scale)
+        {
             const float PositionToleranceSquared = 0.02f * 0.02f;
             const float ScaleToleranceSquared = 0.001f * 0.001f;
             const float MinimumRotationDot = 0.999999f;
-            if (requested.Position is { } position && (current.Position is not { } observedPosition || Vector3.DistanceSquared(position, observedPosition) > PositionToleranceSquared))
+            if (position is { } requestedPosition && (current.Position is not { } observedPosition || Vector3.DistanceSquared(requestedPosition, observedPosition) > PositionToleranceSquared))
             {
                 return false;
             }
-            if (requested.Scale is { } scale && (current.Scale is not { } observedScale || Vector3.DistanceSquared(scale, observedScale) > ScaleToleranceSquared))
+            if (scale is { } requestedScale && (current.Scale is not { } observedScale || Vector3.DistanceSquared(requestedScale, observedScale) > ScaleToleranceSquared))
             {
                 return false;
             }
-            if (requested.Rotation is { } rotation
+            if (rotation is { } requestedRotation
                 && (current.Rotation is not { } observedRotation
-                    || MathF.Abs(Quaternion.Dot(Quaternion.Normalize(rotation), Quaternion.Normalize(observedRotation))) < MinimumRotationDot))
+                    || MathF.Abs(Quaternion.Dot(Quaternion.Normalize(requestedRotation), Quaternion.Normalize(observedRotation))) < MinimumRotationDot))
             {
                 return false;
             }
@@ -704,6 +1124,26 @@ namespace LibFopSLop.Client
             }
         }
 
+        internal WorldObjectSnapshot GetStateSnapshot(Guid id)
+        {
+            return Find(id);
+        }
+
+        internal Task SendAsync(MessageId message, byte[] body, CancellationToken token)
+        {
+            return send(message, body, token);
+        }
+
+        internal Task<WorldObjectSnapshot> ConfirmExtraParamsAsync(Guid id, Func<WorldObjectSnapshot, bool> matches, CancellationToken token)
+        {
+            return ConfirmStateAsync(id, "SetExtraParams", matches, token);
+        }
+
+        internal Task<WorldObjectSnapshot> ConfirmObservedStateAsync(Guid id, string operation, Func<WorldObjectSnapshot, bool> matches, CancellationToken token)
+        {
+            return ConfirmStateAsync(id, operation, matches, token);
+        }
+
         private WorldObjectSnapshot Find(Guid id)
         {
             lock (_gate)
@@ -743,6 +1183,15 @@ namespace LibFopSLop.Client
                         }
 
                         _localIds[row.LocalId] = row.Id;
+                        _cachedRequests.Remove(row.LocalId);
+                        if (row.TextureEntry.IsEmpty == false)
+                        {
+                            _textureEntries[row.Id] = row.TextureEntry.ToArray();
+                        }
+                        if (row.MediaUrl is not null)
+                        {
+                            _mediaUrls[row.Id] = row.MediaUrl;
+                        }
                         var transformIsOlder = _terseSequences.TryGetValue(row.LocalId, out var lastTerse) == true && unchecked((int)(packet.Sequence - lastTerse)) <= 0;
                         var position = transformIsOlder ? previous?.Position : row.Position ?? previous?.Position;
                         var rotation = transformIsOlder ? previous?.Rotation : row.Rotation ?? previous?.Rotation;
@@ -753,6 +1202,8 @@ namespace LibFopSLop.Client
                             MaterialFlags = row.Material is { } code ? (byte)(code & MaterialFlagsMask) : previous?.MaterialFlags,
                             ClickAction = row.ClickAction is { } action ? (ObjectClickAction)action : previous?.ClickAction,
                             Kind = IdentifyShape(row.Shape),
+                            Shape = row.ShapeIsPacked == false && row.Shape is { } shape ? ToShapeParameters(shape) : previous?.Shape,
+                            ExtraParams = row.ExtraParams ?? previous?.ExtraParams,
                         };
                         _objects[row.Id] = current;
                         publish(new ObjectChangedEvent(added ? SceneChange.Added : SceneChange.Updated, current));
@@ -822,10 +1273,31 @@ namespace LibFopSLop.Client
                         }
                     }
                 }
+                else if (packet.Message == MessageId.ObjectUpdateCached && SimMessages.TryReadCachedObjectIds(packet.Body, region, out var cachedIds) == true)
+                {
+                    var requested = new List<uint>();
+                    foreach (var localId in cachedIds)
+                    {
+                        if (_cachedRequests.Count >= MaximumCachedRequests)
+                        {
+                            break;
+                        }
+                        if (_localIds.ContainsKey(localId) == false && _cachedRequests.Add(localId) == true)
+                        {
+                            requested.Add(localId);
+                        }
+                    }
+
+                    if (requested.Count > 0)
+                    {
+                        _ = RequestCachedObjectsAsync(requested.ToArray());
+                    }
+                }
                 else if (packet.Message == MessageId.KillObject && SimMessages.TryReadKilledObjectIds(packet.Body, out var ids) == true)
                 {
                     foreach (var localId in ids)
                     {
+                        _cachedRequests.Remove(localId);
                         if ((_terseSequences.TryGetValue(localId, out var lastTerse) == false || unchecked((int)(packet.Sequence - lastTerse)) > 0)
                             && AcceptSequence(localId, packet.Sequence) == true
                             && _localIds.TryGetValue(localId, out var id) == true)
@@ -834,6 +1306,25 @@ namespace LibFopSLop.Client
                         }
                     }
                 }
+            }
+        }
+
+        private async Task RequestCachedObjectsAsync(uint[] localIds)
+        {
+            try
+            {
+                var agent = login();
+                foreach (var batch in localIds.Chunk(MaximumCachedRequestBatch))
+                {
+                    await send(MessageId.RequestMultipleObjects, SimMessages.RequestObjects(agent.Agent, agent.Session, batch), sessionToken).ConfigureAwait(false);
+                }
+            }
+            catch (ObjectException error)
+            {
+                publish(new ObjectOperationUnconfirmedEvent("RequestCached", null, error.Code));
+            }
+            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+            {
             }
         }
 
@@ -873,6 +1364,9 @@ namespace LibFopSLop.Client
             _localIds.Remove(removed.LocalId);
             _terseSequences.Remove(removed.LocalId);
             _propertySequences.Remove(id);
+            _textureEntries.Remove(id);
+            _mediaUrls.Remove(id);
+            _cachedRequests.Remove(removed.LocalId);
             publish(new ObjectChangedEvent(SceneChange.Removed, removed));
             if (_reads.TryGetValue(id, out var read) == true)
             {

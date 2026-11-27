@@ -25,6 +25,18 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        internal static byte[] ObjectGrabUpdate(Guid agent, Guid session, Guid objectId, Vector3 grabOffsetInitial, Vector3 grabPosition, uint timeSinceLast)
+        {
+            var body = AgentBody(agent, session, GuidSize + 2 * VectorSize + sizeof(uint) + sizeof(byte) + TouchSurfaceSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(objectId);
+            writer.Vector(grabOffsetInitial);
+            writer.Vector(grabPosition);
+            writer.UInt32(timeSinceLast);
+            WriteUnknownTouchSurface(ref writer);
+            return body;
+        }
+
         private static void WriteUnknownTouchSurface(ref FieldWriter writer)
         {
             const byte SurfaceCount = 1;

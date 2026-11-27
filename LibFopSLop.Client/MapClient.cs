@@ -1,4 +1,5 @@
 using System.Text;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
@@ -31,6 +32,8 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
+        /// <summary>Latest coarse map-avatar picture; it excludes you and your tracked target, and is empty until the first update.</summary>
+        public CoarseLocations CoarseLocations => _client.GetConnectedSession().CoarseLocations;
         /// <summary>Resolves one plain-text region name through ordinary viewer map requests. Missing or unmatched responses are unconfirmed, not an invented not-found result.</summary>
         public Task<MapRegion> GetRegionAsync(string name, CancellationToken cancellationToken = default)
         {

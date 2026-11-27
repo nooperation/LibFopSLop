@@ -202,30 +202,33 @@ namespace LibFopSLop.Tests
         }
 
         private static byte[] ObjectFull(byte localId, Guid id, Vector3 position, ObjectFlags flags, Vector3? scale = null, Quaternion? rotation = null,
-            ObjectMaterial material = ObjectMaterial.Wood, PrimitiveKind kind = PrimitiveKind.Cube, uint parentLocalId = 0, ObjectClickAction clickAction = ObjectClickAction.Touch)
+            ObjectMaterial material = ObjectMaterial.Wood, PrimitiveKind kind = PrimitiveKind.Cube, uint parentLocalId = 0, ObjectClickAction clickAction = ObjectClickAction.Touch,
+            byte[]? textureEntry = null, string? mediaUrl = null, byte[]? shapeBytes = null, byte[]? extraParams = null)
         {
-            var body = new byte[224];
-            BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
-            body[10] = 1;
-            body[11] = localId;
-            id.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
-            body[36] = 9;
-            body[37] = (byte)material;
-            body[38] = (byte)clickAction;
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            var fixedBody = new byte[224];
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedBody, GridFixture.RegionHandle);
+            fixedBody[10] = 1;
+            fixedBody[11] = localId;
+            id.TryWriteBytes(fixedBody.AsSpan(16), bigEndian: true, out _);
+            fixedBody[36] = 9;
+            fixedBody[37] = (byte)material;
+            fixedBody[38] = (byte)clickAction;
             var dimensions = scale ?? new Vector3(0.5f);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(39), dimensions.X);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(43), dimensions.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(47), dimensions.Z);
-            body[51] = 60;
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(52), position.X);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(56), position.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(60), position.Z);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(39), dimensions.X);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(43), dimensions.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(47), dimensions.Z);
+            fixedBody[51] = 60;
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(52), position.X);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(56), position.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(60), position.Z);
             var orientation = rotation ?? Quaternion.Identity;
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(88), orientation.X);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(92), orientation.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(96), orientation.Z);
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(116), (uint)flags);
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(112), parentLocalId);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(88), orientation.X);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(92), orientation.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(96), orientation.Z);
+            BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(116), (uint)flags);
+            BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(112), parentLocalId);
             var shape = Convert.FromHexString("1001000000006464000000000000000000000000000000");
             shape[0] = kind is PrimitiveKind.Sphere or PrimitiveKind.Torus ? (byte)0x20 : (byte)0x10;
             shape[1] = kind switch
@@ -235,11 +238,51 @@ namespace LibFopSLop.Tests
                 _ => 0,
             };
             shape[7] = kind == PrimitiveKind.Torus ? (byte)175 : (byte)100;
-            shape.CopyTo(body, 120);
-            return body;
+            if (shapeBytes is { Length: 23 } supplied)
+            {
+                shape = supplied;
+            }
+
+            shape.CopyTo(fixedBody, 120);
+            writer.Write(fixedBody.AsSpan(0, 143));
+            var faces = textureEntry ?? [];
+            writer.Write(checked((ushort)faces.Length));
+            writer.Write(faces);
+            writer.Write((byte)0); // TextureAnim
+            writer.Write((ushort)0); // NameValue
+            writer.Write((ushort)0); // Data
+            writer.Write((byte)0); // Text
+            writer.Write(new byte[4]); // TextColor
+            WriteVariableString(writer, mediaUrl ?? "");
+            writer.Write((byte)0); // PSBlock
+            if (extraParams is null)
+            {
+                writer.Write((byte)0); // ExtraParams
+            }
+            else
+            {
+                writer.Write((byte)extraParams.Length); // ExtraParams Variable 1
+                writer.Write(extraParams);
+            }
+            writer.Write(new byte[66]); // Sound, owner, gain, flags, radius, joint data
+            return stream.ToArray();
         }
 
-        private static byte[] ObjectPropertiesBody(Guid id, Guid owner, string name, Guid? textureId = null, uint nextOwnerMask = uint.MaxValue, uint ownerMask = uint.MaxValue)
+        private static void WriteVariableString(BinaryWriter writer, string value)
+        {
+            if (value.Length == 0)
+            {
+                writer.Write((byte)0);
+                return;
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(value + "\0");
+            writer.Write(checked((byte)bytes.Length));
+            writer.Write(bytes);
+        }
+
+        private static byte[] ObjectPropertiesBody(Guid id, Guid owner, string name, Guid? textureId = null, uint nextOwnerMask = uint.MaxValue, uint ownerMask = uint.MaxValue,
+            byte saleType = 0, int salePrice = 0, Guid[]? textureIds = null, Guid? group = null, uint category = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -247,7 +290,7 @@ namespace LibFopSLop.Tests
             writer.Write(id.ToByteArray(bigEndian: true));
             writer.Write(owner.ToByteArray(bigEndian: true));
             writer.Write(owner.ToByteArray(bigEndian: true));
-            writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
+            writer.Write((group ?? Guid.Empty).ToByteArray(bigEndian: true));
             writer.Write(0UL);
             for (var mask = 0; mask < 5; mask++)
             {
@@ -261,10 +304,10 @@ namespace LibFopSLop.Tests
             }
 
             writer.Write(0);
-            writer.Write((byte)0);
-            writer.Write(0);
+            writer.Write(saleType);
+            writer.Write(salePrice);
             writer.Write(new byte[3]);
-            writer.Write(0u);
+            writer.Write(category);
             writer.Write((short)1);
             writer.Write(new byte[64]);
             foreach (var text in new[] { name, "", "", "" })
@@ -274,7 +317,15 @@ namespace LibFopSLop.Tests
                 writer.Write(bytes);
             }
 
-            if (textureId is { } texture)
+            if (textureIds is { Length: > 0 } faces)
+            {
+                writer.Write(checked((byte)(faces.Length * 16)));
+                foreach (var face in faces)
+                {
+                    writer.Write(face.ToByteArray(bigEndian: true));
+                }
+            }
+            else if (textureId is { } texture)
             {
                 writer.Write((byte)16);
                 writer.Write(texture.ToByteArray(bigEndian: true));

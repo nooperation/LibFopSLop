@@ -1,0 +1,116 @@
+using System.Numerics;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    /// <summary>Viewer attachment points from avatar_lad.xml; HUD points 31-38 and the body points share the numbering.</summary>
+    public enum AttachmentPoint : byte
+    {
+        Chest = 1,
+        Skull = 2,
+        LeftShoulder = 3,
+        RightShoulder = 4,
+        LeftHand = 5,
+        RightHand = 6,
+        LeftFoot = 7,
+        RightFoot = 8,
+        Spine = 9,
+        Pelvis = 10,
+        Mouth = 11,
+        Chin = 12,
+        LeftEar = 13,
+        RightEar = 14,
+        LeftEyeball = 15,
+        RightEyeball = 16,
+        Nose = 17,
+        RightUpperArm = 18,
+        RightForearm = 19,
+        LeftUpperArm = 20,
+        LeftForearm = 21,
+        RightHip = 22,
+        RightUpperLeg = 23,
+        RightLowerLeg = 24,
+        LeftHip = 25,
+        LeftUpperLeg = 26,
+        LeftLowerLeg = 27,
+        Stomach = 28,
+        LeftPec = 29,
+        RightPec = 30,
+        HudCenter2 = 31,
+        HudTopRight = 32,
+        HudTop = 33,
+        HudTopLeft = 34,
+        HudCenter = 35,
+        HudBottomLeft = 36,
+        HudBottom = 37,
+        HudBottomRight = 38,
+        Neck = 39,
+        AvatarCenter = 40,
+    }
+
+    internal sealed partial class ClientSession
+    {
+        private const byte AttachmentAddFlag = 0x80;
+
+        public Task<WorldObjectSnapshot> AttachObjectAsync(Guid objectId, AttachmentPoint point, Quaternion? rotation, bool addToExisting,
+            CancellationToken token)
+        {
+            if (Enum.IsDefined(point) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown attachment point.");
+            }
+
+            return Objects.RunMutationAsync(objectId, "Attach", async ct =>
+            {
+                var context = GetRegionContext();
+                using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
+                var observed = Objects.GetStateSnapshot(objectId);
+                if (observed.ParentLocalId != 0)
+                {
+                    throw new ObjectException("ObjectAttachRequiresWorldRoot", objectId);
+                }
+
+                await Objects.EnsureOwnedAsync(objectId, regionStop.Token).ConfigureAwait(false);
+
+                var direction = rotation ?? observed.Rotation ?? Quaternion.Identity;
+                if (float.IsFinite(direction.X) == false || float.IsFinite(direction.Y) == false
+                    || float.IsFinite(direction.Z) == false || float.IsFinite(direction.W) == false)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(rotation), rotation, "The attachment rotation must be finite.");
+                }
+
+                var attachmentPoint = (byte)((byte)point | (addToExisting == true ? AttachmentAddFlag : 0));
+                var login = _login!;
+                await Objects.SendAsync(MessageId.ObjectAttach,
+                    SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, observed.LocalId, direction), regionStop.Token).ConfigureAwait(false);
+                return await Objects.ConfirmObservedStateAsync(objectId, "Attach", snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false);
+            }, token);
+        }
+
+        public Task<WorldObjectSnapshot> DropAttachmentAsync(Guid objectId, CancellationToken token)
+        {
+            return Objects.RunMutationAsync(objectId, "DropAttachment", async ct =>
+            {
+                var context = GetRegionContext();
+                using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
+                var observed = Objects.GetStateSnapshot(objectId);
+                var login = _login!;
+                await Objects.SendAsync(MessageId.ObjectDrop, SimMessages.ObjectDrop(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
+                return await Objects.ConfirmObservedStateAsync(objectId, "DropAttachment", snapshot => snapshot.ParentLocalId == 0, regionStop.Token).ConfigureAwait(false);
+            }, token);
+        }
+
+        public Task DetachAttachmentAsync(Guid objectId, CancellationToken token)
+        {
+            return Objects.RunMutationAsync(objectId, "DetachAttachment", async ct =>
+            {
+                var context = GetRegionContext();
+                using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
+                var observed = Objects.GetStateSnapshot(objectId);
+                var login = _login!;
+                await Objects.SendAsync(MessageId.ObjectDetach, SimMessages.DetachObject(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
+                return true;
+            }, token);
+        }
+    }
+}

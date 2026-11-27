@@ -67,6 +67,100 @@ namespace LibFopSLop.Protocol.Http
             return new CapabilityResponse(response.Status, response.MediaType, response.Body);
         }
 
+        /// <summary>Uploads a binary body to a simulator-provided uploader URL.</summary>
+        public async Task<CapabilityResponse> PostBinaryAsync(Uri endpoint, ReadOnlyMemory<byte> body, string contentType, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(endpoint);
+            ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+            ct.ThrowIfCancellationRequested();
+            if (IsHttpsCapability(endpoint) == false)
+            {
+                throw new ArgumentException("The uploader must be an absolute HTTPS URL without credentials or a fragment.", nameof(endpoint));
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new ReadOnlyMemoryContent(body),
+            };
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+            var response = await SendAsync(request, null, ct).ConfigureAwait(false);
+            return new CapabilityResponse(response.Status, response.MediaType, response.Body);
+        }
+
+        /// <summary>Reads the region SimulatorFeatures document. Missing grants or malformed documents fail explicitly.</summary>
+        public async Task<SimulatorFeatures> GetSimulatorFeaturesAsync(RegionCapabilities grants, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ct.ThrowIfCancellationRequested();
+            var endpoint = grants.Find("SimulatorFeatures") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+            var (document, status) = await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+            if (document is null)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, httpStatus: status);
+            }
+
+            return SimulatorFeatures.Read(ReadCapability(document, status));
+        }
+
+        /// <summary>POSTs an LLSD body to a capability and rejects non-2xx statuses with the capability error code.</summary>
+        public async Task<LlsdXml.Value?> SendCapabilityLlsdAsync(RegionCapabilities grants, string name, LlsdXml.Value body, GridErrorCode failureCode, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(body);
+            var response = await SendCapabilityAsync(grants, name, HttpMethod.Post, ct,
+                System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType).ConfigureAwait(false);
+            if (response.Status is < 200 or > 299)
+            {
+                throw new GridException(failureCode, response.Status);
+            }
+
+            if (response.Body.Length == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                return response.ReadLlsdXml();
+            }
+            catch (System.Xml.XmlException)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+            }
+        }
+
+        /// <summary>Reads the environment document from the ExtEnvironment capability, optionally for one parcel.</summary>
+        public async Task<LlsdXml.Value> GetEnvironmentAsync(RegionCapabilities grants, int? parcelId, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ct.ThrowIfCancellationRequested();
+            var resource = parcelId is { } id ? $"?parcelid={id}" : null;
+            if (parcelId is { } requested && requested < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelId));
+            }
+
+            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Get, ct, null, null, resource).ConfigureAwait(false);
+            if (response.Status != (int)System.Net.HttpStatusCode.OK)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, (int)response.Status);
+            }
+
+            LlsdXml.Value document;
+            try
+            {
+                document = response.ReadLlsdXml();
+            }
+            catch (System.Xml.XmlException)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, (int)response.Status);
+            }
+
+            return document is LlsdXml.Map map && map.Entries.GetValueOrDefault("environment") is { } environment
+                ? environment
+                : throw new GridException(GridErrorCode.InvalidCapabilityResponse, (int)response.Status);
+        }
+
         public async Task<EventQueueBatch> PollEventQueueAsync(RegionCapabilities grants, LlsdXml.Value ack, CancellationToken ct)
         {
             var endpoint = grants.Find("EventQueueGet") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);

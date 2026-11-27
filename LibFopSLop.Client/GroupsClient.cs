@@ -241,5 +241,26 @@ namespace LibFopSLop.Client
         {
             return GetConnectedSession().QueueGroupCommandAsync(MessageId.ActivateGroup, groupId, default, cancellationToken);
         }
+
+        /// <summary>Reads the group's money summary for the viewer's interval days (0, 1, 7 or 30) and period.</summary>
+        public Task<GroupAccountSummary> GetAccountSummaryAsync(Guid groupId, int intervalDays = 7, int currentInterval = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().GetGroupAccountSummaryAsync(groupId, intervalDays, currentInterval, cancellationToken);
+        }
+
+        /// <summary>Reads the group's money detail rows and requires the reply to echo the requested interval.</summary>
+        public Task<GroupAccountDetails> GetAccountDetailsAsync(Guid groupId, int intervalDays = 7, int currentInterval = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().GetGroupAccountDetailsAsync(groupId, intervalDays, currentInterval, cancellationToken);
+        }
+
+        /// <summary>Reads the group's money transaction rows for the requested interval.</summary>
+        public Task<GroupAccountTransactions> GetAccountTransactionsAsync(Guid groupId, int intervalDays = 7, int currentInterval = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().GetGroupAccountTransactionsAsync(groupId, intervalDays, currentInterval, cancellationToken);
+        }
     }
 }

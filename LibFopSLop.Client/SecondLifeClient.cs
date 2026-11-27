@@ -22,6 +22,7 @@ namespace LibFopSLop.Client
         public MoneyClient Money { get; }
         public AvatarClient Avatar { get; }
         public CapabilitiesClient Capabilities { get; }
+        public FeaturesClient Features { get; }
         public ChatClient Chat { get; }
         public FriendsClient Friends { get; }
         public GroupsClient Groups { get; }
@@ -31,6 +32,10 @@ namespace LibFopSLop.Client
         public ObjectsClient Objects { get; }
         public ScriptsClient Scripts { get; }
         public TeleportClient Teleport { get; }
+        public UploadsClient Uploads { get; }
+        public DiagnosticsClient Diagnostics { get; }
+        public ParcelClient Parcels { get; }
+        public EnvironmentClient Environment { get; }
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
@@ -81,6 +86,7 @@ namespace LibFopSLop.Client
             Money = new MoneyClient(this);
             Avatar = new AvatarClient(this);
             Capabilities = new CapabilitiesClient(this);
+            Features = new FeaturesClient(this);
             Chat = new ChatClient(this);
             Friends = new FriendsClient(this);
             Groups = new GroupsClient(this);
@@ -90,6 +96,10 @@ namespace LibFopSLop.Client
             Objects = new ObjectsClient(this);
             Scripts = new ScriptsClient(this);
             Teleport = new TeleportClient(this);
+            Uploads = new UploadsClient(this);
+            Diagnostics = new DiagnosticsClient(this);
+            Parcels = new ParcelClient(this);
+            Environment = new EnvironmentClient(this);
         }
 
         private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities)

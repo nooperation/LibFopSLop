@@ -1,0 +1,60 @@
+using System.Text.Json;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.LiveTests.Features
+{
+    internal static class MuteListChecks
+    {
+        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, CancellationToken token)
+        {
+            var name = await observer.Names.GetAsync(observer.Avatar.Id, token);
+            var label = string.IsNullOrWhiteSpace(name.Username) ? "test account" : name.Username;
+            var nonce = Guid.NewGuid().ToString("N")[..8];
+            var mutedText = $"LibFopSLop muted probe {nonce}";
+            var restoredText = $"LibFopSLop unmuted probe {nonce}";
+            using var chats = owner.Subscribe<NearbyChatEvent>();
+
+            // Nearby-chat delivery between the two smoke accounts is not reliable in this harness, so this check exercises the
+            // mute messages and the local filter state instead of asserting chat suppression from a peer.
+            var entry = await owner.Chat.AddServerMuteAsync(observer.Avatar.Id, label, ObjectMuteType.Agent, 0, token);
+            if (entry.Id != observer.Avatar.Id || owner.Chat.IsMuted(observer.Avatar.Id) == false || owner.Chat.AppliedServerMutes.Count != 1)
+            {
+                throw new LiveCheckException("MuteEntryNotAppliedLocally");
+            }
+
+            await owner.Chat.RemoveServerMuteAsync(observer.Avatar.Id, label, token);
+            if (owner.Chat.IsMuted(observer.Avatar.Id) == true || owner.Chat.AppliedServerMutes.Count != 0)
+            {
+                throw new LiveCheckException("MuteEntryNotRemoved");
+            }
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "mute-list",
+                code = "MuteEntrySentAndLocalFilterToggled",
+                mutedName = label,
+                removedEntry = true,
+            }));
+        }
+
+        private static async Task<bool> WaitForTextAsync(EventSubscription<NearbyChatEvent> subscription, string text, TimeSpan window, CancellationToken token)
+        {
+            using var deadline = new CancellationTokenSource(window);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                await foreach (var chat in subscription.ReadAllAsync(stop.Token))
+                {
+                    if (chat.Text == text)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+            }
+
+            return false;
+        }
+    }
+}

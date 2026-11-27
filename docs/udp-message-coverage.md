@@ -15,7 +15,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **315** (63 implemented, 52 partial, 200 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **315** (69 implemented, 91 partial, 155 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
 
@@ -54,9 +54,9 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ❌ Not implemented |  |
 | `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented |  |
 | `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented |  |
-| `AvatarClassifiedReply` | Low | `0xFFFF002A` | Handler | ❌ Not implemented |  |
-| `ClassifiedInfoRequest` | Low | `0xFFFF002B` | Send | ❌ Not implemented |  |
-| `ClassifiedInfoReply` | Low | `0xFFFF002C` | Handler | ❌ Not implemented |  |
+| `AvatarClassifiedReply` | Low | `0xFFFF002A` | Handler | 🟡 Partial | Reads the target avatar id and classified id/name rows, resolves only the matching pending classifieds request, publishes unsolicited replies as immutable events, and rejects truncated or trailing bodies. |
+| `ClassifiedInfoRequest` | Low | `0xFFFF002B` | Send | 🟡 Partial | Requests one classified detail by id and correlates the reply by classified id. |
+| `ClassifiedInfoReply` | Low | `0xFFFF002C` | Handler | 🟡 Partial | Reads the full classified record including the String16 description, global position, parcel name, flags and listing price, resolving only the matching pending read. |
 | `ClassifiedInfoUpdate` | Low | `0xFFFF002D` | Send | ❌ Not implemented |  |
 | `ClassifiedDelete` | Low | `0xFFFF002E` | Send | ❌ Not implemented |  |
 | `DirLandQuery` | Low | `0xFFFF0030` | Send | ❌ Not implemented |  |
@@ -72,8 +72,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `TeleportProgress` | Low | `0xFFFF0042` | Handler | ❌ Not implemented |  |
 | `StartLure` | Low | `0xFFFF0046` | Send | 🟡 Partial | Sends a single-target normal teleport lure; teleport acceptance and region handoff are not implemented. |
 | `TeleportLureRequest` | Low | `0xFFFF0047` | Send | ❌ Not implemented |  |
-| `TeleportCancel` | Low | `0xFFFF0048` | Send | ❌ Not implemented |  |
-| `TeleportStart` | Low | `0xFFFF0049` | Handler | ❌ Not implemented |  |
+| `TeleportCancel` | Low | `0xFFFF0048` | Send | ❌ Not implemented | Not sent: remote teleport progress is not implemented, so there is nothing to cancel; same-region teleport completion is observed through TeleportLocal. |
+| `TeleportStart` | Low | `0xFFFF0049` | Handler | ❌ Not implemented | Remote teleport progress is not tracked: TeleportFinish handoff needs the multi-region manager, while same-region teleports already use TeleportLocal (llstartup.cpp:3084). |
 | `TeleportFailed` | Low | `0xFFFF004A` | Handler | ✅ Implemented | Rejects a pending same-region teleport on an own-agent failure reply. |
 | `Undo` | Low | `0xFFFF004B` | Send | ❌ Not implemented |  |
 | `Redo` | Low | `0xFFFF004C` | Send | ❌ Not implemented |  |
@@ -93,35 +93,35 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `SetAlwaysRun` | Low | `0xFFFF0058` | Send | ✅ Implemented | Toggles simulator walk/run state. |
 | `ObjectAdd` | Medium | `0xFF01` | Send | 🟡 Partial | Creates cube/cylinder/sphere/torus volumes with surface-point or simulator-raycast placement and confirms selected creation plus ownership; advanced primitive/mesh shapes are absent. |
 | `ObjectDelete` | Low | `0xFFFF0059` | Send | ✅ Implemented | Deletes a freshly confirmed owned root with Force false; waits for simulator scene removal. |
-| `ObjectDuplicate` | Low | `0xFFFF005A` | Send | ❌ Not implemented |  |
-| `ObjectDuplicateOnRay` | Low | `0xFFFF005B` | Send | ❌ Not implemented |  |
-| `MultipleObjectUpdate` | Medium | `0xFF02` | Send | 🟡 Partial | Edits owned modifiable root position/rotation/scale with full-state confirmation; uniform scaling and rotation use separate packets. Child-part workflows are absent. |
-| `RequestMultipleObjects` | Medium | `0xFF03` | Send | ✅ Implemented | Requests full state for an observed local object with cache-miss type zero; waits for UUID-matched full/compressed state. |
+| `ObjectDuplicate` | Low | `0xFFFF005A` | Send | 🟡 Partial | Duplicates one owned copyable root with a region-local offset and FLAGS_CREATE_SELECTED, then confirms a new owned root from observed additions; multi-root batches, attachments and god/estate modes are absent. |
+| `ObjectDuplicateOnRay` | Low | `0xFFFF005B` | Send | 🟡 Partial | Duplicates one owned copyable root along the create tool ray with bypass/intersection/copy-centers/copy-rotates flags and an optional target object; server final placement is accepted rather than assumed. |
+| `MultipleObjectUpdate` | Medium | `0xFF02` | Send | 🟡 Partial | Edits owned modifiable root position/rotation/scale or one linked child part with parent-relative values, full-state confirmation, and uniform scale using a separate rotation packet; children omit the linked-set flag. Child shape/surface workflows are absent. |
+| `RequestMultipleObjects` | Medium | `0xFF03` | Send | ✅ Implemented | Requests full state for observed cache-miss local IDs (type zero), in bounded batches of 64 rows, from ObjectUpdateCached; waits for UUID-matched full/compressed state and dedupes pending rows. |
 | `ObjectFlagUpdate` | Low | `0xFFFF005E` | Send | 🟡 Partial | Edits owned root behavior flags or ExtraPhysics shape/density/friction/restitution/gravity, preserving omitted state and confirming peer readback; child/attachment changes are excluded. |
 | `ObjectClickAction` | Low | `0xFFFF005F` | Send | ✅ Implemented | Edits owned modifiable root click-action metadata with fresh local identity and matching world-state readback; Buy requires existing sale state. Does not execute the action. |
-| `ObjectImage` | Low | `0xFFFF0060` | Send | ❌ Not implemented |  |
+| `ObjectImage` | Low | `0xFFFF0060` | Send | ✅ Implemented | Replaces one root face texture while preserving the other face legacy texture-entry fields and confirming both the submitted block and the properties face UUID; no asset uploads, tint/glow/material edits or child faces. |
 | `ObjectMaterial` | Low | `0xFFFF0061` | Send | ✅ Implemented | Changes an owned modifiable root legacy physical material with full-state readback and preservation of opaque upper material-byte flags. |
-| `ObjectShape` | Low | `0xFFFF0062` | Send | 🟡 Partial | Converts owned modifiable roots between four exact primitive presets with full-state confirmation; custom and sculpted/mesh shapes are excluded. |
-| `ObjectExtraParams` | Low | `0xFFFF0063` | Send | ❌ Not implemented |  |
-| `ObjectOwner` | Low | `0xFFFF0064` | Send | ❌ Not implemented |  |
-| `ObjectGroup` | Low | `0xFFFF0065` | Send | ❌ Not implemented |  |
+| `ObjectShape` | Low | `0xFFFF0062` | Send | 🟡 Partial | Edits an owned modifiable root full 23-byte viewer volume parameter block or converts between four presets with full-state confirmation; compressed-update sculpt/mesh merging is absent, and sculpt mapping travels through ObjectExtraParams. |
+| `ObjectExtraParams` | Low | `0xFFFF0063` | Send | 🟡 Partial | Sets one light, flexible, sculpt or projector-light parameter on an owned modifiable root with sequential typed packing and full-update readback; clearing resends the last reported data with inUse false, and reflection-probe/render-material types are excluded. |
+| `ObjectOwner` | Low | `0xFFFF0064` | Send | 🟡 Partial | Claims, deeds or releases one owned root with the viewer's self/null-owner header combinations and confirms owner/group through properties readback; group-power and land authority stay server-enforced and no override bit is set. |
+| `ObjectGroup` | Low | `0xFFFF0065` | Send | 🟡 Partial | Associates or clears one owned root's group with group readback; root-only and ownership-required. |
 | `ObjectBuy` | Low | `0xFFFF0066` | Send | ❌ Not implemented |  |
 | `DerezContainer` | Low | `0xFFFF0068` | Handler | ❌ Not implemented |  |
 | `ObjectPermissions` | Low | `0xFFFF0069` | Send | ✅ Implemented | Changes supported group/everyone/next-owner bits on an owned root with Override false, rights/policy validation and exact affected-mask properties readback. |
-| `ObjectSaleInfo` | Low | `0xFFFF006A` | Send | ❌ Not implemented |  |
+| `ObjectSaleInfo` | Low | `0xFFFF006A` | Send | ✅ Implemented | Sets owned modifiable root sale type/price with a fresh local identity and matching ObjectProperties readback; no purchases, listings or money transfers. |
 | `ObjectName` | Low | `0xFFFF006B` | Send | ✅ Implemented | Changes an owned modifiable object name and verifies properties readback. |
 | `ObjectDescription` | Low | `0xFFFF006C` | Send | ✅ Implemented | Changes an owned modifiable object description and verifies properties readback. |
-| `ObjectCategory` | Low | `0xFFFF006D` | Send | ❌ Not implemented |  |
+| `ObjectCategory` | Low | `0xFFFF006D` | Send | ❌ Not implemented | No confirmed viewer path: LLSelectMgr::selectionSetObjectCategory has no caller in the current viewer, and a live probe left the category unchanged. ObjectProperties.Category stays read-only. |
 | `ObjectSelect` | Low | `0xFFFF006E` | Send | ✅ Implemented | Selects an observed local object for UUID-correlated property reads. |
 | `ObjectDeselect` | Low | `0xFFFF006F` | Send | ✅ Implemented | Releases selection after properties retrieval or bounded failure cleanup. |
-| `ObjectAttach` | Low | `0xFFFF0070` | Send | ❌ Not implemented |  |
+| `ObjectAttach` | Low | `0xFFFF0070` | Send | 🟡 Partial | Attaches one owned world root to a validated attachment point with the add flag and packed rotation, confirming a non-zero parent; no HUD layout, rendering or body-part work. |
 | `ObjectDetach` | Low | `0xFFFF0071` | Send | ✅ Implemented | Detaches a known local attachment object. |
-| `ObjectDrop` | Low | `0xFFFF0072` | Send | ❌ Not implemented |  |
+| `ObjectDrop` | Low | `0xFFFF0072` | Send | 🟡 Partial | Drops one attachment back to a world root and confirms the parent clears while ownership stays. |
 | `ObjectLink` | Low | `0xFFFF0073` | Send | 🟡 Partial | Links up to 254 owned modifiable roots with root-first framing and requested-part parent readback; larger batching is absent. |
 | `ObjectDelink` | Low | `0xFFFF0074` | Send | 🟡 Partial | Extracts specified owned modifiable parts and confirms unparented state; unknown parents/attachments and advanced physics-shape normalization are excluded. |
-| `ObjectGrab` | Low | `0xFFFF0075` | Send | 🟡 Partial | Queues the viewer menu-touch start with zero drag offset and explicit unknown-pick fields; unreliable as in the viewer. Drag/grab interactions are not implemented. |
-| `ObjectGrabUpdate` | Low | `0xFFFF0076` | Send | ❌ Not implemented |  |
-| `ObjectDeGrab` | Low | `0xFFFF0077` | Send | 🟡 Partial | Queues the unencoded unreliable menu-touch end in the same actor turn as its start; response must be observed separately. Interactive drag release is not implemented. |
+| `ObjectGrab` | Low | `0xFFFF0075` | Send | ✅ Implemented | Starts a menu touch or grab-driven drag with a zero center offset and explicit unknown-pick surface fields; drag completion requires observed movement, not ACK. |
+| `ObjectGrabUpdate` | Low | `0xFFFF0076` | Send | ✅ Implemented | Streams grab-driven drag updates with the full object UUID, zero initial offset, region grab position and elapsed milliseconds; requires observed root movement. |
+| `ObjectDeGrab` | Low | `0xFFFF0077` | Send | ✅ Implemented | Ends a menu touch or releases a grab, queued even when the drag fails or times out; response must be observed separately. |
 | `ObjectSpinStart` | Low | `0xFFFF0078` | Send | ❌ Not implemented |  |
 | `ObjectSpinUpdate` | Low | `0xFFFF0079` | Send | ❌ Not implemented |  |
 | `ObjectSpinStop` | Low | `0xFFFF007A` | Send | ❌ Not implemented |  |
@@ -130,7 +130,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `VelocityInterpolateOff` | Low | `0xFFFF007E` | Send | ❌ Not implemented |  |
 | `StateSave` | Low | `0xFFFF007F` | Send | ❌ Not implemented |  |
 | `SimWideDeletes` | Low | `0xFFFF0081` | Send | ❌ Not implemented |  |
-| `RequestObjectPropertiesFamily` | Medium | `0xFF05` | Send | ❌ Not implemented |  |
+| `RequestObjectPropertiesFamily` | Medium | `0xFF05` | Send | 🟡 Partial | Requests one object's hover/pay identity with null request flags using the medium-frequency id and waits for the matching reply; no pay-price or buy flow. |
 | `TrackAgent` | Low | `0xFFFF0082` | Send | ❌ Not implemented |  |
 | `ScriptAnswerYes` | Low | `0xFFFF0084` | Send | 🟡 Partial | Reliable unencoded explicit ordinary permission subset or zero denial; experience-associated grants rejected. Queueing/ACK is not script-confirmed consent. |
 | `UserReport` | Low | `0xFFFF0085` | Send | ❌ Not implemented |  |
@@ -140,25 +140,25 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ViewerFrozenMessage` | Low | `0xFFFF0089` | Handler | ❌ Not implemented |  |
 | `HealthMessage` | Low | `0xFFFF008A` | Handler | ❌ Not implemented |  |
 | `ChatFromSimulator` | Low | `0xFFFF008B` | Handler | 🟡 Partial | Publishes audible nearby chat; typing and not-audible traffic are filtered. |
-| `SimStats` | Low | `0xFFFF008C` | Handler | ❌ Not implemented |  |
-| `RequestRegionInfo` | Low | `0xFFFF008D` | Send | ❌ Not implemented |  |
-| `RegionInfo` | Low | `0xFFFF008E` | Handler | ❌ Not implemented |  |
+| `SimStats` | Low | `0xFFFF008C` | Handler | 🟡 Partial | Reads region coordinates/flags, object capacity, up to 256 performance counters, process id and optional extended flags into a typed snapshot and event; read-only diagnostics with no rendering. |
+| `RequestRegionInfo` | Low | `0xFFFF008D` | Send | 🟡 Partial | Sends the read-only region information request that any resident may use; one pending request at a time with a bounded timeout. |
+| `RegionInfo` | Low | `0xFFFF008E` | Handler | 🟡 Partial | Reads the core name/estate/flags/access/limits/sun fields and the optional product and extended-flag blocks, tolerating a truncated optional tail; no estate or god edits. |
 | `GodUpdateRegionInfo` | Low | `0xFFFF008F` | Send | ❌ Not implemented |  |
 | `RegionHandshake` | Low | `0xFFFF0094` | Handler | 🟡 Partial | Reads the simulator name and fields required for startup and server-side appearance support. |
 | `RegionHandshakeReply` | Low | `0xFFFF0095` | Send | ✅ Implemented | Replies with the supported self-appearance and empty-cache flags. |
-| `CoarseLocationUpdate` | Medium | `0xFF06` | Handler, HTTP handler | ❌ Not implemented |  |
+| `CoarseLocationUpdate` | Medium | `0xFF06` | Handler, HTTP handler | 🟡 Partial | Replaces the coarse map-avatar picture with one-metre X/Y and four-metre Z rows, keeps you/prey indices, rejects mismatched agent-ID counts and oversized bodies, and publishes typed events; no precise positions, rendering, or HTTP delivery node. |
 | `LayerData` | High | `0x0B` | Handler | ❌ Not implemented |  |
-| `ObjectUpdate` | High | `0x0C` | Handler | 🟡 Partial | Reads avatar/volume identity, parent, position, scale/rotation/flags/material, exact supported primitive presets, and attachments; surfaces and custom shape APIs are absent. |
-| `ObjectUpdateCompressed` | High | `0x0D` | Handler | 🟡 Partial | Reads volume identity, parent, position, scale/rotation/flags/material, packed primitive presets, and attachments. |
-| `ObjectUpdateCached` | High | `0x0E` | Handler | ❌ Not implemented |  |
+| `ObjectUpdate` | High | `0x0C` | Handler | 🟡 Partial | Reads avatar/volume identity, parent, position, scale/rotation/flags/material, full packed volume parameters, supported primitive presets, attachments, legacy texture-entry/media bytes, and light/flexible/sculpt/projector extra parameters for root edits; compressed shape merging is absent. |
+| `ObjectUpdateCompressed` | High | `0x0D` | Handler | 🟡 Partial | Reads volume identity, parent, position, scale/rotation/flags/material, packed primitive presets, and attachments; compressed texture entries are not retained for surface edits. |
+| `ObjectUpdateCached` | High | `0x0E` | Handler | ✅ Implemented | Reads the cached local-ID/UUID/CRC rows and requests the full update for IDs with no known object, deduping pending requests and dropping entries on resolved, killed, or malformed rows; the client advertises an empty cache so a live simulator has no reason to send these. |
 | `ImprovedTerseObjectUpdate` | High | `0x0F` | Handler | 🟡 Partial | Reads position deltas for known avatars/volumes and packed XYZW volume rotation; merges full metadata without rolling back newer terse transforms. |
 | `KillObject` | High | `0x10` | Handler | 🟡 Partial | Retires tracked scene identities and attachments, publishes object removal, and completes pending owned-root removal waits. |
-| `SimulatorViewerTimeMessage` | Low | `0xFFFF0096` | Handler | ❌ Not implemented |  |
-| `DisableSimulator` | Low | `0xFFFF0098` | Handler | ❌ Not implemented |  |
-| `TransferRequest` | Low | `0xFFFF0099` | Send, Handler | 🟡 Partial | Requests owned copy/modify task-script source through inventory authorization on asset channel 2/source 3; no arbitrary file, personal-inventory, or estate transfers. |
-| `TransferInfo` | Low | `0xFFFF009A` | Send, Handler | 🟡 Partial | Validates matching inventory-transfer context, resolved source asset and bounded size; only task-script source receiver is exposed. |
-| `TransferPacket` | High | `0x11` | Send, Handler | 🟡 Partial | Reassembles bounded task-script bytes with out-of-order/duplicate handling and requires exact size plus Done status; no general push/file transfer. |
-| `TransferAbort` | Low | `0xFFFF009B` | Send, Handler | 🟡 Partial | Handles matching source abort and queues reliable receiver abort on failed/canceled task-script downloads. |
+| `SimulatorViewerTimeMessage` | Low | `0xFFFF0096` | Handler | 🟡 Partial | Reads the world clock, day/year length, sun direction, phase and angular velocity into a typed event; no sky rendering. |
+| `DisableSimulator` | Low | `0xFFFF0098` | Handler | ❌ Not implemented | Neighbour-region circuit teardown is part of the same multi-region manager (llstartup.cpp:3009). |
+| `TransferRequest` | Low | `0xFFFF0099` | Send, Handler | 🟡 Partial | Requests owned script source or plain notecard bytes through inventory authorization on asset channel 2/source 3; no arbitrary file, estate or unowned transfers. |
+| `TransferInfo` | Low | `0xFFFF009A` | Send, Handler | 🟡 Partial | Validates matching inventory-transfer context, resolved source asset and bounded size for the script-source and plain-notecard receivers. |
+| `TransferPacket` | High | `0x11` | Send, Handler | 🟡 Partial | Reassembles bounded script-source and plain-notecard bytes with out-of-order/duplicate handling and requires exact size plus Done status; no general push/file transfer. |
+| `TransferAbort` | Low | `0xFFFF009B` | Send, Handler | 🟡 Partial | Handles matching source abort and queues reliable receiver abort on failed/canceled script-source or notecard downloads. |
 | `RequestXfer` | Low | `0xFFFF009C` | Send, Handler | ❌ Not implemented |  |
 | `SendXferPacket` | High | `0x12` | Send, Handler | ❌ Not implemented |  |
 | `ConfirmXferPacket` | High | `0x13` | Send, Handler | ❌ Not implemented |  |
@@ -170,7 +170,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ClearFollowCamProperties` | Low | `0xFFFF00A0` | Handler | ❌ Not implemented |  |
 | `CameraConstraint` | High | `0x16` | Handler | ❌ Not implemented |  |
 | `ObjectProperties` | Medium | `0xFF09` | Handler | ✅ Implemented | Reads all property fields, including permission/sale data, inventory serial, names, and binary texture UUIDs. |
-| `ObjectPropertiesFamily` | Medium | `0xFF0A` | Handler | ❌ Not implemented |  |
+| `ObjectPropertiesFamily` | Medium | `0xFF0A` | Handler | 🟡 Partial | Reads the single owner/group/mask/sale/category/last-owner/name/description block, resolves only the matching pending object, publishes unsolicited replies as events, and ignores malformed or mismatched bodies. |
 | `RequestPayPrice` | Low | `0xFFFF00A1` | Send | ❌ Not implemented |  |
 | `PayPriceReply` | Low | `0xFFFF00A2` | Handler | ❌ Not implemented |  |
 | `KickUser` | Low | `0xFFFF00A3` | Handler | 🟡 Partial | Recognized for diagnostics but no typed reason/event is exposed. |
@@ -188,9 +188,9 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `EventNotificationAddRequest` | Low | `0xFFFF00B5` | Send | ❌ Not implemented |  |
 | `EventNotificationRemoveRequest` | Low | `0xFFFF00B6` | Send | ❌ Not implemented |  |
 | `EventGodDelete` | Low | `0xFFFF00B7` | Send | ❌ Not implemented |  |
-| `PickInfoReply` | Low | `0xFFFF00B8` | Handler | ❌ Not implemented |  |
-| `PickInfoUpdate` | Low | `0xFFFF00B9` | Send | ❌ Not implemented |  |
-| `PickDelete` | Low | `0xFFFF00BA` | Send | ❌ Not implemented |  |
+| `PickInfoReply` | Low | `0xFFFF00B8` | Handler | 🟡 Partial | Reads the pick block including the String16 description, creator, parcel, snapshot, global position, sort order and enabled flag, resolving the matching pending pickinforequest read or publishing an immutable event. |
+| `PickInfoUpdate` | Low | `0xFFFF00B9` | Send | 🟡 Partial | Creates or edits a pick from a validated draft with a fixed false TopPick, then confirms it by polling the pickinforequest readback until the dataserver-stored name appears. |
+| `PickDelete` | Low | `0xFFFF00BA` | Send | 🟡 Partial | Deletes one of the logged-in avatar's picks and requires the follow-up pickinforequest readback to stop answering before reporting success. |
 | `ScriptQuestion` | Low | `0xFFFF00BC` | Handler | 🟡 Partial | Typed explicit consent prompts with optional experience metadata, stale/replaced request protection and bounded lifetime state. No automatic grants or experience/estate/land workflows. |
 | `ScriptControlChange` | Low | `0xFFFF00BD` | Handler | ✅ Implemented | Publishes immutable raw script-control takeover/release deltas. |
 | `ScriptDialog` | Low | `0xFFFF00BE` | Handler | 🟡 Partial | Typed explicit button/text-box prompts, optional owner metadata, local muting and bounded lifetime state. No rendering or external-content opening. |
@@ -200,7 +200,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `LoadURL` | Low | `0xFFFF00C2` | Handler | ❌ Not implemented |  |
 | `ScriptTeleportRequest` | Low | `0xFFFF00C3` | Handler | ❌ Not implemented |  |
 | `ParcelOverlay` | Low | `0xFFFF00C4` | Handler | ❌ Not implemented |  |
-| `ParcelPropertiesRequest` | Medium | `0xFF0B` | Send | ❌ Not implemented |  |
+| `ParcelPropertiesRequest` | Medium | `0xFF0B` | Send | 🟡 Partial | Requests the parcel covering a region-local rectangle with the selected sequence id; one pending request at a time and offline-verified only because the current grid no longer sends the reply over UDP. |
 | `ParcelPropertiesRequestByID` | Low | `0xFFFF00C5` | Send | ❌ Not implemented |  |
 | `ParcelPropertiesUpdate` | Low | `0xFFFF00C6` | Send | ❌ Not implemented |  |
 | `ParcelReturnObjects` | Low | `0xFFFF00C7` | Send | ❌ Not implemented |  |
@@ -221,8 +221,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ParcelAccessListRequest` | Low | `0xFFFF00D7` | Send | ❌ Not implemented |  |
 | `ParcelAccessListReply` | Low | `0xFFFF00D8` | Handler | ❌ Not implemented |  |
 | `ParcelAccessListUpdate` | Low | `0xFFFF00D9` | Send | ❌ Not implemented |  |
-| `ParcelDwellRequest` | Low | `0xFFFF00DA` | Send | ❌ Not implemented |  |
-| `ParcelDwellReply` | Low | `0xFFFF00DB` | Handler | ❌ Not implemented |  |
+| `ParcelDwellRequest` | Low | `0xFFFF00DA` | Send | 🟡 Partial | Requests the dwell counter for a parcel local id; offline-verified only because no live parcel path responded. |
+| `ParcelDwellReply` | Low | `0xFFFF00DB` | Handler | 🟡 Partial | Reads the parcel id and dwell value and resolves the matching pending request; offline-verified only. |
 | `ParcelGodMarkAsContent` | Low | `0xFFFF00E3` | Send | ❌ Not implemented |  |
 | `ViewerStartAuction` | Low | `0xFFFF00E4` | Send | ❌ Not implemented |  |
 | `UUIDNameRequest` | Low | `0xFFFF00EB` | Send, Handler | ❌ Not implemented |  |
@@ -237,17 +237,17 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `LogoutRequest` | Low | `0xFFFF00FC` | Send | ✅ Implemented | Starts bounded orderly logout. |
 | `LogoutReply` | Low | `0xFFFF00FD` | Handler | ✅ Implemented | Validates peer-confirmed logout and flushes ACKs. |
 | `ImprovedInstantMessage` | Low | `0xFFFF00FE` | Send, Handler | 🟡 Partial | Direct IM and typing, conference and group text, group invites and notices, inventory and online friendship offers, object and DND events, and teleport request, offer, and decline. Resident inventory decisions act on delivered copies, not legacy reply IMs. See protocol notes for limits and live evidence. |
-| `RetrieveInstantMessages` | Low | `0xFFFF00FF` | Send | 🟡 Partial | Explicit legacy UDP request; no HTTP inbox retrieval or completion signal. |
+| `RetrieveInstantMessages` | Low | `0xFFFF00FF` | Send | 🟡 Partial | Sends the legacy AgentData-only request for grids without the ReadOfflineMsgs capability; replies arrive as ordinary ImprovedInstantMessage events, while capability retrieval parses typed offline records. |
 | `FindAgent` | Low | `0xFFFF0100` | Send, Handler | ❌ Not implemented |  |
 | `RequestGodlikePowers` | Low | `0xFFFF0101` | Send | ❌ Not implemented |  |
 | `GrantGodlikePowers` | Low | `0xFFFF0102` | Handler | ❌ Not implemented |  |
 | `GodlikeMessage` | Low | `0xFFFF0103` | Send | ❌ Not implemented |  |
 | `EstateOwnerMessage` | Low | `0xFFFF0104` | Send, Handler | ❌ Not implemented |  |
-| `GenericMessage` | Low | `0xFFFF0105` | Send, Handler | ❌ Not implemented |  |
-| `GenericStreamingMessage` | High | `0x1F` | Send, Handler | ❌ Not implemented |  |
-| `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented |  |
-| `UpdateMuteListEntry` | Low | `0xFFFF0107` | Send | ❌ Not implemented |  |
-| `RemoveMuteListEntry` | Low | `0xFFFF0108` | Send | ❌ Not implemented |  |
+| `GenericMessage` | Low | `0xFFFF0105` | Send, Handler | 🟡 Partial | Sends the avatarclassifiedsrequest and pickinforequest generic methods with empty transaction/invoice ids and ordered string parameters; only these confirmed viewer methods are exposed, and incoming GenericMessage is not dispatched. |
+| `GenericStreamingMessage` | High | `0x1F` | Send, Handler | 🟡 Partial | Reads the u16 method and its Variable 2 payload, decodes the 0x4175 glTF material override notation (object local id, face list, per-face tex/bc/ec/mf/rf) with a bounded LLSD notation parser, resolves the object id from observed scene state, and publishes immutable per-face events; unknown methods and malformed notation are ignored. |
+| `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented | Not sent: the stored mute list is only delivered through the legacy xfer file download after MuteListUpdate, which this client does not implement. Writes use UpdateMuteListEntry/RemoveMuteListEntry. |
+| `UpdateMuteListEntry` | Low | `0xFFFF0107` | Send | 🟡 Partial | Adds one agent/object/group mute entry with typed name/type/flags and applies it to local chat filtering; the stored list itself is only loaded through the unsupported legacy xfer download. |
+| `RemoveMuteListEntry` | Low | `0xFFFF0108` | Send | 🟡 Partial | Removes only mute entries this client added in the session, refusing unrelated ids; no server readback. |
 | `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads own-agent creation/copy rows, transaction and optional asset identity for personal item callbacks, owned-world take-copy and task-item copies; verifies inventory state. Not a full inventory sync engine. |
 | `MoveInventoryItem` | Low | `0xFFFF010C` | Send, Handler | ✅ Implemented | Moves, trashes, and restores personal items with AIS readback. |
 | `CopyInventoryItem` | Low | `0xFFFF010D` | Send | ✅ Implemented | Copies personal or Library items and correlates the callback. |
@@ -258,7 +258,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `RemoveInventoryFolder` | Low | `0xFFFF0114` | Handler | ❌ Not implemented |  |
 | `BulkUpdateInventory` | Low | `0xFFFF0119` | Handler | 🟡 Partial | Reads own-agent inventory creation/copy rows, transaction and optional asset identity for callbacks and owned-world take-copy; verifies actual inventory state. Not a full inventory sync engine. |
 | `RemoveInventoryObjects` | Low | `0xFFFF011C` | Handler | ❌ Not implemented |  |
-| `UpdateTaskInventory` | Low | `0xFFFF011E` | Send | 🟡 Partial | Edits owned modifiable task-item name/description using item key 0 and preserved wire metadata, confirmed by fresh inventory. No insertions/transfers, asset-key updates, group authority or permission edits. |
+| `UpdateTaskInventory` | Low | `0xFFFF011E` | Send | 🟡 Partial | Edits owned modifiable task-item name/description or inserts an owned copyable plain personal notecard into an owned modifiable world root using item key 0 and preserved wire metadata; insertions require exact authorized task/personal bytes and retained origins. No asset-key updates, group authority or permission edits. |
 | `RemoveTaskInventory` | Low | `0xFFFF011F` | Send | ✅ Implemented | Removes one item from an owned modifiable object and confirms absence through full RequestTaskInventory capability readback; no personal Trash mutation or ACK-only completion. |
 | `MoveTaskInventory` | Low | `0xFFFF0120` | Send | ✅ Implemented | Copies one owned copyable task item into ordinary personal inventory, requiring new-item notification/readback and unchanged source. No-copy moves, non-owned items and attachment/child sources are excluded. |
 | `RequestTaskInventory` | Low | `0xFFFF0121` | Send | ❌ Not implemented |  |
@@ -282,19 +282,19 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `MoneyBalanceReply` | Low | `0xFFFF013A` | Handler | 🟡 Partial | Typed own-agent currency/land-credit updates and optional raw transaction metadata, with stale rejection and redacted diagnostics. No payment workflow, transaction history or purchase notifications. |
 | `ActivateGestures` | Low | `0xFFFF013C` | Send | ✅ Implemented | Queues activation for a gesture added to the current outfit. |
 | `DeactivateGestures` | Low | `0xFFFF013D` | Send | ✅ Implemented | Queues deactivation for a gesture removed from the current outfit. |
-| `MuteListUpdate` | Low | `0xFFFF013E` | Handler | ❌ Not implemented |  |
-| `UseCachedMuteList` | Low | `0xFFFF013F` | Handler | ❌ Not implemented |  |
+| `MuteListUpdate` | Low | `0xFFFF013E` | Handler | 🟡 Partial | Publishes the offered mute-list filename as an event; the file requires the legacy xfer download this client does not implement. |
+| `UseCachedMuteList` | Low | `0xFFFF013F` | Handler | 🟡 Partial | Publishes the simulator's directive to keep using the cached mute list as a typed event. |
 | `GrantUserRights` | Low | `0xFFFF0140` | Send | ❌ Not implemented |  |
 | `ChangeUserRights` | Low | `0xFFFF0141` | Handler | ❌ Not implemented |  |
 | `OnlineNotification` | Low | `0xFFFF0142` | Handler | ❌ Not implemented |  |
 | `OfflineNotification` | Low | `0xFFFF0143` | Handler | ❌ Not implemented |  |
 | `NameValuePair` | Low | `0xFFFF0149` | Handler | ❌ Not implemented |  |
 | `RemoveNameValuePair` | Low | `0xFFFF014A` | Handler | ❌ Not implemented |  |
-| `SoundTrigger` | High | `0x1D` | Send, Handler | ❌ Not implemented |  |
-| `AttachedSound` | Medium | `0xFF0D` | Handler | ❌ Not implemented |  |
-| `AttachedSoundGainChange` | Medium | `0xFF0E` | Handler | ❌ Not implemented |  |
-| `PreloadSound` | Medium | `0xFF0F` | Handler | ❌ Not implemented |  |
-| `ObjectAnimation` | High | `0x1E` | Handler | ❌ Not implemented |  |
+| `SoundTrigger` | High | `0x1D` | Send, Handler | 🟡 Partial | Reads the positional sound asset, owner/object/parent ids, region handle, region-local position and gain and publishes an immutable event; no audio playback, attenuation or mute policy. |
+| `AttachedSound` | Medium | `0xFF0D` | Handler | 🟡 Partial | Reads the object-attached sound asset, owner, gain and flags and publishes an event; no looping playback or volume policy. |
+| `AttachedSoundGainChange` | Medium | `0xFF0E` | Handler | 🟡 Partial | Reads the object id and new gain and publishes an event; no audio engine. |
+| `PreloadSound` | Medium | `0xFF0F` | Handler | 🟡 Partial | Reads bounded sound/object/owner triples (maximum 64 rows) and publishes them as a preload event without preloading or caching assets. |
+| `ObjectAnimation` | High | `0x1E` | Handler | 🟡 Partial | Reads the animated object id and its animation/sequence rows, replaces the per-object set, retains up to 1024 objects and publishes immutable events; observation only, with no control avatar, rendering or capability transport. |
 | `AssetUploadRequest` | Low | `0xFFFF014D` | Send | ❌ Not implemented |  |
 | `AssetUploadComplete` | Low | `0xFFFF014E` | Send, Handler | ❌ Not implemented |  |
 | `CreateGroupRequest` | Low | `0xFFFF0153` | Send | ❌ Not implemented |  |
@@ -310,12 +310,12 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `InviteGroupRequest` | Low | `0xFFFF015D` | Send | ✅ Implemented | Sends free group invitations with an optional role. |
 | `GroupProfileRequest` | Low | `0xFFFF015F` | Send | ✅ Implemented | Requests the profile for an existing group. |
 | `GroupProfileReply` | Low | `0xFFFF0160` | Handler | ✅ Implemented | Reads settings, counts, powers, founder, and the owner role. |
-| `GroupAccountSummaryRequest` | Low | `0xFFFF0161` | Send | ❌ Not implemented |  |
-| `GroupAccountSummaryReply` | Low | `0xFFFF0162` | Handler | ❌ Not implemented |  |
-| `GroupAccountDetailsRequest` | Low | `0xFFFF0163` | Send | ❌ Not implemented |  |
-| `GroupAccountDetailsReply` | Low | `0xFFFF0164` | Handler | ❌ Not implemented |  |
-| `GroupAccountTransactionsRequest` | Low | `0xFFFF0165` | Send | ❌ Not implemented |  |
-| `GroupAccountTransactionsReply` | Low | `0xFFFF0166` | Handler | ❌ Not implemented |  |
+| `GroupAccountSummaryRequest` | Low | `0xFFFF0161` | Send | 🟡 Partial | Requests the group money summary with a fresh request id and the viewer's interval days/current-interval pair; the reply must echo both. |
+| `GroupAccountSummaryReply` | Low | `0xFFFF0162` | Handler | 🟡 Partial | Reads the balance, credit/debit totals, per-source tax current and estimate rows, non-exempt member count and tax dates, matching only the pending request id. |
+| `GroupAccountDetailsRequest` | Low | `0xFFFF0163` | Send | 🟡 Partial | Requests the group money detail rows for the viewer's interval with a fresh request id. |
+| `GroupAccountDetailsReply` | Low | `0xFFFF0164` | Handler | 🟡 Partial | Reads the start date and Description/Amount rows, resolves only the pending request, and publishes unsolicited replies as typed events. |
+| `GroupAccountTransactionsRequest` | Low | `0xFFFF0165` | Send | 🟡 Partial | Requests the group money transaction rows for the viewer's interval with a fresh request id. |
+| `GroupAccountTransactionsReply` | Low | `0xFFFF0166` | Handler | 🟡 Partial | Reads the start date and Time/User/Type/Item/Amount rows, resolves only the pending request, and publishes unsolicited replies as typed events. |
 | `GroupMembersRequest` | Low | `0xFFFF016E` | Send | ❌ Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP request. |
 | `GroupMembersReply` | Low | `0xFFFF016F` | Handler | ❌ Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP reply. |
 | `ActivateGroup` | Low | `0xFFFF0170` | Send | ✅ Implemented | Selects the active group. |
@@ -348,7 +348,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ParcelMediaUpdate` | Low | `0xFFFF01A4` | Handler | ❌ Not implemented |  |
 | `LandStatRequest` | Low | `0xFFFF01A5` | Send | ❌ Not implemented |  |
 | `Error` | Low | `0xFFFF01A7` | Send, Handler | ❌ Not implemented |  |
-| `ObjectIncludeInSearch` | Low | `0xFFFF01A8` | Send | ❌ Not implemented |  |
+| `ObjectIncludeInSearch` | Low | `0xFFFF01A8` | Send | 🟡 Partial | Toggles one owned root's search flag and confirms FLAGS_INCLUDE_IN_SEARCH from full-update readback; root-only. |
 | `GameControlData` | High | `0x21` | Send | ❌ Not implemented |  |
 
 ## Deprecated or UDP-blacklisted coverage matrix
@@ -365,13 +365,13 @@ The template flags these messages even if a viewer handler still exists, for exa
 | `DirPopularQueryBackend` | Low | `0xFFFF0034` | Deprecated | None found | ❌ Not implemented |  |
 | `DirPopularReply` | Low | `0xFFFF0035` | Deprecated | None found | ❌ Not implemented |  |
 | `ParcelObjectOwnersReply` | Low | `0xFFFF0039` | UDPDeprecated | Handler | ❌ Not implemented |  |
-| `TeleportFinish` | Low | `0xFFFF0045` | UDPBlackListed | Handler | ❌ Not implemented |  |
+| `TeleportFinish` | Low | `0xFFFF0045` | UDPBlackListed | Handler | ❌ Not implemented | Blocked by the single-region session design: the reply carries a new sim host, region handle and seed capability and requires the same circuit swap as CrossedRegion (llviewermessage.cpp:2807-2900). |
 | `ObjectPosition` | Medium | `0xFF04` | Deprecated | None found | ❌ Not implemented |  |
 | `ObjectScale` | Low | `0xFFFF005C` | Deprecated | None found | ❌ Not implemented |  |
 | `ViewerStats` | Low | `0xFFFF0083` | UDPDeprecated | None found | ❌ Not implemented |  |
-| `CrossedRegion` | Medium | `0xFF07` | UDPBlackListed | Handler | ❌ Not implemented |  |
-| `EnableSimulator` | Low | `0xFFFF0097` | UDPBlackListed | Handler | ❌ Not implemented |  |
-| `ParcelProperties` | High | `0x17` | UDPDeprecated | Handler | ❌ Not implemented |  |
+| `CrossedRegion` | Medium | `0xFF07` | UDPBlackListed | Handler | ❌ Not implemented | Blocked by the single-region session design: the viewer opens a new circuit from the RegionData sim host/port, re-seeds capabilities from SeedCapability and re-runs CompleteAgentMovement, all of which needs a multi-circuit region manager this client does not have (llviewermessage.cpp:3155-3200, send_complete_agent_movement). |
+| `EnableSimulator` | Low | `0xFFFF0097` | UDPBlackListed | Handler | ❌ Not implemented | Neighbour-region circuit creation is part of the same multi-region manager; the client only keeps its current region circuit (llstartup.cpp:3008, process_enable_simulator). |
+| `ParcelProperties` | High | `0x17` | UDPDeprecated | Handler | 🟡 Partial | Parses name/owner/group/area/flags/prims/sale/media/access fields and typed flag helpers, matching only the selected sequence id; the template marks it UDPDeprecated and no live reply was observed, so the event-queue replacement is not implemented. |
 | `ScriptRunningReply` | Low | `0xFFFF00F4` | UDPDeprecated | Handler | ❌ Not implemented | Deprecated UDP form not handled; typed running/compiler state replies are handled through EventQueueGet. |
 | `LargeGenericMessage` | Low | `0xFFFF01AE` | UDPDeprecated | Handler | ❌ Not implemented |  |
 | `CopyInventoryFromNotecard` | Low | `0xFFFF0109` | UDPDeprecated | None found | ❌ Not implemented |  |

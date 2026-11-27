@@ -14,6 +14,19 @@ namespace LibFopSLop.Client
         public string Code { get; }
     }
 
+    /// <summary>Reports a rejected profile image upload, keeping the uploader's own diagnostic text.</summary>
+    public sealed class ProfileImageUploadException : Exception
+    {
+        public ProfileImageUploadException(string code, string? detail = null) : base(code)
+        {
+            Code = code;
+            Detail = detail;
+        }
+
+        public string Code { get; }
+        public string? Detail { get; }
+    }
+
     public enum ResidentProfileField
     {
         SecondLifeDescription,
@@ -21,6 +34,8 @@ namespace LibFopSLop.Client
         Notes,
         HideAge,
         AllowPublish,
+        SecondLifeImage,
+        FirstLifeImage,
     }
 
     public sealed record ResidentProfileUpdateUnconfirmedEvent(string Code) : ClientEvent
@@ -85,17 +100,24 @@ namespace LibFopSLop.Client
             };
         }
 
-        private async Task<ResidentProfile> UpdateResidentProfileAsync(Guid agentId, ResidentProfileField field, LlsdXml.Value value, Func<ResidentProfile, bool> matches, CancellationToken token)
+        private static string FieldName(ResidentProfileField field)
         {
-            var fieldName = field switch
+            return field switch
             {
                 ResidentProfileField.SecondLifeDescription => "sl_about_text",
                 ResidentProfileField.FirstLifeDescription => "fl_about_text",
                 ResidentProfileField.Notes => "notes",
                 ResidentProfileField.HideAge => "hide_age",
                 ResidentProfileField.AllowPublish => "allow_publish",
+                ResidentProfileField.SecondLifeImage => "sl_image_id",
+                ResidentProfileField.FirstLifeImage => "fl_image_id",
                 _ => throw new ArgumentOutOfRangeException(nameof(field)),
             };
+        }
+
+        private async Task<ResidentProfile> UpdateResidentProfileAsync(Guid agentId, ResidentProfileField field, LlsdXml.Value value, Func<ResidentProfile, bool> matches, CancellationToken token)
+        {
+            var fieldName = FieldName(field);
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             await _profileEdits.WaitAsync(regionStop.Token).ConfigureAwait(false);
@@ -114,45 +136,55 @@ namespace LibFopSLop.Client
                 });
                 var body = Encoding.UTF8.GetBytes(LlsdXml.Write(metadata));
                 await SendCapabilityAsync("AgentProfile", HttpMethod.Put, regionStop.Token, body, LlsdXml.MediaType, agentId.ToString("D")).ConfigureAwait(false);
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
-                using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
-                try
-                {
-                    while (true)
-                    {
-                        var profile = await GetResidentProfileAsync(agentId, stop.Token).ConfigureAwait(false);
-                        if (matches(profile) == true)
-                        {
-                            return profile;
-                        }
-
-                        await Task.Delay(TimeSpan.FromMilliseconds(200), _services.Time, stop.Token).ConfigureAwait(false);
-                    }
-                }
-                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
-                {
-                    throw new ResidentProfileException("ResidentProfileReadbackTimeout");
-                }
+                return await WaitForResidentProfileAsync(agentId, matches, regionStop.Token).ConfigureAwait(false);
             }
             catch (ResidentProfileException error)
             {
-                _events.TryWrite(new ResidentProfileUpdateUnconfirmedEvent(error.Code) { Field = field, AgentId = agentId });
+                ReportResidentProfileFailure(field, agentId, error.Code);
                 throw;
             }
             catch (GridException error)
             {
-                _events.TryWrite(new ResidentProfileUpdateUnconfirmedEvent(error.Code.ToString()) { Field = field, AgentId = agentId });
+                ReportResidentProfileFailure(field, agentId, error.Code.ToString());
                 throw;
             }
             catch (OperationCanceledException) when (regionStop.IsCancellationRequested == true)
             {
-                _events.TryWrite(new ResidentProfileUpdateUnconfirmedEvent("Canceled") { Field = field, AgentId = agentId });
+                ReportResidentProfileFailure(field, agentId, "Canceled");
                 throw;
             }
             finally
             {
                 _profileEdits.Release();
             }
+        }
+
+        private async Task<ResidentProfile> WaitForResidentProfileAsync(Guid agentId, Func<ResidentProfile, bool> matches, CancellationToken regionToken)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionToken, deadline.Token);
+            try
+            {
+                while (true)
+                {
+                    var profile = await GetResidentProfileAsync(agentId, stop.Token).ConfigureAwait(false);
+                    if (matches(profile) == true)
+                    {
+                        return profile;
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), _services.Time, stop.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionToken.IsCancellationRequested == false)
+            {
+                throw new ResidentProfileException("ResidentProfileReadbackTimeout");
+            }
+        }
+
+        private void ReportResidentProfileFailure(ResidentProfileField field, Guid agentId, string code)
+        {
+            _events.TryWrite(new ResidentProfileUpdateUnconfirmedEvent(code) { Field = field, AgentId = agentId });
         }
     }
 }

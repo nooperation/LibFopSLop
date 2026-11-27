@@ -3,6 +3,15 @@ using System.Xml;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>Region-local avatar position plus the region handle needed to build global coordinates.</summary>
+    public sealed record AvatarLocation(ulong RegionHandle, System.Numerics.Vector3 Position)
+    {
+        // A region handle packs the 256 m grid cell as two 32-bit halves.
+        public double GlobalX => ((RegionHandle >> 32) & 0xFFFF_FFFF) * 256.0 + Position.X;
+        public double GlobalY => (RegionHandle & 0xFFFF_FFFF) * 256.0 + Position.Y;
+        public double GlobalZ => Position.Z;
+    }
+
     public sealed class AvatarClient
     {
         public const int MaximumProfileDescriptionBytes = 65000;
@@ -20,6 +29,9 @@ namespace LibFopSLop.Client
         }
 
         public Guid Id => GetConnectedSession().AgentId;
+
+        /// <summary>Last observed region-local position, or null before the simulator sends this avatar.</summary>
+        public AvatarLocation? Location => GetConnectedSession().CurrentLocation;
 
         public Task<ResidentProfile> GetProfileAsync(Guid agentId, CancellationToken cancellationToken = default)
         {
@@ -57,6 +69,61 @@ namespace LibFopSLop.Client
         public Task<ResidentProfile> SetAllowPublishAsync(bool allowPublish, CancellationToken cancellationToken = default)
         {
             return GetConnectedSession().SetResidentProfileSettingAsync(ResidentProfileField.AllowPublish, allowPublish, cancellationToken);
+        }
+
+        /// <summary>Uploads caller-encoded JPEG2000 bytes to the logged-in avatar's profile and confirms the asset by readback.</summary>
+        public Task<ResidentProfile> UploadProfileImageAsync(ReadOnlyMemory<byte> jpeg2000, ProfileImageKind kind = ProfileImageKind.SecondLife, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().UploadResidentProfileImageAsync(jpeg2000, kind, cancellationToken);
+        }
+
+        /// <summary>Assigns an existing image asset to the logged-in avatar's profile and confirms it by readback.</summary>
+        public Task<ResidentProfile> SetProfileImageAsync(Guid imageAssetId, ProfileImageKind kind = ProfileImageKind.SecondLife, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(imageAssetId, Guid.Empty);
+            return GetConnectedSession().SetResidentProfileImageAsync(imageAssetId, kind, cancellationToken);
+        }
+
+        /// <summary>Clears the logged-in avatar's profile image and confirms the cleared field by readback.</summary>
+        public Task<ResidentProfile> RemoveProfileImageAsync(ProfileImageKind kind = ProfileImageKind.SecondLife, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RemoveResidentProfileImageAsync(kind, cancellationToken);
+        }
+
+        /// <summary>Reads another avatar's classified headers through the avatarclassifiedsrequest generic method.</summary>
+        public Task<IReadOnlyList<AvatarClassifiedSummary>> GetClassifiedsAsync(Guid agentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            return GetConnectedSession().GetAvatarClassifiedsAsync(agentId, cancellationToken);
+        }
+
+        /// <summary>Reads one pick through the pickinforequest generic method.</summary>
+        public Task<AvatarPick> GetPickAsync(Guid creatorId, Guid pickId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(creatorId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(pickId, Guid.Empty);
+            return GetConnectedSession().GetAvatarPickAsync(creatorId, pickId, cancellationToken);
+        }
+
+        /// <summary>Reads one classified through ClassifiedInfoRequest and confirms the reply by identity.</summary>
+        public Task<AvatarClassified> GetClassifiedAsync(Guid classifiedId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
+            return GetConnectedSession().GetAvatarClassifiedAsync(classifiedId, cancellationToken);
+        }
+
+        /// <summary>Creates a pick when pickId is null, otherwise edits it, then confirms the stored fields by readback.</summary>
+        public Task<AvatarPick> SavePickAsync(AvatarPickDraft draft, Guid? pickId = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(draft);
+            return GetConnectedSession().SaveAvatarPickAsync(pickId, draft, cancellationToken);
+        }
+
+        /// <summary>Deletes one of the logged-in avatar's picks and confirms it can no longer be read.</summary>
+        public Task DeletePickAsync(Guid pickId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(pickId, Guid.Empty);
+            return GetConnectedSession().DeleteAvatarPickAsync(pickId, cancellationToken);
         }
 
         private static void ValidateProfileText(string text, int maximumBytes)

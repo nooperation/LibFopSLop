@@ -26,6 +26,7 @@ namespace LibFopSLop.Protocol.Http
         public Uri Seed { get; }
         public LoginInventory? Inventory { get; init; }
         public LoginInventory? Library { get; init; }
+        public ViewerBenefits? Benefits { get; init; }
 
         public override string ToString()
         {

@@ -13,6 +13,10 @@ namespace LibFopSLop.Protocol.Wire
         public byte? Material { get; init; }
         public byte? ClickAction { get; init; }
         public SimPrimitiveShape? Shape { get; init; }
+        public bool ShapeIsPacked { get; init; }
+        public ReadOnlyMemory<byte> TextureEntry { get; init; }
+        public string? MediaUrl { get; init; }
+        public SimExtraParams? ExtraParams { get; init; }
     }
 
     public static partial class SimMessages
@@ -74,7 +78,7 @@ namespace LibFopSLop.Protocol.Wire
                 const int PrimitiveShapeSize = 23;
                 if (body.Length < ParentAndFlagsSize + PrimitiveShapeSize
                     || TryReadPrimitiveShape(body.Slice(ParentAndFlagsSize, PrimitiveShapeSize), packed: false, out var shape) == false
-                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted) == false)
+                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted, out var textureEntry, out var mediaUrl, out var extraParams) == false)
                 {
                     return false;
                 }
@@ -99,6 +103,9 @@ namespace LibFopSLop.Protocol.Wire
                         Material = material,
                         ClickAction = clickAction,
                         Shape = sculpted == true ? null : shape,
+                        TextureEntry = textureEntry.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureEntry.ToArray(),
+                        MediaUrl = mediaUrl,
+                        ExtraParams = extraParams,
                     });
                 }
             }
@@ -159,6 +166,7 @@ namespace LibFopSLop.Protocol.Wire
                 Material = material,
                 ClickAction = clickAction,
                 Shape = shape,
+                ShapeIsPacked = shape is not null,
             });
             return true;
         }
@@ -326,25 +334,34 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
         {
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _);
+        }
+
+        private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
+            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams)
+        {
             nameValues = default;
             ownerId = Guid.Empty;
             sculpted = false;
-            if (TryReadField(ref body, 31, 2, out _) == false
+            textureEntry = default;
+            mediaUrl = null;
+            extraParams = new SimExtraParams();
+            if (TryReadField(ref body, 31, 2, out var textureField) == false
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 0, 2, out nameValues) == false
                 || TryReadField(ref body, 0, 2, out _) == false
                 || TryReadField(ref body, 0, 1, out _) == false
-                || TryReadField(ref body, 4, 1, out _) == false
+                || TryReadField(ref body, 4, 1, out var mediaField) == false
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 0, 1, out var extraParameters) == false
                 || body.Length < 66)
@@ -353,7 +370,14 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             ownerId = ReadGuid(body[GuidSize..]);
-            sculpted = HasSculptParameters(extraParameters);
+            if (TryReadExtraParams(extraParameters, out extraParams) == false)
+            {
+                return false;
+            }
+
+            sculpted = extraParams.Sculpt is not null;
+            textureEntry = textureField;
+            mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             body = body[66..];
             return true;
         }

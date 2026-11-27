@@ -42,6 +42,43 @@ namespace LibFopSLop.Tests
             Assert.Equal(GridFixture.Seed, result.Seed);
         }
 
+        [Fact]
+        public async Task LoginReadsAccountBenefitsFromAStructReply()
+        {
+            var response = XElement.Parse(GridFixture.LoginResponse());
+            var fields = response.Descendants("struct").First();
+            fields.Add(BenefitsMember("<struct><member><name>texture_upload_cost</name><value><integer>10</integer></value></member><member><name>sound_upload_cost</name><value><integer>20</integer></value></member><member><name>large_texture_upload_cost</name><value><array><data><value><integer>60</integer></value><value><integer>50</integer></value></data></array></value></member></struct>"));
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(response.ToString()))));
+
+            var result = await grid.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken);
+
+            Assert.NotNull(result.Benefits);
+            Assert.Equal(10, result.Benefits.TextureUploadCost);
+            Assert.Equal(20, result.Benefits.SoundUploadCost);
+            Assert.Null(result.Benefits.AnimationUploadCost);
+            Assert.Equal(new[] { 50, 60 }, result.Benefits.LargeTextureUploadCosts);
+        }
+
+        [Fact]
+        public async Task LoginToleratesAnLlsdStringOrMalformedBenefitsDocument()
+        {
+            var llsd = XElement.Parse(GridFixture.LoginResponse());
+            llsd.Descendants("struct").First().Add(BenefitsMember("<string>&lt;llsd&gt;&lt;map&gt;&lt;key&gt;animation_upload_cost&lt;/key&gt;&lt;integer&gt;30&lt;/integer&gt;&lt;/map&gt;&lt;/llsd&gt;</string>"));
+            using var encoded = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(llsd.ToString()))));
+            var parsed = await encoded.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken);
+            Assert.Equal(30, parsed.Benefits?.AnimationUploadCost);
+
+            var broken = XElement.Parse(GridFixture.LoginResponse());
+            broken.Descendants("struct").First().Add(BenefitsMember("<string>not an llsd document</string>"));
+            using var invalid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(broken.ToString()))));
+            var tolerated = await invalid.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken);
+            Assert.Null(tolerated.Benefits);
+        }
+
+        private static XElement BenefitsMember(string value)
+        {
+            return new XElement("member", new XElement("name", "account_level_benefits"), new XElement("value", XElement.Parse(value)));
+        }
         [Theory]
         [InlineData("Sandbox%20-%20Weapons%20testing%20%28no%20damag/233/188/21", "uri:Sandbox - Weapons testing (no damag&233&188&21")]
         [InlineData("Sandbox - Weapons testing (no damag/233/188/21", "uri:Sandbox - Weapons testing (no damag&233&188&21")]

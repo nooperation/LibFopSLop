@@ -1,0 +1,325 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Text;
+
+namespace LibFopSLop.Protocol.Wire
+{
+    internal sealed class SimTextureEntryException(string code) : Exception(code)
+    {
+        public string Code { get; } = code;
+    }
+
+    /// <summary>One face of the legacy viewer texture-entry blob. Color channels are the viewer's RGBA bytes.</summary>
+    internal readonly record struct SimTextureFace(
+        Guid TextureId,
+        byte Red,
+        byte Green,
+        byte Blue,
+        byte Alpha,
+        float ScaleS,
+        float ScaleT,
+        short OffsetS,
+        short OffsetT,
+        short Rotation,
+        byte BumpShinyFullbright,
+        byte MediaFlags,
+        byte Glow,
+        Guid MaterialId);
+
+    /// <summary>Decodes and re-encodes the viewer's per-face texture-entry block (llprimitive.cpp packTEField/packTEMessage).</summary>
+    internal static class SimTextureEntries
+    {
+        private const int MaximumFaces = 45;
+        private const int MaximumIndexFlagGroups = 9;
+        private const int GuidSize = 16;
+
+        internal static SimTextureFace[] Decode(ReadOnlySpan<byte> source, int faceCount)
+        {
+            if (faceCount <= 0 || faceCount > MaximumFaces)
+            {
+                throw new SimTextureEntryException("TextureEntryFaceCountUnsupported");
+            }
+
+            var ids = new Guid[faceCount];
+            var colors = new uint[faceCount];
+            var scaleS = new float[faceCount];
+            var scaleT = new float[faceCount];
+            var offsetS = new short[faceCount];
+            var offsetT = new short[faceCount];
+            var rotation = new short[faceCount];
+            var bump = new byte[faceCount];
+            var media = new byte[faceCount];
+            var glow = new byte[faceCount];
+            var materials = new Guid[faceCount];
+            ReadField(ref source, ids, GuidSize, ReadGuid, terminated: true);
+            ReadField(ref source, colors, sizeof(uint), ReadColor, terminated: true);
+            ReadField(ref source, scaleS, sizeof(float), ReadSingle, terminated: true);
+            ReadField(ref source, scaleT, sizeof(float), ReadSingle, terminated: true);
+            ReadField(ref source, offsetS, sizeof(short), ReadInt16, terminated: true);
+            ReadField(ref source, offsetT, sizeof(short), ReadInt16, terminated: true);
+            ReadField(ref source, rotation, sizeof(short), ReadInt16, terminated: true);
+            ReadField(ref source, bump, sizeof(byte), ReadByte, terminated: true);
+            ReadField(ref source, media, sizeof(byte), ReadByte, terminated: true);
+            ReadField(ref source, glow, sizeof(byte), ReadByte, terminated: true);
+            ReadField(ref source, materials, GuidSize, ReadGuid, terminated: false);
+            if (source.IsEmpty == false)
+            {
+                throw new SimTextureEntryException("TextureEntryTrailingData");
+            }
+
+            var faces = new SimTextureFace[faceCount];
+            for (var index = 0; index < faceCount; index++)
+            {
+                faces[index] = new SimTextureFace(ids[index],
+                    (byte)(colors[index] >> 24), (byte)(colors[index] >> 16), (byte)(colors[index] >> 8), (byte)colors[index],
+                    scaleS[index], scaleT[index], offsetS[index], offsetT[index], rotation[index],
+                    bump[index], media[index], glow[index], materials[index]);
+            }
+
+            return faces;
+        }
+
+        internal static byte[] Encode(IReadOnlyList<SimTextureFace> faces)
+        {
+            ArgumentNullException.ThrowIfNull(faces);
+            if (faces.Count == 0 || faces.Count > MaximumFaces)
+            {
+                throw new SimTextureEntryException("TextureEntryFaceCountUnsupported");
+            }
+
+            var lastFace = faces.Count - 1;
+            var ids = new Guid[faces.Count];
+            var colors = new uint[faces.Count];
+            var scaleS = new float[faces.Count];
+            var scaleT = new float[faces.Count];
+            var offsetS = new short[faces.Count];
+            var offsetT = new short[faces.Count];
+            var rotation = new short[faces.Count];
+            var bump = new byte[faces.Count];
+            var media = new byte[faces.Count];
+            var glow = new byte[faces.Count];
+            var materials = new Guid[faces.Count];
+            for (var index = 0; index < faces.Count; index++)
+            {
+                var face = faces[index];
+                ids[index] = face.TextureId;
+                colors[index] = (uint)(face.Red << 24 | face.Green << 16 | face.Blue << 8 | face.Alpha);
+                scaleS[index] = face.ScaleS;
+                scaleT[index] = face.ScaleT;
+                offsetS[index] = face.OffsetS;
+                offsetT[index] = face.OffsetT;
+                rotation[index] = face.Rotation;
+                bump[index] = face.BumpShinyFullbright;
+                media[index] = face.MediaFlags;
+                glow[index] = face.Glow;
+                materials[index] = face.MaterialId;
+            }
+
+            var writer = new ArrayBufferWriter<byte>(256);
+            WriteField(writer, ids, lastFace, AppendGuid);
+            AppendByte(writer, 0);
+            WriteField(writer, colors, lastFace, AppendColor);
+            AppendByte(writer, 0);
+            WriteField(writer, scaleS, lastFace, AppendSingle);
+            AppendByte(writer, 0);
+            WriteField(writer, scaleT, lastFace, AppendSingle);
+            AppendByte(writer, 0);
+            WriteField(writer, offsetS, lastFace, AppendInt16);
+            AppendByte(writer, 0);
+            WriteField(writer, offsetT, lastFace, AppendInt16);
+            AppendByte(writer, 0);
+            WriteField(writer, rotation, lastFace, AppendInt16);
+            AppendByte(writer, 0);
+            WriteField(writer, bump, lastFace, AppendByteValue);
+            AppendByte(writer, 0);
+            WriteField(writer, media, lastFace, AppendByteValue);
+            AppendByte(writer, 0);
+            WriteField(writer, glow, lastFace, AppendByteValue);
+            AppendByte(writer, 0);
+            WriteField(writer, materials, lastFace, AppendGuid);
+            return writer.WrittenSpan.ToArray();
+        }
+
+        private static void ReadField<T>(ref ReadOnlySpan<byte> source, T[] target, int fieldSize, Func<ReadOnlySpan<byte>, T> read, bool terminated)        {
+            if (source.Length < fieldSize)
+            {
+                throw Malformed();
+            }
+
+            var value = read(source);
+            source = source[fieldSize..];
+            Array.Fill(target, value);
+            while (true)
+            {
+                if (source.IsEmpty)
+                {
+                    if (terminated == true)
+                    {
+                        throw Malformed();
+                    }
+
+                    return;
+                }
+
+                var indexFlags = ReadIndexFlags(ref source);
+                if (indexFlags == 0)
+                {
+                    return;
+                }
+
+                if (source.Length < fieldSize)
+                {
+                    throw Malformed();
+                }
+
+                value = read(source);
+                source = source[fieldSize..];
+                for (var index = 0; index < target.Length; index++)
+                {
+                    if ((indexFlags & (1UL << index)) != 0)
+                    {
+                        target[index] = value;
+                    }
+                }
+            }
+        }
+
+        private static ulong ReadIndexFlags(ref ReadOnlySpan<byte> source)
+        {
+            var flags = 0UL;
+            for (var group = 0; group < MaximumIndexFlagGroups; group++)
+            {
+                if (source.IsEmpty)
+                {
+                    throw Malformed();
+                }
+
+                var bits = source[0];
+                source = source[1..];
+                flags = (flags << 7) | (uint)(bits & 0x7F);
+                if ((bits & 0x80) == 0)
+                {
+                    return flags;
+                }
+            }
+
+            throw Malformed();
+        }
+
+        private static void WriteField<T>(ArrayBufferWriter<byte> writer, T[] values, int lastFace, Action<ArrayBufferWriter<byte>, T> write)
+        {
+            var comparer = EqualityComparer<T>.Default;
+            write(writer, values[lastFace]);
+            for (var face = lastFace - 1; face >= 0; face--)
+            {
+                var alreadySent = false;
+                for (var later = face + 1; later <= lastFace; later++)
+                {
+                    if (comparer.Equals(values[later], values[face]) == true)
+                    {
+                        alreadySent = true;
+                        break;
+                    }
+                }
+                if (alreadySent == true)
+                {
+                    continue;
+                }
+
+                var exceptionFaces = 0UL;
+                for (var lower = face; lower >= 0; lower--)
+                {
+                    if (comparer.Equals(values[lower], values[face]) == true)
+                    {
+                        exceptionFaces |= 1UL << lower;
+                    }
+                }
+
+                var groups = 1;
+                for (var remaining = exceptionFaces >> 7; remaining != 0; remaining >>= 7)
+                {
+                    groups++;
+                }
+
+                for (var group = groups - 1; group >= 1; group--)
+                {
+                    AppendByte(writer, (byte)(((exceptionFaces >> (group * 7)) & 0x7F) | 0x80));
+                }
+
+                AppendByte(writer, (byte)(exceptionFaces & 0x7F));
+                write(writer, values[face]);
+            }
+        }
+
+        private static byte ReadByte(ReadOnlySpan<byte> source)
+        {
+            return source[0];
+        }
+
+        private static Guid ReadGuid(ReadOnlySpan<byte> source)
+        {
+            return new Guid(source[..GuidSize], bigEndian: true);
+        }
+
+        private static uint ReadColor(ReadOnlySpan<byte> source)
+        {
+            // The viewer stores each channel as 255 - value to make white an all-zero run.
+            return (uint)((255 - source[0]) << 24 | (255 - source[1]) << 16 | (255 - source[2]) << 8 | (255 - source[3]));
+        }
+
+        private static float ReadSingle(ReadOnlySpan<byte> source)
+        {
+            return BinaryPrimitives.ReadSingleLittleEndian(source);
+        }
+
+        private static short ReadInt16(ReadOnlySpan<byte> source)
+        {
+            return BinaryPrimitives.ReadInt16LittleEndian(source);
+        }
+
+        private static void AppendGuid(ArrayBufferWriter<byte> writer, Guid value)
+        {
+            var span = writer.GetSpan(GuidSize);
+            value.TryWriteBytes(span, bigEndian: true, out _);
+            writer.Advance(GuidSize);
+        }
+
+        private static void AppendColor(ArrayBufferWriter<byte> writer, uint value)
+        {
+            var span = writer.GetSpan(sizeof(uint));
+            span[0] = (byte)(255 - (byte)(value >> 24));
+            span[1] = (byte)(255 - (byte)(value >> 16));
+            span[2] = (byte)(255 - (byte)(value >> 8));
+            span[3] = (byte)(255 - (byte)value);
+            writer.Advance(sizeof(uint));
+        }
+
+        private static void AppendSingle(ArrayBufferWriter<byte> writer, float value)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(writer.GetSpan(sizeof(float)), value);
+            writer.Advance(sizeof(float));
+        }
+
+        private static void AppendInt16(ArrayBufferWriter<byte> writer, short value)
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(writer.GetSpan(sizeof(short)), value);
+            writer.Advance(sizeof(short));
+        }
+
+        private static void AppendByteValue(ArrayBufferWriter<byte> writer, byte value)
+        {
+            AppendByte(writer, value);
+        }
+
+        private static void AppendByte(ArrayBufferWriter<byte> writer, byte value)
+        {
+            writer.GetSpan(1)[0] = value;
+            writer.Advance(1);
+        }
+
+        private static SimTextureEntryException Malformed()
+        {
+            return new SimTextureEntryException("TextureEntryMalformed");
+        }
+    }
+}

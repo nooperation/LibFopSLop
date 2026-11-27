@@ -214,10 +214,14 @@ namespace LibFopSLop.Tests
         {
             private readonly GridHttp _http;
             private int _postCount;
+            private int _preferencePosts;
+            private int _seedRequests;
+            private int _futureRequests;
 
-            public NameGrid(Guid agent, string username, string oldName = "Old &amp; Name", string? next = "2000-01-01T00:00:00+00:00Z")
+            public NameGrid(Guid agent, string username, string oldName = "Old &amp; Name", string? next = "2000-01-01T00:00:00+00:00Z", ViewerBenefits? benefits = null)
             {
                 Agent = agent;
+                Benefits = benefits;
                 _http = new GridHttp(new StubHttpHandler(async (request, token) =>
                 {
                     switch (request.RequestUri!.AbsolutePath)
@@ -249,12 +253,42 @@ namespace LibFopSLop.Tests
                             Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType?.MediaType);
                             Assert.Equal("fixture payload", await request.Content.ReadAsStringAsync(token));
                             return GridFixture.Ok("ok");
+                        case "/future":
+                            Assert.Equal(HttpMethod.Get, request.Method);
+                            Interlocked.Increment(ref _futureRequests);
+                            return _futureRequests <= FailFutureRequests
+                                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                                : GridFixture.Ok("ok");
+                        case "/future-expired":
+                            return new HttpResponseMessage(HttpStatusCode.NotFound);
                         case "/task-inventory":
                             var taskHandler = TaskInventoryHandler ?? throw new InvalidOperationException("No task inventory handler.");
                             return await taskHandler(request, token);
                         case "/object-physics":
                             var physicsHandler = ObjectPhysicsHandler ?? throw new InvalidOperationException("No object physics handler.");
                             return await physicsHandler(request, token);
+                        case "/asset-upload":
+                        case "/asset-upload-binary":
+                            var assetHandler = AssetUploadHandler ?? throw new InvalidOperationException("No asset upload handler.");
+                            return await assetHandler(request, token);
+                        case var inventoryPath when inventoryPath.StartsWith("/inventory/", StringComparison.Ordinal) == true:
+                            var inventoryHandler = InventoryHandler ?? throw new InvalidOperationException("No inventory handler.");
+                            return await inventoryHandler(request, token);
+                        case "/profile-image":
+                        case "/profile-image-upload":
+                            var imageHandler = ProfileImageHandler ?? throw new InvalidOperationException("No profile image handler.");
+                            return await imageHandler(request, token);
+                        case "/modify-material":
+                        case "/object-media":
+                        case "/object-media-navigate":
+                            var mediaHandler = ObjectMediaHandler ?? throw new InvalidOperationException("No object media handler.");
+                            return await mediaHandler(request, token);
+                        case "/environment":
+                            var environmentHandler = EnvironmentHandler ?? throw new InvalidOperationException("No environment handler.");
+                            return await environmentHandler(request, token);
+                        case "/sim-features":
+                            var featuresHandler = SimulatorFeaturesHandler ?? throw new InvalidOperationException("No simulator features handler.");
+                            return await featuresHandler(request, token);
                         case "/task-create":
                             var createHandler = TaskCreateHandler ?? throw new InvalidOperationException("No task creation handler.");
                             return await createHandler(request, token);
@@ -270,6 +304,7 @@ namespace LibFopSLop.Tests
                             return await profileHandler(request, token);
                         case "/preferences":
                             Assert.Equal(HttpMethod.Post, request.Method);
+                            Interlocked.Increment(ref _preferencePosts);
                             Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType?.MediaType);
                             var preferences = XElement.Parse(await request.Content.ReadAsStringAsync(token));
                             Assert.Equal("hover_height", preferences.Element("map")?.Element("key")?.Value);
@@ -301,6 +336,12 @@ namespace LibFopSLop.Tests
                             return GridFixture.Ok("");
                         default:
                             Assert.Equal(GridFixture.Seed, request.RequestUri);
+                            Interlocked.Increment(ref _seedRequests);
+                            if (_seedRequests == FailSeedRequestNumber)
+                            {
+                                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+                            }
+
                             var names = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
                             Assert.Equal(RegionCapabilities.ViewerSeedNames.Append("FutureCapability"), names.Descendants("string").Select(element => element.Value));
                             var taskCapability = TaskInventoryHandler is null ? "" : "<key>RequestTaskInventory</key><uri>https://example.invalid/task-inventory</uri>";
@@ -309,6 +350,12 @@ namespace LibFopSLop.Tests
                             var searchCapability = ResidentSearchHandler is null ? "" : "<key>AvatarPickerSearch</key><uri>https://example.invalid/picker</uri>";
                             var profileCapability = ResidentProfileHandler is null ? "" : "<key>AgentProfile</key><uri>https://example.invalid/profile</uri>";
                             var physicsCapability = ObjectPhysicsHandler is null ? "" : "<key>GetObjectPhysicsData</key><uri>https://example.invalid/object-physics</uri>";
+                            var featuresCapability = SimulatorFeaturesHandler is null ? "" : "<key>SimulatorFeatures</key><uri>https://example.invalid/sim-features</uri>";
+                            var environmentCapability = EnvironmentHandler is null ? "" : "<key>ExtEnvironment</key><uri>https://example.invalid/environment</uri>";
+                            var mediaCapability = ObjectMediaHandler is null ? "" : "<key>ObjectMedia</key><uri>https://example.invalid/object-media</uri><key>ObjectMediaNavigate</key><uri>https://example.invalid/object-media-navigate</uri><key>ModifyMaterialParams</key><uri>https://example.invalid/modify-material</uri>";
+                            var imageCapability = ProfileImageHandler is null ? "" : "<key>UploadAgentProfileImage</key><uri>https://example.invalid/profile-image</uri>";
+                            var assetUploadCapability = AssetUploadHandler is null ? "" : "<key>NewFileAgentInventory</key><uri>https://example.invalid/asset-upload</uri>";
+                            var inventoryCapability = InventoryHandler is null ? "" : "<key>InventoryAPIv3</key><uri>https://example.invalid/inventory</uri>";
                             return GridFixture.Ok($"""
                                 <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
@@ -322,6 +369,12 @@ namespace LibFopSLop.Tests
                                 {searchCapability}
                                 {profileCapability}
                                 {physicsCapability}
+                                {featuresCapability}
+                                {environmentCapability}
+                                {mediaCapability}
+                                {imageCapability}
+                                {assetUploadCapability}
+                                {inventoryCapability}
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);
                     }
@@ -329,24 +382,36 @@ namespace LibFopSLop.Tests
             }
 
             public Guid Agent { get; }
+            public ViewerBenefits? Benefits { get; }
             public SimulatorFixture Simulator { get; } = new();
             public ManualClock Clock { get; } = new();
             public Channel<NamePoll> Polls { get; } = Channel.CreateUnbounded<NamePoll>();
             public Channel<NameWrite> Posts { get; } = Channel.CreateUnbounded<NameWrite>();
             public Channel<NameWrite> ConferencePosts { get; } = Channel.CreateUnbounded<NameWrite>();
             public int PostCount => Volatile.Read(ref _postCount);
+            public int PreferencePosts => Volatile.Read(ref _preferencePosts);
+            public int SeedRequests => Volatile.Read(ref _seedRequests);
+            public int FutureRequests => Volatile.Read(ref _futureRequests);
+            public int FailFutureRequests { get; set; }
+            public int FailSeedRequestNumber { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskInventoryHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskCreateHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ScriptUploadHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ResidentSearchHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ResidentProfileHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectPhysicsHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SimulatorFeaturesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? EnvironmentHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectMediaHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ProfileImageHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AssetUploadHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? InventoryHandler { get; set; }
 
             public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false)
             {
                 return new(new SessionServices(
                     (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
-                        GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)), _http.GrantSeedAsync, _ => Simulator, Clock, _http,
+                        GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, _ => Simulator, Clock, _http,
                     enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"]));
             }
 

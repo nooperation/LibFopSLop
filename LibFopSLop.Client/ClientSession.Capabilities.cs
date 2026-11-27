@@ -6,6 +6,10 @@ namespace LibFopSLop.Client
 {
     public sealed record CapabilitiesGrantedEvent(IReadOnlyList<string> Names) : ClientEvent;
 
+    public sealed record CapabilitiesRefreshedEvent(IReadOnlyList<string> Names) : ClientEvent;
+
+    public sealed record CapabilityRefreshFailedEvent(string Code, int? HttpStatus = null) : ClientEvent;
+
     public sealed record EventQueueDiagnosticEvent(string Code, int? HttpStatus = null,
         HttpRequestError? RequestError = null, int? Count = null) : ClientEvent;
 
@@ -18,10 +22,92 @@ namespace LibFopSLop.Client
         private RegionContext? _regionContext;
         private CancellationTokenSource? _capabilityStop;
         private volatile bool _eventQueueReady;
+        private volatile SimulatorFeatures? _simulatorFeatures;
+        private TaskCompletionSource<SimulatorFeatures>? _featuresReady;
+        private readonly SemaphoreSlim _capabilityRefreshGate = new(1, 1);
+        private long _capabilityGeneration;
 
         public IReadOnlyList<string> GetGrantedCapabilities()
         {
             return GetRegionContext().Grants.Names;
+        }
+
+        internal SimulatorFeatures? GetRegionFeatures()
+        {
+            return _simulatorFeatures;
+        }
+
+        internal async Task<SimulatorFeatures> GetSimulatorFeaturesAsync(CancellationToken token)
+        {
+            var ready = _featuresReady ?? throw new InvalidOperationException("No active region capabilities.");
+            return await ready.Task.WaitAsync(token).ConfigureAwait(false);
+        }
+
+        internal async Task<SimulatorFeatures> RefreshSimulatorFeaturesAsync(CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
+            var features = await WithCapabilityRefreshAsync(context,
+                (grants, ct) => (_services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured."))
+                    .GetSimulatorFeaturesAsync(grants, ct),
+                linked.Token).ConfigureAwait(false);
+            _simulatorFeatures = features;
+            _events.TryWrite(new SimulatorFeaturesReceivedEvent(features));
+            return features;
+        }
+
+        private async Task FetchSimulatorFeaturesAsync(GridHttp http, RegionContext context)
+        {
+            var ready = _featuresReady;
+            if (ready is null)
+            {
+                return;
+            }
+
+            if (context.Grants.Contains("SimulatorFeatures") == false)
+            {
+                _events.TryWrite(new SimulatorFeaturesUnavailableEvent("SimulatorFeaturesNotGranted"));
+                ready.TrySetException(new GridException(GridErrorCode.CapabilityNotGranted));
+                return;
+            }
+
+            const int MaximumAttempts = 3;
+            GridException? failure = null;
+            for (var attempt = 1; attempt <= MaximumAttempts; attempt++)
+            {
+                try
+                {
+                    var features = await WithCapabilityRefreshAsync(context,
+                        (grants, ct) => http.GetSimulatorFeaturesAsync(grants, ct), context.Token).ConfigureAwait(false);
+                    _simulatorFeatures = features;
+                    _events.TryWrite(new SimulatorFeaturesReceivedEvent(features));
+                    ready.TrySetResult(features);
+                    return;
+                }
+                catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (GridException error)
+                {
+                    failure = error;
+                    if (attempt >= MaximumAttempts || IsTransientFeatureFailure(error) == false)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(TimeSpan.FromSeconds(attempt), _services.Time, context.Token).ConfigureAwait(false);
+                }
+            }
+
+            _events.TryWrite(new SimulatorFeaturesUnavailableEvent(failure?.Code.ToString() ?? "SimulatorFeaturesUnavailable"));
+            ready.TrySetException(failure ?? new GridException(GridErrorCode.InvalidCapabilityResponse));
+        }
+
+        private static bool IsTransientFeatureFailure(GridException error)
+        {
+            return error.Code is GridErrorCode.TransportFailure or GridErrorCode.HttpFailure
+                && (error.HttpStatus is null or 408 or >= 500);
         }
 
         public async Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken token,
@@ -29,10 +115,65 @@ namespace LibFopSLop.Client
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
-            var response = await _services.CapabilitiesHttp!.SendCapabilityAsync(context.Grants, name, method,
-                cancel.Token, body, contentType, resource).ConfigureAwait(false);
+            var response = await WithCapabilityRefreshAsync(context,
+                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource),
+                cancel.Token).ConfigureAwait(false);
             cancel.Token.ThrowIfCancellationRequested();
             return response;
+        }
+
+        private static bool IsExpiredCapability(GridException error)
+        {
+            return error.Code == GridErrorCode.HttpFailure && error.HttpStatus is 404 or 410;
+        }
+
+        private async Task<T> WithCapabilityRefreshAsync<T>(RegionContext context, Func<RegionCapabilities, CancellationToken, Task<T>> action, CancellationToken token)
+        {
+            var generation = Interlocked.Read(ref _capabilityGeneration);
+            try
+            {
+                return await action(context.Grants, token).ConfigureAwait(false);
+            }
+            catch (GridException error) when (IsExpiredCapability(error))
+            {
+                await RefreshCapabilitiesAsync(context, generation, token).ConfigureAwait(false);
+                return await action(context.Grants, token).ConfigureAwait(false);
+            }
+        }
+
+        private async Task RefreshCapabilitiesAsync(RegionContext context, long observedGeneration, CancellationToken token)
+        {
+            await _capabilityRefreshGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (Interlocked.Read(ref _capabilityGeneration) != observedGeneration)
+                {
+                    // Another request already refreshed the seed; reuse its grants.
+                    return;
+                }
+
+                var login = _login ?? throw new GridException(GridErrorCode.InvalidCapabilityResponse);
+                var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+                RegionCapabilities grants;
+                try
+                {
+                    grants = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                }
+                catch (GridException error)
+                {
+                    _events.TryWrite(new CapabilityRefreshFailedEvent(error.Code.ToString(), error.HttpStatus));
+                    throw;
+                }
+
+                context.Grants = grants;
+                _capabilities = grants;
+                Interlocked.Increment(ref _capabilityGeneration);
+                _events.TryWrite(new CapabilitiesRefreshedEvent(grants.Names));
+            }
+            finally
+            {
+                _capabilityRefreshGate.Release();
+            }
         }
 
         private RegionContext GetRegionContext()
@@ -52,6 +193,8 @@ namespace LibFopSLop.Client
             _capabilityStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
             var context = new RegionContext(movement, grants, _capabilityStop.Token);
             _regionContext = context;
+            _featuresReady = new TaskCompletionSource<SimulatorFeatures>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = Task.Run(() => FetchSimulatorFeaturesAsync(http, context));
             if (grants.Contains("AgentPreferences"))
             {
                 _ = Task.Run(() => InitializeHoverHeightAsync(http, context));
@@ -210,11 +353,19 @@ namespace LibFopSLop.Client
             _capabilityStop = null;
             source?.Cancel();
             source?.Dispose();
+            _featuresReady?.TrySetCanceled();
+            _featuresReady = null;
+            _simulatorFeatures = null;
             _queueReady.TrySetCanceled();
             FinishNamePost(DisplayNameChangeOutcome.Unconfirmed);
         }
 
-        private sealed record RegionContext(Movement Movement, RegionCapabilities Grants, CancellationToken Token);
+        private sealed class RegionContext(Movement movement, RegionCapabilities grants, CancellationToken token)
+        {
+            public Movement Movement { get; } = movement;
+            public RegionCapabilities Grants { get; set; } = grants;
+            public CancellationToken Token { get; } = token;
+        }
         private sealed record QueueBatch(RegionContext Context, EventQueueBatch Batch, bool Duplicate, TaskCompletionSource Consumed) : Input;
         private sealed record QueueFailure(bool Terminal, GridException Error) : Input;
     }

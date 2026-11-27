@@ -50,8 +50,36 @@ namespace LibFopSLop.LiveTests.Features
                 await ObserveHierarchyAsync(first, rootId, child.Id, linked: true, expectedWorld, token);
                 await ObserveHierarchyAsync(observer, rootId, child.Id, linked: true, expectedWorld, token);
                 Write("LinkedChildMovementConfirmedByBothBots", child.Id);
+                var movedRoot = await first.Objects.GetStateAsync(rootId, token);
+                var linkedChild = await first.Objects.GetStateAsync(child.Id, token);
+                if (movedRoot.Position is not { } movedPosition
+                    || linkedChild.ParentLocalId != movedRoot.LocalId || linkedChild.Position is not { } partPosition || linkedChild.Scale is not { } partScale)
+                {
+                    throw new LiveCheckException("LinkedPartTransformUnavailable");
+                }
+
+                var movedRotation = movedRoot.Rotation ?? Quaternion.Identity;
+                var requestedPart = partPosition + new Vector3(0.25f, 0, 0.25f);
+                var requestedScale = partScale + new Vector3(0.05f);
+                var partEdit = await first.Objects.SetPartTransformAsync(child.Id, new ObjectPartTransform(Position: requestedPart, Scale: requestedScale), token);
+                if (partEdit.ParentLocalId != movedRoot.LocalId || partEdit.Position is not { } partReadback || Vector3.DistanceSquared(partReadback, requestedPart) > 0.0004f)
+                {
+                    throw new LiveCheckException("LinkedPartTransformReadbackMismatch");
+                }
+
+                var partWorld = movedPosition + Vector3.Transform(requestedPart, movedRotation);
+                await ObserveHierarchyAsync(first, rootId, child.Id, linked: true, partWorld, token);
+                await ObserveHierarchyAsync(observer, rootId, child.Id, linked: true, partWorld, token);
+                var observerPart = await observer.Objects.GetStateAsync(child.Id, token);
+                if (observerPart.ParentLocalId != movedRoot.LocalId || observerPart.Position is not { } observerPartPosition
+                    || Vector3.DistanceSquared(observerPartPosition, requestedPart) > 0.0004f)
+                {
+                    throw new LiveCheckException("ObserverLinkedPartTransformMismatch");
+                }
+
+                Write("LinkedPartTransformConfirmedByBothBots", child.Id);
                 await first.Objects.UnlinkAsync([child.Id], token);
-                await ObserveHierarchyAsync(observer, rootId, child.Id, linked: false, expectedWorld, token);
+                await ObserveHierarchyAsync(observer, rootId, child.Id, linked: false, partWorld, token);
                 Write("UnlinkParentAndWorldPositionConfirmedByBothBots", child.Id);
                 await first.Objects.DeleteAsync(child.Id, token);
                 await ObserveRemovalAsync(observer, child.Id, token);

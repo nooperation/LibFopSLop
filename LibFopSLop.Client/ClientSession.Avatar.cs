@@ -52,8 +52,40 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task InitializeHoverHeightAsync(GridHttp http, RegionContext context)
+        internal AvatarLocation? CurrentLocation
         {
+            get
+            {
+                if (_avatarPosition is not { } position || _login is not { } login)
+                {
+                    return null;
+                }
+
+                return new AvatarLocation(login.RegionHandle, position);
+            }
+        }
+
+        private async Task InitializeHoverHeightAsync(GridHttp http, RegionContext context)        {
+            SimulatorFeatures? features = null;
+            try
+            {
+                features = await GetSimulatorFeaturesAsync(context.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (GridException)
+            {
+                // An unavailable feature document leaves hover-height support unknown; keep the legacy initialization.
+            }
+
+            if (features is { AvatarHoverHeightEnabled: false })
+            {
+                _inbox.Writer.TryWrite(new HoverInitialized(new AvatarHoverInitializationEvent(false, "AvatarHoverHeightDisabledByRegion")));
+                return;
+            }
+
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
                 ["hover_height"] = new LlsdXml.Scalar<double>(0),
@@ -62,7 +94,9 @@ namespace LibFopSLop.Client
             AvatarHoverInitializationEvent outcome;
             try
             {
-                await http.SendCapabilityAsync(context.Grants, "AgentPreferences", HttpMethod.Post, context.Token, body, "application/llsd+xml").ConfigureAwait(false);
+                await WithCapabilityRefreshAsync(context,
+                    (grants, ct) => http.SendCapabilityAsync(grants, "AgentPreferences", HttpMethod.Post, ct, body, "application/llsd+xml"),
+                    context.Token).ConfigureAwait(false);
                 outcome = new AvatarHoverInitializationEvent(true);
             }
             catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
