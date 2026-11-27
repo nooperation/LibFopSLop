@@ -248,7 +248,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented |  |
 | `UpdateMuteListEntry` | Low | `0xFFFF0107` | Send | ❌ Not implemented |  |
 | `RemoveMuteListEntry` | Low | `0xFFFF0108` | Send | ❌ Not implemented |  |
-| `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads own-agent inventory creation/copy rows, transaction and optional asset identity for notecard callbacks and owned-world take-copy; verifies actual inventory state. Not a full inventory sync engine. |
+| `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads own-agent creation/copy rows, transaction and optional asset identity for personal item callbacks, owned-world take-copy and task-item copies; verifies inventory state. Not a full inventory sync engine. |
 | `MoveInventoryItem` | Low | `0xFFFF010C` | Send, Handler | ✅ Implemented | Moves, trashes, and restores personal items with AIS readback. |
 | `CopyInventoryItem` | Low | `0xFFFF010D` | Send | ✅ Implemented | Copies personal or Library items and correlates the callback. |
 | `RemoveInventoryItem` | Low | `0xFFFF010E` | Handler | 🟡 Partial | Publishes personal inventory removal notifications; not used to delete items. |
@@ -273,8 +273,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `OfferCallingCard` | Low | `0xFFFF012D` | Handler | ❌ Not implemented |  |
 | `AcceptCallingCard` | Low | `0xFFFF012E` | Send, Handler | ❌ Not implemented |  |
 | `DeclineCallingCard` | Low | `0xFFFF012F` | Send, Handler | ❌ Not implemented |  |
-| `RezScript` | Low | `0xFFFF0130` | Send | 🟡 Partial | Creates a default LSL script in a freshly confirmed owned modifiable object when the creation capability is absent; confirms a unique new item through RequestTaskInventory. Existing inventory script rezzing and templates are absent. |
-| `CreateInventoryItem` | Low | `0xFFFF0131` | Send | ✅ Implemented | Creates plain personal notecards with correlated simulator callback and AIS readback. |
+| `RezScript` | Low | `0xFFFF0130` | Send | 🟡 Partial | Creates default LSL scripts or copies owned copyable modifiable personal scripts into owned world roots; verifies task metadata/source/runtime and retained personal originals. Templates and destructive no-copy drops are excluded. |
+| `CreateInventoryItem` | Low | `0xFFFF0131` | Send | ✅ Implemented | Creates personal LSL scripts and plain notecards with correlated simulator callback and owned AIS readback. |
 | `RegionHandleRequest` | Low | `0xFFFF0135` | Send | ❌ Not implemented |  |
 | `RegionIDAndHandleReply` | Low | `0xFFFF0136` | Handler | ❌ Not implemented |  |
 | `MoneyTransferRequest` | Low | `0xFFFF0137` | Send | ❌ Not implemented |  |

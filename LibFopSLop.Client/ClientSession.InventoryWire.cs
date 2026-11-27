@@ -58,5 +58,14 @@ namespace LibFopSLop.Client
         {
             return value ?? throw new ObjectException(errorPrefix + "Missing" + field);
         }
+
+        private static bool TaskInventoryCopyMetadataMatches(SimInventoryItem expected, SimInventoryItem actual)
+        {
+            // New task copies can reset their creation time and record the personal owner as last owner.
+            var normalized = actual with { ItemId = expected.ItemId, AssetId = expected.AssetId, LastOwnerId = expected.LastOwnerId, CreationDate = expected.CreationDate };
+            return (actual.AssetId == Guid.Empty || actual.AssetId == expected.AssetId)
+                && (actual.LastOwnerId == expected.LastOwnerId || actual.LastOwnerId == expected.OwnerId)
+                && normalized == expected;
+        }
     }
 }

@@ -46,7 +46,7 @@ namespace LibFopSLop.Client
                     var details = type == 10
                         ? await ReadOwnedPersonalScriptAsync(item.Id, ct).ConfigureAwait(false)
                         : await ReadPersonalNotecardAsync(item.Id, false, ct).ConfigureAwait(false);
-                    if (item.Name != name || item.Description != description || details.Item != item)
+                    if (item.Name != name || item.Description != description || details.Item.ParentId != folderId || (type == 10 && details.Item != item))
                     {
                         throw new InvalidOperationException(operation + "CreationReadbackMismatch");
                     }

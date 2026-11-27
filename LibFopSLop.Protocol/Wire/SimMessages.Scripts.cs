@@ -45,42 +45,29 @@ namespace LibFopSLop.Protocol.Wire
         {
             const uint AllPermissions = 0x7fffffff;
             const uint NextOwnerPermissions = (1u << 13) | (1u << 14) | (1u << 15) | (1u << 19);
-            const byte LslTextAssetType = 10;
-            const byte ScriptInventoryType = 10;
+            const sbyte LslTextAssetType = 10;
+            const sbyte ScriptInventoryType = 10;
             const uint LslSubtypeFlags = 0;
             const byte NotForSale = 0;
             const int NoSalePrice = 0;
+            var item = new SimInventoryItem(
+                Guid.Empty, objectId, agent, agent, Guid.Empty, Guid.Empty, Guid.Empty, Guid.Empty,
+                AllPermissions, AllPermissions, 0, 0, NextOwnerPermissions, LslSubtypeFlags, NotForSale, NoSalePrice,
+                creationDate, name, description, LslTextAssetType, ScriptInventoryType);
+            return RezScript(agent, session, localId, enabled, item);
+        }
+
+        internal static byte[] RezScript(Guid agent, Guid session, uint localId, bool enabled, SimInventoryItem item)
+        {
             const byte NoTemplateBlocks = 0;
-            var stringFieldsSize = 2 * sizeof(byte) + StringPayloadSize(name, true) + StringPayloadSize(description, true);
-            var inventoryFieldsSize = 7 * GuidSize + 10 * sizeof(uint) + 6 * sizeof(byte) + stringFieldsSize;
+            var strings = StringPayloadSize(item.Name, true) + StringPayloadSize(item.Description, true);
+            var inventoryFieldsSize = GuidSize + sizeof(uint) + 2 * sizeof(byte) + InventoryItemDataSize + strings;
             var body = AgentBody(agent, session, inventoryFieldsSize);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(Guid.Empty); // No active group association.
             writer.UInt32(localId);
             writer.Bool(enabled);
-            writer.Guid(Guid.Empty); // The simulator assigns the new item ID.
-            writer.Guid(objectId);
-            writer.Guid(agent);
-            writer.Guid(agent);
-            writer.Guid(Guid.Empty);
-            writer.UInt32(AllPermissions);
-            writer.UInt32(AllPermissions);
-            writer.UInt32(0); // Group permissions.
-            writer.UInt32(0); // Everyone permissions.
-            writer.UInt32(NextOwnerPermissions);
-            writer.Bool(false); // Not group-owned.
-            writer.Guid(Guid.Empty); // No uploaded asset transaction; request the default script.
-            writer.UInt8(LslTextAssetType);
-            writer.UInt8(ScriptInventoryType);
-            writer.UInt32(LslSubtypeFlags);
-            writer.UInt8(NotForSale);
-            writer.Int32(NoSalePrice);
-            writer.String8(name, true);
-            writer.String8(description, true);
-            writer.Int32(creationDate);
-            // Viewer inventory checksum excludes next-owner permissions, names and descriptions.
-            var checksum = unchecked(GuidChecksum(objectId) + 2 * GuidChecksum(agent) + 2 * AllPermissions + LslTextAssetType + ScriptInventoryType + (uint)creationDate);
-            writer.UInt32(checksum);
+            WriteInventoryItem(ref writer, item);
             writer.BlockCount(NoTemplateBlocks);
             return body;
         }

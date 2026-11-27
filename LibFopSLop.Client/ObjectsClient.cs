@@ -301,6 +301,30 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetMaterialAsync(objectId, material, cancellationToken);
         }
 
+        /// <summary>Copies an owned copyable modifiable personal script into an owned modifiable world root and confirms source, runtime and original retention.</summary>
+        public Task<ObjectScriptInsertionResult> InsertScriptAsync(Guid objectId, Guid inventoryItemId, bool running = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
+            return _client.GetConnectedSession().InsertPersonalScriptAsync(objectId, inventoryItemId, running, cancellationToken);
+        }
+
+        /// <summary>Copies an owned copyable plain personal notecard into an owned modifiable world root and confirms exact assets and original retention.</summary>
+        public Task<ObjectInventoryItem> InsertNotecardAsync(Guid objectId, Guid inventoryItemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
+            return _client.GetConnectedSession().InsertPersonalNotecardAsync(objectId, inventoryItemId, cancellationToken);
+        }
+
+        /// <summary>Downloads an owned copyable task notecard as strict plain version-2 text, without embedded inventory.</summary>
+        public Task<ObjectNotecard> GetNotecardAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectNotecardAsync(objectId, itemId, cancellationToken);
+        }
+
         public Task<InventoryItem> CopyInventoryItemAsync(Guid objectId, Guid itemId, Guid destinationFolderId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);

@@ -58,6 +58,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "object-click-action"] or ["--bots", "2", "--feature", "object-click-action"] => (2, "object-click-action"),
                 ["--feature", "task-inventory-copy"] or ["--bots", "2", "--feature", "task-inventory-copy"] => (2, "task-inventory-copy"),
                 ["--feature", "personal-script-upload"] or ["--bots", "2", "--feature", "personal-script-upload"] => (2, "personal-script-upload"),
+                ["--feature", "personal-task-script"] or ["--bots", "2", "--feature", "personal-task-script"] => (2, "personal-task-script"),
                 ["--feature", "script-controls"] or ["--bots", "2", "--feature", "script-controls"] => (2, "script-controls"),
                 ["--feature", "teleport-local"] or ["--bots", "2", "--feature", "teleport-local"] => (2, "teleport-local"),
                 ["--feature", "object-script-control"] or ["--bots", "2", "--feature", "object-script-control"] => (2, "object-script-control"),
@@ -83,7 +84,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-physics|object-click-action|task-inventory-copy|personal-script-upload|script-controls|teleport-local"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|script-controls|teleport-local"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -184,10 +185,10 @@ namespace LibFopSLop.LiveTests
                 if (feature is "objects" or "object-editing" or "object-linking" or "object-inventory" or "object-scripts"
                     or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
                     or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "object-inventory-metadata"
-                    or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload")
+                    or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload" or "personal-task-script")
                 {
                     if (feature is "object-scripts" or "object-script-upload" or "object-script-control" or "object-touch" or "object-seating" or "script-permissions" or "script-dialogs"
-                        or "script-permission-revoke" or "script-controls")
+                        or "script-permission-revoke" or "script-controls" or "personal-task-script")
                     {
                         await using var regionReader = firstRegion.ReadAllAsync(token).GetAsyncEnumerator(token);
                         if (await regionReader.MoveNextAsync() == false)
@@ -213,6 +214,7 @@ namespace LibFopSLop.LiveTests
                         "object-click-action" => (id, cancellationToken) => ObjectClickActionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "task-inventory-copy" => (id, cancellationToken) => TaskInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "personal-script-upload" => (id, cancellationToken) => PersonalScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "personal-task-script" => (id, cancellationToken) => PersonalTaskScriptInsertionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-scripts" => (id, cancellationToken) => ObjectScriptChecks.RunAsync(clients[0], id, cancellationToken),
                         "object-script-upload" => (id, cancellationToken) => ObjectScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-script-source" => (id, cancellationToken) => ObjectScriptSourceChecks.RunAsync(clients[0], id, cancellationToken),

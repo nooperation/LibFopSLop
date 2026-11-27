@@ -1,0 +1,147 @@
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    public sealed record ObjectNotecard(Guid ObjectId, Guid ItemId, Guid AssetId, string Text, int PacketCount)
+    {
+        public override string ToString()
+        {
+            return nameof(ObjectNotecard);
+        }
+    }
+
+    public sealed record ObjectNotecardReadEvent(ObjectNotecard Notecard) : ClientEvent;
+    public sealed record ObjectNotecardInsertedEvent(Guid ObjectId, Guid SourceItemId, ObjectInventoryItem Item, Guid AssetId) : ClientEvent;
+
+    internal sealed partial class ClientSession
+    {
+        public Task<ObjectNotecard> GetObjectNotecardAsync(Guid objectId, Guid itemId, CancellationToken token)
+        {
+            return Objects.RunInventoryMutationAsync(objectId, "ReadNotecard", ct => GetObjectNotecardCoreAsync(objectId, itemId, ct), token);
+        }
+
+        private async Task<ObjectNotecard> GetObjectNotecardCoreAsync(Guid objectId, Guid itemId, CancellationToken token)
+        {
+            await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);
+            var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
+            var item = inventory.Items.SingleOrDefault(item => item.Details.Item.Id == itemId)
+                ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
+            var asset = await DownloadObjectNotecardAsync(objectId, item.Details, token).ConfigureAwait(false);
+            var result = new ObjectNotecard(objectId, itemId, asset.AssetId, NotecardCodec.Decode(asset.Data.Span), asset.PacketCount);
+            _events.TryWrite(new ObjectNotecardReadEvent(result));
+            return result;
+        }
+
+        private Task<InventoryAssetData> DownloadObjectNotecardAsync(Guid objectId, InventoryItemDetails details, CancellationToken token)
+        {
+            const int NotecardType = 7;
+            if (details.Item.AssetType != NotecardType || details.Item.InventoryType != NotecardType || details.OwnerId != AgentId
+                || details.IsGroupOwned == true || details.OwnerMask is not { } mask || (mask & (uint)ObjectPermissionBits.Copy) == 0)
+            {
+                throw new ObjectException("OwnedCopyableTaskNotecardRequired", objectId);
+            }
+            var login = _login!;
+            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, login.Agent, objectId, details.Item.Id, details.AssetId ?? Guid.Empty, NotecardType);
+            return DownloadInventoryAssetAsync(parameters, NotecardCodec.MaximumAssetBytes, "AbortTaskNotecardDownload", token);
+        }
+
+        public Task<ObjectInventoryItem> InsertPersonalNotecardAsync(Guid objectId, Guid itemId, CancellationToken token)
+        {
+            return Objects.RunInventoryMutationAsync(objectId, "InsertNotecard", ct => InsertPersonalNotecardCoreAsync(objectId, itemId, ct), token);
+        }
+
+        private async Task<ObjectInventoryItem> InsertPersonalNotecardCoreAsync(Guid objectId, Guid itemId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var ct = regionStop.Token;
+            await _inventoryLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await Objects.EnsureOwnedAsync(objectId, ct, requireModify: true).ConfigureAwait(false);
+                var before = await ReadPersonalNotecardAsync(itemId, false, ct).ConfigureAwait(false);
+                if (ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Name, isName: true) == false
+                    || ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Description, isName: false) == false)
+                {
+                    throw new ObjectException("PersonalNotecardInsertionMetadataUnsupported", objectId);
+                }
+                var inventory = await ReadObjectInventoryAsync(objectId, ct).ConfigureAwait(false);
+                var existing = inventory.Items.Select(item => item.Details.Item.Id).ToHashSet();
+                if (existing.Contains(itemId) == true)
+                {
+                    throw new ObjectException("PersonalNotecardAlreadyInTaskInventory", objectId);
+                }
+                var source = await DownloadPersonalNotecardAssetAsync(before, ct).ConfigureAwait(false);
+                _ = NotecardCodec.Decode(source.Data.Span);
+                var wire = ToWireInventoryItem(before, "PersonalNotecardInsertion") with
+                {
+                    FolderId = objectId,
+                    AssetId = source.AssetId,
+                    ThumbnailId = Guid.Empty,
+                    CreationDate = checked((int)_services.Time.GetUtcNow().ToUnixTimeSeconds()),
+                };
+                var world = await Objects.GetStateAsync(objectId, ct).ConfigureAwait(false);
+                if (world.ParentLocalId != 0)
+                {
+                    throw new ObjectException("PersonalNotecardInsertionRequiresWorldRoot", objectId);
+                }
+                var login = _login!;
+                await QueueObjectPacketAsync(MessageId.UpdateTaskInventory, SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire), ct).ConfigureAwait(false);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+                try
+                {
+                    while (true)
+                    {
+                        var after = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
+                        var matches = after.Items.Where(item => existing.Contains(item.Details.Item.Id) == false
+                            && item.Details.Item.Name == before.Item.Name && item.Details.Item.Description == before.Item.Description
+                            && item.Details.Item.AssetType == before.Item.AssetType && item.Details.Item.InventoryType == before.Item.InventoryType
+                            && item.Details.OwnerId == login.Agent && item.Details.CreatorId == before.CreatorId).ToArray();
+                        if (matches.Length > 1)
+                        {
+                            throw new ObjectException("PersonalNotecardInsertionAmbiguousInspectContents", objectId);
+                        }
+                        if (matches is [var match])
+                        {
+                            var actual = ToWireInventoryItem(match.Details, "PersonalNotecardInsertion");
+                            if (match.Details.IsGroupOwned == true || TaskInventoryCopyMetadataMatches(wire, actual) == false)
+                            {
+                                throw new ObjectException("PersonalNotecardInsertionMetadataMismatch", objectId);
+                            }
+                            var taskAsset = await DownloadObjectNotecardAsync(objectId, match.Details, stop.Token).ConfigureAwait(false);
+                            _ = NotecardCodec.Decode(taskAsset.Data.Span);
+                            var retained = await ReadPersonalNotecardAsync(itemId, false, stop.Token).ConfigureAwait(false);
+                            var retainedAsset = await DownloadPersonalNotecardAssetAsync(retained, stop.Token).ConfigureAwait(false);
+                            if (taskAsset.AssetId != source.AssetId || taskAsset.Data.Span.SequenceEqual(source.Data.Span) == false)
+                            {
+                                throw new ObjectException("PersonalNotecardInsertionTaskAssetMismatch", objectId);
+                            }
+                            if (retained != before || retainedAsset.AssetId != source.AssetId || retainedAsset.Data.Span.SequenceEqual(source.Data.Span) == false)
+                            {
+                                throw new ObjectException("PersonalNotecardInsertionSourceRetentionUnconfirmed", objectId);
+                            }
+                            var freshWorld = await Objects.GetStateAsync(objectId, stop.Token).ConfigureAwait(false);
+                            if (freshWorld.ParentLocalId != 0)
+                            {
+                                throw new ObjectException("PersonalNotecardInsertionWorldRootRetentionUnconfirmed", objectId);
+                            }
+                            _events.TryWrite(new ObjectNotecardInsertedEvent(objectId, itemId, match, taskAsset.AssetId));
+                            return match;
+                        }
+                        await Task.Delay(TimeSpan.FromMilliseconds(200), _services.Time, stop.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && ct.IsCancellationRequested == false)
+                {
+                    throw new ObjectException("PersonalNotecardInsertionTimeoutInspectContents", objectId);
+                }
+            }
+            finally
+            {
+                _inventoryLifecycleGate.Release();
+            }
+        }
+    }
+}
