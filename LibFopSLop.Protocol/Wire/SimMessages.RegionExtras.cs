@@ -116,5 +116,30 @@ namespace LibFopSLop.Protocol.Wire
             disabled = new SimFeatureDisabled(errorMessage, agentId, transactionId);
             return true;
         }
+        /// <summary>
+        /// RegionHandleRequest: one region UUID. <c>LLLandmark::requestRegionHandle</c> sends it reliably when a landmark's
+        /// region is not known locally, and the reply fills that cache.
+        /// </summary>
+        internal static byte[] RegionHandleRequest(Guid regionId)
+        {
+            var body = new byte[GuidSize];
+            WriteGuid(body, regionId);
+            return body;
+        }
+
+        internal static bool TryReadRegionHandleReply(ReadOnlySpan<byte> body, out Guid regionId, out ulong regionHandle)
+        {
+            regionId = Guid.Empty;
+            regionHandle = 0;
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var readRegion) == false || reader.TryUInt64(out var readHandle) == false)
+            {
+                return false;
+            }
+
+            regionId = readRegion;
+            regionHandle = readHandle;
+            return true;
+        }
     }
 }

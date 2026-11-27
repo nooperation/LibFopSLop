@@ -152,6 +152,115 @@ namespace LibFopSLop.Tests
             return body;
         }
 
+        [Fact]
+        public async Task RegionHandleRequestResolvesTheHandleAndPublishesUnsolicitedReplies()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var replies = client.Subscribe<RegionHandleReplyEvent>();
+                await using var reader = replies.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                var regionId = new Guid("12345678-1234-5678-9abc-123456789abc");
+                var resolving = client.Regions.GetHandleAsync(regionId, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RegionHandleRequest, token);
+                Assert.True((request.Flags & PacketFlags.Reliable) != 0);
+                Assert.False((request.Flags & PacketFlags.ZeroCoded) != 0);
+                Assert.Equal(16, request.Body.Length);
+                Assert.Equal(regionId, new Guid(request.Body, bigEndian: true));
+
+                grid.Simulator.Send(MessageId.RegionIDAndHandleReply, 106, HandleBody(regionId, 1090715535008512UL), PacketFlags.Reliable);
+                Assert.Equal(1090715535008512UL, await resolving);
+
+                var otherId = new Guid("abcdefab-cdef-abcd-efab-cdefabcdefab");
+                grid.Simulator.Send(MessageId.RegionIDAndHandleReply, 107, HandleBody(otherId, 42UL), PacketFlags.Reliable);
+                var unsolicited = await ExpectEventAsync<RegionHandleReplyEvent>(reader, item => item.RegionId == otherId);
+                Assert.Equal(42UL, unsolicited.RegionHandle);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] HandleBody(Guid regionId, ulong handle)
+        {
+            var body = new byte[24];
+            regionId.ToByteArray(bigEndian: true).CopyTo(body, 0);
+            BitConverter.TryWriteBytes(body.AsSpan(16), handle);
+            return body;
+        }
+        [Fact]
+        public async Task MapItemRequestResolvesAgentLocationsAndPublishesUnsolicitedReplies()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var events = client.Subscribe<MapItemsEvent>();
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                var query = client.Map.GetItemsAsync(1090715535008512UL, MapItemType.AgentLocations, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.MapItemRequest, token);
+                Assert.True((request.Flags & PacketFlags.Reliable) != 0);
+                Assert.Equal(53, request.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(0u, BitConverter.ToUInt32(request.Body, 32));
+                Assert.Equal(0u, BitConverter.ToUInt32(request.Body, 36));
+                Assert.Equal(0, request.Body[40]);
+                Assert.Equal(MapItemType.AgentLocations, BitConverter.ToUInt32(request.Body, 41));
+                Assert.Equal(1090715535008512UL, BitConverter.ToUInt64(request.Body, 45));
+
+                grid.Simulator.Send(MessageId.MapItemReply, 106,
+                    MapItemBody(GridFixture.Agent, MapItemType.AgentLocations, [(274040u, 322200u, GridFixture.Agent, 2, 0, "fixturebot")]),
+                    PacketFlags.Reliable);
+                var items = await query;
+                Assert.Single(items);
+                Assert.Equal(274040u, items[0].X);
+                Assert.Equal(2, items[0].Extra);
+                Assert.Equal("fixturebot", items[0].Name);
+
+                grid.Simulator.Send(MessageId.MapItemReply, 107,
+                    MapItemBody(GridFixture.Agent, MapItemType.Telehub, [(1u, 2u, Guid.Empty, 0, 0, "hub")]), PacketFlags.Reliable);
+                var unsolicited = await ExpectEventAsync<MapItemsEvent>(reader, item => item.ItemType == MapItemType.Telehub);
+                Assert.Single(unsolicited.Items);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] MapItemBody(Guid agent, uint itemType, (uint X, uint Y, Guid Id, int Extra, int Extra2, string Name)[] rows)
+        {
+            var body = new System.Collections.Generic.List<byte>();
+            body.AddRange(agent.ToByteArray(bigEndian: true));
+            body.AddRange(BitConverter.GetBytes(0u));
+            body.AddRange(BitConverter.GetBytes(itemType));
+            body.Add(checked((byte)rows.Length));
+            foreach (var row in rows)
+            {
+                body.AddRange(BitConverter.GetBytes(row.X));
+                body.AddRange(BitConverter.GetBytes(row.Y));
+                body.AddRange(row.Id.ToByteArray(bigEndian: true));
+                body.AddRange(BitConverter.GetBytes(row.Extra));
+                body.AddRange(BitConverter.GetBytes(row.Extra2));
+                var name = System.Text.Encoding.UTF8.GetBytes(row.Name);
+                body.Add(checked((byte)(name.Length + 1)));
+                body.AddRange(name);
+                body.Add(0);
+            }
+
+            return body.ToArray();
+        }
         private static byte[] FeatureDisabledBody(string message, Guid agent, Guid transaction)
         {
             var messageBytes = System.Text.Encoding.UTF8.GetBytes(message);

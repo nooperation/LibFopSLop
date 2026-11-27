@@ -51,6 +51,17 @@ namespace LibFopSLop.Client
         public MoneyBalance? ObservedBalance => _client.GetConnectedSession().GetObservedMoneyBalance();
 
         /// <summary>Requests a pure balance update using the viewer's null transaction ID. Requires a peer reply; does not spend or transfer funds.</summary>
+        /// <summary>
+        /// Gives L$ to another resident with the viewer's MoneyTransferRequest gift body and returns the sender's
+        /// MoneyBalanceReply. Verify the peer's balance separately; a send alone is not a completed transfer.
+        /// </summary>
+        public Task<MoneyBalance> GiveAsync(Guid resident, int amount, string description = "",
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(resident, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            return _client.GetConnectedSession().GiveMoneyAsync(resident, amount, description ?? string.Empty, cancellationToken);
+        }
         public Task<MoneyBalance> GetBalanceAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetMoneyBalanceAsync(() => _client.Subscribe<MoneyBalanceUpdatedEvent>(), cancellationToken);

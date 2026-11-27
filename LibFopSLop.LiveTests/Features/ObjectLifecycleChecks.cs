@@ -75,10 +75,19 @@ namespace LibFopSLop.LiveTests.Features
                     await experiment(created.Id, token);
                 }
 
-                await first.Objects.DeleteAsync(created.Id, token);
-                await ExpectAsync(observedChanges, created.Id, update => update.Change == SceneChange.Removed, observationToken, token);
-                Write("RemovalConfirmedByBothBots", created.Id);
-                createdId = null;
+                // An experiment may legitimately hand the object to another avatar (for example a purchase) and remove it there.
+                if (first.Objects.GetObserved().Any(item => item.Id == created.Id) == false)
+                {
+                    Write("ObjectRemovedByExperiment", created.Id);
+                    createdId = null;
+                }
+                else
+                {
+                    await first.Objects.DeleteAsync(created.Id, token);
+                    await ExpectAsync(observedChanges, created.Id, update => update.Change == SceneChange.Removed, observationToken, token);
+                    Write("RemovalConfirmedByBothBots", created.Id);
+                    createdId = null;
+                }
             }
             finally
             {

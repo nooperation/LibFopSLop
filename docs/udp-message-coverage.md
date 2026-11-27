@@ -15,10 +15,10 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **310** (91 implemented, 113 partial, 106 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **307** (100 implemented, 115 partial, 92 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **27**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **126**
-- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **21**
+- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **24**
 
 ## Regeneration
 
@@ -103,7 +103,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ObjectExtraParams` | Low | `0xFFFF0063` | Send | 🟡 Partial | Sets one light, flexible, sculpt or projector-light parameter on an owned modifiable root with sequential typed packing and full-update readback; clearing resends the last reported data with inUse false, and reflection-probe/render-material types are excluded. |
 | `ObjectOwner` | Low | `0xFFFF0064` | Send | 🟡 Partial | Claims, deeds or releases one owned root with the viewer's self/null-owner header combinations and confirms owner/group through properties readback; group-power and land authority stay server-enforced and no override bit is set. |
 | `ObjectGroup` | Low | `0xFFFF0065` | Send | 🟡 Partial | Associates or clears one owned root's group with group readback; root-only and ownership-required. |
-| `ObjectBuy` | Low | `0xFFFF0066` | Send | ❌ Not implemented |  |
+| `ObjectBuy` | Low | `0xFFFF0066` | Send | ✅ Implemented | Sends the viewer buy body (group/category ids plus local id, sale type and price per object) and returns the buyer MoneyBalanceReply, including explicit failure rows; LIVE-VERIFIED: a L\ sale moved ownership and funds, both bots confirmed by readback. |
 | `DerezContainer` | Low | `0xFFFF0068` | Handler | 🟡 Partial | Reads the object id and the simulator delete flag and publishes a typed event; the viewer uses it to refresh received items. |
 | `ObjectPermissions` | Low | `0xFFFF0069` | Send | ✅ Implemented | Changes supported group/everyone/next-owner bits on an owned root with Override false, rights/policy validation and exact affected-mask properties readback. |
 | `ObjectSaleInfo` | Low | `0xFFFF006A` | Send | ✅ Implemented | Sets owned modifiable root sale type/price with a fresh local identity and matching ObjectProperties readback; no purchases, listings or money transfers. |
@@ -266,14 +266,14 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `AcceptFriendship` | Low | `0xFFFF0129` | Send | 🟡 Partial | Responds to a pending online offer; no offline capability or friends-list readback. |
 | `DeclineFriendship` | Low | `0xFFFF012A` | Send | 🟡 Partial | Responds to a pending online offer; no offline capability support. |
 | `TerminateFriendship` | Low | `0xFFFF012C` | Send, Handler | ❌ Not implemented |  |
-| `OfferCallingCard` | Low | `0xFFFF012D` | Handler | ❌ Not implemented |  |
-| `AcceptCallingCard` | Low | `0xFFFF012E` | Send, Handler | ❌ Not implemented |  |
-| `DeclineCallingCard` | Low | `0xFFFF012F` | Send, Handler | ❌ Not implemented |  |
+| `OfferCallingCard` | Low | `0xFFFF012D` | Handler | ✅ Implemented | Sends the offer wire form and reads the relayed 64-byte offer (agent, session, destination, transaction id) into a typed event; LIVE-VERIFIED: the peer received the offer with the matching transaction id. |
+| `AcceptCallingCard` | Low | `0xFFFF012E` | Send, Handler | ✅ Implemented | Sends the viewer accept body (transaction id plus a variable folder block) and the peer inventory receives the calling card; LIVE-VERIFIED: the card appeared in the recipient Friends folder. |
+| `DeclineCallingCard` | Low | `0xFFFF012F` | Send, Handler | ✅ Implemented | Sends the viewer decline body (transaction id only); the viewer also answers DoNotDisturb automatically, which this API leaves to the caller. |
 | `RezScript` | Low | `0xFFFF0130` | Send | 🟡 Partial | Creates default LSL scripts or copies owned copyable modifiable personal scripts into owned world roots; verifies task metadata/source/runtime and retained personal originals. Templates and destructive no-copy drops are excluded. |
 | `CreateInventoryItem` | Low | `0xFFFF0131` | Send | ✅ Implemented | Creates personal LSL scripts and plain notecards with correlated simulator callback and owned AIS readback. |
-| `RegionHandleRequest` | Low | `0xFFFF0135` | Send | ❌ Not implemented |  |
-| `RegionIDAndHandleReply` | Low | `0xFFFF0136` | Handler | ❌ Not implemented |  |
-| `MoneyTransferRequest` | Low | `0xFFFF0137` | Send | ❌ Not implemented |  |
+| `RegionHandleRequest` | Low | `0xFFFF0135` | Send | ✅ Implemented | Sends the viewer landmark region-handle request (region UUID only) reliably and unencoded and resolves the matching RegionIDAndHandleReply with a 20 s deadline. |
+| `RegionIDAndHandleReply` | Low | `0xFFFF0136` | Handler | ✅ Implemented | Reads the region UUID and handle, resolves the pending request and publishes unsolicited replies; LIVE-VERIFIED: the current region UUID resolved to the exact handle we entered through. |
+| `MoneyTransferRequest` | Low | `0xFFFF0137` | Send | ✅ Implemented | Sends the viewer give_money body (gift type 5001, pack_transaction_flags 0, AP_EMPTY aggregate permissions) and resolves the sender MoneyBalanceReply; LIVE-VERIFIED: a L\ gift moved the payer 156 -> 155 and the peer 0 -> 1. |
 | `MoneyBalanceRequest` | Low | `0xFFFF0139` | Send | 🟡 Partial | Read-only own-agent balance query using the viewer null transaction ID; serialized, actor-bound pre-send snapshot and newer pure reply required. No uniquely correlated transaction or transfers. |
 | `MoneyBalanceReply` | Low | `0xFFFF013A` | Handler | 🟡 Partial | Typed own-agent currency/land-credit updates and optional raw transaction metadata, with stale rejection and redacted diagnostics. No payment workflow, transaction history or purchase notifications. |
 | `ActivateGestures` | Low | `0xFFFF013C` | Send | ✅ Implemented | Queues activation for a gesture added to the current outfit. |
@@ -315,8 +315,8 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `GroupMembersRequest` | Low | `0xFFFF016E` | Send | ❌ Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP request. |
 | `GroupMembersReply` | Low | `0xFFFF016F` | Handler | ❌ Not implemented | Roster reads use the GroupMemberData capability instead of the legacy UDP reply. |
 | `ActivateGroup` | Low | `0xFFFF0170` | Send | ✅ Implemented | Selects the active group. |
-| `SetGroupContribution` | Low | `0xFFFF0171` | Send | ❌ Not implemented |  |
-| `SetGroupAcceptNotices` | Low | `0xFFFF0172` | Send | ❌ Not implemented |  |
+| `SetGroupContribution` | Low | `0xFFFF0171` | Send | 🟡 Partial | Sends the viewer own weekly contribution for one group; the simulator sends no reply, and the live check could not run because the Bad Coders group UUID is not discoverable to a late subscriber (no membership list is cached and the directory does not index it). |
+| `SetGroupAcceptNotices` | Low | `0xFFFF0172` | Send | 🟡 Partial | Sends the viewer notice subscription and list-in-profile flags for one group; no reply is expected, so verification is the same offline-only status as the contribution setter. |
 | `GroupRoleDataRequest` | Low | `0xFFFF0173` | Send | ✅ Implemented | Requests group roles with request correlation. |
 | `GroupRoleDataReply` | Low | `0xFFFF0174` | Handler | ✅ Implemented | Reads paged role replies and completes at the reported total. |
 | `GroupRoleMembersRequest` | Low | `0xFFFF0175` | Send | ✅ Implemented | Requests role-to-member assignments with a request ID. |
@@ -331,15 +331,12 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ViewerEffect` | Medium | `0xFF11` | Send, Handler | ❌ Not implemented |  |
 | `RezMultipleAttachmentsFromInv` | Low | `0xFFFF018C` | Send | 🟡 Partial | Queues current-outfit attachment rezzing without attachment-point selection or object confirmation. |
 | `DetachAttachmentIntoInv` | Low | `0xFFFF018D` | Send | ✅ Implemented | Falls back to inventory-item detach when no local object ID is known. |
-| `UserInfoRequest` | Low | `0xFFFF018F` | Send | ❌ Not implemented |  |
-| `UserInfoReply` | Low | `0xFFFF0190` | Handler | ❌ Not implemented |  |
-| `UpdateUserInfo` | Low | `0xFFFF0191` | Send | ❌ Not implemented |  |
 | `InitiateDownload` | Low | `0xFFFF0193` | Handler | ❌ Not implemented |  |
 | `MapBlockRequest` | Low | `0xFFFF0197` | Send | ❌ Not implemented |  |
 | `MapNameRequest` | Low | `0xFFFF0198` | Send | 🟡 Partial | Requests ordinary named-region metadata with layer 2, estate 0 and Godlike false; exact-name lookup with matched reply, no full prefix-search aggregation. |
 | `MapBlockReply` | Low | `0xFFFF0199` | Handler | 🟡 Partial | Reads typed immutable region rows, grid handles and raw metadata; handles named null terminators and exact-name confirmation. No map rendering/items or globally ordered cache. |
-| `MapItemRequest` | Low | `0xFFFF019A` | Send | ❌ Not implemented |  |
-| `MapItemReply` | Low | `0xFFFF019B` | Handler | ❌ Not implemented |  |
+| `MapItemRequest` | Low | `0xFFFF019A` | Send | ✅ Implemented | Sends the viewer map layer request (flags, estate id, godlike, item type, region handle) reliably and resolves the matching MapItemReply by item type. |
+| `MapItemReply` | Low | `0xFFFF019B` | Handler | ✅ Implemented | Reads the agent/type plus variable X, Y, id, extra rows, resolves the pending layer and publishes unsolicited replies; LIVE-VERIFIED: agent locations returned rows inside the current region grid square. |
 | `ParcelMediaCommandMessage` | Low | `0xFFFF01A3` | Handler | ❌ Not implemented |  |
 | `ParcelMediaUpdate` | Low | `0xFFFF01A4` | Handler | ❌ Not implemented |  |
 | `LandStatRequest` | Low | `0xFFFF01A5` | Send | ❌ Not implemented |  |
@@ -407,6 +404,9 @@ Deliberately out of scope: legacy UDP transport that current official Second Lif
 | `ReplyTaskInventory` | Low | `0xFFFF0122` | Handler | ❌ Not implemented | Legacy reply plus xfer of an inv_item text stream; superseded by the RequestTaskInventory capability, which the viewer refetches over HTTP even when the UDP reply arrives. |
 | `TransferInventory` | Low | `0xFFFF0127` | None found | ❌ Not implemented | No viewer caller in the current checkout; inventory offers use improved instant messages. |
 | `TransferInventoryAck` | Low | `0xFFFF0128` | None found | ❌ Not implemented | No viewer caller in the current checkout; inventory offers use improved instant messages. |
+| `UserInfoRequest` | Low | `0xFFFF018F` | Send | ❌ Not implemented | The viewer marks its own senders deprecated (llagent.cpp comments the pair as removable once the UserInfo capability propagates), so the capability path is authoritative and the UDP form stays out of scope. |
+| `UserInfoReply` | Low | `0xFFFF0190` | Handler | ❌ Not implemented | Deprecated with the rest of the UDP UserInfo pair; the capability carries the answer. |
+| `UpdateUserInfo` | Low | `0xFFFF0191` | Send | ❌ Not implemented | Deprecated UDP directory-visibility edit; the capability path handles it. |
 | `LinkInventoryItem` | Low | `0xFFFF01AA` | None found | ❌ Not implemented | No viewer caller in the current checkout; links are created through the AIS capability. |
 
 ## No confirmed viewer LLUDP path coverage matrix

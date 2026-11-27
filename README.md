@@ -236,6 +236,26 @@ The viewer still registers the legacy UDP inventory notifications even though AI
 - Sends: `client.Inventory.ChangeItemFlagsAsync(itemId, flags)` (`ChangeInventoryItemFlags`, sent unconditionally by `LLTracker::setLandmarkVisited`) and `client.Inventory.MoveFolderAsync(folderId, parentId, stamp)` (`MoveInventoryFolder`, sent unconditionally by `LLViewerInventoryCategory::updateParentOnServer` and by folder-to-trash moves). These are current viewer behaviour, not fallbacks; AIS stays authoritative, so confirm both by readback.
 - **Live-verified:** `--feature inventory-notecards` now asserts the UDP notification. Both smoke bots received `UpdateCreateInventoryItem` matched by the created notecard id (`"code":"UpdateCreateInventoryItem"`), so this notification path is confirmed alive on the grid; the other notifications remain offline-only because our mutations go through AIS.
 - Task-inventory listing already follows the viewer's preferred path: the `RequestTaskInventory` capability (`client.Objects.GetInventoryAsync`). The viewer only falls back to UDP `RequestTaskInventory`/`ReplyTaskInventory` plus an xfer of a legacy text stream when that capability is missing, which this grid does not exercise.
+### Group membership settings
+
+- `client.Groups.SetContributionAsync(groupId, amount)` sends the viewer's own weekly contribution (`SetGroupContribution`, `llagent.cpp:3225`); `client.Groups.SetAcceptNoticesAsync(groupId, acceptNotices, listInProfile)` sends the notice subscription plus list-in-profile flag (`SetGroupAcceptNotices`, `llagent.cpp:3249`).
+- The simulator sends no reply for either message, exactly as the viewer expects, so the calls are intent only. Offline tests cover both bodies; a live attempt on the Bad Coders group could not run because its UUID is not discoverable to a session that subscribes after login (no membership list is cached and the legacy directory does not index the group), so the setters remain offline-verified.
+### Calling cards
+
+- `client.CallingCards.OfferAsync(resident)` sends the offer wire form and returns the transaction id; `CallingCardOfferedEvent(sourceId, transactionId)` reports an offer that arrives for this avatar.
+- `client.CallingCards.AcceptAsync(transactionId, folderId)` sends the viewer's accept body (transaction id plus the calling-card folder, `LLFolderType::FT_CALLINGCARD` = 2); the accepted card then arrives as an ordinary inventory item. `DeclineAsync(transactionId)` sends the decline body.
+- Caveat recorded from source: the current viewer only *handles* `OfferCallingCard` (`llviewermessage.cpp:2254-2270`); the send side has no viewer caller in this checkout, so it exists to exercise and test the receive path rather than to mirror a viewer button.
+- Live: `--feature calling-card` **passed**. The offer reached the second bot with the matching transaction id, the accepted card appeared in its `Friends` folder (`BadCoder Resident`, creator = offerer, owner = recipient), only that card was removed afterwards, and both logouts were peer-confirmed.
+### Money between residents and buying objects
+
+- `client.Money.GiveAsync(resident, amount, description)` sends the viewer's `give_money` body (`MoneyTransferRequest`, gift type 5001, `pack_transaction_flags(false, false)` = 0, both aggregate permissions `AP_EMPTY`) and returns the sender's `MoneyBalanceReply`. A refused transfer returns the reply with `Success == false` and the simulator's description rather than a timeout.
+- `client.Objects.BuyAsync(objectId, saleType, salePrice)` sends `ObjectBuy` with the group/category ids the viewer packs and one local-id/sale-type/price row. Ownership must still be re-read (`GetPropertiesAsync`) because the balance reply alone is not proof; the live check does exactly that.
+- Live: `--feature money-gift` **passed** (payer 156 → 155, peer 0 → 1, transaction id recorded) and `--feature object-buy` **passed**: the owner listed a cube for L$1, the buyer paid, both bots confirmed the new owner by properties readback, balance rows showed `type 5000` for the sale and `type 5001` for the funding gift, the buyer removed the object and both logouts were peer-confirmed.
+### Region handles and map layers
+
+- `client.Regions.GetHandleAsync(regionId)` sends `RegionHandleRequest` (the viewer landmark path, `LLLandmark::requestRegionHandle`) and resolves `RegionIDAndHandleReply` into the region handle; `RegionHandleReplyEvent` reports unsolicited replies. `Regions.Current.RegionId` now exposes the simulator's own UUID from the handshake.
+- `client.Map.GetItemsAsync(regionHandle, itemType)` sends `MapItemRequest` for the viewer's map layers (`MapItemType.Telehub`, `PgEvent`, `MatureEvent`, `AgentLocations`, `LandForSale`, `Classified`, `AdultEvent`, `LandForSaleAdult`) and resolves `MapItemReply` by item type into `MapItem` rows; `MapItemsEvent` reports unsolicited layers. The region handle only matters for agent locations.
+- Live: `--feature region-extras` reports `RegionHandleConfirmed` (the region UUID `e476d1ce-498c-0d5e-90fe-4f087022edf0` resolved to the exact handle `1090715535008512` we entered through) and `MapAgentLocationsConfirmed` (5 agent rows inside this region's grid square); both logouts were peer-confirmed.
 ### Estate covenant
 
 - `client.Parcels.GetCovenantAsync()` sends the viewer's `EstateCovenantRequest` and reads `EstateCovenantReply`: covenant asset id and timestamp, estate name and estate owner. `EstateCovenant.HasCovenant` is false when the estate has no covenant asset (the reply still arrives with a null id). `EstateCovenantEvent` reports unsolicited replies.
@@ -438,6 +458,9 @@ dotnet run --project .\LibFopSLop.LiveTests -- --feature profile-image
 dotnet run --project .\LibFopSLop.LiveTests -- --feature profile-picks-classifieds
 dotnet run --project .\LibFopSLop.LiveTests -- --feature teleport-remote
 dotnet run --project .\LibFopSLop.LiveTests -- --feature pbr-material
+dotnet run --project .\LibFopSLop.LiveTests -- --feature calling-card
+dotnet run --project .\LibFopSLop.LiveTests -- --feature money-gift
+dotnet run --project .\LibFopSLop.LiveTests -- --feature object-buy
 dotnet run --project .\LibFopSLop.LiveTests -- --feature directory-search
 dotnet run --project .\LibFopSLop.LiveTests -- --feature avatar-legacy-profile
 dotnet run --project .\LibFopSLop.LiveTests -- --feature region-extras

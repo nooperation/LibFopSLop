@@ -1,7 +1,11 @@
 namespace LibFopSLop.Client
 {
     /// <summary>The region the agent is currently in.</summary>
-    public sealed record CurrentRegion(ulong Handle, string Name, ulong Flags);
+    public sealed record CurrentRegion(ulong Handle, string Name, ulong Flags)
+    {
+        /// <summary>The simulator region UUID from RegionHandshake RegionInfo2, or empty when the simulator omits it.</summary>
+        public Guid RegionId { get; init; }
+    }
 
     /// <summary>Region-level state: the active region, its neighbours, and the values the simulator publishes.</summary>
     public sealed class RegionsClient
@@ -19,6 +23,12 @@ namespace LibFopSLop.Client
         /// <summary>Announced neighbour regions by handle; each one has its own circuit and handshake.</summary>
         public IReadOnlyList<ulong> Neighbors => _client.GetConnectedSession().NeighborRegions;
 
+        /// <summary>Resolves a region UUID to its region handle through RegionHandleRequest (the viewer landmark path).</summary>
+        public Task<ulong> GetHandleAsync(Guid regionId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
+            return _client.GetConnectedSession().GetRegionHandleAsync(regionId, cancellationToken);
+        }
         /// <summary>The last economy values the region published, or null before the first EconomyData.</summary>
         public RegionEconomy? Economy => _client.GetConnectedSession().Economy;
 

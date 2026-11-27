@@ -134,5 +134,123 @@ namespace LibFopSLop.Client
         }
 
         private sealed record MoneyBalanceQuery(CancellationToken Token, TaskCompletionSource<uint?> Completion) : Input;
+        /// <summary>
+        /// Sends the viewer's <c>give_money</c> body (MoneyTransferRequest, gift type) and waits for the matching successful
+        /// MoneyBalanceReply. The peer's balance update is the completion evidence; this call reports the sender's reply.
+        /// </summary>
+        public async Task<MoneyBalance> GiveMoneyAsync(Guid destination, int amount, string description, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(destination, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            ArgumentNullException.ThrowIfNull(description);
+            var login = _login!;
+            using var subscription = _events.Subscribe<MoneyBalanceUpdatedEvent>(16);
+            using var pumpStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
+            var match = PumpGiftReplyAsync(subscription, amount, pumpStop.Token);
+            try
+            {
+                // pack_transaction_flags(false, false) is 0, and both aggregate permission fields are AP_EMPTY.
+                await SendRawAsync(MessageId.MoneyTransferRequest,
+                    SimMessages.MoneyTransferRequest(login.Agent, login.Session, login.Agent, destination, 0, amount, 0, 0,
+                        SimMessages.GiftTransactionType, description), true, true, token).ConfigureAwait(false);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+                try
+                {
+                    return await match.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+                {
+                    throw new MoneyException("MoneyTransferTimeout");
+                }
+            }
+            finally
+            {
+                await pumpStop.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await match.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+
+        private static async Task<MoneyBalance> PumpGiftReplyAsync(EventSubscription<MoneyBalanceUpdatedEvent> subscription,
+            int amount, CancellationToken token)
+        {
+            await foreach (var update in subscription.ReadAllAsync(token).ConfigureAwait(false))
+            {
+                var balance = update.Balance;
+                if (balance.Success == true
+                    && balance.Transaction is { } transaction
+                    && transaction.Type == SimMessages.GiftTransactionType
+                    && transaction.Amount == amount)
+                {
+                    return balance;
+                }
+            }
+
+            throw new MoneyException("MoneyTransferClosed");
+        }
+        /// <summary>
+        /// Buys one object with the viewer's ObjectBuy body. The sale type and price come from the caller because the viewer
+        /// packs the values it read back. Returns the buyer's successful MoneyBalanceReply; ownership must still be re-read.
+        /// </summary>
+        public async Task<MoneyBalance> BuyObjectAsync(uint localId, ObjectSaleType saleType, int salePrice, Guid categoryId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(localId);
+            ArgumentOutOfRangeException.ThrowIfNegative(salePrice);
+            var login = _login!;
+            using var subscription = _events.Subscribe<MoneyBalanceUpdatedEvent>(16);
+            using var pumpStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
+            var match = PumpPurchaseReplyAsync(subscription, pumpStop.Token);
+            try
+            {
+                await SendRawAsync(MessageId.ObjectBuy,
+                    SimMessages.ObjectBuy(login.Agent, login.Session, Guid.Empty, categoryId,
+                        [(localId, (byte)saleType, salePrice)]), true, true, token).ConfigureAwait(false);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+                try
+                {
+                    return await match.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+                {
+                    throw new MoneyException("ObjectBuyTimeout");
+                }
+            }
+            finally
+            {
+                await pumpStop.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await match.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+
+        private static async Task<MoneyBalance> PumpPurchaseReplyAsync(EventSubscription<MoneyBalanceUpdatedEvent> subscription,
+            CancellationToken token)
+        {
+            await foreach (var update in subscription.ReadAllAsync(token).ConfigureAwait(false))
+            {
+                var balance = update.Balance;
+                // The simulator may report a transaction row or a balance-only reply; either way the amount must match.
+                // The simulator answers a purchase with a transaction row even when it refuses it, so return that reply and
+                // let the caller decide; a balance-only reply cannot belong to this request.
+                if (balance.Transaction is { } transaction && transaction.Type == SimMessages.ObjectSaleTransactionType)
+                {
+                    return balance;
+                }
+            }
+
+            throw new MoneyException("ObjectBuyClosed");
+        }
     }
 }

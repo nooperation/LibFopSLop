@@ -129,11 +129,23 @@ namespace LibFopSLop.Protocol.Wire
             return TryReadHandshake(body, out supportsServerBake, out regionName, out _);
         }
 
-        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName, out ulong regionFlags)
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName,
+            out ulong regionFlags)
+        {
+            return TryReadHandshake(body, out supportsServerBake, out regionName, out regionFlags, out _);
+        }
+
+        /// <summary>
+        /// Reads the handshake and the RegionInfo2 region UUID, which RegionHandleRequest needs. Older simulators may stop
+        /// before the block, in which case the id stays empty.
+        /// </summary>
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName,
+            out ulong regionFlags, out Guid regionId)
         {
             supportsServerBake = false;
             regionName = string.Empty;
             regionFlags = 0;
+            regionId = Guid.Empty;
             var reader = new FieldReader(body);
             if (reader.TryUInt32(out var legacyRegionFlags) == false
                 || reader.TryUInt8(out var ignoredSimAccess) == false
@@ -172,10 +184,12 @@ namespace LibFopSLop.Protocol.Wire
             {
                 return true;
             }
-            if (reader.TryGuid(out var ignoredRegionId) == false)
+            if (reader.TryGuid(out var readRegionId) == false)
             {
                 return false;
             }
+
+            regionId = readRegionId;
 
             if (reader.AtEnd == true)
             {

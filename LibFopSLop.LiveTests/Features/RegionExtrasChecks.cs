@@ -24,6 +24,45 @@ namespace LibFopSLop.LiveTests.Features
                 covenantCode = "EstateCovenantNotAnswered";
             }
             var telehub = (await TryWaitAsync(telehubs, TimeSpan.FromSeconds(5), token))?.Telehub ?? owner.Regions.Telehub;
+            // RegionHandleRequest is the viewer landmark path: ask for this region's own UUID and require our known handle.
+            var regionId = owner.Regions.Current?.RegionId ?? Guid.Empty;
+            string handleCode;
+            ulong? resolvedHandle = null;
+            if (regionId == Guid.Empty)
+            {
+                handleCode = "RegionIdUnavailable";
+            }
+            else
+            {
+                try
+                {
+                    resolvedHandle = await owner.Regions.GetHandleAsync(regionId, token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                    handleCode = resolvedHandle == owner.Regions.Current?.Handle ? "RegionHandleConfirmed" : "RegionHandleMismatch";
+                }
+                catch (Exception error) when (error is RegionException or TimeoutException)
+                {
+                    handleCode = "RegionHandleNotAnswered";
+                }
+            }
+            // MapItemRequest agent locations are the one layer where the region handle matters, so both bots should appear.
+            string mapItemsCode;
+            var agentLocations = -1;
+            var botsFound = 0;
+            try
+            {
+                var handle = owner.Regions.Current?.Handle ?? 0;
+                var items = await owner.Map.GetItemsAsync(handle, MapItemType.AgentLocations, token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                agentLocations = items.Count;
+                // The requesting agent is excluded from its own map layer, so require rows inside this region's grid square.
+                var west = (uint)((handle >> 32) & 0xFFFFFFFF);
+                var south = (uint)(handle & 0xFFFFFFFF);
+                botsFound = items.Count(item => item.X >= west && item.X < west + 256 && item.Y >= south && item.Y < south + 256);
+                mapItemsCode = agentLocations > 0 && botsFound > 0 ? "MapAgentLocationsConfirmed" : "MapAgentLocationsAnswered";
+            }
+            catch (Exception error) when (error is MapException or TimeoutException)
+            {
+                mapItemsCode = "MapAgentLocationsNotAnswered";
+            }
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "region-extras",
@@ -38,7 +77,11 @@ namespace LibFopSLop.LiveTests.Features
                 telehubObject = telehub?.ObjectId,
                 telehubName = telehub?.Name,
                 spawnPoints = telehub?.SpawnPoints.Count,
-                covenantCode,
+                mapItemsCode,
+                agentLocations,
+                botsFound,                regionId,
+                handleCode,
+                resolvedHandle,                covenantCode,
                 covenantId = covenant?.CovenantId,
                 estateName = covenant?.EstateName,
                 estateOwner = covenant?.EstateOwnerId,

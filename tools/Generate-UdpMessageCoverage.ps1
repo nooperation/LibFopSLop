@@ -38,6 +38,15 @@ if ((Test-Path -LiteralPath (Join-Path $ViewerRoot '.git')) -and (Get-Command gi
 }
 
 $implemented = @{
+    'OfferCallingCard' = 'Sends the offer wire form and reads the relayed 64-byte offer (agent, session, destination, transaction id) into a typed event; LIVE-VERIFIED: the peer received the offer with the matching transaction id.'
+    'AcceptCallingCard' = 'Sends the viewer accept body (transaction id plus a variable folder block) and the peer inventory receives the calling card; LIVE-VERIFIED: the card appeared in the recipient Friends folder.'
+    'DeclineCallingCard' = 'Sends the viewer decline body (transaction id only); the viewer also answers DoNotDisturb automatically, which this API leaves to the caller.'
+    'MoneyTransferRequest' = 'Sends the viewer give_money body (gift type 5001, pack_transaction_flags 0, AP_EMPTY aggregate permissions) and resolves the sender MoneyBalanceReply; LIVE-VERIFIED: a L\ gift moved the payer 156 -> 155 and the peer 0 -> 1.'
+    'ObjectBuy' = 'Sends the viewer buy body (group/category ids plus local id, sale type and price per object) and returns the buyer MoneyBalanceReply, including explicit failure rows; LIVE-VERIFIED: a L\ sale moved ownership and funds, both bots confirmed by readback.'
+    'RegionHandleRequest' = 'Sends the viewer landmark region-handle request (region UUID only) reliably and unencoded and resolves the matching RegionIDAndHandleReply with a 20 s deadline.'
+    'RegionIDAndHandleReply' = 'Reads the region UUID and handle, resolves the pending request and publishes unsolicited replies; LIVE-VERIFIED: the current region UUID resolved to the exact handle we entered through.'
+    'MapItemRequest' = 'Sends the viewer map layer request (flags, estate id, godlike, item type, region handle) reliably and resolves the matching MapItemReply by item type.'
+    'MapItemReply' = 'Reads the agent/type plus variable X, Y, id, extra rows, resolves the pending layer and publishes unsolicited replies; LIVE-VERIFIED: agent locations returned rows inside the current region grid square.'
     'PacketAck' = 'Explicit and appended ACK handling, retry completion, and bounded ACK batching.'
     'StartPingCheck' = 'Responds with CompletePingCheck and sends idle probes.'
     'CompletePingCheck' = 'Correlates replies to idle probes.'
@@ -132,6 +141,8 @@ $implemented = @{
 }
 
 $partial = @{
+    'SetGroupContribution' = 'Sends the viewer own weekly contribution for one group; the simulator sends no reply, and the live check could not run because the Bad Coders group UUID is not discoverable to a late subscriber (no membership list is cached and the directory does not index it).'
+    'SetGroupAcceptNotices' = 'Sends the viewer notice subscription and list-in-profile flags for one group; no reply is expected, so verification is the same offline-only status as the contribution setter.'
     'ChangeInventoryItemFlags' = 'Sends the viewer landmark-visited flag write (LLTracker::setLandmarkVisited sends it unconditionally) with item/flag rows; AIS stays authoritative, so readback is required.'
     'MoveInventoryFolder' = 'Sends the viewer folder move with the re-timestamp stamp (LLViewerInventoryCategory::updateParentOnServer sends it unconditionally, and folder-to-trash moves do too).'
     'SaveAssetIntoInventory' = 'Reads the agent, item and new asset id and publishes a typed event; the simulator sends it when an existing item gained a new asset. Offline-verified only.'
@@ -412,6 +423,9 @@ $legacyOutOfScope = @{
     'DirClassifiedQuery' = 'Legacy classified directory query; classifieds are served through the agent profile capabilities.'
     'DirClassifiedReply' = 'Legacy classified directory reply; classifieds are served through the agent profile capabilities.'
     'TeleportRequest' = 'No viewer send path in the current checkout; the client uses TeleportLocationRequest.'
+    'UserInfoRequest' = 'The viewer marks its own senders deprecated (llagent.cpp comments the pair as removable once the UserInfo capability propagates), so the capability path is authoritative and the UDP form stays out of scope.'
+    'UserInfoReply' = 'Deprecated with the rest of the UDP UserInfo pair; the capability carries the answer.'
+    'UpdateUserInfo' = 'Deprecated UDP directory-visibility edit; the capability path handles it.'
 }
 
 $sharedOnly = @{

@@ -15,6 +15,18 @@ namespace LibFopSLop.Client
     public sealed record RegionTelehub(Guid ObjectId, string Name, Vector3 Position, Quaternion Rotation,
         IReadOnlyList<Vector3> SpawnPoints);
 
+    /// <summary>A region-level request failed, timed out or was already in progress.</summary>
+    public sealed class RegionException : Exception
+    {
+        public RegionException(string code) : base(code)
+        {
+            Code = code;
+        }
+
+        public string Code { get; }
+    }
+    /// <summary>Published when a region handle reply arrives that no pending request claimed.</summary>
+    public sealed record RegionHandleReplyEvent(Guid RegionId, ulong RegionHandle) : ClientEvent;
     /// <summary>Published whenever the region reports its economy values.</summary>
     public sealed record RegionEconomyEvent(RegionEconomy Economy) : ClientEvent;
 
@@ -33,11 +45,114 @@ namespace LibFopSLop.Client
 
         internal RegionTelehub? Telehub => _telehub;
 
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<ulong>> _regionHandles = new();
+
+        /// <summary>
+        /// Resolves a region UUID to its region handle with RegionHandleRequest, the message
+        /// <c>LLLandmark::requestRegionHandle</c> sends when a landmark names a region it does not know locally.
+        /// </summary>
+        public async Task<ulong> GetRegionHandleAsync(Guid regionId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
+            var received = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_regionHandles.TryAdd(regionId, received) == false)
+            {
+                throw new RegionException("RegionHandleRequestInProgress");
+            }
+
+            try
+            {
+                await SendRawAsync(MessageId.RegionHandleRequest, SimMessages.RegionHandleRequest(regionId), true, false, token).ConfigureAwait(false);
+                var context = GetRegionContext();
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
+                try
+                {
+                    return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
+                {
+                    throw new RegionException("RegionHandleTimeout");
+                }
+            }
+            finally
+            {
+                _regionHandles.TryRemove(regionId, out _);
+            }
+        }
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, TaskCompletionSource<IReadOnlyList<SimMapItem>>> _mapItems = new();
+
+        /// <summary>
+        /// Requests one map layer with MapItemRequest and resolves the matching MapItemReply by item type, mirroring the viewer
+        /// map layers. The region handle only affects agent locations.
+        /// </summary>
+        public async Task<IReadOnlyList<SimMapItem>> RequestMapItemsAsync(ulong regionHandle, uint itemType, CancellationToken token)
+        {
+            var login = _login!;
+            var received = new TaskCompletionSource<IReadOnlyList<SimMapItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_mapItems.TryAdd(itemType, received) == false)
+            {
+                throw new MapException("MapItemRequestInProgress");
+            }
+
+            try
+            {
+                const uint OrdinaryEstateId = 0;
+                await SendRawAsync(MessageId.MapItemRequest,
+                    SimMessages.MapItemRequest(login.Agent, login.Session, 0, OrdinaryEstateId, false, itemType, regionHandle),
+                    true, false, token).ConfigureAwait(false);
+                var context = GetRegionContext();
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
+                try
+                {
+                    return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
+                {
+                    throw new MapException("MapItemTimeout");
+                }
+            }
+            finally
+            {
+                _mapItems.TryRemove(itemType, out _);
+            }
+        }
         private void ObserveRegionExtras(Packet packet, LoginData login)
         {
             switch (packet.Message)
             {
-                case MessageId.EconomyData:
+                case MessageId.RegionIDAndHandleReply:
+                    if (SimMessages.TryReadRegionHandleReply(packet.Body, out var handleRegion, out var handle) == true)
+                    {
+                        if (_regionHandles.TryGetValue(handleRegion, out var waiting) == true)
+                        {
+                            waiting.TrySetResult(handle);
+                        }
+                        else
+                        {
+                            _events.TryWrite(new RegionHandleReplyEvent(handleRegion, handle));
+                        }
+                    }
+
+                    break;                case MessageId.MapItemReply:
+                    if (SimMessages.TryReadMapItemReply(packet.Body, out var mapAgent, out _, out var mapType, out var mapRows) == true
+                        && mapAgent == login.Agent)
+                    {
+                        if (_mapItems.TryGetValue(mapType, out var waitingItems) == true)
+                        {
+                            waitingItems.TrySetResult(mapRows);
+                        }
+                        else
+                        {
+                            _events.TryWrite(new MapItemsEvent(mapType,
+                                mapRows.Select(row => new MapItem(row.X, row.Y, row.Id, row.Extra, row.Extra2, row.Name)).ToArray()));
+                        }
+                    }
+
+                    break;                case MessageId.EconomyData:
                     if (SimMessages.TryReadEconomyData(packet.Body, out var economy) == true)
                     {
                         var converted = Convert(economy);

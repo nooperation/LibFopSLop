@@ -48,6 +48,7 @@ namespace LibFopSLop.Client
         private uint? _handshake;
         private string _regionName = string.Empty;
         private ulong _regionFlags;
+        private Guid _regionId;
         private uint? _movementRequest;
         private Movement? _movement;
         private bool _circuitConfirmed;
@@ -540,7 +541,7 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.RegionHandshake when _handshake is null:
-                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake, out _regionName, out _regionFlags) == false)
+                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake, out _regionName, out _regionFlags, out _regionId) == false)
                     {
                         _invalidHandshakes++;
                         break;
@@ -629,13 +630,16 @@ namespace LibFopSLop.Client
                 case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirEventsReply when _ready == true && _closing == false:
                     ObserveDirectoryReply(packet, login);
                     break;
+                case MessageId.OfferCallingCard when _ready == true && _closing == false:
+                    ObserveCallingCardOffer(packet);
+                    break;
                 case MessageId.AvatarGroupsReply when _ready == true && _closing == false:
                     ObserveAvatarGroups(packet, login);
                     break;
                 case MessageId.AvatarPropertiesReply when _ready == true && _closing == false:
                     ObserveLegacyAvatarProfile(packet, login);
                     break;
-                case MessageId.EconomyData or MessageId.TelehubInfo or MessageId.FeatureDisabled when _circuitConfirmed == true:
+                case MessageId.EconomyData or MessageId.TelehubInfo or MessageId.FeatureDisabled or MessageId.RegionIDAndHandleReply or MessageId.MapItemReply when _circuitConfirmed == true:
                     ObserveRegionExtras(packet, login);
                     break;
                 case MessageId.TeleportProgress or MessageId.ScriptTeleportRequest when _ready == true && _closing == false:

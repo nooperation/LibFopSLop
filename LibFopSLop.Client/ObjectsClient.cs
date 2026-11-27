@@ -395,6 +395,30 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Sets an owned modifiable root's for-sale state and confirms the properties readback.</summary>
+        /// <summary>
+        /// Buys an object for sale with the viewer's ObjectBuy message and returns the buyer's MoneyBalanceReply. Re-read
+        /// <see cref="GetPropertiesAsync"/> afterwards: the ownership change is the completion evidence, not the reply alone.
+        /// When <paramref name="salePrice"/> is null the price the owner published is used.
+        /// </summary>
+        public async Task<MoneyBalance> BuyAsync(Guid objectId, ObjectSaleType? saleType = null, int? salePrice = null,
+            Guid categoryId = default, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            var type = saleType;
+            var price = salePrice;
+            if (type is null || price is null)
+            {
+                var properties = await GetPropertiesAsync(objectId, cancellationToken).ConfigureAwait(false);
+                type ??= Enum.IsDefined(typeof(ObjectSaleType), properties.SaleType)
+                    ? (ObjectSaleType)properties.SaleType
+                    : throw new ObjectException("ObjectSaleTypeUnavailable", objectId);
+                price ??= properties.SalePrice;
+            }
+
+            var snapshot = GetObserved().FirstOrDefault(item => item.Id == objectId)
+                ?? throw new ObjectException("ObjectNotObserved", objectId);
+            return await _client.GetConnectedSession().BuyObjectAsync(snapshot.LocalId, type.Value, price.Value, categoryId, cancellationToken).ConfigureAwait(false);
+        }
         public Task<ObjectProperties> SetSaleInfoAsync(Guid objectId, ObjectSale sale, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);

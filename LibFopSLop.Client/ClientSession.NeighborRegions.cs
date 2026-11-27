@@ -20,7 +20,7 @@ namespace LibFopSLop.Client
                     return null;
                 }
 
-                return new CurrentRegion(login.RegionHandle, _regionName, _regionFlags);
+                return new CurrentRegion(login.RegionHandle, _regionName, _regionFlags) { RegionId = _regionId };
             }
         }
 

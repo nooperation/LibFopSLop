@@ -37,6 +37,20 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GroupAdministration.GetGroupProfileAsync(groupId, cancellationToken);
         }
 
+
+        /// <summary>Sets this account's own weekly contribution for one group (SetGroupContribution).</summary>
+        public Task SetContributionAsync(Guid groupId, int contribution, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().SetGroupContributionAsync(groupId, contribution, cancellationToken);
+        }
+
+        /// <summary>Sets this account's notice subscription and list-in-profile flag (SetGroupAcceptNotices).</summary>
+        public Task SetAcceptNoticesAsync(Guid groupId, bool acceptNotices, bool listInProfile, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().SetGroupAcceptNoticesAsync(groupId, acceptNotices, listInProfile, cancellationToken);
+        }
         public Task<IReadOnlyList<GroupRoleMember>> GetRoleMembersAsync(Guid groupId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
