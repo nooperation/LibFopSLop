@@ -92,13 +92,23 @@ namespace LibFopSLop.Client
                 LlsdXml.Scalar<int> number => number.Data,
                 LlsdXml.Scalar<string> { Data: "clothing" } => Clothing,
                 LlsdXml.Scalar<string> { Data: "object" } => Object,
+                LlsdXml.Scalar<string> { Data: "notecard" } => 7,
+                LlsdXml.Scalar<string> { Data: "lsltext" } => 10,
+                LlsdXml.Scalar<string> { Data: "lslbyte" } => 11,
                 LlsdXml.Scalar<string> { Data: "bodypart" } => BodyPart,
                 LlsdXml.Scalar<string> { Data: "gesture" } => Gesture,
                 _ => (int?)null,
             };
             var flags = unchecked((int?)Bits(map, "flags"));
 
-            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, Number(map, "inv_type"), flags);
+            var inventoryType = Field(map, "inv_type") switch
+            {
+                LlsdXml.Scalar<string> { Data: "object" } => Object,
+                LlsdXml.Scalar<string> { Data: "script" } => 10,
+                LlsdXml.Scalar<string> { Data: "notecard" } => 7,
+                _ => Number(map, "inv_type"),
+            };
+            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags);
         }
 
         internal static InventoryLink ReadLink(LlsdXml.Map map)

@@ -57,6 +57,22 @@ namespace LibFopSLop.Protocol.Wire
                 _remaining = _remaining[sizeof(ulong)..];
             }
 
+            public void Float32(float value)
+            {
+                UInt32(BitConverter.SingleToUInt32Bits(value));
+            }
+
+            public void Quaternion(Quaternion value)
+            {
+                var normalized = System.Numerics.Quaternion.Normalize(value);
+                if (normalized.W < 0)
+                {
+                    normalized = System.Numerics.Quaternion.Negate(normalized);
+                }
+
+                Vector(new Vector3(normalized.X, normalized.Y, normalized.Z));
+            }
+
             public void Vector(Vector3 value)
             {
                 WriteVector(_remaining, value);
@@ -92,7 +108,7 @@ namespace LibFopSLop.Protocol.Wire
                 _remaining = _remaining[value.Length..];
             }
 
-            private void UInt16(ushort value)
+            public void UInt16(ushort value)
             {
                 BinaryPrimitives.WriteUInt16LittleEndian(_remaining, value);
                 _remaining = _remaining[sizeof(ushort)..];
@@ -170,6 +186,70 @@ namespace LibFopSLop.Protocol.Wire
                 return read;
             }
 
+            public bool TryVector(out Vector3 value)
+            {
+                value = default;
+                if (TryFloat32(out var x) == false || TryFloat32(out var y) == false || TryFloat32(out var z) == false)
+                {
+                    return false;
+                }
+
+                value = new Vector3(x, y, z);
+                return true;
+            }
+
+            public bool TryPackedQuaternion(out Quaternion value)
+            {
+                value = default;
+                if (TryUInt16(out var x) == false || TryUInt16(out var y) == false || TryUInt16(out var z) == false || TryUInt16(out var w) == false)
+                {
+                    return false;
+                }
+
+                var packed = new Quaternion(x * (2f / ushort.MaxValue) - 1, y * (2f / ushort.MaxValue) - 1, z * (2f / ushort.MaxValue) - 1, w * (2f / ushort.MaxValue) - 1);
+                var lengthSquared = packed.LengthSquared();
+                if (lengthSquared < 0.5f || lengthSquared > 1.5f)
+                {
+                    return false;
+                }
+
+                value = System.Numerics.Quaternion.Normalize(packed);
+                return true;
+            }
+
+            public bool TryQuaternion(out Quaternion value)
+            {
+                value = default;
+                if (TryVector(out var vector) == false || ReadObjectRotation(vector) is not { } rotation)
+                {
+                    return false;
+                }
+
+                value = rotation;
+                return true;
+            }
+
+            public bool TryUInt16(out ushort value)
+            {
+                var read = TryTake(sizeof(ushort), out var field);
+                value = read ? BinaryPrimitives.ReadUInt16LittleEndian(field) : default;
+                return read;
+            }
+
+            public bool TryInt8(out sbyte value)
+            {
+                var read = TryUInt8(out var field);
+                value = unchecked((sbyte)field);
+                return read;
+            }
+
+            public bool TryInt16(out short value)
+            {
+                var read = TryUInt16(out var field);
+                value = unchecked((short)field);
+                return read;
+            }
+
             public bool TryString8(out string value)
             {
                 return TryString(sizeof(byte), out value);
@@ -190,6 +270,32 @@ namespace LibFopSLop.Protocol.Wire
                 var read = TryReadField(ref _remaining, 0, sizeof(ushort), out var field);
                 length = field.Length;
                 return read;
+            }
+
+            public bool TryBinary8(out ReadOnlySpan<byte> value)
+            {
+                value = default;
+                if (TryUInt8(out var length) == false || _remaining.Length < length)
+                {
+                    return false;
+                }
+
+                value = _remaining[..length];
+                _remaining = _remaining[length..];
+                return true;
+            }
+
+            public bool TryBinary16Data(out ReadOnlySpan<byte> value)
+            {
+                value = default;
+                if (TryUInt16(out var length) == false || _remaining.Length < length)
+                {
+                    return false;
+                }
+
+                value = _remaining[..length];
+                _remaining = _remaining[length..];
+                return true;
             }
 
             public bool TrySkip(int size)

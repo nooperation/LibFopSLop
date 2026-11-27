@@ -1,0 +1,148 @@
+using System.Numerics;
+using System.Text.Json;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.LiveTests.Features
+{
+    internal sealed class LiveCheckException(string code) : Exception(code)
+    {
+        public string Code { get; } = code;
+    }
+
+    internal static class ObjectLifecycleChecks
+    {
+        public static async Task RunAsync(SecondLifeClient first, SecondLifeClient observer, EventSubscription<AvatarPositionEvent> positions, CancellationToken token,
+            Func<Guid, CancellationToken, Task>? experiment = null)
+        {
+            await using var positionReader = positions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            if (await positionReader.MoveNextAsync() == false)
+            {
+                throw new LiveCheckException("AvatarPositionUnavailable");
+            }
+
+            var avatarPosition = positionReader.Current.Position;
+            var rezPosition = avatarPosition + new Vector3(2, 0, 0);
+            using var changes = observer.Subscribe<ObjectChangedEvent>();
+            using var observationToken = CancellationTokenSource.CreateLinkedTokenSource(token);
+            await using var observedChanges = changes.ReadAllAsync(observationToken.Token).GetAsyncEnumerator(observationToken.Token);
+            var baseline = first.Objects.GetObserved().Select(item => item.Id).ToHashSet();
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "object-check",
+                code = "SceneBaseline",
+                objects = baseline.Count,
+                observerObjects = observer.Objects.GetObserved().Count,
+                position = rezPosition.ToString()
+            }));
+            Guid? createdId = null;
+            try
+            {
+                var created = await first.Objects.CreateAsync(new ObjectCreation(rezPosition - new Vector3(0, 0, 10))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = rezPosition + new Vector3(0, 0, 2),
+                }, token);
+                createdId = created.Id;
+                Write("CreatedAndOwnershipConfirmed", created.Id);
+                await ExpectAsync(observedChanges, created.Id, update => update.Change != SceneChange.Removed, observationToken, token);
+                var observerProperties = await observer.Objects.GetPropertiesAsync(created.Id, token);
+                if (observerProperties.OwnerId != first.Avatar.Id || observerProperties.CreatorId != first.Avatar.Id)
+                {
+                    throw new LiveCheckException("ObserverObjectOwnershipMismatch");
+                }
+
+                Write("ObserverConfirmedCreation", created.Id);
+                var name = $"LibFopSLop live {Guid.NewGuid():N}";
+                await first.Objects.SetNameAsync(created.Id, name, token);
+                observerProperties = await observer.Objects.GetPropertiesAsync(created.Id, token);
+                if (observerProperties.Name != name)
+                {
+                    throw new LiveCheckException("ObserverObjectNameMismatch");
+                }
+
+                Write("NameReadbackConfirmedByBothBots", created.Id);
+                const string Description = "Temporary headless object lifecycle verification.";
+                await first.Objects.SetDescriptionAsync(created.Id, Description, token);
+                observerProperties = await observer.Objects.GetPropertiesAsync(created.Id, token);
+                if (observerProperties.Description != Description)
+                {
+                    throw new LiveCheckException("ObserverObjectDescriptionMismatch");
+                }
+
+                Write("DescriptionReadbackConfirmedByBothBots", created.Id);
+                if (experiment is not null)
+                {
+                    await experiment(created.Id, token);
+                }
+
+                await first.Objects.DeleteAsync(created.Id, token);
+                await ExpectAsync(observedChanges, created.Id, update => update.Change == SceneChange.Removed, observationToken, token);
+                Write("RemovalConfirmedByBothBots", created.Id);
+                createdId = null;
+            }
+            finally
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                var candidates = first.Objects.GetObserved().Where(item => createdId == item.Id
+                    || (baseline.Contains(item.Id) == false
+                        && (item.Flags & ObjectFlags.CreateSelected) != 0
+                        && item.Position is { } position && Vector3.DistanceSquared(position, rezPosition) <= 25)).ToArray();
+                foreach (var candidate in candidates)
+                {
+                    if (first.Objects.GetObserved().Any(item => item.Id == candidate.Id) == false)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var properties = await first.Objects.GetPropertiesAsync(candidate.Id, cleanup.Token);
+                        if (properties.OwnerId != first.Avatar.Id || properties.CreatorId != first.Avatar.Id)
+                        {
+                            throw new LiveCheckException("CleanupObjectOwnershipMismatch");
+                        }
+
+                        await first.Objects.DeleteAsync(candidate.Id, cleanup.Token);
+                        Write("CleanupRemovalConfirmed", candidate.Id);
+                    }
+                    catch (ObjectException error)
+                    {
+                        Write($"CleanupFailed:{error.Code}", candidate.Id);
+                        throw;
+                    }
+                }
+            }
+        }
+
+        private static async Task ExpectAsync(IAsyncEnumerator<ObjectChangedEvent> reader, Guid id, Func<ObjectChangedEvent, bool> matches,
+            CancellationTokenSource observationToken, CancellationToken token)
+        {
+            observationToken.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                while (await reader.MoveNextAsync())
+                {
+                    if (reader.Current.Object.Id == id && matches(reader.Current) == true)
+                    {
+                        return;
+                    }
+                }
+
+                throw new LiveCheckException("ObserverObjectEventMissing");
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == false)
+            {
+                throw new LiveCheckException("ObserverObjectEventTimeout");
+            }
+            finally
+            {
+                observationToken.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private static void Write(string code, Guid id)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "object-check", code, objectId = id }));
+        }
+    }
+}

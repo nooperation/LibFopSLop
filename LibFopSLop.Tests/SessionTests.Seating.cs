@@ -1,0 +1,172 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task ObjectSeatingRequiresMatchingApprovalAndOwnAvatarParenting(bool parentFirst, bool autoPilot)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            using var approvals = client.Subscribe<AvatarSitResponseEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var approvalReader = approvals.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, _ => true);
+                var offset = new Vector3(0, 0, 0.25f);
+                var sitting = client.Movement.SitOnAsync(s_objectId, offset, token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(47, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                var request = await grid.Simulator.ExpectAsync(MessageId.AgentRequestSit, token);
+                Assert.True((request.Flags & PacketFlags.Reliable) != 0);
+                Assert.True((request.Flags & PacketFlags.ZeroCoded) != 0);
+                Assert.Equal(60, request.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(s_objectId, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(0.25f, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(56)));
+                grid.Simulator.Ack(106, request.Sequence);
+                grid.Simulator.Send(MessageId.AvatarSitResponse, 107, SitResponseBody(GridFixture.Session));
+                await ExpectEventAsync<AvatarSitResponseEvent>(approvalReader, update => update.ObjectId == GridFixture.Session);
+                Assert.False(sitting.IsCompleted);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, SeatedAvatarBody(GridFixture.Session, 47));
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, update => update.Entity.Id == GridFixture.Session);
+                Assert.False(sitting.IsCompleted);
+
+                if (parentFirst == true)
+                {
+                    grid.Simulator.Send(MessageId.ObjectUpdate, 109, SeatedAvatarBody(GridFixture.Agent, 47));
+                    await ExpectEventAsync<AvatarChangedEvent>(avatarReader, update => update.Entity.Id == GridFixture.Agent);
+                    Assert.False(sitting.IsCompleted);
+                    grid.Simulator.Send(MessageId.AvatarSitResponse, 110, SitResponseBody(s_objectId, autoPilot));
+                }
+                else
+                {
+                    grid.Simulator.Send(MessageId.AvatarSitResponse, 109, SitResponseBody(s_objectId));
+                    await ExpectEventAsync<AvatarSitResponseEvent>(approvalReader, update => update.ObjectId == s_objectId);
+                    Assert.False(sitting.IsCompleted);
+                    grid.Simulator.Send(MessageId.ObjectUpdate, 110, SeatedAvatarBody(GridFixture.Agent, 47));
+                }
+
+                var avatar = await sitting;
+                Assert.Equal(GridFixture.Agent, avatar.Id);
+                Assert.Equal(47u, avatar.ParentLocalId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ApproachRequiredSeatWaitsForArrivalOrPreservesManualInterruption(bool interrupt)
+        {
+            using var deadline = Watchdog();
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var positions = client.Subscribe<AvatarPositionEvent>();
+            await using var reader = objects.ReadAllAsync(deadline.Token).GetAsyncEnumerator(deadline.Token);
+            await using var positionReader = positions.ReadAllAsync(deadline.Token).GetAsyncEnumerator(deadline.Token);
+            try
+            {
+                await grid.ConnectAsync(client, deadline.Token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var sitting = client.Movement.SitOnAsync(s_objectId, deadline.Token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, deadline.Token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await grid.Simulator.ExpectAsync(MessageId.AgentRequestSit, deadline.Token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(GridFixture.Agent, 0, new Vector3(110, 130, 25)));
+                await ExpectEventAsync<AvatarPositionEvent>(positionReader, _ => true);
+                grid.Simulator.Send(MessageId.AvatarSitResponse, 107, SitResponseBody(s_objectId, autoPilot: true));
+                Packet approach;
+                do
+                {
+                    approach = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, deadline.Token);
+                } while ((Controls(approach) & (uint)MovementControls.Forward) == 0);
+                Assert.False(sitting.IsCompleted);
+                if (interrupt == true)
+                {
+                    await client.Movement.SetInputAsync(MovementControls.StrafeLeft, deadline.Token);
+                    var error = await Assert.ThrowsAsync<AvatarSeatingException>(() => sitting);
+                    Assert.Equal("SitApproachInterrupted", error.Code);
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                    var manual = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, deadline.Token);
+                    Assert.True((Controls(manual) & (uint)MovementControls.StrafeLeft) != 0);
+                    return;
+                }
+
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, SeatedAvatarBody(GridFixture.Agent, 0, new Vector3(120, 130, 25)));
+                await ExpectEventAsync<AvatarPositionEvent>(positionReader, update => update.Position.X == 120);
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                var confirmation = await grid.Simulator.ExpectAsync(MessageId.AgentSit, deadline.Token);
+                Assert.True((confirmation.Flags & PacketFlags.Reliable) != 0);
+                Assert.False((confirmation.Flags & PacketFlags.ZeroCoded) != 0);
+                Assert.Equal(32, confirmation.Body.Length);
+                Assert.False(sitting.IsCompleted);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, SeatedAvatarBody(GridFixture.Agent, 43));
+                Assert.Equal(43u, (await sitting).ParentLocalId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void SitResponseRejectsTruncationAndInvalidRotation()
+        {
+            var body = SitResponseBody(s_objectId);
+            Assert.True(SimMessages.TryReadSitResponse(body, out var response));
+            Assert.Equal(Quaternion.Identity, response.Rotation);
+            Assert.False(SimMessages.TryReadSitResponse(body.AsSpan(0, body.Length - 1), out _));
+            const int RotationOffset = 16 + 1 + 12;
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(RotationOffset), 2);
+            Assert.False(SimMessages.TryReadSitResponse(body, out _));
+        }
+
+        private static byte[] SitResponseBody(Guid objectId, bool autoPilot = false)
+        {
+            const int GuidSize = 16;
+            const int VectorSize = 12;
+            var body = new byte[GuidSize + 2 + 4 * VectorSize];
+            objectId.TryWriteBytes(body, bigEndian: true, out _);
+            body[GuidSize] = autoPilot == true ? (byte)1 : (byte)0;
+            return body;
+        }
+
+        private static byte[] SeatedAvatarBody(Guid agentId, uint parentId, Vector3? position = null)
+        {
+            const int ObjectMotionOffset = 52;
+            const int CollisionPlaneSize = 16;
+            const int AvatarMotionSize = 76;
+            const int ObjectParentOffset = 112;
+            var original = ObjectFull(42, agentId, position ?? new Vector3(0, 0, 0.5f), ObjectFlags.None);
+            var body = new byte[original.Length + CollisionPlaneSize];
+            original.AsSpan(0, ObjectMotionOffset).CopyTo(body);
+            original.AsSpan(ObjectMotionOffset).CopyTo(body.AsSpan(ObjectMotionOffset + CollisionPlaneSize));
+            body[36] = 47; // Avatar PCode.
+            body[ObjectMotionOffset - 1] = AvatarMotionSize;
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(ObjectParentOffset + CollisionPlaneSize), parentId);
+            return body;
+        }
+    }
+}

@@ -50,7 +50,7 @@ namespace LibFopSLop.Client
 
             return new InventoryItemDetails(
                 item,
-                OptionalId(map, "asset_id"),
+                ReadAssetId(map),
                 OptionalId(permissions, "creator_id"),
                 OptionalId(permissions, "owner_id"),
                 OptionalId(permissions, "last_owner_id"),
@@ -67,6 +67,38 @@ namespace LibFopSLop.Client
                 OptionalId(thumbnail, "asset_id") ?? OptionalId(map, "thumbnail_id"),
                 (Field(map, "type") as LlsdXml.Scalar<string>)?.Data,
                 (Field(map, "inv_type") as LlsdXml.Scalar<string>)?.Data);
+        }
+
+        private static Guid? ReadAssetId(LlsdXml.Map map)
+        {
+            var asset = OptionalId(map, "asset_id");
+            var shadow = OptionalId(map, "shadow_id");
+            if ((Field(map, "asset_id") is not null && asset is null) || (Field(map, "shadow_id") is not null && shadow is null))
+            {
+                throw Invalid();
+            }
+            if (shadow is not { } encoded)
+            {
+                return asset;
+            }
+
+            // LLInventoryItem's shadow_id is UUID-byte XOR obfuscation, not an authorization grant.
+            const int UuidByteCount = 16;
+            var shadowMask = new Guid("3c115e51-04f4-523c-9fa6-98aff1034730");
+            Span<byte> bytes = stackalloc byte[UuidByteCount];
+            Span<byte> mask = stackalloc byte[UuidByteCount];
+            encoded.TryWriteBytes(bytes, bigEndian: true, out _);
+            shadowMask.TryWriteBytes(mask, bigEndian: true, out _);
+            for (var index = 0; index < bytes.Length; index++)
+            {
+                bytes[index] ^= mask[index];
+            }
+            var decoded = new Guid(bytes, bigEndian: true);
+            if (asset is { } explicitAsset && explicitAsset != decoded)
+            {
+                throw Invalid();
+            }
+            return decoded;
         }
 
         private static Guid? OptionalId(LlsdXml.Map? map, string key) => Field(map, key) switch

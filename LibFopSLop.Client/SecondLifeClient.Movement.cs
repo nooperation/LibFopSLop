@@ -48,5 +48,7 @@ namespace LibFopSLop.Client
         Fly,
         Sit,
         Stand,
+        Approach,
+        ReleaseApproach,
     }
 }

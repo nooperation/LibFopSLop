@@ -1,0 +1,568 @@
+using System.Numerics;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    public enum PrimitiveKind
+    {
+        Cube,
+        Cylinder,
+        Sphere,
+        Torus,
+    }
+
+    public enum ObjectMaterial : byte
+    {
+        Stone,
+        Metal,
+        Glass,
+        Wood,
+        Flesh,
+        Plastic,
+        Rubber,
+        Light,
+    }
+
+    public enum ObjectPlacement
+    {
+        SurfacePoint,
+        Raycast,
+    }
+
+    [Flags]
+    public enum ObjectFlags : uint
+    {
+        None = 0,
+        Physics = 1,
+        CreateSelected = 1 << 1,
+        CanModify = 1 << 2,
+        CanCopy = 1 << 3,
+        HasOwner = 1 << 4,
+        OwnedByYou = 1 << 5,
+        Scripted = 1 << 6,
+        HandlesTouch = 1 << 7,
+        CanMove = 1 << 8,
+        TakesMoney = 1 << 9,
+        Phantom = 1 << 10,
+        InventoryEmpty = 1 << 11,
+        AffectsNavigation = 1 << 12,
+        Character = 1 << 13,
+        VolumeDetect = 1 << 14,
+        IncludeInSearch = 1 << 15,
+        Temporary = 1u << 29,
+    }
+
+    /// <summary>Position is a known surface hit for SurfacePoint placement, or the end of the simulator ray for Raycast placement. Creation returns the actual simulator transform.</summary>
+    public sealed record ObjectCreation(Vector3 Position)
+    {
+        public PrimitiveKind Kind { get; init; } = PrimitiveKind.Cube;
+        public Vector3 Scale { get; init; } = new(0.5f);
+        public Quaternion Rotation { get; init; } = Quaternion.Identity;
+        public ObjectMaterial Material { get; init; } = ObjectMaterial.Wood;
+        public Guid GroupId { get; init; }
+        public ObjectPlacement Placement { get; init; } = ObjectPlacement.SurfacePoint;
+        public Vector3? RayStart { get; init; }
+    }
+
+    public sealed record ObjectTransform(Vector3? Position = null, Quaternion? Rotation = null, Vector3? Scale = null)
+    {
+        public bool ApplyToLinkedSet { get; init; } = true;
+        public bool UniformScale { get; init; }
+    }
+
+    /// <summary>Position is the requested surface/raycast endpoint, not a forced stored-object center or transform.</summary>
+    public sealed record InventoryObjectPlacement(Vector3 Position)
+    {
+        public Guid GroupId { get; init; }
+        public ObjectPlacement Placement { get; init; } = ObjectPlacement.SurfacePoint;
+        public Vector3? RayStart { get; init; }
+    }
+
+    public sealed record InventoryObjectRezzedEvent(Guid ItemId, Guid ObjectId, bool InventoryReferenceMatched) : ClientEvent;
+
+    public sealed record ObjectBehavior(bool? Physics = null, bool? Temporary = null, bool? Phantom = null);
+    public sealed record ObjectLinksetSnapshot(WorldObjectSnapshot Root, IReadOnlyList<WorldObjectSnapshot> RequestedParts);
+
+    /// <summary>TransactionId is the local request ID; TransactionMatched states whether the simulator echoed it. AssetId is null when unavailable.</summary>
+    public sealed record ObjectInventoryCopyCreatedEvent(Guid ObjectId, Guid TransactionId, Guid ItemId, Guid FolderId, Guid? AssetId, bool TransactionMatched = false) : ClientEvent;
+
+    public sealed record ObjectInventoryCopyReplyObservedEvent(bool Decoded, bool TransactionMatched, int ItemCount, int FolderMatches = 0, int ZeroCallbacks = 0) : ClientEvent;
+
+    public sealed record ObjectInventoryCopyReadbackObservedEvent(int CandidateCount, int MatchingCount, bool ObservedItemMatched) : ClientEvent;
+
+    public sealed record ObjectInventoryCopyItemObservedEvent(bool OwnerMatched, bool CreatorMatched, bool ParentMatched, bool NameMatched, bool TypeMatched,
+        bool AssetAssigned, bool WireAssetAssigned = false, bool AssetFieldPresent = false, bool ShadowFieldPresent = false) : ClientEvent;
+
+    public enum ObjectPermissionField : byte
+    {
+        Group = 4,
+        Everyone = 8,
+        NextOwner = 16,
+    }
+
+    [Flags]
+    public enum ObjectPermissionBits : uint
+    {
+        None = 0,
+        Transfer = 1u << 13,
+        Modify = 1u << 14,
+        Copy = 1u << 15,
+        Move = 1u << 19,
+    }
+
+    public sealed record ObjectPermissionChange(ObjectPermissionField Field, ObjectPermissionBits Mask, bool Enabled);
+
+    public sealed record ObjectProperties(
+        Guid Id, Guid CreatorId, Guid OwnerId, Guid GroupId, ulong CreationDate,
+        uint BaseMask, uint OwnerMask, uint GroupMask, uint EveryoneMask, uint NextOwnerMask,
+        byte SaleType, int SalePrice, uint Category, short InventorySerial,
+        Guid ItemId, Guid FolderId, Guid FromTaskId, Guid LastOwnerId,
+        string Name, string Description, string TouchName, string SitName)
+    {
+        public int OwnershipCost { get; init; }
+        public byte AggregatePermissions { get; init; }
+        public byte AggregateTexturePermissions { get; init; }
+        public byte AggregateOwnerTexturePermissions { get; init; }
+        public IReadOnlyList<Guid> TextureIds { get; init; } = Array.Empty<Guid>();
+    }
+
+    public enum ObjectClickAction : byte
+    {
+        Touch = 0,
+        Sit = 1,
+        Buy = 2,
+        Pay = 3,
+        Open = 4,
+        Play = 5,
+        OpenMedia = 6,
+        Zoom = 7,
+        Disabled = 8,
+        Ignore = 9,
+    }
+
+    public sealed record WorldObjectSnapshot(
+        Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3? Position,
+        Quaternion? Rotation, Vector3? Scale, ObjectFlags Flags, ObjectProperties? Properties)
+    {
+        public ObjectMaterial? Material { get; init; }
+        public byte? MaterialFlags { get; init; }
+        public ObjectClickAction? ClickAction { get; init; }
+        public PrimitiveKind? Kind { get; init; }
+    }
+
+    public sealed record ObjectChangedEvent(SceneChange Change, WorldObjectSnapshot Object) : ClientEvent;
+    public sealed record ObjectOperationUnconfirmedEvent(string Operation, Guid? ObjectId, string Code) : ClientEvent;
+
+    public sealed class ObjectException(string code, Guid? objectId = null) : Exception(code)
+    {
+        public string Code { get; } = code;
+        public Guid? ObjectId { get; } = objectId;
+    }
+
+    public sealed class ObjectsClient
+    {
+        private readonly SecondLifeClient _client;
+
+        internal ObjectsClient(SecondLifeClient client)
+        {
+            _client = client;
+        }
+
+        public IReadOnlyList<WorldObjectSnapshot> GetObserved()
+        {
+            return _client.GetConnectedSession().Objects.GetObserved();
+        }
+
+        /// <summary>Waits for a newly created, selected object and confirms its ownership with simulator properties.</summary>
+        public Task<WorldObjectSnapshot> CreateAsync(ObjectCreation creation, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(creation);
+            ValidatePosition(creation.Position);
+            ValidateScale(creation.Scale);
+            ValidateRotation(creation.Rotation);
+            if (creation.RayStart is { } rayStart)
+            {
+                ValidatePosition(rayStart);
+            }
+            if (Enum.IsDefined(creation.Kind) == false || Enum.IsDefined(creation.Material) == false || Enum.IsDefined(creation.Placement) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(creation));
+            }
+            if (creation.Placement == ObjectPlacement.Raycast && creation.RayStart is null)
+            {
+                throw new ArgumentException("Raycast placement requires an explicit ray start.", nameof(creation));
+            }
+
+            return _client.GetConnectedSession().Objects.CreateAsync(creation, cancellationToken);
+        }
+
+        /// <summary>Rezzes a copyable personal inventory single-root object and verifies its world properties and inventory-original retention. Never automatically retries.</summary>
+        public Task<WorldObjectSnapshot> RezInventoryAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(placement);
+            ValidatePosition(placement.Position);
+            if (Enum.IsDefined(placement.Placement) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(placement));
+            }
+            if (placement.Placement == ObjectPlacement.Raycast && placement.RayStart is null)
+            {
+                throw new ArgumentException("Raycast placement requires a ray start.", nameof(placement));
+            }
+            if (placement.RayStart is { } start)
+            {
+                ValidatePosition(start);
+            }
+            return _client.GetConnectedSession().RezInventoryObjectAsync(itemId, placement, cancellationToken);
+        }
+
+        public Task<WorldObjectSnapshot> GetStateAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.GetStateAsync(objectId, cancellationToken);
+        }
+
+        public Task<ObjectProperties> SetPermissionsAsync(Guid objectId, ObjectPermissionChange change, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(change);
+            var allowed = change.Field switch
+            {
+                ObjectPermissionField.Group => ObjectPermissionBits.Modify | ObjectPermissionBits.Copy | ObjectPermissionBits.Move,
+                ObjectPermissionField.Everyone => ObjectPermissionBits.Copy | ObjectPermissionBits.Move,
+                ObjectPermissionField.NextOwner => ObjectPermissionBits.Modify | ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer,
+                _ => throw new ArgumentOutOfRangeException(nameof(change)),
+            };
+            if (change.Mask == ObjectPermissionBits.None || (change.Mask & ~allowed) != ObjectPermissionBits.None)
+            {
+                throw new ArgumentException("The permission mask is empty or unsupported for this field.", nameof(change));
+            }
+
+            return _client.GetConnectedSession().Objects.SetPermissionsAsync(objectId, change, cancellationToken);
+        }
+
+        public Task<ObjectLinksetSnapshot> LinkAsync(Guid rootId, IReadOnlyList<Guid> childRootIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(rootId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(childRootIds);
+            Guid[] ids = [rootId, .. childRootIds];
+            ValidatePartIds(ids, minimum: 2);
+            return _client.GetConnectedSession().Objects.LinkAsync(ids, cancellationToken);
+        }
+
+        /// <summary>Saves an owned copyable world root into ordinary personal inventory while retaining the world object.</summary>
+        /// <remarks>Requires a new uniquely matching owned item and world retention, not an ACK. Asset identity can remain unavailable.
+        /// Avoid concurrent same-name/creator inventory creation or source edits: simulators need not echo the request ID.
+        /// After an ambiguous failure, inspect the destination before retrying.</remarks>
+        public Task<InventoryItem> TakeCopyAsync(Guid objectId, Guid destinationFolderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            return _client.GetConnectedSession().TakeObjectCopyAsync(objectId, destinationFolderId, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<WorldObjectSnapshot>> UnlinkAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            var ids = objectIds.ToArray();
+            ValidatePartIds(ids, minimum: 1);
+            return _client.GetConnectedSession().Objects.UnlinkAsync(ids, cancellationToken);
+        }
+
+        private static void ValidatePartIds(IReadOnlyList<Guid> ids, int minimum)
+        {
+            const int MaximumPartsPerPacket = 254;
+            if (ids.Count < minimum || ids.Count > MaximumPartsPerPacket || ids.Contains(Guid.Empty) == true || ids.Distinct().Count() != ids.Count)
+            {
+                throw new ArgumentException($"Supply {minimum} to {MaximumPartsPerPacket} distinct nonempty object IDs.", nameof(ids));
+            }
+        }
+
+        public Task<WorldObjectSnapshot> SetPrimitiveKindAsync(Guid objectId, PrimitiveKind kind, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (Enum.IsDefined(kind) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            return _client.GetConnectedSession().Objects.SetPrimitiveKindAsync(objectId, kind, cancellationToken);
+        }
+
+        public Task<WorldObjectSnapshot> SetMaterialAsync(Guid objectId, ObjectMaterial material, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (Enum.IsDefined(material) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(material));
+            }
+
+            return _client.GetConnectedSession().Objects.SetMaterialAsync(objectId, material, cancellationToken);
+        }
+
+        public Task<InventoryItem> CopyInventoryItemAsync(Guid objectId, Guid itemId, Guid destinationFolderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            return _client.GetConnectedSession().CopyObjectInventoryItemAsync(objectId, itemId, destinationFolderId, cancellationToken);
+        }
+
+        public Task<WorldObjectSnapshot> SetClickActionAsync(Guid objectId, ObjectClickAction action, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (Enum.IsDefined(action) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(action));
+            }
+            return _client.GetConnectedSession().Objects.SetClickActionAsync(objectId, action, cancellationToken);
+        }
+
+        public Task<WorldObjectSnapshot> SetBehaviorAsync(Guid objectId, ObjectBehavior behavior, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(behavior);
+            if (behavior.Physics is null && behavior.Temporary is null && behavior.Phantom is null)
+            {
+                throw new ArgumentException("Supply at least one object behavior.", nameof(behavior));
+            }
+
+            return _client.GetConnectedSession().Objects.SetBehaviorAsync(objectId, behavior, cancellationToken);
+        }
+
+        public Task<ObjectPhysicsSnapshot> GetPhysicsAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectPhysicsAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Edits an owned modifiable world's root physics materials, preserving unspecified fields and existing physics/temporary/phantom flags.</summary>
+        public Task<ObjectPhysicsSnapshot> SetPhysicsAsync(Guid objectId, ObjectPhysicsChange change, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(change);
+            if (change.ShapeType is null && change.Density is null && change.Friction is null && change.Restitution is null && change.GravityMultiplier is null)
+            {
+                throw new ArgumentException("Supply at least one physics field.", nameof(change));
+            }
+            if (change.ShapeType is { } shape && Enum.IsDefined(shape) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(change));
+            }
+            ValidatePhysicsRange(change.Density, 1, 22587, nameof(change.Density));
+            ValidatePhysicsRange(change.Friction, 0, 255, nameof(change.Friction));
+            ValidatePhysicsRange(change.Restitution, 0, 1, nameof(change.Restitution));
+            ValidatePhysicsRange(change.GravityMultiplier, -1, 28, nameof(change.GravityMultiplier));
+            return _client.GetConnectedSession().SetObjectPhysicsAsync(objectId, change, cancellationToken);
+        }
+
+        private static void ValidatePhysicsRange(float? value, float minimum, float maximum, string field)
+        {
+            if (value is { } supplied && (float.IsFinite(supplied) == false || supplied < minimum || supplied > maximum))
+            {
+                throw new ArgumentOutOfRangeException(field);
+            }
+        }
+
+        public Task<WorldObjectSnapshot> SetTransformAsync(Guid objectId, ObjectTransform transform, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(transform);
+            if (transform.Position is null && transform.Rotation is null && transform.Scale is null)
+            {
+                throw new ArgumentException("Supply a position, rotation, or scale.", nameof(transform));
+            }
+            if (transform.UniformScale == true && transform.Scale is null)
+            {
+                throw new ArgumentException("Uniform scale requires a new scale.", nameof(transform));
+            }
+            if (transform.Position is { } position)
+            {
+                ValidatePosition(position);
+            }
+            if (transform.Rotation is { } rotation)
+            {
+                ValidateRotation(rotation);
+            }
+            if (transform.Scale is { } scale)
+            {
+                ValidateScale(scale);
+            }
+
+            return _client.GetConnectedSession().Objects.SetTransformAsync(objectId, transform, cancellationToken);
+        }
+
+        public Task<ObjectProperties> GetPropertiesAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.GetPropertiesAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Fetches current contents and available script runtime state of an owned object. Requires RequestTaskInventory.</summary>
+        public Task<ObjectInventorySnapshot> GetInventoryAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectInventoryAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Downloads source through its task-inventory identity. Requires owned, modifiable object and owned copy/modify LSL source item.</summary>
+        public Task<ObjectScriptSource> GetScriptSourceAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectScriptSourceAsync(objectId, itemId, cancellationToken);
+        }
+
+        /// <summary>Creates a default LSL script and confirms a new owned inventory item. Disabled by default; never automatically retries creation.</summary>
+        public Task<ObjectInventoryItem> CreateScriptAsync(Guid objectId, string name, string description = "", bool enabled = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            InventoryClient.ValidateInventoryName(name);
+            ValidateText(description, nameof(description), 127);
+            return _client.GetConnectedSession().CreateObjectScriptAsync(objectId, name, description, enabled, cancellationToken);
+        }
+
+        public Task<ObjectScriptState> GetScriptStateAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectScriptStateAsync(objectId, itemId, cancellationToken);
+        }
+
+        public Task<ObjectScriptState> SetScriptRunningAsync(Guid objectId, Guid itemId, bool running, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().SetObjectScriptRunningAsync(objectId, itemId, running, cancellationToken);
+        }
+
+        /// <summary>Edits the name/description of owned modifiable task contents and confirms metadata/permission/available-asset preservation through fresh inventory readback.</summary>
+        public Task<ObjectInventoryItem> UpdateInventoryMetadataAsync(Guid objectId, Guid itemId, string? name = null, string? description = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            if (name is null && description is null)
+            {
+                throw new ArgumentException("Supply a name or description.");
+            }
+            if (name is not null)
+            {
+                InventoryClient.ValidateInventoryName(name);
+                if (IsCanonicalTaskInventoryText(name, isName: true) == false)
+                {
+                    throw new ArgumentException("Task inventory names require printable ASCII without '|', controls or surrounding whitespace.", nameof(name));
+                }
+            }
+            if (description is not null)
+            {
+                if (description.Length > 127 || IsCanonicalTaskInventoryText(description, isName: false) == false)
+                {
+                    throw new ArgumentException("Task inventory descriptions require at most 127 printable ASCII bytes or LF, without '|'.", nameof(description));
+                }
+            }
+            return _client.GetConnectedSession().UpdateObjectInventoryMetadataAsync(objectId, itemId, name, description, cancellationToken);
+        }
+
+        /// <summary>Permanently removes one item from an owned modifiable object's contents, confirming absence through inventory readback. Does not move it to personal Trash.</summary>
+        public Task<ObjectInventorySnapshot> RemoveInventoryItemAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().RemoveObjectInventoryItemAsync(objectId, itemId, cancellationToken);
+        }
+
+        /// <summary>Queues the viewer's menu touch pair without a surface pick. Return does not confirm delivery or an object response.</summary>
+        public Task RequestTouchAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().RequestObjectTouchAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Queues a reset of an owned modifiable script. Return does not confirm reset or execution; observe a script-defined effect separately.</summary>
+        public Task RequestScriptResetAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().RequestObjectScriptResetAsync(objectId, itemId, cancellationToken);
+        }
+
+        /// <summary>Saves source and requests Mono compilation. Compiler failure is returned explicitly; successful compilation is not proof of execution.</summary>
+        public Task<ObjectScriptCompilationResult> UploadScriptAsync(Guid objectId, Guid itemId, string source, bool running = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var bytes = ScriptSourceEncoding.Encode(source);
+
+            return _client.GetConnectedSession().UploadObjectScriptAsync(objectId, itemId, bytes, running, cancellationToken);
+        }
+
+        public Task<ObjectProperties> SetNameAsync(Guid objectId, string name, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ValidateText(name, nameof(name), 63);
+            return _client.GetConnectedSession().Objects.SetTextAsync(objectId, name, description: false, cancellationToken);
+        }
+
+        public Task<ObjectProperties> SetDescriptionAsync(Guid objectId, string description, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ValidateText(description, nameof(description), 127);
+            return _client.GetConnectedSession().Objects.SetTextAsync(objectId, description, description: true, cancellationToken);
+        }
+
+        /// <summary>Deletes an owned object and waits for its simulator scene removal, not merely an ACK.</summary>
+        public Task DeleteAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.DeleteAsync(objectId, cancellationToken);
+        }
+
+        internal static void ValidatePosition(Vector3 position)
+        {
+            if (IsFinite(position) == false || position.X < 0 || position.Y < 0 || position.X > 256 || position.Y > 256 || position.Z < 0 || position.Z > 4096)
+            {
+                throw new ArgumentOutOfRangeException(nameof(position), "Use finite coordinates within the current region.");
+            }
+
+        }
+
+        internal static bool IsCanonicalTaskInventoryText(string text, bool isName)
+        {
+            return text.All(character => character < 127 && (character >= 32 || (isName == false && character == '\n')) && character != '|')
+                && (isName == false || text == text.Trim());
+        }
+
+        internal static void ValidateScale(Vector3 scale)
+        {
+            if (IsFinite(scale) == false || scale.X < 0.01f || scale.Y < 0.01f || scale.Z < 0.01f || scale.X > 64 || scale.Y > 64 || scale.Z > 64)
+            {
+                throw new ArgumentOutOfRangeException(nameof(scale), "Each primitive dimension must be between 0.01 and 64 meters.");
+            }
+        }
+
+        internal static void ValidateRotation(Quaternion rotation)
+        {
+            var vector = new Vector3(rotation.X, rotation.Y, rotation.Z);
+            var lengthSquared = rotation.LengthSquared();
+            if (IsFinite(vector) == false || float.IsFinite(rotation.W) == false || lengthSquared < 0.000001f || float.IsFinite(lengthSquared) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rotation), "Use a finite, nonzero quaternion.");
+            }
+        }
+
+        private static bool IsFinite(Vector3 value)
+        {
+            return float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+        }
+
+        private static void ValidateText(string text, string parameter, int maximumBytes)
+        {
+            ArgumentNullException.ThrowIfNull(text, parameter);
+            if (text.Any(char.IsControl) == true || System.Text.Encoding.UTF8.GetByteCount(text) > maximumBytes)
+            {
+                throw new ArgumentException($"Use text without control characters and at most {maximumBytes} UTF-8 bytes.", parameter);
+            }
+        }
+    }
+}

@@ -1,0 +1,168 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Text;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public void InventoryObjectRezEncodesViewerFieldsAndPermissionChecksumWithoutConsumingItem()
+        {
+            Guid Id(int value)
+            {
+                return Guid.Parse($"00000000-0000-0000-0000-{value:D12}");
+            }
+            var item = new SimInventoryItem(Id(1), Id(2), Id(3), Id(4), Id(5), Id(6), Id(7), Id(8),
+                0x7FFFFFFF, 0xA000, 0x2000, 0x8000, 0xC000, 0x10, 2, 10, 123, "Copy", "", 6, 6);
+            var body = SimMessages.RezInventoryObject(GridFixture.Agent, GridFixture.Session, Id(9), Vector3.One, new Vector3(2, 3, 4), false, item);
+            Assert.Equal(268, body.Length);
+            using var reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8);
+            Guid ReadId()
+            {
+                return new Guid(reader.ReadBytes(16), bigEndian: true);
+            }
+            Assert.Equal(GridFixture.Agent, ReadId());
+            Assert.Equal(GridFixture.Session, ReadId());
+            Assert.Equal(Id(9), ReadId());
+            Assert.Equal(Guid.Empty, ReadId());
+            Assert.False(reader.ReadBoolean());
+            Assert.Equal(new[] { 1f, 1f, 1f, 2f, 3f, 4f }, Enumerable.Range(0, 6).Select(_ => reader.ReadSingle()));
+            Assert.Equal(Guid.Empty, ReadId());
+            Assert.False(reader.ReadBoolean());
+            Assert.True(reader.ReadBoolean());
+            Assert.False(reader.ReadBoolean());
+            Assert.Equal(new uint[] { 0x10, 0x2000, 0x8000, 0xC000 }, Enumerable.Range(0, 4).Select(_ => reader.ReadUInt32()));
+            Assert.Equal(Enumerable.Range(1, 5).Select(Id), Enumerable.Range(0, 5).Select(_ => ReadId()));
+            Assert.Equal(new uint[] { 0x7FFFFFFF, 0xA000, 0x2000, 0x8000, 0xC000 }, Enumerable.Range(0, 5).Select(_ => reader.ReadUInt32()));
+            Assert.False(reader.ReadBoolean());
+            Assert.Equal(Guid.Empty, ReadId());
+            Assert.Equal(6, reader.ReadByte());
+            Assert.Equal(6, reader.ReadByte());
+            Assert.Equal(0x10u, reader.ReadUInt32());
+            Assert.Equal(2, reader.ReadByte());
+            Assert.Equal(10, reader.ReadInt32());
+            Assert.Equal("Copy\0", Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadByte())));
+            Assert.Equal(new byte[] { 0 }, reader.ReadBytes(reader.ReadByte()));
+            Assert.Equal(123, reader.ReadInt32());
+            Assert.Equal(0xB20FA1CCu, reader.ReadUInt32());
+            Assert.Equal(body.Length, reader.BaseStream.Position);
+        }
+
+        [Theory]
+        [InlineData("success")]
+        [InlineData("reference")]
+        [InlineData("reference-mismatch")]
+        [InlineData("name-mismatch")]
+        [InlineData("owner-mismatch")]
+        [InlineData("retention")]
+        [InlineData("timeout")]
+        [InlineData("cancel")]
+        public async Task InventoryObjectRezRequiresNewOwnedWorldRootAndRetainedInventory(string outcome)
+        {
+            var peer = new SimulatorFixture();
+            var clock = new ManualClock();
+            var reads = 0;
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem))
+                {
+                    var owner = outcome == "retention" && ++reads > 1 ? Guid.Empty : GridFixture.Agent;
+                    return Task.FromResult(InventoryRezItem(owner));
+                }
+                return Task.FromResult(ManagementOrdinaryFolder(request));
+            }, async (client, token) =>
+            {
+                using var events = client.Subscribe<InventoryObjectRezzedEvent>();
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var creating = client.Objects.RezInventoryAsync(s_managementItem, new InventoryObjectPlacement(new Vector3(120, 130, 25))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = new Vector3(120, 130, 30),
+                }, cancellation.Token);
+                var packet = await peer.ExpectAsync(MessageId.RezObject, token);
+                Assert.True((packet.Flags & PacketFlags.Reliable) != 0);
+                Assert.Equal(20f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(85)));
+                peer.Ack(110, packet.Sequence);
+                peer.Send(MessageId.StartPingCheck, 111, [42, 0, 0, 0, 0], PacketFlags.None);
+                await peer.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.False(creating.IsCompleted);
+                if (outcome == "timeout")
+                {
+                    clock.Advance(TimeSpan.FromSeconds(21));
+                    Assert.Equal("ObjectCreationTimeout", (await Assert.ThrowsAsync<ObjectException>(() => creating)).Code);
+                    return;
+                }
+                if (outcome == "cancel")
+                {
+                    cancellation.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => creating);
+                    return;
+                }
+                var id = Guid.NewGuid();
+                peer.Send(MessageId.ObjectUpdate, 112, ObjectFull(43, id, new Vector3(120, 130, 25), ObjectFlags.CreateSelected));
+                await peer.ExpectAsync(MessageId.ObjectSelect, token);
+                var properties = ObjectPropertiesBody(id, outcome == "owner-mismatch" ? Guid.Empty : GridFixture.Agent, outcome == "name-mismatch" ? "Other" : "Fixture");
+                if (outcome is "reference" or "reference-mismatch")
+                {
+                    var reference = outcome == "reference" ? s_managementItem : Guid.NewGuid();
+                    const int InventoryReferenceOffset = 1 + 4 * 16 + sizeof(ulong) + 5 * sizeof(uint) + sizeof(int) + sizeof(byte) + sizeof(int) + 3 * sizeof(byte) + sizeof(uint) + sizeof(short);
+                    reference.TryWriteBytes(properties.AsSpan(InventoryReferenceOffset, 16), bigEndian: true, out _);
+                }
+                peer.Send(MessageId.ObjectProperties, 113, properties);
+                var error = outcome switch
+                {
+                    "reference-mismatch" => "InventoryRezObjectReferenceMismatch",
+                    "name-mismatch" => "InventoryRezObjectNameMismatch",
+                    "owner-mismatch" => "CreatedObjectOwnershipMismatch",
+                    "retention" => "InventoryObjectRezOriginalRetentionUnconfirmed",
+                    _ => null,
+                };
+                if (error is not null)
+                {
+                    Assert.Equal(error, (await Assert.ThrowsAsync<ObjectException>(() => creating)).Code);
+                    return;
+                }
+                Assert.Equal(id, (await creating.WaitAsync(token)).Id);
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                Assert.Equal(new InventoryObjectRezzedEvent(s_managementItem, id, outcome == "reference"),
+                    await ExpectEventAsync<InventoryObjectRezzedEvent>(reader, _ => true));
+            }, peer, time: clock);
+        }
+
+        [Theory]
+        [InlineData("no-copy", "OwnedCopyablePersonalInventoryObjectRequired")]
+        [InlineData("coalesced", "CoalescedInventoryObjectRezUnsupported")]
+        [InlineData("metadata", "InventoryObjectRezMissingBaseMask")]
+        public async Task InventoryObjectRezRejectsUnsafeSourcesBeforeSending(string variant, string error)
+        {
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem) ? InventoryRezItem(GridFixture.Agent, variant) : ManagementOrdinaryFolder(request)),
+                async (client, token) =>
+                {
+                    Assert.Equal(error, (await Assert.ThrowsAsync<ObjectException>(() =>
+                        client.Objects.RezInventoryAsync(s_managementItem, new InventoryObjectPlacement(new Vector3(120, 130, 25)), token))).Code);
+                });
+        }
+
+        private static HttpResponseMessage InventoryRezItem(Guid owner, string variant = "success")
+        {
+            var baseMask = variant == "metadata" ? "" : "<key>base_mask</key><integer>2147483647</integer>";
+            var ownerMask = variant == "no-copy" ? 0 : 2147483647;
+            var flags = variant == "coalesced" ? 0x200000 : 0;
+            return GridFixture.Ok($"""
+                <llsd><map><key>item_id</key><uuid>{s_managementItem:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+                <key>name</key><string>Fixture</string><key>desc</key><string>Description</string>
+                <key>type</key><string>object</string><key>inv_type</key><string>object</string><key>flags</key><integer>{flags}</integer>
+                <key>asset_id</key><uuid>{Guid.Empty:D}</uuid><key>created_at</key><integer>123</integer>
+                <key>sale_info</key><map><key>sale_type</key><string>not</string><key>sale_price</key><integer>10</integer></map>
+                <key>permissions</key><map><key>owner_id</key><uuid>{owner:D}</uuid><key>creator_id</key><uuid>{GridFixture.Agent:D}</uuid>
+                <key>group_id</key><uuid>{Guid.Empty:D}</uuid>{baseMask}<key>owner_mask</key><integer>{ownerMask}</integer>
+                <key>group_mask</key><integer>0</integer><key>everyone_mask</key><integer>0</integer><key>next_owner_mask</key><integer>57344</integer>
+                <key>is_owner_group</key><boolean>false</boolean></map></map></llsd>
+                """);
+        }
+    }
+}

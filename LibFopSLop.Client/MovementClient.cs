@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace LibFopSLop.Client
 {
     public sealed class MovementClient
@@ -12,6 +14,21 @@ namespace LibFopSLop.Client
         private ClientSession GetConnectedSession()
         {
             return _client.GetConnectedSession();
+        }
+
+        /// <summary>Teleports within the current 256-meter region and requires TeleportLocal, not an ACK. Clears held input; stand first.</summary>
+        public Task<LocalTeleportResult> TeleportWithinRegionAsync(Vector3 position, Vector3? lookAt = null, CancellationToken cancellationToken = default)
+        {
+            var direction = lookAt ?? Vector3.UnitY;
+            if (ClientSession.IsFiniteTeleportVector(position) == false || position.X < 0 || position.X >= 256 || position.Y < 0 || position.Y >= 256 || position.Z < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(position));
+            }
+            if (ClientSession.IsFiniteTeleportVector(direction) == false || direction.LengthSquared() < 0.000001f || float.IsFinite(direction.LengthSquared()) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(lookAt));
+            }
+            return GetConnectedSession().TeleportWithinRegionAsync(position, direction, cancellationToken);
         }
 
         /// <summary>Replaces the held controls until the next input, stop, sit, stand, or disconnect. Pass None to release all controls.</summary>
@@ -74,6 +91,25 @@ namespace LibFopSLop.Client
         public Task StandAsync(CancellationToken cancellationToken = default)
         {
             return QueueMotionAsync(MotionCommand.Stand, false, cancellationToken);
+        }
+
+        public Task<SceneEntity> SitOnAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            return SitOnAsync(objectId, Vector3.Zero, cancellationToken);
+        }
+
+        /// <summary>Requests an observed root seat, walks its approved approach when needed, and confirms simulator avatar parenting.</summary>
+        public async Task<SceneEntity> SitOnAsync(Guid objectId, Vector3 offset, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (float.IsFinite(offset.X) == false || float.IsFinite(offset.Y) == false || float.IsFinite(offset.Z) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            }
+
+            var session = GetConnectedSession();
+            return await session.SitOnObjectAsync(objectId, offset, () => _client.Subscribe<AvatarSitResponseEvent>(),
+                () => _client.Subscribe<AvatarChangedEvent>(), cancellationToken).ConfigureAwait(false);
         }
 
         private Task QueueMotionAsync(MotionCommand command, bool enabled, CancellationToken token)

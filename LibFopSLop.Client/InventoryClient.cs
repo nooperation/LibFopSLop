@@ -84,6 +84,77 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>Creates a personal notecard once. Inspect the destination before retrying an ambiguous failure.</summary>
+        public Task<InventoryItem> CreateNotecardAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ValidateInventoryCreationMetadata(name, description);
+            return GetConnectedSession().CreatePersonalNotecardAsync(folderId, name, description, cancellationToken);
+        }
+
+        /// <summary>Creates a personal LSL script once with full next-owner permissions, then confirms its metadata. It does not execute the script.</summary>
+        public Task<InventoryItem> CreateScriptAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ValidateInventoryCreationMetadata(name, description);
+            return GetConnectedSession().CreatePersonalScriptAsync(folderId, name, description, cancellationToken);
+        }
+
+        private static void ValidateInventoryCreationMetadata(string name, string description)
+        {
+            ValidateInventoryName(name);
+            ArgumentNullException.ThrowIfNull(description);
+            var utf8 = new System.Text.UTF8Encoding(false, true);
+            try
+            {
+                _ = utf8.GetByteCount(name);
+                if (description.Contains('\0') == true || description.Contains('|') == true || description.Any(char.IsControl) == true || utf8.GetByteCount(description) > 127)
+                {
+                    throw new ArgumentException("Use a description of up to 127 UTF-8 bytes without pipes or control characters.", nameof(description));
+                }
+            }
+            catch (System.Text.EncoderFallbackException)
+            {
+                throw new ArgumentException("Inventory names and descriptions must contain valid Unicode.");
+            }
+        }
+
+        /// <summary>Saves plain text without embedded inventory using the free personal notecard capability and asset-ID readback.</summary>
+        public Task<Guid> SaveNotecardAsync(Guid itemId, string text, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var asset = LibFopSLop.Protocol.NotecardCodec.Encode(text);
+            return GetConnectedSession().SavePersonalNotecardAsync(itemId, asset, cancellationToken);
+        }
+
+        /// <summary>Updates owned copyable modifiable personal LSL source. Compilation and actual source storage are reported separately.</summary>
+        public Task<PersonalScriptCompilationResult> UploadScriptAsync(Guid itemId, string source, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var bytes = ScriptSourceEncoding.Encode(source);
+            return _client.GetConnectedSession().UploadPersonalScriptSourceAsync(itemId, bytes, cancellationToken);
+        }
+
+        public Task<PersonalScriptSource> GetScriptSourceAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetPersonalScriptSourceAsync(itemId, cancellationToken);
+        }
+
+        /// <summary>Downloads a copyable owned personal version-2 notecard. Embedded inventory and unassigned assets are explicitly unsupported.</summary>
+        public Task<PersonalNotecard> GetNotecardAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().GetPersonalNotecardAsync(itemId, cancellationToken);
+        }
+
+        /// <summary>Permanently deletes only the specified owned base item already in Trash, then confirms folder absence.</summary>
+        public Task DeleteTrashedItemAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().DeleteTrashedInventoryItemAsync(itemId, cancellationToken);
+        }
+
         /// <summary>Fetches available properties of a personal or Library base item. The grid may withhold some fields.</summary>
         public Task<InventoryItemDetails> FetchItemDetailsAsync(Guid itemId, InventorySource source = InventorySource.Personal, CancellationToken cancellationToken = default)
         {
@@ -171,7 +242,9 @@ namespace LibFopSLop.Client
             return GetConnectedSession().OfferInventoryItemAsync(recipient, itemId, cancellationToken);
         }
 
-        /// <summary>Queues a response to a pending offer. Supply a personal inventory destination to accept, or null to decline.</summary>
+        /// <summary>Handles a pending offer. Supply an ordinary personal inventory destination to accept, or null to decline.</summary>
+        /// <remarks>Resident offers already identify delivered copies: acceptance verifies their destination and decline moves only that copy to Trash.
+        /// Object/group responses are reliable submissions, not proof of delivery. Resident handling does not send legacy accept/decline IMs.</remarks>
         public Task RespondToOfferAsync(Guid transactionId, Guid? destinationFolderId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(transactionId, Guid.Empty);

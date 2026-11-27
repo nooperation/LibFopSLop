@@ -1,0 +1,125 @@
+using System.Text;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    internal sealed partial class ClientSession
+    {
+        private readonly ScriptPromptStore<(Guid ObjectId, int Channel), ScriptDialogRequest> _scriptDialogs;
+        internal IReadOnlyList<ScriptDialogRequest> PendingScriptDialogs => _scriptDialogs.Snapshot;
+
+        internal Task AnswerScriptDialogAsync(Guid requestId, int buttonIndex, string? text, bool dismiss, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref _queuedObjectCommands) > ObjectCommandLimit)
+            {
+                Interlocked.Decrement(ref _queuedObjectCommands);
+                throw new ScriptDialogException("ScriptDialogCommandQueueFull");
+            }
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_inbox.Writer.TryWrite(new ScriptDialogAnswer(requestId, buttonIndex, text, dismiss, token, completion)) == false)
+            {
+                Interlocked.Decrement(ref _queuedObjectCommands);
+                throw new ScriptDialogException("ScriptDialogSessionClosed");
+            }
+            return completion.Task.WaitAsync(token);
+        }
+
+        private void ObserveScriptDialog(Packet packet)
+        {
+            if (SimMessages.TryReadScriptDialog(packet.Body, out var dialog) == false)
+            {
+                _events.TryWrite(new ScriptDialogDiagnosticEvent("MalformedScriptDialog"));
+                return;
+            }
+            if (_isChatMuted(dialog.ObjectId) == true || dialog.OwnerIds.Any(_isChatMuted) == true)
+            {
+                return;
+            }
+
+            const int MaximumButtons = 12;
+            var buttons = Array.AsReadOnly(dialog.Buttons.Take(MaximumButtons).ToArray());
+            var owners = Array.AsReadOnly(dialog.OwnerIds);
+            if (_scriptDialogs.Observe((dialog.ObjectId, dialog.Channel), packet.Sequence, (id, expiresAt) =>
+                new ScriptDialogRequest(
+                    id,
+                    dialog.ObjectId,
+                    dialog.FirstName,
+                    dialog.LastName,
+                    dialog.ObjectName,
+                    dialog.Message,
+                    dialog.Channel,
+                    dialog.ImageId,
+                    buttons,
+                    owners,
+                    expiresAt),
+                out var request) == true)
+            {
+                _events.TryWrite(new ScriptDialogRequestEvent(request));
+            }
+        }
+
+        private void HandleScriptDialogAnswer(ScriptDialogAnswer answer)
+        {
+            Interlocked.Decrement(ref _queuedObjectCommands);
+            if (answer.Token.IsCancellationRequested == true)
+            {
+                answer.Completion.TrySetCanceled(answer.Token);
+                return;
+            }
+            if (_closing == true || _ready == false || (answer.Dismiss == false && _objectPackets.Count >= ObjectCommandLimit))
+            {
+                answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogAnswerUnavailable"));
+                return;
+            }
+            if (_scriptDialogs.TryGet(answer.RequestId, out var request) == false)
+            {
+                answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogRequestUnavailable"));
+                return;
+            }
+            if (_isChatMuted(request.ObjectId) == true || request.OwnerIds.Any(_isChatMuted) == true)
+            {
+                _scriptDialogs.Close(request.Id, "Muted");
+                answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogMuted"));
+                return;
+            }
+            if (answer.Dismiss == true)
+            {
+                _scriptDialogs.Close(request.Id, "Dismissed");
+                answer.Completion.TrySetResult();
+                return;
+            }
+            if (request.IsTextBox != (answer.Text is not null))
+            {
+                answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogReplyKindMismatch"));
+                return;
+            }
+
+            var index = answer.ButtonIndex;
+            if (answer.Text is not null)
+            {
+                index = Array.IndexOf(request.Buttons.ToArray(), SimMessages.ScriptTextBoxMarker);
+            }
+            if (index < 0 || index >= request.Buttons.Count)
+            {
+                answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogButtonUnavailable"));
+                return;
+            }
+
+            var label = answer.Text ?? request.Buttons[index];
+            if (label.Contains('\0') == true || Encoding.UTF8.GetByteCount(label) > byte.MaxValue - 1)
+            {
+                answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogLabelUnsupported"));
+                return;
+            }
+            var body = SimMessages.ReplyScriptDialog(_login!.Agent, _login.Session, request.ObjectId, request.Channel, index, label);
+            var sequence = _circuit.Send(MessageId.ScriptDialogReply, body, true, true, Now);
+            _objectPackets.Add(sequence);
+            _scriptDialogs.Close(request.Id, "ReplyQueued");
+            answer.Completion.TrySetResult();
+        }
+
+        private sealed record ScriptDialogAnswer(Guid RequestId, int ButtonIndex, string? Text, bool Dismiss, CancellationToken Token, TaskCompletionSource Completion) : Input;
+    }
+}

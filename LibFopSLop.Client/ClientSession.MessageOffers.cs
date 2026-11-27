@@ -6,6 +6,7 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<Guid, PendingInventoryOffer> _inventoryOffers = new();
+        private readonly SemaphoreSlim _inventoryOfferResponses = new(1, 1);
         private readonly ConcurrentDictionary<Guid, FriendshipOfferEvent> _friendshipOffers = new();
 
         public async Task<Guid> OfferInventoryItemAsync(Guid recipient, Guid itemId, CancellationToken token)
@@ -28,29 +29,54 @@ namespace LibFopSLop.Client
 
         public async Task RespondToInventoryOfferAsync(Guid transaction, Guid? folder, CancellationToken token)
         {
-            token.ThrowIfCancellationRequested();
-            if (folder is { } destination)
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var ct = stop.Token;
+            await _inventoryOfferResponses.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                ArgumentOutOfRangeException.ThrowIfEqual(destination, Guid.Empty);
-                await FetchInventoryFolderAsync(destination, InventorySource.Personal, token).ConfigureAwait(false);
-            }
+                if (_inventoryOffers.TryGetValue(transaction, out var offer) == false)
+                {
+                    throw new InvalidOperationException("The inventory offer is not pending.");
+                }
 
-            if (_inventoryOffers.TryRemove(transaction, out var offer) == false)
-            {
-                throw new InvalidOperationException("The inventory offer is not pending.");
-            }
+                if (folder is { } destination)
+                {
+                    ArgumentOutOfRangeException.ThrowIfEqual(destination, Guid.Empty);
+                    await ReadInventoryManagementFolderAsync(destination, ct).ConfigureAwait(false);
+                }
 
-            var dialog = (offer.Source, folder.HasValue) switch
+                if (offer.Source == InventoryOfferSource.Resident)
+                {
+                    // Resident offers already contain a delivered copy; the viewer discards it locally rather than sending a task-offer reply.
+                    var itemId = offer.ItemId ?? throw new InvalidOperationException("The resident offer has no delivered item.");
+                    var details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, ct).ConfigureAwait(false);
+                    if (details.OwnerId != AgentId)
+                    {
+                        throw new InvalidOperationException("The delivered inventory item is not owned by this resident.");
+                    }
+
+                    var item = await MoveInventoryItemAsync(itemId, folder, ct).ConfigureAwait(false);
+                    _inventoryOffers.TryRemove(transaction, out _);
+                    _events.TryWrite(new InventoryOfferHandledEvent(transaction, item.Id, folder.HasValue, item.ParentId));
+                    return;
+                }
+
+                var dialog = (offer.Source, folder.HasValue) switch
+                {
+                    (InventoryOfferSource.Object, true) => InstantDialog.TaskInventoryAccepted,
+                    (InventoryOfferSource.Object, false) => InstantDialog.TaskInventoryDeclined,
+                    (InventoryOfferSource.GroupNotice, true) => InstantDialog.GroupNoticeInventoryAccepted,
+                    _ => InstantDialog.GroupNoticeInventoryDeclined,
+                };
+                var bucket = folder?.ToByteArray(bigEndian: true) ?? [0];
+                _inventoryOffers.TryRemove(transaction, out _);
+                await QueueResidentInstantAsync(offer.Sender, transaction, dialog, string.Empty, bucket, ct).ConfigureAwait(false);
+            }
+            finally
             {
-                (InventoryOfferSource.Resident, true) => InstantDialog.InventoryAccepted,
-                (InventoryOfferSource.Resident, false) => InstantDialog.InventoryDeclined,
-                (InventoryOfferSource.Object, true) => InstantDialog.TaskInventoryAccepted,
-                (InventoryOfferSource.Object, false) => InstantDialog.TaskInventoryDeclined,
-                (InventoryOfferSource.GroupNotice, true) => InstantDialog.GroupNoticeInventoryAccepted,
-                _ => InstantDialog.GroupNoticeInventoryDeclined,
-            };
-            var bucket = folder?.ToByteArray(bigEndian: true) ?? [0];
-            await QueueResidentInstantAsync(offer.Sender, transaction, dialog, string.Empty, bucket, token).ConfigureAwait(false);
+                _inventoryOfferResponses.Release();
+            }
         }
 
         public Task OfferFriendshipAsync(Guid recipient, string text, CancellationToken token)
@@ -105,7 +131,7 @@ namespace LibFopSLop.Client
                 InstantDialog.TaskInventoryOffered => InventoryOfferSource.Object,
                 _ => InventoryOfferSource.GroupNotice,
             };
-            if (_inventoryOffers.TryAdd(message.Conversation, new PendingInventoryOffer(message.Sender, source)))
+            if (_inventoryOffers.TryAdd(message.Conversation, new PendingInventoryOffer(message.Sender, source, item)))
             {
                 _events.TryWrite(new InventoryOfferEvent(message.Sender, message.SenderName, message.Conversation, source, assetType, item, text));
             }
@@ -125,6 +151,6 @@ namespace LibFopSLop.Client
             }
         }
 
-        private sealed record PendingInventoryOffer(Guid Sender, InventoryOfferSource Source);
+        private sealed record PendingInventoryOffer(Guid Sender, InventoryOfferSource Source, Guid? ItemId);
     }
 }

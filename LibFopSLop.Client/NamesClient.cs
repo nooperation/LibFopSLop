@@ -1,4 +1,5 @@
 using System.Text;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
 {
@@ -14,6 +15,19 @@ namespace LibFopSLop.Client
         private ClientSession GetConnectedSession()
         {
             return _client.GetConnectedSession();
+        }
+
+        /// <summary>Searches account/display names through AvatarPickerSearch, returning up to 100 matches. Does not require display-name change support.</summary>
+        public Task<ResidentSearchResult> SearchAsync(string query, CancellationToken cancellationToken = default)
+        {
+            GridHttp.ValidateResidentSearchQuery(query);
+            return GetConnectedSession().SearchResidentsAsync(query, cancellationToken);
+        }
+
+        public Task<AvatarDisplayName> GetAsync(Guid agentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            return GetConnectedSession().GetResidentNameAsync(agentId, cancellationToken);
         }
 
         /// <summary>Waits for a valid event queue batch and looks up the connected account's current name.</summary>

@@ -1,0 +1,59 @@
+namespace LibFopSLop.Client
+{
+    public sealed record MoneyTransaction(int Type, Guid SourceId, bool SourceIsGroup, Guid DestinationId, bool DestinationIsGroup, int Amount, string ItemDescription)
+    {
+        public override string ToString()
+        {
+            return nameof(MoneyTransaction);
+        }
+    }
+
+    public sealed record MoneyBalance(
+        Guid AgentId,
+        uint PacketSequence,
+        Guid TransactionId,
+        bool Success,
+        int Amount,
+        int LandCredit,
+        int LandCommitted,
+        string Description,
+        MoneyTransaction? Transaction)
+    {
+        public override string ToString()
+        {
+            return nameof(MoneyBalance);
+        }
+    }
+
+    public sealed record MoneyBalanceUpdatedEvent(MoneyBalance Balance) : ClientEvent;
+    public sealed record MoneyBalanceQueryUnconfirmedEvent(string Code) : ClientEvent;
+
+    public sealed class MoneyException : Exception
+    {
+        public MoneyException(string code) : base(code)
+        {
+            Code = code;
+        }
+
+        public string Code { get; }
+    }
+
+    public sealed class MoneyClient
+    {
+        private readonly SecondLifeClient _client;
+
+        internal MoneyClient(SecondLifeClient client)
+        {
+            _client = client;
+        }
+
+        /// <summary>Latest own-agent balance observation, or null when none has arrived. Not a transaction history or a fabricated zero.</summary>
+        public MoneyBalance? ObservedBalance => _client.GetConnectedSession().GetObservedMoneyBalance();
+
+        /// <summary>Requests a pure balance update using the viewer's null transaction ID. Requires a peer reply; does not spend or transfer funds.</summary>
+        public Task<MoneyBalance> GetBalanceAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetMoneyBalanceAsync(() => _client.Subscribe<MoneyBalanceUpdatedEvent>(), cancellationToken);
+        }
+    }
+}

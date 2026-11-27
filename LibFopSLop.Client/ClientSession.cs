@@ -22,6 +22,7 @@ namespace LibFopSLop.Client
         internal GroupAdministration GroupAdministration { get; }
         private readonly ChannelWriter<ClientEvent> _events;
         private readonly bool _receiveNearbyChat;
+        private readonly Func<Guid, bool> _isChatMuted;
         private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(
             new UnboundedChannelOptions { SingleReader = true });
         private readonly Channel<Output> _outbox = Channel.CreateBounded<Output>(
@@ -46,6 +47,7 @@ namespace LibFopSLop.Client
         private uint? _useCircuit;
         private uint? _handshake;
         private string _regionName = string.Empty;
+        private ulong _regionFlags;
         private uint? _movementRequest;
         private Movement? _movement;
         private bool _circuitConfirmed;
@@ -83,15 +85,18 @@ namespace LibFopSLop.Client
             string username,
             LoginCredential credential,
             string start,
+            Func<Guid, bool> isChatMuted,
             CancellationToken cancellationToken)
         {
             _services = services;
             _scene = new SceneTracker(update => events.TryWrite(update));
             _names = new DisplayNameController(this);
+            Objects = new ObjectController(() => _login!, _stop.Token, services.Time, QueueObjectPacketAsync, update => events.TryWrite(update));
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update));
             _events = events;
             _receiveNearbyChat = receiveNearbyChat;
+            _isChatMuted = isChatMuted;
             _accountName = username.Trim().Replace('.', ' ').Replace('_', ' ');
             if (!_accountName.Contains(' '))
             {
@@ -100,6 +105,18 @@ namespace LibFopSLop.Client
 
             _connectCancellation = cancellationToken;
             _started = services.Time.GetTimestamp();
+            _scriptPermissions = new ScriptPromptStore<(Guid, Guid), ScriptPermissionRequest>(
+                "ScriptPermission",
+                services.Time,
+                () => Now,
+                (id, code) => events.TryWrite(new ScriptPermissionRequestClosedEvent(id, code)),
+                code => events.TryWrite(new ScriptPermissionDiagnosticEvent(code)));
+            _scriptDialogs = new ScriptPromptStore<(Guid, int), ScriptDialogRequest>(
+                "ScriptDialog",
+                services.Time,
+                () => Now,
+                (id, code) => events.TryWrite(new ScriptDialogRequestClosedEvent(id, code)),
+                code => events.TryWrite(new ScriptDialogDiagnosticEvent(code)));
             _motion = new MovementController(this);
 
             Finished = Task.Run(() => RunAsync(username, credential, start));
@@ -170,6 +187,7 @@ namespace LibFopSLop.Client
                 _inbox.Writer.TryComplete();
                 _outbox.Writer.TryComplete();
                 await _stop.CancelAsync().ConfigureAwait(false);
+                _motion.CancelApproach();
                 _transport?.Dispose();
                 _stop.Dispose();
 
@@ -192,8 +210,32 @@ namespace LibFopSLop.Client
                     {
                         _motion.RejectClosed(motion);
                     }
+                    else if (pending is ScriptPermissionAnswer answer)
+                    {
+                        Interlocked.Decrement(ref _queuedObjectCommands);
+                        answer.Completion.TrySetException(new ScriptPermissionException("ScriptPermissionSessionClosed"));
+                    }
+                    else if (pending is ScriptDialogAnswer dialog)
+                    {
+                        Interlocked.Decrement(ref _queuedObjectCommands);
+                        dialog.Completion.TrySetException(new ScriptDialogException("ScriptDialogSessionClosed"));
+                    }
+                    else if (pending is MoneyBalanceQuery money)
+                    {
+                        Interlocked.Decrement(ref _queuedObjectCommands);
+                        money.Completion.TrySetException(new MoneyException("MoneyBalanceSessionClosed"));
+                    }
+                    else if (pending is LocalTeleportRequest teleport)
+                    {
+                        Interlocked.Decrement(ref _queuedObjectCommands);
+                        teleport.Completion.TrySetException(new LocalTeleportException("LocalTeleportSessionClosed"));
+                    }
                 }
 
+                _pendingLocalTeleport?.Completion.TrySetException(new LocalTeleportException("LocalTeleportSessionClosed"));
+                _pendingLocalTeleport = null;
+                _scriptPermissions.Clear();
+                _scriptDialogs.Clear();
                 _connected.TrySetException(new ConnectionException(_stage, "SessionClosed"));
                 Publish(ConnectionStage.Closed);
             }
@@ -258,6 +300,24 @@ namespace LibFopSLop.Client
                     break;
                 case GroupCommand group:
                     HandleGroupCommand(group);
+                    break;
+                case ObjectCommand objects:
+                    HandleObjectCommand(objects);
+                    break;
+                case ScriptPermissionAnswer answer:
+                    HandleScriptPermissionAnswer(answer);
+                    break;
+                case ScriptDialogAnswer dialog:
+                    HandleScriptDialogAnswer(dialog);
+                    break;
+                case MoneyBalanceQuery money:
+                    HandleMoneyBalanceQuery(money);
+                    break;
+                case LocalTeleportRequest teleport:
+                    HandleLocalTeleportRequest(teleport);
+                    break;
+                case CancelLocalTeleport cancelTeleport:
+                    CancelPendingLocalTeleport(cancelTeleport.Id);
                     break;
                 case ChangeMotion motion:
                     _motion.Handle(motion);
@@ -401,6 +461,7 @@ namespace LibFopSLop.Client
 
         private void ObserveAcks()
         {
+            _objectPackets.RemoveWhere(sequence => _circuit.IsPending(sequence) == false);
             if (!_circuitConfirmed && _useCircuit is uint use && !_circuit.IsPending(use))
             {
                 _circuitConfirmed = true;
@@ -431,7 +492,7 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.RegionHandshake when _handshake is null:
-                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake, out _regionName) == false)
+                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake, out _regionName, out _regionFlags) == false)
                     {
                         _invalidHandshakes++;
                         break;
@@ -467,24 +528,70 @@ namespace LibFopSLop.Client
                     PublishChat(packet.Body);
                     break;
                 case MessageId.ObjectUpdate when _circuitConfirmed:
+                    Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAvatar(packet, login);
                     ObserveAttachmentObjects(packet, login);
                     break;
                 case MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
+                    Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAvatar(packet, login);
                     break;
                 case MessageId.ObjectUpdateCompressed when _circuitConfirmed:
+                    Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAttachmentObjects(packet, login);
                     break;
                 case MessageId.KillObject when _circuitConfirmed && _closing == false:
+                    Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveKilledAttachmentObjects(packet, login);
                     break;
-                case MessageId.AvatarAnimation when _ready == true:
+                case MessageId.AvatarAnimation when _circuitConfirmed == true && _closing == false:
                     ObserveAvatarAnimations(packet, login);
+                    break;
+                case MessageId.TransferInfo or MessageId.TransferPacket or MessageId.TransferAbort when _ready == true && _closing == false:
+                    ObserveInventoryAssetTransfer(packet);
+                    break;
+                case MessageId.MapBlockReply when _ready == true && _closing == false:
+                    ObserveMapRegions(packet);
+                    break;
+                case MessageId.MoneyBalanceReply when _circuitConfirmed == true && _closing == false:
+                    ObserveMoneyBalance(packet);
+                    break;
+                case MessageId.ScriptQuestion when _circuitConfirmed == true && _closing == false:
+                    ObserveScriptQuestion(packet);
+                    break;
+                case MessageId.ScriptDialog when _circuitConfirmed == true && _closing == false:
+                    ObserveScriptDialog(packet);
+                    break;
+                case MessageId.ScriptControlChange when _circuitConfirmed == true && _closing == false:
+                    ObserveScriptControlChanges(packet);
+                    break;
+                case MessageId.TeleportLocal when _ready == true && _closing == false:
+                    ObserveLocalTeleport(packet);
+                    break;
+                case MessageId.TeleportFailed when _ready == true && _closing == false:
+                    ObserveLocalTeleportFailure(packet);
+                    break;
+                case MessageId.AvatarSitResponse when _ready == true && _closing == false:
+                    if (SimMessages.TryReadSitResponse(packet.Body, out var sit) == true)
+                    {
+                        _events.TryWrite(new AvatarSitResponseEvent(sit.ObjectId, sit.AutoPilot, sit.Position, sit.Rotation, sit.CameraEye, sit.CameraAt, sit.ForceMouselook));
+                    }
+
+                    break;
+                case MessageId.ObjectProperties when _ready == true && _closing == false:
+                    Objects.Observe(packet, login.RegionHandle);
+                    break;
+                case MessageId.AlertMessage or MessageId.AgentAlertMessage when _circuitConfirmed == true && _closing == false:
+                    if (SimMessages.TryReadAlert(packet, login.Agent, out var alert) == true)
+                    {
+                        _events.TryWrite(new SimulatorAlertEvent(alert.Message, alert.Modal, alert.AgentOnly,
+                            Array.AsReadOnly(alert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters)).ToArray())));
+                    }
+
                     break;
                 case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
                     ObserveSelfAppearance(packet, login.Agent);
@@ -494,6 +601,9 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.UpdateCreateInventoryItem or MessageId.BulkUpdateInventory when _ready == true && _closing == false:
                     ObserveInventoryCopies(packet, login.Agent);
+                    break;
+                case MessageId.DeRezAck when _ready == true && _closing == false:
+                    ObserveObjectDerezAck(packet);
                     break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent);
@@ -542,7 +652,7 @@ namespace LibFopSLop.Client
 
             _ready = true;
             Publish(ConnectionStage.RegionEntered);
-            _events.TryWrite(new RegionEnteredEvent(_regionName, login.RegionHandle));
+            _events.TryWrite(new RegionEnteredEvent(_regionName, login.RegionHandle) { Flags = _regionFlags });
             if (_avatarPosition is { } position)
             {
                 _events.TryWrite(new AvatarPositionEvent(login.RegionHandle, position));
@@ -551,7 +661,10 @@ namespace LibFopSLop.Client
             InitializeOutfit();
             while (_startupChat.TryDequeue(out var chat))
             {
-                _events.TryWrite(chat);
+                if (_isChatMuted(chat.SourceId) == false && _isChatMuted(chat.OwnerId) == false)
+                {
+                    _events.TryWrite(chat);
+                }
             }
 
             _connected.TrySetResult();
@@ -560,6 +673,11 @@ namespace LibFopSLop.Client
         private void PublishChat(byte[] body)
         {
             if (!SimMessages.TryReadChat(body, out var chat) || chat.Audible == (byte)ChatAudibility.NotAudible || chat.ChatType is 4 or 5)
+            {
+                return;
+            }
+
+            if (_isChatMuted(chat.SourceId) == true || _isChatMuted(chat.OwnerId) == true)
             {
                 return;
             }
@@ -621,6 +739,8 @@ namespace LibFopSLop.Client
         private void Tick()
         {
             var now = Now;
+            _scriptPermissions.Expire();
+            _scriptDialogs.Expire();
             TickDisplayNames(now);
             TickOutfit(now);
             if (_closing && now >= _logoutDeadline)
@@ -701,6 +821,10 @@ namespace LibFopSLop.Client
             else if (_chatInFlight.Remove(sequence))
             {
                 _events.TryWrite(new ChatDeliveryUnconfirmedEvent());
+            }
+            else if (_objectPackets.Remove(sequence) == true)
+            {
+                _events.TryWrite(new ObjectOperationUnconfirmedEvent("Send", null, "ObjectPacketAckTimeout"));
             }
         }
 
@@ -919,7 +1043,13 @@ namespace LibFopSLop.Client
             TimeSpan? Duration,
             bool Enabled,
             CancellationToken Token,
-            TaskCompletionSource Completion) : Input;
+            TaskCompletionSource Completion) : Input
+        {
+            public System.Numerics.Vector3 Target { get; init; }
+            public System.Numerics.Quaternion TargetRotation { get; init; }
+            public uint SeatLocalId { get; init; }
+            public CancellationToken ApproachOwner { get; init; }
+        }
         private sealed record OutputFlushed : Input;
         private sealed record Output(byte[]? Datagram);
     }

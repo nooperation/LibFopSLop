@@ -65,7 +65,8 @@ namespace LibFopSLop.Tests
 
     internal sealed class ManualClock : TimeProvider
     {
-        private Action? _tick;
+        private readonly Lock _gate = new();
+        private readonly HashSet<TimerRegistration> _timers = [];
         private long _timestamp;
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
@@ -77,28 +78,97 @@ namespace LibFopSLop.Tests
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            var registration = new TimerRegistration(this);
-            var previous = Interlocked.Exchange(ref _tick, () => callback(state));
-            Assert.Null(previous);
+            var registration = new TimerRegistration(this, callback, state);
+            registration.Change(dueTime, period);
             return registration;
+        }
+
+        public int TimerCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _timers.Count;
+                }
+            }
+        }
+
+        public bool HasOneShotTimer(TimeSpan dueTime)
+        {
+            lock (_gate)
+            {
+                return _timers.Any(timer => timer.IsOneShotDueAt(_timestamp + dueTime.Ticks));
+            }
         }
 
         public void Advance(TimeSpan duration)
         {
-            Interlocked.Add(ref _timestamp, duration.Ticks);
-            Volatile.Read(ref _tick)?.Invoke();
+            ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.Zero);
+            List<Action> callbacks = [];
+            lock (_gate)
+            {
+                Interlocked.Add(ref _timestamp, duration.Ticks);
+                foreach (var timer in _timers)
+                {
+                    if (timer.TakeDueCallback(_timestamp) is { } callback)
+                    {
+                        callbacks.Add(callback);
+                    }
+                }
+            }
+
+            foreach (var callback in callbacks)
+            {
+                callback();
+            }
         }
 
-        private sealed class TimerRegistration(ManualClock clock) : ITimer
+        private sealed class TimerRegistration(ManualClock clock, TimerCallback callback, object? state) : ITimer
         {
+            private long _due = long.MaxValue;
+            private long _period;
+            private bool _disposed;
+
             public bool Change(TimeSpan dueTime, TimeSpan period)
             {
-                throw new NotSupportedException("The session uses a fixed periodic timer.");
+                lock (clock._gate)
+                {
+                    if (_disposed == true)
+                    {
+                        return false;
+                    }
+
+                    _due = dueTime == Timeout.InfiniteTimeSpan ? long.MaxValue : clock._timestamp + dueTime.Ticks;
+                    _period = period == Timeout.InfiniteTimeSpan ? 0 : period.Ticks;
+                    clock._timers.Add(this);
+                    return true;
+                }
+            }
+
+            public bool IsOneShotDueAt(long due)
+            {
+                return _disposed == false && _period == 0 && _due == due;
+            }
+
+            public Action? TakeDueCallback(long now)
+            {
+                if (_disposed == true || now < _due)
+                {
+                    return null;
+                }
+
+                _due = _period > 0 ? _due + ((now - _due) / _period + 1) * _period : long.MaxValue;
+                return () => callback(state);
             }
 
             public void Dispose()
             {
-                Interlocked.Exchange(ref clock._tick, null);
+                lock (clock._gate)
+                {
+                    _disposed = true;
+                    clock._timers.Remove(this);
+                }
             }
 
             public ValueTask DisposeAsync()

@@ -200,7 +200,10 @@ namespace LibFopSLop.Tests
             SimulatorFixture? peer = null,
             LoginData? login = null,
             TimeProvider? time = null,
-            bool eventQueue = false)
+            bool eventQueue = false,
+            bool notecards = false,
+            bool taskInventory = false,
+            bool personalScripts = false)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -209,7 +212,10 @@ namespace LibFopSLop.Tests
                 ? Task.FromResult(GridFixture.Ok($"""
                     <llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri>
                     <key>LibraryAPIv3</key><uri>https://example.invalid/library</uri>
-                    {(eventQueue ? "<key>EventQueueGet</key><uri>https://example.invalid/queue</uri>" : "")}</map></llsd>
+                    {(eventQueue ? "<key>EventQueueGet</key><uri>https://example.invalid/queue</uri>" : "")}
+                    {(taskInventory ? "<key>RequestTaskInventory</key><uri>https://example.invalid/task-inventory</uri>" : "")}
+                    {(personalScripts ? "<key>UpdateScriptAgent</key><uri>https://example.invalid/script-update</uri>" : "")}
+                    {(notecards ? "<key>UpdateNotecardAgentInventory</key><uri>https://example.invalid/notecard</uri>" : "")}</map></llsd>
                     """))
                 : ais(request, ct)));
             await using var client = new SecondLifeClient(new SessionServices(

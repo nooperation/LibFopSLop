@@ -249,6 +249,25 @@ namespace LibFopSLop.Tests
                             Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType?.MediaType);
                             Assert.Equal("fixture payload", await request.Content.ReadAsStringAsync(token));
                             return GridFixture.Ok("ok");
+                        case "/task-inventory":
+                            var taskHandler = TaskInventoryHandler ?? throw new InvalidOperationException("No task inventory handler.");
+                            return await taskHandler(request, token);
+                        case "/object-physics":
+                            var physicsHandler = ObjectPhysicsHandler ?? throw new InvalidOperationException("No object physics handler.");
+                            return await physicsHandler(request, token);
+                        case "/task-create":
+                            var createHandler = TaskCreateHandler ?? throw new InvalidOperationException("No task creation handler.");
+                            return await createHandler(request, token);
+                        case "/script-update":
+                        case "/script-uploader":
+                            var uploadHandler = ScriptUploadHandler ?? throw new InvalidOperationException("No script upload handler.");
+                            return await uploadHandler(request, token);
+                        case "/picker/":
+                            var searchHandler = ResidentSearchHandler ?? throw new InvalidOperationException("No resident search handler.");
+                            return await searchHandler(request, token);
+                        case var profilePath when profilePath.StartsWith("/profile/", StringComparison.Ordinal) == true:
+                            var profileHandler = ResidentProfileHandler ?? throw new InvalidOperationException("No resident profile handler.");
+                            return await profileHandler(request, token);
                         case "/preferences":
                             Assert.Equal(HttpMethod.Post, request.Method);
                             Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType?.MediaType);
@@ -284,13 +303,25 @@ namespace LibFopSLop.Tests
                             Assert.Equal(GridFixture.Seed, request.RequestUri);
                             var names = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
                             Assert.Equal(RegionCapabilities.ViewerSeedNames.Append("FutureCapability"), names.Descendants("string").Select(element => element.Value));
-                            return GridFixture.Ok("""
+                            var taskCapability = TaskInventoryHandler is null ? "" : "<key>RequestTaskInventory</key><uri>https://example.invalid/task-inventory</uri>";
+                            var createCapability = TaskCreateHandler is null ? "" : "<key>CreateTaskInventoryItem</key><uri>https://example.invalid/task-create</uri>";
+                            var uploadCapability = ScriptUploadHandler is null ? "" : "<key>UpdateScriptTask</key><uri>https://example.invalid/script-update</uri>";
+                            var searchCapability = ResidentSearchHandler is null ? "" : "<key>AvatarPickerSearch</key><uri>https://example.invalid/picker</uri>";
+                            var profileCapability = ResidentProfileHandler is null ? "" : "<key>AgentProfile</key><uri>https://example.invalid/profile</uri>";
+                            var physicsCapability = ObjectPhysicsHandler is null ? "" : "<key>GetObjectPhysicsData</key><uri>https://example.invalid/object-physics</uri>";
+                            return GridFixture.Ok($"""
                                 <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
                                 <key>SetDisplayName</key><string>https://example.invalid/set</string>
                                 <key>ChatSessionRequest</key><uri>https://example.invalid/conference</uri>
                                 <key>AgentPreferences</key><uri>https://example.invalid/preferences</uri>
                                 <key>FutureCapability</key><uri>https://example.invalid/future</uri>
+                                {taskCapability}
+                                {createCapability}
+                                {uploadCapability}
+                                {searchCapability}
+                                {profileCapability}
+                                {physicsCapability}
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);
                     }
@@ -304,6 +335,12 @@ namespace LibFopSLop.Tests
             public Channel<NameWrite> Posts { get; } = Channel.CreateUnbounded<NameWrite>();
             public Channel<NameWrite> ConferencePosts { get; } = Channel.CreateUnbounded<NameWrite>();
             public int PostCount => Volatile.Read(ref _postCount);
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskInventoryHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskCreateHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ScriptUploadHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ResidentSearchHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ResidentProfileHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectPhysicsHandler { get; set; }
 
             public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false)
             {

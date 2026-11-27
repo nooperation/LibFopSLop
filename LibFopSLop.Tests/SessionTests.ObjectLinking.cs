@@ -1,0 +1,123 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task LinkingRejectsOtherOwnersAndAlreadyLinkedInputRoots(bool alreadyLinked)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                var position = new Vector3(120, 130, 25);
+                var root = ObjectFull(43, s_objectId, position, ObjectFlags.None);
+                var child = ObjectFull(44, childId, position + Vector3.UnitX, ObjectFlags.None, parentLocalId: alreadyLinked == true ? 43u : 0);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, root);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, child);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == childId);
+                var link = client.Objects.LinkAsync(s_objectId, [childId], token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, root);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                var owner = alreadyLinked == true ? GridFixture.Agent : Guid.Parse("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
+                grid.Simulator.Send(MessageId.ObjectProperties, 108, ObjectPropertiesBody(childId, owner, "Child"));
+                if (alreadyLinked == true)
+                {
+                    await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                    grid.Simulator.Send(MessageId.ObjectUpdate, 109, child);
+                }
+
+                var error = await Assert.ThrowsAsync<ObjectException>(() => link);
+                Assert.Equal(alreadyLinked == true ? "LinkRequiresRootObjects" : "ObjectNotOwned", error.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LinkingAndUnlinkingRequireParentReadbackAndUseRootFirstUnencodedPackets()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                var rootPosition = new Vector3(120, 130, 25);
+                var childPosition = rootPosition + Vector3.UnitX;
+                var root = ObjectFull(43, s_objectId, rootPosition, ObjectFlags.None);
+                var child = ObjectFull(44, childId, childPosition, ObjectFlags.None);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, root);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, child);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == childId);
+                var link = client.Objects.LinkAsync(s_objectId, [childId], token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, root);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 108, ObjectPropertiesBody(childId, GridFixture.Agent, "Child"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, child);
+                var packet = await grid.Simulator.ExpectAsync(MessageId.ObjectLink, token);
+                Assert.True((packet.Flags & PacketFlags.Reliable) != 0);
+                Assert.False((packet.Flags & PacketFlags.ZeroCoded) != 0);
+                Assert.Equal(41, packet.Body.Length);
+                Assert.Equal((byte)2, packet.Body[32]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(33)));
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(37)));
+                grid.Simulator.Ack(110, packet.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 111, root);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.False(link.IsCompleted);
+                var linkedChild = ObjectFull(44, childId, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 112, linkedChild);
+                var linked = await link;
+                Assert.Equal(s_objectId, linked.Root.Id);
+                Assert.Equal(43u, linked.RequestedParts[1].ParentLocalId);
+
+                var unlink = client.Objects.UnlinkAsync([childId], token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 113, ObjectPropertiesBody(childId, GridFixture.Agent, "Child"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 114, linkedChild);
+                var delink = await grid.Simulator.ExpectAsync(MessageId.ObjectDelink, token);
+                Assert.False((delink.Flags & PacketFlags.ZeroCoded) != 0);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(delink.Body.AsSpan(33)));
+                grid.Simulator.Ack(115, delink.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.False(unlink.IsCompleted);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 116, child);
+                var detached = Assert.Single(await unlink);
+                Assert.Equal(0u, detached.ParentLocalId);
+                Assert.Equal(childPosition, detached.Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+    }
+}

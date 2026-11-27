@@ -17,6 +17,9 @@ namespace LibFopSLop.Client
         private Task? _disposal;
 
         public AppearanceClient Appearance { get; }
+        public AnimationsClient Animations { get; }
+        public MapClient Map { get; }
+        public MoneyClient Money { get; }
         public AvatarClient Avatar { get; }
         public CapabilitiesClient Capabilities { get; }
         public ChatClient Chat { get; }
@@ -25,6 +28,8 @@ namespace LibFopSLop.Client
         public InventoryClient Inventory { get; }
         public MovementClient Movement { get; }
         public NamesClient Names { get; }
+        public ObjectsClient Objects { get; }
+        public ScriptsClient Scripts { get; }
         public TeleportClient Teleport { get; }
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
@@ -53,6 +58,14 @@ namespace LibFopSLop.Client
             }
         }
 
+        internal void ThrowIfDisposed()
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposal is not null, this);
+            }
+        }
+
         internal SecondLifeClient(SessionServices services) : this(services, receiveNearbyChat: true, ownsHttp: false)
         {
         }
@@ -63,6 +76,9 @@ namespace LibFopSLop.Client
             _http = ownsHttp ? services.CapabilitiesHttp : null;
             _receiveNearbyChat = receiveNearbyChat;
             Appearance = new AppearanceClient(this);
+            Animations = new AnimationsClient(this);
+            Map = new MapClient(this);
+            Money = new MoneyClient(this);
             Avatar = new AvatarClient(this);
             Capabilities = new CapabilitiesClient(this);
             Chat = new ChatClient(this);
@@ -71,6 +87,8 @@ namespace LibFopSLop.Client
             Inventory = new InventoryClient(this);
             Movement = new MovementClient(this);
             Names = new NamesClient(this);
+            Objects = new ObjectsClient(this);
+            Scripts = new ScriptsClient(this);
             Teleport = new TeleportClient(this);
         }
 
@@ -106,7 +124,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("A session is already active or closing.");
                 }
 
-                _session = new ClientSession(_services, _events, _receiveNearbyChat, username, credential, start, cancellationToken);
+                _session = new ClientSession(_services, _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 return _session.Connected;
             }
         }

@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-
 namespace LibFopSLop.Protocol.Wire
 {
     public readonly record struct SimAnimation(Guid Id, int Sequence);
@@ -15,38 +13,67 @@ namespace LibFopSLop.Protocol.Wire
         {
             animations = [];
             sources = [];
-            if (body.Length < 17 || ReadGuid(body) != agent)
+            if (body.Length < GuidSize || ReadGuid(body) != agent)
             {
                 return false;
             }
 
-            var count = body[16];
-            var entries = body[17..];
-            const int entrySize = 20;
-            if (entries.Length < count * entrySize)
+            return TryReadAvatarAnimations(body, out _, out animations, out sources);
+        }
+
+        public static bool TryReadAvatarAnimations(ReadOnlySpan<byte> body, out Guid avatarId, out SimAnimation[] animations, out Guid[] sources)
+        {
+            avatarId = Guid.Empty;
+            animations = [];
+            sources = [];
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var sender) == false || sender == Guid.Empty || reader.TryBlockCount(out var animationCount) == false)
             {
                 return false;
             }
 
-            var tail = entries[(count * entrySize)..];
-            ReadOnlySpan<byte> sourceIds = [];
-            if (tail.IsEmpty == false)
+            var entries = new SimAnimation[animationCount];
+            for (var index = 0; index < entries.Length; index++)
             {
-                var sourcesSize = 1 + tail[0] * GuidSize;
-                if (tail.Length < sourcesSize)
+                if (reader.TryGuid(out var animationId) == false || reader.TryInt32(out var sequence) == false)
                 {
                     return false;
                 }
 
-                sourceIds = tail[1..sourcesSize];
-                tail = tail[sourcesSize..];
-                if (tail.IsEmpty == false)
+                entries[index] = new SimAnimation(animationId, sequence);
+            }
+
+            Guid[] sourceIds = [];
+            if (reader.AtEnd == false)
+            {
+                if (reader.TryBlockCount(out var sourceCount) == false)
                 {
-                    var events = tail[0];
-                    tail = tail[1..];
-                    for (var i = 0; i < events; i++)
+                    return false;
+                }
+
+                sourceIds = new Guid[Math.Min(animationCount, sourceCount)];
+                for (var index = 0; index < sourceCount; index++)
+                {
+                    if (reader.TryGuid(out var sourceId) == false)
                     {
-                        if (TryReadField(ref tail, 0, 1, out _) == false)
+                        return false;
+                    }
+                    if (index < sourceIds.Length)
+                    {
+                        sourceIds[index] = sourceId;
+                    }
+                }
+
+                if (reader.AtEnd == false)
+                {
+                    if (reader.TryBlockCount(out var physicalEventCount) == false)
+                    {
+                        return false;
+                    }
+
+                    for (var index = 0; index < physicalEventCount; index++)
+                    {
+                        if (reader.TryBinary8(out var ignoredPhysicalEvent) == false)
                         {
                             return false;
                         }
@@ -54,24 +81,14 @@ namespace LibFopSLop.Protocol.Wire
                 }
             }
 
-            if (tail.IsEmpty == false)
+            if (reader.AtEnd == false)
             {
                 return false;
             }
 
-            animations = new SimAnimation[count];
-            for (var i = 0; i < count; i++)
-            {
-                var entry = entries[(i * entrySize)..];
-                animations[i] = new SimAnimation(ReadGuid(entry), BinaryPrimitives.ReadInt32LittleEndian(entry[16..]));
-            }
-
-            sources = new Guid[Math.Min(count, sourceIds.Length / GuidSize)];
-            for (var i = 0; i < sources.Length; i++)
-            {
-                sources[i] = ReadGuid(sourceIds[(i * GuidSize)..]);
-            }
-
+            avatarId = sender;
+            animations = entries;
+            sources = sourceIds;
             return true;
         }
 

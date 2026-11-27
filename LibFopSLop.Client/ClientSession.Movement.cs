@@ -50,6 +50,12 @@ namespace LibFopSLop.Client
 
             public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token)
             {
+                return QueueMotionRequest(new ChangeMotion(command, controls, duration, enabled, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+            }
+
+            private Task QueueMotionRequest(ChangeMotion request)
+            {
+                var token = request.Token;
                 token.ThrowIfCancellationRequested();
                 if (Interlocked.Increment(ref _queuedMotion) > QueueLimit)
                 {
@@ -57,7 +63,6 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("The movement queue is full.");
                 }
 
-                var request = new ChangeMotion(command, controls, duration, enabled, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                 if (session._inbox.Writer.TryWrite(request) == false)
                 {
                     Interlocked.Decrement(ref _queuedMotion);
@@ -88,12 +93,38 @@ namespace LibFopSLop.Client
                     return;
                 }
 
+                if (session._pendingLocalTeleport is not null)
+                {
+                    request.Completion.TrySetException(new LocalTeleportException("LocalTeleportInProgress"));
+                    return;
+                }
+
                 var now = session.Now;
                 AdvanceHeading(now);
+                if (request.Command == MotionCommand.ReleaseApproach)
+                {
+                    if (_approach?.Token == request.ApproachOwner)
+                    {
+                        CancelApproach();
+                        _repeatNeutral = true;
+                        SendAgentUpdate(login, movement, false, Stop);
+                    }
+
+                    request.Completion.TrySetResult();
+                    return;
+                }
+                if (request.Command != MotionCommand.Run)
+                {
+                    CancelApproach();
+                }
 
                 uint pulse = 0;
                 switch (request.Command)
                 {
+                    case MotionCommand.Approach:
+                        BeginApproach(request);
+                        SendAgentUpdate(login, movement, false);
+                        return;
                     case MotionCommand.Move:
                         _heldControls = request.Controls;
                         _controlsExpire = request.Duration is { } duration ? now + duration : null;
@@ -128,6 +159,7 @@ namespace LibFopSLop.Client
 
             public void Tick(LoginData login, Movement movement, TimeSpan now)
             {
+                UpdateApproach();
                 UpdateRunMode(login);
                 AdvanceHeading(now);
                 if (_heldControls != MovementControls.None && _controlsExpire is { } expires && now >= expires)
@@ -186,6 +218,25 @@ namespace LibFopSLop.Client
                 _pitch = Math.Clamp(_pitch + angle * Axis(MovementControls.LookUp, MovementControls.LookDown), -1.5f, 1.5f);
             }
 
+            public void PrepareLocalTeleport(LoginData login, Movement movement)
+            {
+                CancelApproach();
+                ClearHeldControls();
+                _repeatNeutral = true;
+                SendAgentUpdate(login, movement, false, Stop);
+            }
+
+            public void ApplyLocalTeleport(LoginData login, Movement movement, Vector3 lookAt, uint flags)
+            {
+                const uint TeleportFlying = 1 << 13;
+                _flying = (flags & TeleportFlying) != 0;
+                _yaw = MathF.Atan2(lookAt.Y, lookAt.X);
+                _pitch = MathF.Atan2(lookAt.Z, new Vector2(lookAt.X, lookAt.Y).Length());
+                _headingUpdated = session.Now;
+                ClearHeldControls();
+                SendAgentUpdate(login, movement, true);
+            }
+
             private int Axis(MovementControls positive, MovementControls negative)
             {
                 return (_heldControls.HasFlag(positive) ? 1 : 0) - (_heldControls.HasFlag(negative) ? 1 : 0);
@@ -194,7 +245,7 @@ namespace LibFopSLop.Client
             private void SendAgentUpdate(LoginData login, Movement movement, bool reliable, uint pulse = 0)
             {
                 var controls = (uint)_heldControls | pulse;
-                if ((_heldControls & (MovementControls.Forward | MovementControls.Backward)) != 0)
+                if ((_heldControls & (MovementControls.Forward | MovementControls.Backward)) != 0 && (_approach is null || _slowApproach == false))
                 {
                     controls |= FastForward;
                 }

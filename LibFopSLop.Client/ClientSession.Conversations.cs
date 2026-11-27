@@ -153,6 +153,13 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            var objectMessage = message.Dialog is InstantDialog.ObjectMessage or InstantDialog.ObjectAlert;
+            var textMessage = objectMessage || message.Dialog is InstantDialog.Direct or InstantDialog.SessionMessage or InstantDialog.TypingStart or InstantDialog.TypingStop;
+            if (textMessage == true && (_isChatMuted(message.Sender) == true || (objectMessage == true && _isChatMuted(message.Conversation) == true)))
+            {
+                return;
+            }
+
             if (message.Dialog == InstantDialog.GroupInvitation)
             {
                 PublishGroupInvitation(message, bucket, ownAgent);

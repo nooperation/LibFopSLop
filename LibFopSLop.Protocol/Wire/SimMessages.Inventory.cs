@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-
 namespace LibFopSLop.Protocol.Wire
 {
     public static partial class SimMessages
@@ -31,66 +29,77 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static bool TryReadInventoryCopyReplies(ReadOnlySpan<byte> body, Guid agent, bool bulk, out InventoryCopyReply[] replies)
         {
+            return TryReadInventoryCopyReplies(body, agent, bulk, out replies, out _);
+        }
+
+        internal static bool TryReadInventoryCopyReplies(ReadOnlySpan<byte> body, Guid agent, bool bulk, out InventoryCopyReply[] replies, out Guid transactionId)
+        {
             replies = [];
-            if (body.Length < 33 || ReadGuid(body) != agent)
+            transactionId = Guid.Empty;
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var agentId) == false || agentId != agent)
             {
                 return false;
             }
 
-            if (bulk == false && body[16] != 1)
+            if (bulk == false && (reader.TryUInt8(out var approved) == false || approved != 1))
             {
                 return false;
             }
-
-            var remaining = body[(bulk ? 32 : 33)..];
+            if (reader.TryGuid(out transactionId) == false)
+            {
+                return false;
+            }
             if (bulk == true)
             {
-                var folders = remaining[0];
-                remaining = remaining[1..];
-                for (var index = 0; index < folders; index++)
+                if (reader.TryBlockCount(out var folderCount) == false)
                 {
-                    if (remaining.Length < 34 || remaining.Length < 34 + remaining[33])
+                    return false;
+                }
+                for (var index = 0; index < folderCount; index++)
+                {
+                    if (reader.TryGuid(out var ignoredFolderId) == false
+                        || reader.TryGuid(out var ignoredParentId) == false
+                        || reader.TryUInt8(out var ignoredFolderType) == false
+                        || reader.TryString8(out var ignoredFolderName) == false)
                     {
                         return false;
                     }
-
-                    remaining = remaining[(34 + remaining[33])..];
                 }
             }
-
-            if (remaining.IsEmpty == true)
+            if (reader.TryBlockCount(out var itemCount) == false)
             {
                 return false;
             }
 
-            var entries = new InventoryCopyReply[remaining[0]];
-            remaining = remaining[1..];
+            var entries = new InventoryCopyReply[itemCount];
             for (var index = 0; index < entries.Length; index++)
             {
-                const int nameLengthOffset = 132;
-                if (remaining.Length <= nameLengthOffset)
+                if (reader.TryGuid(out var itemId) == false)
+                {
+                    return false;
+                }
+                uint callback;
+                Guid folderId;
+                if (bulk == true)
+                {
+                    if (reader.TryUInt32(out callback) == false || reader.TryGuid(out folderId) == false)
+                    {
+                        return false;
+                    }
+                }
+                else if (reader.TryGuid(out folderId) == false || reader.TryUInt32(out callback) == false)
+                {
+                    return false;
+                }
+                if (TryReadIgnoredInventoryReplyFields(ref reader, out var assetId) == false)
                 {
                     return false;
                 }
 
-                var descriptionLengthOffset = nameLengthOffset + 1 + remaining[nameLengthOffset];
-                if (remaining.Length <= descriptionLengthOffset)
-                {
-                    return false;
-                }
-
-                var end = descriptionLengthOffset + 1 + remaining[descriptionLengthOffset] + 8;
-                if (remaining.Length < end)
-                {
-                    return false;
-                }
-
-                var callback = BinaryPrimitives.ReadUInt32LittleEndian(remaining[(bulk ? 16 : 32)..]);
-                entries[index] = new InventoryCopyReply(callback, ReadGuid(remaining), ReadGuid(remaining[(bulk ? 20 : 16)..]));
-                remaining = remaining[end..];
+                entries[index] = new InventoryCopyReply(callback, itemId, folderId, assetId);
             }
-
-            if (remaining.IsEmpty == false)
+            if (reader.AtEnd == false)
             {
                 return false;
             }
@@ -98,7 +107,50 @@ namespace LibFopSLop.Protocol.Wire
             replies = entries;
             return true;
         }
+
+        private static bool TryReadIgnoredInventoryReplyFields(ref FieldReader reader, out Guid assetId)
+        {
+            assetId = Guid.Empty;
+            return reader.TryGuid(out var ignoredCreatorId)
+                && reader.TryGuid(out var ignoredOwnerId)
+                && reader.TryGuid(out var ignoredGroupId)
+                && reader.TryUInt32(out var ignoredBaseMask)
+                && reader.TryUInt32(out var ignoredOwnerMask)
+                && reader.TryUInt32(out var ignoredGroupMask)
+                && reader.TryUInt32(out var ignoredEveryoneMask)
+                && reader.TryUInt32(out var ignoredNextOwnerMask)
+                && reader.TryBool(out var ignoredGroupOwned)
+                && reader.TryGuid(out assetId)
+                && reader.TryUInt8(out var ignoredAssetType)
+                && reader.TryUInt8(out var ignoredInventoryType)
+                && reader.TryUInt32(out var ignoredFlags)
+                && reader.TryUInt8(out var ignoredSaleType)
+                && reader.TryInt32(out var ignoredSalePrice)
+                && reader.TryString8(out var ignoredName)
+                && reader.TryString8(out var ignoredDescription)
+                && reader.TryInt32(out var ignoredCreationDate)
+                && reader.TryUInt32(out var ignoredChecksum);
+        }
+
+        internal static byte[] CreateInventoryItem(Guid agentId, Guid sessionId, uint callback, Guid folderId, string name, string description, byte assetType, byte inventoryType)
+        {
+            const uint NextOwnerAllPermissions = 0x7FFFFFFF;
+            const byte NoInventorySubtype = 0;
+            var strings = 2 * sizeof(byte) + StringPayloadSize(name, terminateEmpty: true) + StringPayloadSize(description, terminateEmpty: true);
+            var body = AgentBody(agentId, sessionId, 2 * sizeof(uint) + 2 * GuidSize + 3 * sizeof(byte) + strings);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt32(callback);
+            writer.Guid(folderId);
+            writer.Guid(Guid.Empty);
+            writer.UInt32(NextOwnerAllPermissions);
+            writer.UInt8(assetType);
+            writer.UInt8(inventoryType);
+            writer.UInt8(NoInventorySubtype);
+            writer.String8(name, terminateEmpty: true);
+            writer.String8(description, terminateEmpty: true);
+            return body;
+        }
     }
 
-    internal readonly record struct InventoryCopyReply(uint Callback, Guid ItemId, Guid FolderId);
+    internal readonly record struct InventoryCopyReply(uint Callback, Guid ItemId, Guid FolderId, Guid AssetId = default);
 }

@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using LibFopSLop.Cli;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.LiveTests.Features;
 
 namespace LibFopSLop.LiveTests
 {
@@ -11,16 +12,79 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         public static async Task<int> Main(string[] args)
         {
-            var botCount = args switch
+            Guid? mutedId = null;
+            if (args.Length >= 2 && args[^2] == "--mute" && Guid.TryParse(args[^1], out var id) == true && id != Guid.Empty)
             {
-                [] or ["--bots", "1"] => 1,
-                ["--bots", "2"] => 2,
-                _ => 0,
+                mutedId = id;
+                args = args[..^2];
+            }
+
+            var useSecondStart = false;
+            if (args.Length >= 2 && args[^2] == "--start-profile" && args[^1] is "first" or "second")
+            {
+                useSecondStart = args[^1] == "second";
+                args = args[..^2];
+            }
+
+            string? locationOverride = null;
+            if (args.Length >= 2 && args[^2] == "--location")
+            {
+                locationOverride = args[^1];
+                args = args[..^2];
+            }
+
+            var (botCount, feature) = args switch
+            {
+                [] or ["--bots", "1"] => (1, "baseline"),
+                ["--bots", "2"] => (2, "baseline"),
+                ["--feature", "objects"] or ["--bots", "2", "--feature", "objects"] => (2, "objects"),
+                ["--feature", "object-editing"] or ["--bots", "2", "--feature", "object-editing"] => (2, "object-editing"),
+                ["--feature", "object-linking"] or ["--bots", "2", "--feature", "object-linking"] => (2, "object-linking"),
+                ["--feature", "object-inventory"] or ["--bots", "2", "--feature", "object-inventory"] => (2, "object-inventory"),
+                ["--feature", "object-scripts"] or ["--bots", "2", "--feature", "object-scripts"] => (2, "object-scripts"),
+                ["--feature", "object-script-upload"] or ["--bots", "2", "--feature", "object-script-upload"] => (2, "object-script-upload"),
+                ["--feature", "object-script-source"] or ["--bots", "2", "--feature", "object-script-source"] => (2, "object-script-source"),
+                ["--feature", "script-permissions"] or ["--bots", "2", "--feature", "script-permissions"] => (2, "script-permissions"),
+                ["--feature", "script-dialogs"] or ["--bots", "2", "--feature", "script-dialogs"] => (2, "script-dialogs"),
+                ["--feature", "script-permission-revoke"] or ["--bots", "2", "--feature", "script-permission-revoke"] => (2, "script-permission-revoke"),
+                ["--feature", "money-balance"] or ["--bots", "2", "--feature", "money-balance"] => (2, "money-balance"),
+                ["--feature", "inventory-notecards"] or ["--bots", "2", "--feature", "inventory-notecards"] => (2, "inventory-notecards"),
+                ["--feature", "inventory-scripts"] or ["--bots", "2", "--feature", "inventory-scripts"] => (2, "inventory-scripts"),
+                ["--feature", "inventory-offers"] or ["--bots", "2", "--feature", "inventory-offers"] => (2, "inventory-offers"),
+                ["--feature", "object-take-copy"] or ["--bots", "2", "--feature", "object-take-copy"] => (2, "object-take-copy"),
+                ["--feature", "object-rez-inventory"] or ["--bots", "2", "--feature", "object-rez-inventory"] => (2, "object-rez-inventory"),
+                ["--feature", "object-inventory-metadata"] or ["--bots", "2", "--feature", "object-inventory-metadata"] => (2, "object-inventory-metadata"),
+                ["--feature", "object-physics"] or ["--bots", "2", "--feature", "object-physics"] => (2, "object-physics"),
+                ["--feature", "object-click-action"] or ["--bots", "2", "--feature", "object-click-action"] => (2, "object-click-action"),
+                ["--feature", "task-inventory-copy"] or ["--bots", "2", "--feature", "task-inventory-copy"] => (2, "task-inventory-copy"),
+                ["--feature", "personal-script-upload"] or ["--bots", "2", "--feature", "personal-script-upload"] => (2, "personal-script-upload"),
+                ["--feature", "script-controls"] or ["--bots", "2", "--feature", "script-controls"] => (2, "script-controls"),
+                ["--feature", "teleport-local"] or ["--bots", "2", "--feature", "teleport-local"] => (2, "teleport-local"),
+                ["--feature", "object-script-control"] or ["--bots", "2", "--feature", "object-script-control"] => (2, "object-script-control"),
+                ["--feature", "object-inventory-removal"] or ["--bots", "2", "--feature", "object-inventory-removal"] => (2, "object-inventory-removal"),
+                ["--feature", "object-touch"] or ["--bots", "2", "--feature", "object-touch"] => (2, "object-touch"),
+                ["--feature", "object-seating"] or ["--bots", "2", "--feature", "object-seating"] => (2, "object-seating"),
+                ["--feature", "object-seat-approach"] or ["--bots", "2", "--feature", "object-seat-approach"] => (2, "object-seat-approach"),
+                ["--feature", "animations"] or ["--bots", "2", "--feature", "animations"] => (2, "animations"),
+                ["--feature", "map-region"] or ["--bots", "2", "--feature", "map-region"] => (2, "map-region"),
+                ["--feature", "resident-search"] or ["--bots", "2", "--feature", "resident-search"] => (2, "resident-search"),
+                ["--feature", "resident-profile"] or ["--bots", "2", "--feature", "resident-profile"] => (2, "resident-profile"),
+                ["--feature", "resident-profile-edit"] or ["--bots", "2", "--feature", "resident-profile-edit"] => (2, "resident-profile-edit"),
+                ["--feature", "resident-firstlife-edit"] or ["--bots", "2", "--feature", "resident-firstlife-edit"] => (2, "resident-firstlife-edit"),
+                ["--feature", "resident-notes"] or ["--bots", "2", "--feature", "resident-notes"] => (2, "resident-notes"),
+                ["--feature", "resident-hide-age"] or ["--bots", "2", "--feature", "resident-hide-age"] => (2, "resident-hide-age"),
+                ["--feature", "resident-search-visibility"] or ["--bots", "2", "--feature", "resident-search-visibility"] => (2, "resident-search-visibility"),
+                _ => (0, ""),
             };
 
-            if (botCount == 0)
+            if (botCount == 0
+                || (useSecondStart == true && feature == "baseline")
+                || (locationOverride is not null && string.IsNullOrWhiteSpace(locationOverride) == true))
             {
-                Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2]");
+                Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
+                    + "|object-inventory-removal|object-touch|object-seating|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-physics|object-click-action|task-inventory-copy|personal-script-upload|script-controls|teleport-local"
+                    + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
             if (OperatingSystem.IsWindows() == false)
@@ -29,7 +93,7 @@ namespace LibFopSLop.LiveTests
                 return 2;
             }
 
-            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(65 * botCount));
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(65 * botCount + (feature == "baseline" ? 0 : 120)));
 
             void Cancel(object? sender, ConsoleCancelEventArgs args)
             {
@@ -40,7 +104,7 @@ namespace LibFopSLop.LiveTests
             Console.CancelKeyPress += Cancel;
             try
             {
-                return await RunAsync(botCount, shutdown.Token);
+                return await RunAsync(botCount, feature, mutedId, useSecondStart, locationOverride, shutdown.Token);
             }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested == true)
             {
@@ -54,7 +118,7 @@ namespace LibFopSLop.LiveTests
         }
 
         [SupportedOSPlatform("windows")]
-        private static async Task<int> RunAsync(int botCount, CancellationToken token)
+        private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(botCount == 2, false, token);
             if (settings.Error is not null)
@@ -75,6 +139,13 @@ namespace LibFopSLop.LiveTests
                 return 2;
             }
 
+            var featureLocation = locationOverride ?? (useSecondStart == true ? second?.Location : first.Location);
+            if (useSecondStart == true && string.IsNullOrWhiteSpace(featureLocation) == true)
+            {
+                WriteStatus("failure", "SecondStartLocationMissing");
+                return 2;
+            }
+
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
             if (second is not null
                 && string.Equals(SmokeCredentials.NormalizeAccountName(first.Username), SmokeCredentials.NormalizeAccountName(second.Username), StringComparison.OrdinalIgnoreCase) == true)
@@ -83,7 +154,17 @@ namespace LibFopSLop.LiveTests
                 return 2;
             }
 
-            var clients = profiles.Select(_ => new SecondLifeClient()).ToArray();
+            var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: feature == "baseline")).ToArray();
+            if (mutedId is { } muted)
+            {
+                foreach (var client in clients)
+                {
+                    client.Chat.Mute(muted);
+                }
+            }
+
+            using var firstPositions = clients[0].Subscribe<AvatarPositionEvent>();
+            using var firstRegion = clients[0].Subscribe<RegionEnteredEvent>();
             var observers = clients.Select((client, index) => ObserveAsync(client, index + 1)).ToArray();
             var activeBot = 1;
             var passed = false;
@@ -95,11 +176,119 @@ namespace LibFopSLop.LiveTests
                 {
                     activeBot = index + 1;
                     var profile = profiles[index];
-                    await clients[index].ConnectAsync(profile.Username, profile.Credential, profile.Location ?? "last", token);
+                    var location = locationOverride ?? (feature == "baseline" ? profile.Location : featureLocation);
+                    await clients[index].ConnectAsync(profile.Username, profile.Credential, location ?? "last", token);
                     WriteStatus("ready", "RegionEntered", activeBot);
                 }
 
-                await RunExperimentAsync(clients[0], clients.Length == 2 ? clients[1] : null, token);
+                if (feature is "objects" or "object-editing" or "object-linking" or "object-inventory" or "object-scripts"
+                    or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
+                    or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "object-inventory-metadata"
+                    or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload")
+                {
+                    if (feature is "object-scripts" or "object-script-upload" or "object-script-control" or "object-touch" or "object-seating" or "script-permissions" or "script-dialogs"
+                        or "script-permission-revoke" or "script-controls")
+                    {
+                        await using var regionReader = firstRegion.ReadAllAsync(token).GetAsyncEnumerator(token);
+                        if (await regionReader.MoveNextAsync() == false)
+                        {
+                            throw new LiveCheckException("RegionInfoUnavailable");
+                        }
+                        if (regionReader.Current.ScriptExecutionDisabled == true)
+                        {
+                            throw new LiveCheckException("RegionScriptsDisabled");
+                        }
+                    }
+
+                    activeBot = 1;
+                    Func<Guid, CancellationToken, Task>? experiment = feature switch
+                    {
+                        "object-editing" => (id, cancellationToken) => ObjectEditingChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-linking" => (id, cancellationToken) => ObjectLinkingChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-inventory" => (id, cancellationToken) => ObjectInventoryChecks.RunAsync(clients[0], id, cancellationToken),
+                        "object-take-copy" => (id, cancellationToken) => ObjectInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-rez-inventory" => (id, cancellationToken) => InventoryObjectRezChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-inventory-metadata" => (id, cancellationToken) => ObjectInventoryMetadataChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-physics" => (id, cancellationToken) => ObjectPhysicsChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-click-action" => (id, cancellationToken) => ObjectClickActionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "task-inventory-copy" => (id, cancellationToken) => TaskInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "personal-script-upload" => (id, cancellationToken) => PersonalScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-scripts" => (id, cancellationToken) => ObjectScriptChecks.RunAsync(clients[0], id, cancellationToken),
+                        "object-script-upload" => (id, cancellationToken) => ObjectScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-script-source" => (id, cancellationToken) => ObjectScriptSourceChecks.RunAsync(clients[0], id, cancellationToken),
+                        "script-permissions" => (id, cancellationToken) => ScriptPermissionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "script-permission-revoke" => (id, cancellationToken) => ScriptPermissionChecks.RunAsync(clients[0], clients[1], id, cancellationToken, verifyRevocation: true),
+                        "script-dialogs" => (id, cancellationToken) => ScriptDialogChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "script-controls" => (id, cancellationToken) => ScriptControlChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-script-control" => (id, cancellationToken) => ObjectScriptUploadChecks.RunAsync(clients[0], clients[1], id, cancellationToken, verifyControl: true),
+                        "object-inventory-removal" => (id, cancellationToken) => ObjectInventoryRemovalChecks.RunAsync(clients[0], id, cancellationToken),
+                        "object-touch" => (id, cancellationToken) => ObjectTouchChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-seating" => (id, cancellationToken) => ObjectSeatingChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-seat-approach" => (id, cancellationToken) => ObjectSeatingChecks.RunAsync(clients[0], clients[1], id, false, cancellationToken),
+                        _ => null,
+                    };
+                    await ObjectLifecycleChecks.RunAsync(clients[0], clients[1], firstPositions, token, experiment);
+                }
+                else if (feature == "animations")
+                {
+                    await AnimationChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "map-region")
+                {
+                    await MapRegionChecks.RunAsync(clients[0], clients[1], firstRegion, token);
+                }
+                else if (feature == "money-balance")
+                {
+                    await MoneyBalanceChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "inventory-notecards")
+                {
+                    await NotecardChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "inventory-scripts")
+                {
+                    await PersonalScriptCreationChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "inventory-offers")
+                {
+                    await InventoryOfferChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "teleport-local")
+                {
+                    await LocalTeleportChecks.RunAsync(clients[0], clients[1], firstPositions, token);
+                }
+                else if (feature == "resident-search")
+                {
+                    await ResidentSearchChecks.RunAsync(clients[0], clients[1], profiles[0].Username, profiles[1].Username, token);
+                }
+                else if (feature == "resident-profile")
+                {
+                    await ResidentProfileChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "resident-profile-edit")
+                {
+                    await ResidentProfileEditChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "resident-firstlife-edit")
+                {
+                    await ResidentProfileEditChecks.RunAsync(clients[0], clients[1], true, token);
+                }
+                else if (feature == "resident-notes")
+                {
+                    await ResidentNotesChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "resident-hide-age")
+                {
+                    await ResidentProfileSettingsChecks.RunAsync(clients[0], clients[1], ResidentProfileField.HideAge, token);
+                }
+                else if (feature == "resident-search-visibility")
+                {
+                    await ResidentProfileSettingsChecks.RunAsync(clients[0], clients[1], ResidentProfileField.AllowPublish, token);
+                }
+                else
+                {
+                    await RunExperimentAsync(clients[0], clients.Length == 2 ? clients[1] : null, token);
+                }
                 token.ThrowIfCancellationRequested();
                 passed = true;
             }
@@ -110,6 +299,42 @@ namespace LibFopSLop.LiveTests
             catch (GridException error)
             {
                 WriteStatus("failure", error.Code.ToString(), activeBot, error.HttpStatus, error.RequestError?.ToString());
+            }
+            catch (ObjectException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (ResidentProfileException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (AvatarSeatingException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (AnimationException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (MapException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (ScriptPermissionException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (ScriptDialogException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (MoneyException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (LiveCheckException error)
+            {
+                WriteStatus("failure", error.Code, activeBot);
             }
             finally
             {
@@ -137,14 +362,90 @@ namespace LibFopSLop.LiveTests
                     case ConnectionEvent connection:
                         WriteStatus("stage", connection.Stage.ToString(), bot);
                         break;
+                    case RegionEnteredEvent region:
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "region",
+                            bot,
+                            name = region.Name,
+                            handle = region.RegionHandle,
+                            flags = region.Flags,
+                            scriptsDisabled = region.ScriptExecutionDisabled
+                        }));
+                        break;
                     case ConnectionFailureEvent failure:
                         WriteStatus("failure", failure.Code, bot, failure.HttpStatus, failure.HttpRequestError?.ToString(), failure.SocketError?.ToString());
                         break;
                     case LogoutEvent logout:
                         WriteStatus("logout", logout.Outcome.ToString(), bot);
                         break;
+                    case ObjectOperationUnconfirmedEvent unconfirmed:
+                        WriteStatus("object-unconfirmed", unconfirmed.Code, bot);
+                        break;
+                    case ObjectInventoryCopyReplyObservedEvent copyReply:
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "object-copy-reply",
+                            decoded = copyReply.Decoded,
+                            transactionMatched = copyReply.TransactionMatched,
+                            items = copyReply.ItemCount,
+                            folderMatches = copyReply.FolderMatches,
+                            zeroCallbacks = copyReply.ZeroCallbacks
+                        }));
+                        break;
+                    case ObjectInventoryCopyReadbackObservedEvent copyReadback:
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "object-copy-readback",
+                            candidates = copyReadback.CandidateCount,
+                            matching = copyReadback.MatchingCount,
+                            observedItemMatched = copyReadback.ObservedItemMatched
+                        }));
+                        break;
+                    case ObjectInventoryCopyItemObservedEvent copyItem:
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "object-copy-item",
+                            ownerMatched = copyItem.OwnerMatched,
+                            creatorMatched = copyItem.CreatorMatched,
+                            parentMatched = copyItem.ParentMatched,
+                            nameMatched = copyItem.NameMatched,
+                            typeMatched = copyItem.TypeMatched,
+                            assetAssigned = copyItem.AssetAssigned,
+                            wireAssetAssigned = copyItem.WireAssetAssigned,
+                            assetFieldPresent = copyItem.AssetFieldPresent,
+                            shadowFieldPresent = copyItem.ShadowFieldPresent
+                        }));
+                        break;
+                    case SimulatorAlertEvent alert:
+                        WriteStatus("simulator-alert", ClassifyAlert(alert), bot);
+                        break;
                 }
             }
+        }
+
+        private static string ClassifyAlert(SimulatorAlertEvent alert)
+        {
+            string[] creationNotifications = ["FailedToPlaceObject", "NoNewObjectRegionFull", "NoOwnNoGardening", "CantRezOnLand", "RezFailTooManyRequests",
+                "CantCreateCuzParcelFull", "RezAttemptFailed", "NoCanRezObjects", "CantCreateObjectRegionFull", "CantCreateMultipleObjAtLoc",
+                "UnableToCreateObjTimeOut", "UnableToCreateObjUnknown"];
+            foreach (var name in creationNotifications)
+            {
+                if (alert.Information.Any(info => info.Name == name) == true || alert.Message.Contains(name, StringComparison.Ordinal) == true)
+                {
+                    return name;
+                }
+            }
+
+            return alert.Message switch
+            {
+                var message when message.Contains("create", StringComparison.OrdinalIgnoreCase) => "ObjectCreationAlert",
+                var message when message.Contains("full", StringComparison.OrdinalIgnoreCase) => "CapacityAlert",
+                var message when message.Contains("permission", StringComparison.OrdinalIgnoreCase) => "PermissionAlert",
+                var message when message.Contains("parcel", StringComparison.OrdinalIgnoreCase) => "ParcelAlert",
+                var message when message.Contains("rez", StringComparison.OrdinalIgnoreCase) => "RezAlert",
+                _ => "SimulatorAlertReceived",
+            };
         }
 
         private static async Task<LogoutOutcome> CloseAsync(SecondLifeClient client, Task observer, int bot)

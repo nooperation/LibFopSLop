@@ -25,6 +25,10 @@ namespace LibFopSLop.Protocol.Http
         SeedResponseUnexpectedValue,
         InvalidCapabilityResponse,
         CapabilityNotGranted,
+        InvalidUploadEndpoint,
+        UploadChargeNotAllowed,
+        ResidentSearchRejected,
+        ObjectPhysicsRequestRejected,
     }
 
     /// <summary>A grid failure with no remote text, credentials, capability URLs, or inner exception.</summary>
@@ -66,6 +70,10 @@ namespace LibFopSLop.Protocol.Http
                 GridErrorCode.SeedResponseInvalidKey => "The seed response contains an invalid or duplicate map key.",
                 GridErrorCode.SeedResponseMissingValue => "The seed response is missing a map value.",
                 GridErrorCode.SeedResponseUnexpectedValue => "The seed response contains an invalid or excessively nested LLSD value.",
+                GridErrorCode.InvalidUploadEndpoint => "The upload endpoint is not a valid HTTPS endpoint on the granted capability origin.",
+                GridErrorCode.UploadChargeNotAllowed => "Paid uploads are not authorized by this client.",
+                GridErrorCode.ObjectPhysicsRequestRejected => "The simulator rejected the object physics query.",
+                GridErrorCode.ResidentSearchRejected => "The resident search service rejected the query.",
                 _ => "The grid request failed.",
             };
         }

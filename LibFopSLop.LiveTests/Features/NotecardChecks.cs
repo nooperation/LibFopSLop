@@ -1,0 +1,47 @@
+using System.Text.Json;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.LiveTests.Features
+{
+    internal static class NotecardChecks
+    {
+        public static async Task RunAsync(SecondLifeClient first, SecondLifeClient second, CancellationToken token)
+        {
+            foreach (var client in new[] { first, second })
+            {
+                var skeleton = client.Inventory.GetSkeleton() ?? throw new LiveCheckException("PersonalInventorySkeletonMissing");
+                var folder = skeleton.Folders.FirstOrDefault(folder => folder.PreferredType == 7)
+                    ?? throw new LiveCheckException("NotecardFolderMissing");
+                var nonce = Guid.NewGuid().ToString("N");
+                var name = "LibFopSLop note " + nonce;
+                var text = "LibFopSLop plain note " + nonce + "\nUnicode: \u20AC and +\nNo trailing newline";
+                var item = await client.Inventory.CreateNotecardAsync(folder.Id, name, "Temporary live notecard check", token);
+                try
+                {
+                    foreach (var content in new[] { text, text + "\nEdited existing asset" })
+                    {
+                        var assetId = await client.Inventory.SaveNotecardAsync(item.Id, content, token);
+                        var note = await client.Inventory.GetNotecardAsync(item.Id, token);
+                        if (note.ItemId != item.Id || note.AssetId != assetId || note.Text != content || note.PacketCount < 1)
+                        {
+                            throw new LiveCheckException("NotecardContentReadbackMismatch");
+                        }
+                    }
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "inventory-notecards", code = "CreationSaveEditAndExactUnicodeDownloadConfirmed" }));
+                }
+                finally
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    await client.Inventory.TrashItemAsync(item.Id, cleanup.Token);
+                    await client.Inventory.DeleteTrashedItemAsync(item.Id, cleanup.Token);
+                    var after = await client.Inventory.FetchFolderAsync(folder.Id, cancellationToken: cleanup.Token);
+                    if (after.Items.Any(child => child.Id == item.Id) == true)
+                    {
+                        throw new LiveCheckException("NotecardCleanupUnconfirmed");
+                    }
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "inventory-notecards", code = "OnlyCreatedItemRemovedAndAbsenceConfirmed" }));
+                }
+            }
+        }
+    }
+}

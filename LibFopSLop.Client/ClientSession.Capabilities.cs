@@ -181,6 +181,8 @@ namespace LibFopSLop.Client
             foreach (var message in input.Batch.Messages)
             {
                 ObserveInventoryCopyEvent(message);
+                ObserveObjectScriptState(message);
+                ObserveObjectPhysics(message, input.Context);
                 HandleConversationEvent(message);
                 if (_services.EnableDisplayNames || message.Name == "DisplayNameUpdate")
                 {

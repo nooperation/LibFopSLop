@@ -1,0 +1,173 @@
+using System.Text;
+
+namespace LibFopSLop.Protocol.Http
+{
+    public sealed record TaskScriptUploadResult(Guid AssetId, bool Compiled, IReadOnlyList<string> Errors);
+    public sealed record PersonalScriptUploadResult(Guid AssetId, bool Compiled, IReadOnlyList<string> Errors);
+
+    public sealed partial class GridHttp
+    {
+        public const int MaximumScriptSourceBytes = 1024 * 1024;
+
+        /// <summary>Uploads task-script source once to a server-issued same-origin HTTPS endpoint. Never accepts a paid upload.</summary>
+        public async Task<TaskScriptUploadResult> UploadTaskScriptAsync(
+            RegionCapabilities grants,
+            Guid objectId,
+            Guid itemId,
+            bool running,
+            ReadOnlyMemory<byte> source,
+            CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(source.Length, MaximumScriptSourceBytes, nameof(source));
+            token.ThrowIfCancellationRequested();
+            const string Capability = "UpdateScriptTask";
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["task_id"] = new LlsdXml.Scalar<Guid>(objectId),
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+                ["is_script_running"] = new LlsdXml.Scalar<bool>(running),
+                ["target"] = new LlsdXml.Scalar<string>("mono"),
+                ["experience"] = new LlsdXml.Scalar<Guid>(Guid.Empty),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, Capability, metadata, source, token).ConfigureAwait(false);
+            var result = ReadScriptUploadResult(response, status);
+            return new TaskScriptUploadResult(result.AssetId, result.Compiled, result.Errors);
+        }
+
+        public async Task<PersonalScriptUploadResult> UploadPersonalScriptAsync(RegionCapabilities grants, Guid itemId, ReadOnlyMemory<byte> source, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(source.Length, MaximumScriptSourceBytes, nameof(source));
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+                ["target"] = new LlsdXml.Scalar<string>("mono"),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateScriptAgent", metadata, source, token).ConfigureAwait(false);
+            var result = ReadScriptUploadResult(response, status);
+            return new PersonalScriptUploadResult(result.AssetId, result.Compiled, result.Errors);
+        }
+
+        private static (Guid AssetId, bool Compiled, IReadOnlyList<string> Errors) ReadScriptUploadResult(LlsdXml.Map response, int status)
+        {
+            if (Field(response, "compiled") is not LlsdXml.Scalar<bool> compiled)
+            {
+                throw InvalidCapability(status);
+            }
+
+            var assetId = ReadUploadedAssetId(response, status);
+            var errors = new List<string>();
+            if (Field(response, "errors") is { } errorValue)
+            {
+                if (errorValue is not LlsdXml.Array entries)
+                {
+                    throw InvalidCapability(status);
+                }
+
+                foreach (var entry in entries.Items)
+                {
+                    if (entry is not LlsdXml.Scalar<string> text)
+                    {
+                        throw InvalidCapability(status);
+                    }
+
+                    errors.Add(text.Data);
+                }
+            }
+            if (compiled.Data == false && errors.Count == 0)
+            {
+                throw InvalidCapability(status);
+            }
+
+            return (assetId, compiled.Data, errors.AsReadOnly());
+        }
+
+        public async Task<Guid> UploadPersonalNotecardAsync(RegionCapabilities grants, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, NotecardCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateNotecardAgentInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+
+        private async Task<(LlsdXml.Map Response, int Status)> UploadFreeInventoryAssetAsync(
+            RegionCapabilities grants, string capability, LlsdXml.Map metadata, ReadOnlyMemory<byte> source, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var endpoint = grants.Find(capability) ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            var body = Encoding.UTF8.GetBytes(LlsdXml.Write(metadata));
+            var first = await SendCapabilityAsync(grants, capability, HttpMethod.Post, token, body, LlsdXml.MediaType).ConfigureAwait(false);
+            var offer = first.ReadLlsdXml() as LlsdXml.Map ?? throw InvalidCapability(first.Status);
+            RejectUploadCharge(offer, first.Status);
+            if (Text(offer, "state") != "upload")
+            {
+                throw InvalidCapability(first.Status);
+            }
+
+            var uploader = Field(offer, "uploader") switch
+            {
+                LlsdXml.Scalar<Uri> uri => uri.Data,
+                LlsdXml.Scalar<string> text when Uri.TryCreate(text.Data, UriKind.Absolute, out var uri) => uri,
+                _ => null,
+            };
+            if (uploader is null || IsHttpsCapability(uploader) == false || uploader.Authority != endpoint.Authority)
+            {
+                throw new GridException(GridErrorCode.InvalidUploadEndpoint);
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, uploader)
+            {
+                Content = new ReadOnlyMemoryContent(source),
+            };
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            var uploaded = await SendAsync(request, LlsdXml.MediaType, token).ConfigureAwait(false);
+            var response = ReadCapabilityBody(uploaded.Body, uploaded.Status) as LlsdXml.Map ?? throw InvalidCapability(uploaded.Status);
+            RejectUploadCharge(response, uploaded.Status);
+            if (Text(response, "state") != "complete")
+            {
+                throw InvalidCapability(uploaded.Status);
+            }
+
+            return (response, uploaded.Status);
+        }
+
+        private static Guid ReadUploadedAssetId(LlsdXml.Map response, int status)
+        {
+            var assetId = Field(response, "new_asset") switch
+            {
+                LlsdXml.Scalar<Guid> id => id.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var id) => id,
+                _ => Guid.Empty,
+            };
+            if (assetId == Guid.Empty)
+            {
+                throw InvalidCapability(status);
+            }
+            return assetId;
+        }
+
+        private static void RejectUploadCharge(LlsdXml.Map map, int status)
+        {
+            var charge = Field(map, "upload_price") switch
+            {
+                null => 0u,
+                LlsdXml.Scalar<int> { Data: >= 0 } value => (uint)value.Data,
+                LlsdXml.Scalar<uint> value => value.Data,
+                _ => throw InvalidCapability(status),
+            };
+            if (charge != 0)
+            {
+                throw new GridException(GridErrorCode.UploadChargeNotAllowed, httpStatus: status);
+            }
+        }
+    }
+}

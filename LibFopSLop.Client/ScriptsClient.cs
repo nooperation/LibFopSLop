@@ -1,0 +1,148 @@
+using System.Text;
+
+namespace LibFopSLop.Client
+{
+    [Flags]
+    public enum ScriptPermissions : uint
+    {
+        None = 0,
+        DebitMoney = 1 << 1,
+        TakeControls = 1 << 2,
+        RemapControls = 1 << 3,
+        TriggerAnimation = 1 << 4,
+        Attach = 1 << 5,
+        ReleaseOwnership = 1 << 6,
+        ChangeLinks = 1 << 7,
+        AddRemoveJoints = 1 << 8,
+        ChangePermissions = 1 << 9,
+        TrackCamera = 1 << 10,
+        ControlCamera = 1 << 11,
+        Teleport = 1 << 12,
+        OverrideAnimations = 1 << 15,
+        ForceSit = 1 << 17,
+        UseGameControls = 1 << 20,
+    }
+
+    public sealed record ScriptPermissionRequest(
+        Guid Id,
+        Guid ObjectId,
+        Guid ItemId,
+        string ObjectName,
+        string OwnerName,
+        ScriptPermissions Requested,
+        Guid ExperienceId,
+        DateTimeOffset ExpiresAt)
+    {
+        public override string ToString()
+        {
+            return nameof(ScriptPermissionRequest);
+        }
+    }
+
+    public sealed record ScriptPermissionRequestEvent(ScriptPermissionRequest Request) : ClientEvent;
+    public sealed record ScriptPermissionRequestClosedEvent(Guid RequestId, string Code) : ClientEvent;
+    public sealed record ScriptPermissionDiagnosticEvent(string Code) : ClientEvent;
+    public sealed record ScriptPermissionRevocationRequestedEvent(Guid ObjectId, ScriptPermissions Permissions) : ClientEvent;
+
+    public sealed class ScriptPermissionException : Exception
+    {
+        public ScriptPermissionException(string code) : base(code)
+        {
+            Code = code;
+        }
+
+        public string Code { get; }
+    }
+
+    public sealed class ScriptsClient
+    {
+        public const ScriptPermissions SupportedPermissions = ScriptPermissions.DebitMoney | ScriptPermissions.TakeControls | ScriptPermissions.RemapControls
+            | ScriptPermissions.TriggerAnimation | ScriptPermissions.Attach | ScriptPermissions.ReleaseOwnership | ScriptPermissions.ChangeLinks
+            | ScriptPermissions.AddRemoveJoints | ScriptPermissions.ChangePermissions | ScriptPermissions.TrackCamera | ScriptPermissions.ControlCamera
+            | ScriptPermissions.Teleport | ScriptPermissions.OverrideAnimations | ScriptPermissions.ForceSit | ScriptPermissions.UseGameControls;
+
+        private readonly SecondLifeClient _client;
+
+        /// <summary>Requests release of this avatar's controls from all scripts. Submission is not release confirmation; observe ScriptControlsChangedEvent.</summary>
+        public Task RequestControlReleaseAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().RequestScriptControlReleaseAsync(cancellationToken);
+        }
+
+        internal ScriptsClient(SecondLifeClient client)
+        {
+            _client = client;
+        }
+
+        /// <summary>Returns an immutable snapshot. Display names are unverified labels, not proof of ownership.</summary>
+        public IReadOnlyList<ScriptPermissionRequest> PendingPermissions => _client.GetConnectedSession().PendingScriptPermissions;
+        public IReadOnlyList<ScriptDialogRequest> PendingDialogs => _client.GetConnectedSession().PendingScriptDialogs;
+
+        /// <summary>Queues revocation of this avatar's animation permissions on one object's scripts. Does not stop active animations or prove script readback.</summary>
+        public Task RequestPermissionRevocationAsync(
+            Guid objectId,
+            ScriptPermissions permissions = ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            const ScriptPermissions Revocable = ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations;
+            if (permissions == ScriptPermissions.None || (permissions & ~Revocable) != ScriptPermissions.None)
+            {
+                throw new ArgumentOutOfRangeException(nameof(permissions), "The server supports revocation only for animation and animation-override permissions.");
+            }
+            return _client.GetConnectedSession().RequestScriptPermissionRevocationAsync(objectId, permissions, cancellationToken);
+        }
+
+        /// <summary>Replies using the original button index and exact server label. Completion means reply queued, not script-observed chat.</summary>
+        public Task ReplyDialogAsync(Guid requestId, int buttonIndex, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(buttonIndex);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(buttonIndex, 11);
+            return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, buttonIndex, null, dismiss: false, cancellationToken);
+        }
+
+        /// <summary>Submits a text-box answer, including an empty string. Text is limited to 250 UTF-8 bytes and is never silently truncated.</summary>
+        public Task SubmitTextAsync(Guid requestId, string text, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(text);
+            if (text.Contains('\0') == true)
+            {
+                throw new ArgumentException("Text-box replies cannot contain null characters.", nameof(text));
+            }
+            try
+            {
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(new UTF8Encoding(false, true).GetByteCount(text), 250, nameof(text));
+            }
+            catch (EncoderFallbackException)
+            {
+                throw new ArgumentException("Text-box replies must contain valid Unicode.", nameof(text));
+            }
+
+            return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, text, dismiss: false, cancellationToken);
+        }
+
+        /// <summary>Locally dismisses a pending dialog without sending a reply, matching the viewer's Ignore action.</summary>
+        public Task DismissDialogAsync(Guid requestId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
+            return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, null, dismiss: true, cancellationToken);
+        }
+
+        /// <summary>Explicitly grants a requested subset, or denies with None. Completion means reliable reply queued, not script-confirmed consent. Experience grants are unsupported.</summary>
+        public Task AnswerPermissionsAsync(Guid requestId, ScriptPermissions permissions, CancellationToken cancellationToken = default)
+        {
+            if (requestId == Guid.Empty)
+            {
+                throw new ArgumentException("A pending request ID is required.", nameof(requestId));
+            }
+            if ((permissions & ~SupportedPermissions) != ScriptPermissions.None)
+            {
+                throw new ArgumentOutOfRangeException(nameof(permissions), "Only supported ordinary script permissions may be granted.");
+            }
+
+            return _client.GetConnectedSession().AnswerScriptPermissionsAsync(requestId, permissions, cancellationToken);
+        }
+    }
+}

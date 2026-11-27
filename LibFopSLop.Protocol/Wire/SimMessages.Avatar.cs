@@ -26,10 +26,21 @@ namespace LibFopSLop.Protocol.Wire
 
         public static byte[] StopAnimation(Guid agent, Guid session, Guid animation)
         {
-            var body = AgentBody(agent, session, 20);
-            body[32] = 1;
-            WriteGuid(body.AsSpan(33), animation);
-            body[50] = 1; // One empty physical-avatar event, as in sendAnimationRequest.
+            return SetAnimation(agent, session, animation, false);
+        }
+
+        public static byte[] SetAnimation(Guid agent, Guid session, Guid animation, bool playing)
+        {
+            const byte AnimationCount = 1;
+            const byte PhysicalEventCount = 1;
+            const byte EmptyTypeDataLength = 0;
+            var body = AgentBody(agent, session, 4 * sizeof(byte) + GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(AnimationCount);
+            writer.Guid(animation);
+            writer.Bool(playing);
+            writer.BlockCount(PhysicalEventCount);
+            writer.UInt8(EmptyTypeDataLength);
             return body;
         }
 

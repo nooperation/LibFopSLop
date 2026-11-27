@@ -1,0 +1,105 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Theory]
+        [InlineData("success")]
+        [InlineData("failure")]
+        [InlineData("timeout")]
+        [InlineData("canceled")]
+        public async Task LocalTeleportRequiresOwnPeerReplyAndUpdatesMovement(string outcome)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updates = client.Subscribe<LocalTeleportCompletedEvent>();
+            await using var reader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.Movement.SetInputAsync(MovementControls.Forward, token);
+                Assert.Equal(1025u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+                var target = new Vector3(130, 132, 25);
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var pending = client.Movement.TeleportWithinRegionAsync(target, Vector3.UnitY, cancellation.Token);
+                var stop = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(1u << 14, Controls(stop));
+                var request = await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                Assert.Equal(64, request.Body.Length);
+                Assert.True((request.Flags & PacketFlags.Reliable) != 0);
+                Assert.False((request.Flags & PacketFlags.ZeroCoded) != 0);
+                Assert.Equal(GridFixture.RegionHandle, BinaryPrimitives.ReadUInt64LittleEndian(request.Body.AsSpan(32)));
+                Assert.Equal(130f, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(40)));
+                grid.Simulator.Ack(105, request.Sequence);
+                grid.Simulator.Send(MessageId.TeleportLocal, 106, LocalTeleportBody(GridFixture.Session, target));
+                grid.Simulator.Send(MessageId.TeleportLocal, 107, LocalTeleportBody(GridFixture.Agent, target)[..^1]);
+                grid.Simulator.Send(MessageId.StartPingCheck, 108, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.False(pending.IsCompleted);
+                Assert.Equal("LocalTeleportInProgress", (await Assert.ThrowsAsync<LocalTeleportException>(() => client.Movement.SetInputAsync(MovementControls.Forward, token))).Code);
+                if (outcome == "failure")
+                {
+                    var body = new byte[18];
+                    GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
+                    body[16] = 1;
+                    grid.Simulator.Send(MessageId.TeleportFailed, 109, body);
+                    Assert.Equal("LocalTeleportRejected", (await Assert.ThrowsAsync<LocalTeleportException>(() => pending)).Code);
+                }
+                else if (outcome == "timeout")
+                {
+                    grid.Clock.Advance(TimeSpan.FromSeconds(31));
+                    Assert.Equal("LocalTeleportConfirmationTimeout", (await Assert.ThrowsAsync<LocalTeleportException>(() => pending)).Code);
+                }
+                else if (outcome == "canceled")
+                {
+                    await cancellation.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                }
+                else
+                {
+                    grid.Simulator.Send(MessageId.TeleportLocal, 109, LocalTeleportBody(GridFixture.Agent, target));
+                    var result = await pending.WaitAsync(token);
+                    Assert.Equal(target, result.Position);
+                    Assert.Equal(GridFixture.RegionHandle, result.RegionHandle);
+                    Assert.Same(result, (await ExpectEventAsync<LocalTeleportCompletedEvent>(reader, _ => true)).Teleport);
+                    var refreshed = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                    Assert.Equal(1u << 13, Controls(refreshed));
+                    Assert.Equal(130f, BinaryPrimitives.ReadSingleLittleEndian(refreshed.Body.AsSpan(57)));
+                }
+                await client.Movement.StopAsync(token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LocalTeleportRejectsOutsideRegionAndInvalidDirectionBeforeConnecting()
+        {
+            await using var client = new SecondLifeClient();
+            var token = TestContext.Current.CancellationToken;
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Movement.TeleportWithinRegionAsync(new Vector3(256, 128, 25), cancellationToken: token));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Movement.TeleportWithinRegionAsync(new Vector3(128, 128, 25), Vector3.Zero, token));
+        }
+
+        private static byte[] LocalTeleportBody(Guid agent, Vector3 position)
+        {
+            var body = new byte[48];
+            agent.TryWriteBytes(body, bigEndian: true, out _);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(20), position.X);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(24), position.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(28), position.Z);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(36), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(44), 1u << 13);
+            return body;
+        }
+    }
+}

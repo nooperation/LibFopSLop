@@ -4,7 +4,16 @@ using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
-    internal readonly record struct SimSceneObject(uint LocalId, uint ParentId, Guid Id, Guid ItemId, bool IsAvatar, Vector3? Position);
+    internal readonly record struct SimSceneObject(uint LocalId, uint ParentId, Guid Id, Guid ItemId, bool IsAvatar, Vector3? Position)
+    {
+        public Vector3? Scale { get; init; }
+        public Quaternion? Rotation { get; init; }
+        public uint UpdateFlags { get; init; }
+        public Guid OwnerId { get; init; }
+        public byte? Material { get; init; }
+        public byte? ClickAction { get; init; }
+        public SimPrimitiveShape? Shape { get; init; }
+    }
 
     public static partial class SimMessages
     {
@@ -31,7 +40,8 @@ namespace LibFopSLop.Protocol.Wire
             {
                 if (packet.Message == MessageId.ObjectUpdateCompressed)
                 {
-                    if (TryReadField(ref body, 4, 2, out var compressed) == false || ReadCompressedObject(compressed, entries) == false)
+                    var compressedUpdateFlags = body.Length >= sizeof(uint) ? BinaryPrimitives.ReadUInt32LittleEndian(body) : 0;
+                    if (TryReadField(ref body, 4, 2, out var compressed) == false || ReadCompressedObject(compressed, compressedUpdateFlags, entries) == false)
                     {
                         return false;
                     }
@@ -40,18 +50,36 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 var header = body;
-                if (TryReadField(ref body, 40, 1, out var transform) == false || body.Length < 4)
+                if (TryReadField(ref body, 40, 1, out var transform) == false || body.Length < 2 * sizeof(uint))
+                {
+                    return false;
+                }
+
+                var fields = new FieldReader(header);
+                if (fields.TryUInt32(out var localId) == false
+                    || fields.TryUInt8(out var ignoredState) == false
+                    || fields.TryGuid(out var objectId) == false
+                    || fields.TryUInt32(out var ignoredCrc) == false
+                    || fields.TryUInt8(out var pcode) == false
+                    || fields.TryUInt8(out var material) == false
+                    || fields.TryUInt8(out var clickAction) == false
+                    || fields.TryVector(out var scale) == false)
                 {
                     return false;
                 }
 
                 var parent = BinaryPrimitives.ReadUInt32LittleEndian(body);
-                if (TrySkipObjectFields(ref body, out var nameValues) == false)
+                var updateFlags = BinaryPrimitives.ReadUInt32LittleEndian(body[sizeof(uint)..]);
+                const int ParentAndFlagsSize = 2 * sizeof(uint);
+                const int PrimitiveShapeSize = 23;
+                if (body.Length < ParentAndFlagsSize + PrimitiveShapeSize
+                    || TryReadPrimitiveShape(body.Slice(ParentAndFlagsSize, PrimitiveShapeSize), packed: false, out var shape) == false
+                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted) == false)
                 {
                     return false;
                 }
 
-                if (header[25] is 9 or 47)
+                if (pcode is 9 or 47)
                 {
                     var position = transform.Length switch
                     {
@@ -59,8 +87,19 @@ namespace LibFopSLop.Protocol.Wire
                         60 or 124 => FinitePosition(transform),
                         _ => null,
                     };
-                    entries.Add(new SimSceneObject(BinaryPrimitives.ReadUInt32LittleEndian(header), parent, ReadGuid(header[5..]),
-                        AttachmentItemId(nameValues), header[25] == 47, position));
+                    var rotationOffset = transform.Length is 76 or 140 ? 52 : 36;
+                    var rotation = transform.Length is 60 or 76 or 124 or 140 ? ReadObjectRotation(transform[rotationOffset..]) : null;
+                    entries.Add(new SimSceneObject(localId, parent, objectId,
+                        AttachmentItemId(nameValues), pcode == 47, position)
+                    {
+                        Scale = IsFinitePosition(scale) == true ? scale : null,
+                        Rotation = rotation,
+                        UpdateFlags = updateFlags,
+                        OwnerId = ownerId,
+                        Material = material,
+                        ClickAction = clickAction,
+                        Shape = sculpted == true ? null : shape,
+                    });
                 }
             }
 
@@ -68,17 +107,25 @@ namespace LibFopSLop.Protocol.Wire
             return body.IsEmpty;
         }
 
-        private static bool ReadCompressedObject(ReadOnlySpan<byte> body, List<SimSceneObject> entries)
+        private static bool ReadCompressedObject(ReadOnlySpan<byte> body, uint updateFlags, List<SimSceneObject> entries)
         {
-            if (body.Length < 22)
+            var fields = new FieldReader(body);
+            if (fields.TryGuid(out var objectId) == false || fields.TryUInt32(out var localId) == false
+                || fields.TryUInt8(out var pcode) == false || fields.TryUInt8(out var ignoredState) == false)
             {
                 return false;
             }
-            if (body[20] != 9)
+            if (pcode != 9)
             {
                 return true;
             }
             if (body.Length < 84)
+            {
+                return false;
+            }
+            if (fields.TryUInt32(out var ignoredCrc) == false
+                || fields.TryUInt8(out var material) == false
+                || fields.TryUInt8(out var clickAction) == false)
             {
                 return false;
             }
@@ -102,8 +149,17 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var item = (flags & 0x100) != 0 ? ReadCompressedAttachmentItem(body[parentOffset..], flags) : Guid.Empty;
-            entries.Add(new SimSceneObject(BinaryPrimitives.ReadUInt32LittleEndian(body[16..]), parent, ReadGuid(body), item, false, FinitePosition(body[40..])));
+            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape);
+            entries.Add(new SimSceneObject(localId, parent, objectId, item, false, FinitePosition(body[40..]))
+            {
+                Scale = FinitePosition(body[28..]),
+                Rotation = ReadObjectRotation(body[52..]),
+                UpdateFlags = updateFlags,
+                OwnerId = ReadGuid(body[68..]),
+                Material = material,
+                ClickAction = clickAction,
+                Shape = shape,
+            });
             return true;
         }
 
@@ -113,7 +169,7 @@ namespace LibFopSLop.Protocol.Wire
             return IsFinitePosition(position) ? position : null;
         }
 
-        internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out (uint Id, bool IsAvatar, Vector3 Position)[] deltas)
+        internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out (uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation)[] deltas)
         {
             deltas = [];
             if (ReadObjectHeader(ref body, region, out var count) == false)
@@ -121,7 +177,11 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var rows = new List<(uint, bool, Vector3)>(count);
+            const int CollisionPlaneSize = 4 * sizeof(float);
+            const int PackedVelocitySize = 3 * sizeof(ushort);
+            const int PackedAccelerationSize = 3 * sizeof(ushort);
+            const int PackedQuaternionSize = 4 * sizeof(ushort);
+            var rows = new List<(uint, bool, Vector3, Quaternion?)>(count);
             for (var i = 0; i < count; i++)
             {
                 if (TryReadField(ref body, 0, 1, out var transform) == false || TryReadField(ref body, 0, 2, out _) == false
@@ -130,16 +190,28 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                var avatar = transform[5] == 1;
-                var offset = avatar ? 22 : 6;
-                if (transform.Length < offset + 12)
+                var fields = new FieldReader(transform);
+                if (fields.TryUInt32(out var localId) == false
+                    || fields.TryUInt8(out var ignoredState) == false
+                    || fields.TryBool(out var avatar) == false
+                    || (avatar == true && fields.TrySkip(CollisionPlaneSize) == false)
+                    || fields.TryVector(out var position) == false)
                 {
                     return false;
                 }
 
-                if (FinitePosition(transform[offset..]) is { } position)
+                Quaternion? rotation = null;
+                if (fields.Remaining >= PackedVelocitySize + PackedAccelerationSize + PackedQuaternionSize)
                 {
-                    rows.Add((BinaryPrimitives.ReadUInt32LittleEndian(transform), avatar, position));
+                    fields.TrySkip(PackedVelocitySize + PackedAccelerationSize);
+                    if (fields.TryPackedQuaternion(out var packedRotation) == true)
+                    {
+                        rotation = packedRotation;
+                    }
+                }
+                if (IsFinitePosition(position) == true)
+                {
+                    rows.Add((localId, avatar, position, rotation));
                 }
             }
 
@@ -147,8 +219,9 @@ namespace LibFopSLop.Protocol.Wire
             return body.IsEmpty;
         }
 
-        private static Guid ReadCompressedAttachmentItem(ReadOnlySpan<byte> tail, uint flags)
+        private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape)
         {
+            shape = null;
             if ((flags & 2) != 0)
             {
                 if (SkipBytes(ref tail, 1) == false)
@@ -172,9 +245,18 @@ namespace LibFopSLop.Protocol.Wire
 
             var parameters = tail[0];
             tail = tail[1..];
+            const ushort SculptParameterType = 0x30;
+            var sculpted = false;
             for (var i = 0; i < parameters; i++)
             {
-                if (SkipBytes(ref tail, 2) == false || SkipPackedBinary(ref tail) == false)
+                if (tail.Length < sizeof(ushort))
+                {
+                    return Guid.Empty;
+                }
+
+                var parameterType = BinaryPrimitives.ReadUInt16LittleEndian(tail);
+                sculpted |= parameterType == SculptParameterType;
+                if (SkipBytes(ref tail, sizeof(ushort)) == false || SkipPackedBinary(ref tail) == false)
                 {
                     return Guid.Empty;
                 }
@@ -185,7 +267,24 @@ namespace LibFopSLop.Protocol.Wire
                 return Guid.Empty;
             }
 
-            return TryReadPackedString(ref tail, out var nameValues) ? AttachmentItemId(nameValues) : Guid.Empty;
+            var itemId = Guid.Empty;
+            if ((flags & 0x100) != 0)
+            {
+                if (TryReadPackedString(ref tail, out var nameValues) == false)
+                {
+                    return Guid.Empty;
+                }
+
+                itemId = AttachmentItemId(nameValues);
+            }
+
+            const int PrimitiveShapeSize = 23;
+            if (sculpted == false && tail.Length >= PrimitiveShapeSize)
+            {
+                TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
+            }
+
+            return itemId;
         }
 
         private static bool TryReadPackedString(ref ReadOnlySpan<byte> tail, out ReadOnlySpan<byte> text)
@@ -227,7 +326,19 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
+            return TrySkipObjectFields(ref body, out nameValues, out _);
+        }
+
+        private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
+        {
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _);
+        }
+
+        private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
+        {
             nameValues = default;
+            ownerId = Guid.Empty;
+            sculpted = false;
             if (TryReadField(ref body, 31, 2, out _) == false
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 0, 2, out nameValues) == false
@@ -235,14 +346,45 @@ namespace LibFopSLop.Protocol.Wire
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 4, 1, out _) == false
                 || TryReadField(ref body, 0, 1, out _) == false
-                || TryReadField(ref body, 0, 1, out _) == false
+                || TryReadField(ref body, 0, 1, out var extraParameters) == false
                 || body.Length < 66)
             {
                 return false;
             }
 
+            ownerId = ReadGuid(body[GuidSize..]);
+            sculpted = HasSculptParameters(extraParameters);
             body = body[66..];
             return true;
+        }
+
+        private static bool HasSculptParameters(ReadOnlySpan<byte> parameters)
+        {
+            const ushort SculptParameterType = 0x30;
+            if (parameters.IsEmpty == true)
+            {
+                return false;
+            }
+
+            var reader = new FieldReader(parameters);
+            if (reader.TryBlockCount(out var count) == false)
+            {
+                return true;
+            }
+
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryUInt16(out var type) == false
+                    || reader.TryUInt32(out var size) == false
+                    || size > int.MaxValue
+                    || reader.TrySkip((int)size) == false
+                    || type == SculptParameterType)
+                {
+                    return true;
+                }
+            }
+
+            return reader.Remaining != 0;
         }
 
         private static Guid AttachmentItemId(ReadOnlySpan<byte> nameValues)

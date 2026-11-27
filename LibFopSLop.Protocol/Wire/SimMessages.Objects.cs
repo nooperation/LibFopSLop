@@ -1,0 +1,428 @@
+using System.Numerics;
+
+namespace LibFopSLop.Protocol.Wire
+{
+    internal sealed record SimPrimitiveShape
+    {
+        public byte PathCurve { get; init; } = 0x10;
+        public byte ProfileCurve { get; init; } = 1;
+        public ushort PathBegin { get; init; }
+        public ushort PathEnd { get; init; }
+        public byte PathScaleX { get; init; } = 100;
+        public byte PathScaleY { get; init; } = 100;
+        public byte PathShearX { get; init; }
+        public byte PathShearY { get; init; }
+        public sbyte PathTwist { get; init; }
+        public sbyte PathTwistBegin { get; init; }
+        public sbyte PathRadiusOffset { get; init; }
+        public sbyte PathTaperX { get; init; }
+        public sbyte PathTaperY { get; init; }
+        public byte PathRevolutions { get; init; }
+        public sbyte PathSkew { get; init; }
+        public ushort ProfileBegin { get; init; }
+        public ushort ProfileEnd { get; init; }
+        public ushort ProfileHollow { get; init; }
+    }
+
+    internal sealed record SimObjectProperties(
+        Guid Id,
+        Guid CreatorId,
+        Guid OwnerId,
+        Guid GroupId,
+        ulong CreationDate,
+        uint BaseMask,
+        uint OwnerMask,
+        uint GroupMask,
+        uint EveryoneMask,
+        uint NextOwnerMask,
+        byte SaleType,
+        int SalePrice,
+        uint Category,
+        short InventorySerial,
+        Guid ItemId,
+        Guid FolderId,
+        Guid FromTaskId,
+        Guid LastOwnerId,
+        string Name,
+        string Description,
+        string TouchName,
+        string SitName)
+    {
+        public int OwnershipCost { get; init; }
+        public byte AggregatePermissions { get; init; }
+        public byte AggregateTexturePermissions { get; init; }
+        public byte AggregateOwnerTexturePermissions { get; init; }
+        public IReadOnlyList<Guid> TextureIds { get; init; } = Array.Empty<Guid>();
+    }
+
+    public static partial class SimMessages
+    {
+        internal static byte[] AddObject(Guid agent, Guid session, Guid group, Vector3 rayStart, Vector3 rayEnd, bool bypassRaycast,
+            Vector3 scale, Quaternion rotation, byte material, SimPrimitiveShape shape)
+        {
+            const byte VolumePCode = 9;
+            const uint CreateSelected = 1u << 1;
+            const byte RayEndIsIntersection = 0;
+            const byte DefaultState = 0;
+            const int ObjectAddFieldsSize = 96;
+            var body = AgentBody(agent, session, GuidSize + ObjectAddFieldsSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.UInt8(VolumePCode);
+            writer.UInt8(material);
+            writer.UInt32(CreateSelected);
+            WritePrimitiveShape(ref writer, shape);
+            writer.Bool(bypassRaycast);
+            writer.Vector(rayStart);
+            writer.Vector(rayEnd);
+            writer.Guid(Guid.Empty);
+            writer.UInt8(RayEndIsIntersection);
+            writer.Vector(scale);
+            writer.Quaternion(rotation);
+            writer.UInt8(DefaultState);
+            return body;
+        }
+
+        internal static byte[] ObjectIds(Guid agent, Guid session, IReadOnlyList<uint> localIds, bool delete = false)
+        {
+            var forceFieldSize = delete ? sizeof(byte) : 0;
+            var body = AgentBody(agent, session, forceFieldSize + BlockCountSize + sizeof(uint) * localIds.Count);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            if (delete == true)
+            {
+                writer.Bool(false);
+            }
+
+            writer.BlockCount(checked((byte)localIds.Count));
+            foreach (var localId in localIds)
+            {
+                writer.UInt32(localId);
+            }
+
+            return body;
+        }
+
+        internal static byte[] ObjectText(Guid agent, Guid session, uint localId, string text)
+        {
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + sizeof(byte) + StringPayloadSize(text, terminateEmpty: true));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            writer.String8(text, terminateEmpty: true);
+            return body;
+        }
+
+        internal static byte[] ObjectPermissions(Guid agent, Guid session, uint localId, byte field, bool set, uint mask)
+        {
+            const bool OverridePermissions = false;
+            var body = AgentBody(agent, session, sizeof(byte) + BlockCountSize + sizeof(uint) + 2 * sizeof(byte) + sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Bool(OverridePermissions);
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            writer.UInt8(field);
+            writer.Bool(set);
+            writer.UInt32(mask);
+            return body;
+        }
+
+        internal static byte[] ObjectShape(Guid agent, Guid session, uint localId, SimPrimitiveShape shape)
+        {
+            const int PrimitiveShapeSize = 23;
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + PrimitiveShapeSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            WritePrimitiveShape(ref writer, shape);
+            return body;
+        }
+
+        internal static bool TryReadPrimitiveShape(ReadOnlySpan<byte> bytes, bool packed, out SimPrimitiveShape? shape)
+        {
+            shape = null;
+            var fields = new FieldReader(bytes);
+            var profileCurve = (byte)0;
+            if (fields.TryUInt8(out var pathCurve) == false
+                || (packed == false && fields.TryUInt8(out profileCurve) == false)
+                || fields.TryUInt16(out var pathBegin) == false
+                || fields.TryUInt16(out var pathEnd) == false
+                || fields.TryUInt8(out var pathScaleX) == false
+                || fields.TryUInt8(out var pathScaleY) == false
+                || fields.TryUInt8(out var pathShearX) == false
+                || fields.TryUInt8(out var pathShearY) == false
+                || fields.TryInt8(out var pathTwist) == false
+                || fields.TryInt8(out var pathTwistBegin) == false
+                || fields.TryInt8(out var pathRadiusOffset) == false
+                || fields.TryInt8(out var pathTaperX) == false
+                || fields.TryInt8(out var pathTaperY) == false
+                || fields.TryUInt8(out var pathRevolutions) == false
+                || fields.TryInt8(out var pathSkew) == false
+                || (packed == true && fields.TryUInt8(out profileCurve) == false)
+                || fields.TryUInt16(out var profileBegin) == false
+                || fields.TryUInt16(out var profileEnd) == false
+                || fields.TryUInt16(out var profileHollow) == false
+                || fields.Remaining != 0)
+            {
+                return false;
+            }
+
+            shape = new SimPrimitiveShape
+            {
+                PathCurve = pathCurve,
+                ProfileCurve = profileCurve,
+                PathBegin = pathBegin,
+                PathEnd = pathEnd,
+                PathScaleX = pathScaleX,
+                PathScaleY = pathScaleY,
+                PathShearX = pathShearX,
+                PathShearY = pathShearY,
+                PathTwist = pathTwist,
+                PathTwistBegin = pathTwistBegin,
+                PathRadiusOffset = pathRadiusOffset,
+                PathTaperX = pathTaperX,
+                PathTaperY = pathTaperY,
+                PathRevolutions = pathRevolutions,
+                PathSkew = pathSkew,
+                ProfileBegin = profileBegin,
+                ProfileEnd = profileEnd,
+                ProfileHollow = profileHollow,
+            };
+            return true;
+        }
+
+        internal static byte[] ObjectMaterial(Guid agent, Guid session, uint localId, byte material)
+        {
+            return ObjectByteProperty(agent, session, localId, material);
+        }
+
+        internal static byte[] ObjectClickAction(Guid agent, Guid session, uint localId, byte action)
+        {
+            return ObjectByteProperty(agent, session, localId, action);
+        }
+
+        private static byte[] ObjectByteProperty(Guid agent, Guid session, uint localId, byte value)
+        {
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + sizeof(byte));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            writer.UInt8(value);
+            return body;
+        }
+
+        internal static byte[] ObjectPhysics(Guid agent, Guid session, uint localId, bool physics, bool temporary, bool phantom,
+            byte shapeType, float density, float friction, float restitution, float gravityMultiplier)
+        {
+            const byte ExtraPhysicsBlockCount = 1;
+            const bool ObsoleteCastsShadows = false;
+            var body = AgentBody(agent, session, sizeof(uint) + 4 * sizeof(byte) + BlockCountSize + sizeof(byte) + 4 * sizeof(float));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt32(localId);
+            writer.Bool(physics);
+            writer.Bool(temporary);
+            writer.Bool(phantom);
+            writer.Bool(ObsoleteCastsShadows);
+            writer.BlockCount(ExtraPhysicsBlockCount);
+            writer.UInt8(shapeType);
+            writer.Float32(density);
+            writer.Float32(friction);
+            writer.Float32(restitution);
+            writer.Float32(gravityMultiplier);
+            return body;
+        }
+
+        internal static byte[] ObjectBehavior(Guid agent, Guid session, uint localId, bool physics, bool temporary, bool phantom)
+        {
+            const byte ExtraPhysicsBlockCount = 0;
+            const bool ObsoleteCastsShadows = false;
+            var body = AgentBody(agent, session, sizeof(uint) + 4 * sizeof(byte) + BlockCountSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt32(localId);
+            writer.Bool(physics);
+            writer.Bool(temporary);
+            writer.Bool(phantom);
+            writer.Bool(ObsoleteCastsShadows);
+            writer.BlockCount(ExtraPhysicsBlockCount);
+            return body;
+        }
+
+        internal static byte[] RequestObject(Guid agent, Guid session, uint localId)
+        {
+            const byte FullCacheMiss = 0;
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(byte) + sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(1);
+            writer.UInt8(FullCacheMiss);
+            writer.UInt32(localId);
+            return body;
+        }
+
+        internal static byte[] ObjectTransform(Guid agent, Guid session, uint localId, Vector3? position, Quaternion? rotation, Vector3? scale, bool linkedSet, bool uniformScale)
+        {
+            const byte PositionFlag = 1;
+            const byte RotationFlag = 2;
+            const byte ScaleFlag = 4;
+            const byte LinkedSetFlag = 8;
+            const byte UniformScaleFlag = 16;
+            var fieldCount = (position.HasValue ? 1 : 0) + (rotation.HasValue ? 1 : 0) + (scale.HasValue ? 1 : 0);
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + 2 * sizeof(byte) + fieldCount * VectorSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            var flags = (byte)((position.HasValue ? PositionFlag : 0) | (rotation.HasValue ? RotationFlag : 0)
+                | (scale.HasValue ? ScaleFlag : 0) | (linkedSet ? LinkedSetFlag : 0) | (uniformScale ? UniformScaleFlag : 0));
+            writer.BlockCount(1);
+            writer.UInt32(localId);
+            writer.UInt8(flags);
+            writer.UInt8(checked((byte)(fieldCount * VectorSize)));
+            if (position is { } newPosition)
+            {
+                writer.Vector(newPosition);
+            }
+            if (rotation is { } newRotation)
+            {
+                writer.Quaternion(newRotation);
+            }
+            if (scale is { } newScale)
+            {
+                writer.Vector(newScale);
+            }
+
+            return body;
+        }
+
+        internal static bool TryReadObjectProperties(ReadOnlySpan<byte> body, out SimObjectProperties[] properties)
+        {
+            properties = [];
+            var reader = new FieldReader(body);
+            if (reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new List<SimObjectProperties>(count);
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryGuid(out var id) == false
+                    || reader.TryGuid(out var creator) == false
+                    || reader.TryGuid(out var owner) == false
+                    || reader.TryGuid(out var group) == false
+                    || reader.TryUInt64(out var createdAt) == false
+                    || reader.TryUInt32(out var baseMask) == false
+                    || reader.TryUInt32(out var ownerMask) == false
+                    || reader.TryUInt32(out var groupMask) == false
+                    || reader.TryUInt32(out var everyoneMask) == false
+                    || reader.TryUInt32(out var nextOwnerMask) == false
+                    || reader.TryInt32(out var ownershipCost) == false
+                    || reader.TryUInt8(out var saleType) == false
+                    || reader.TryInt32(out var salePrice) == false
+                    || reader.TryUInt8(out var aggregatePermissions) == false
+                    || reader.TryUInt8(out var aggregateTexturePermissions) == false
+                    || reader.TryUInt8(out var aggregateOwnerTexturePermissions) == false
+                    || reader.TryUInt32(out var category) == false
+                    || reader.TryInt16(out var inventorySerial) == false
+                    || reader.TryGuid(out var item) == false
+                    || reader.TryGuid(out var folder) == false
+                    || reader.TryGuid(out var fromTask) == false
+                    || reader.TryGuid(out var lastOwner) == false
+                    || reader.TryString8(out var name) == false
+                    || reader.TryString8(out var description) == false
+                    || reader.TryString8(out var touchName) == false
+                    || reader.TryString8(out var sitName) == false
+                    || reader.TryBinary8(out var textureData) == false
+                    || textureData.Length % GuidSize != 0
+                    || id == Guid.Empty)
+                {
+                    return false;
+                }
+
+                var textures = new Guid[textureData.Length / GuidSize];
+                for (var textureIndex = 0; textureIndex < textures.Length; textureIndex++)
+                {
+                    textures[textureIndex] = ReadGuid(textureData[(textureIndex * GuidSize)..]);
+                }
+
+                rows.Add(new SimObjectProperties(id, creator, owner, group, createdAt, baseMask, ownerMask, groupMask, everyoneMask, nextOwnerMask,
+                    saleType, salePrice, category, inventorySerial, item, folder, fromTask, lastOwner, name, description, touchName, sitName)
+                {
+                    OwnershipCost = ownershipCost,
+                    AggregatePermissions = aggregatePermissions,
+                    AggregateTexturePermissions = aggregateTexturePermissions,
+                    AggregateOwnerTexturePermissions = aggregateOwnerTexturePermissions,
+                    TextureIds = Array.AsReadOnly(textures),
+                });
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            properties = rows.ToArray();
+            return true;
+        }
+
+        internal static bool TryReadKilledObjectIds(ReadOnlySpan<byte> body, out uint[] localIds)
+        {
+            localIds = [];
+            var reader = new FieldReader(body);
+            if (reader.TryBlockCount(out var count) == false || reader.Remaining != count * sizeof(uint))
+            {
+                return false;
+            }
+
+            var rows = new uint[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryUInt32(out rows[index]) == false)
+                {
+                    return false;
+                }
+            }
+
+            localIds = rows;
+            return true;
+        }
+
+        private static void WritePrimitiveShape(ref FieldWriter writer, SimPrimitiveShape shape)
+        {
+            writer.UInt8(shape.PathCurve);
+            writer.UInt8(shape.ProfileCurve);
+            writer.UInt16(shape.PathBegin);
+            writer.UInt16(shape.PathEnd);
+            writer.UInt8(shape.PathScaleX);
+            writer.UInt8(shape.PathScaleY);
+            writer.UInt8(shape.PathShearX);
+            writer.UInt8(shape.PathShearY);
+            writer.UInt8(unchecked((byte)shape.PathTwist));
+            writer.UInt8(unchecked((byte)shape.PathTwistBegin));
+            writer.UInt8(unchecked((byte)shape.PathRadiusOffset));
+            writer.UInt8(unchecked((byte)shape.PathTaperX));
+            writer.UInt8(unchecked((byte)shape.PathTaperY));
+            writer.UInt8(shape.PathRevolutions);
+            writer.UInt8(unchecked((byte)shape.PathSkew));
+            writer.UInt16(shape.ProfileBegin);
+            writer.UInt16(shape.ProfileEnd);
+            writer.UInt16(shape.ProfileHollow);
+        }
+
+        internal static Quaternion? ReadObjectRotation(ReadOnlySpan<byte> packed)
+        {
+            return ReadObjectRotation(ReadVector(packed));
+        }
+
+        private static Quaternion? ReadObjectRotation(Vector3 vector)
+        {
+            if (IsFinitePosition(vector) == false)
+            {
+                return null;
+            }
+
+            var lengthSquared = vector.LengthSquared();
+            if (lengthSquared > 1.01f)
+            {
+                return null;
+            }
+
+            return Quaternion.Normalize(new Quaternion(vector, MathF.Sqrt(MathF.Max(0, 1 - lengthSquared))));
+        }
+    }
+}

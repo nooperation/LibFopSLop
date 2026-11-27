@@ -27,7 +27,13 @@ namespace LibFopSLop.Client
 
     public sealed record ConnectionEvent(ConnectionStage Stage) : ClientEvent;
 
-    public sealed record RegionEnteredEvent(string Name, ulong RegionHandle) : ClientEvent;
+    public sealed record RegionEnteredEvent(string Name, ulong RegionHandle) : ClientEvent
+    {
+        private const ulong SkipScriptsFlag = 1UL << 13;
+
+        public ulong Flags { get; init; }
+        public bool ScriptExecutionDisabled => (Flags & SkipScriptsFlag) != 0;
+    }
 
     public sealed record ConnectionFailureEvent(ConnectionStage Stage, string Code) : ClientEvent
     {

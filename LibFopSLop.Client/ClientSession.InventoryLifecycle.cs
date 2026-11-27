@@ -47,17 +47,7 @@ namespace LibFopSLop.Client
                 }
 
                 var login = _login!;
-                var callbackId = unchecked((uint)Interlocked.Increment(ref _inventoryCopySequence));
-                if (callbackId == 0)
-                {
-                    callbackId = unchecked((uint)Interlocked.Increment(ref _inventoryCopySequence));
-                }
-
-                var reply = new TaskCompletionSource<InventoryCopyReply>(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (_inventoryCopies.TryAdd(callbackId, reply) == false)
-                {
-                    throw new InvalidOperationException("The inventory copy callback is already in use.");
-                }
+                var (callbackId, reply) = RegisterInventoryItemCallback();
 
                 try
                 {
@@ -91,9 +81,31 @@ namespace LibFopSLop.Client
             }
         }
 
+        private (uint Id, TaskCompletionSource<InventoryCopyReply> Reply) RegisterInventoryItemCallback()
+        {
+            var callbackId = unchecked((uint)Interlocked.Increment(ref _inventoryCopySequence));
+            if (callbackId == 0)
+            {
+                callbackId = unchecked((uint)Interlocked.Increment(ref _inventoryCopySequence));
+            }
+            var reply = new TaskCompletionSource<InventoryCopyReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_inventoryCopies.TryAdd(callbackId, reply) == false)
+            {
+                throw new InvalidOperationException("The inventory item callback is already in use.");
+            }
+            return (callbackId, reply);
+        }
+
         private void ObserveInventoryCopies(Packet packet, Guid agent)
         {
-            if (SimMessages.TryReadInventoryCopyReplies(packet.Body, agent, packet.Message == MessageId.BulkUpdateInventory, out var replies) == false)
+            var decoded = SimMessages.TryReadInventoryCopyReplies(packet.Body, agent, packet.Message == MessageId.BulkUpdateInventory, out var replies, out var transactionId);
+            if (_objectInventoryCopies.IsEmpty == false)
+            {
+                var pending = _objectInventoryCopies.Values.FirstOrDefault();
+                _events.TryWrite(new ObjectInventoryCopyReplyObservedEvent(decoded, _objectInventoryCopies.ContainsKey(transactionId), replies.Length,
+                    replies.Count(reply => reply.FolderId == pending?.FolderId), replies.Count(reply => reply.Callback == 0)));
+            }
+            if (decoded == false)
             {
                 return;
             }
@@ -102,11 +114,14 @@ namespace LibFopSLop.Client
             {
                 CompleteInventoryCopy(reply);
             }
+            ObserveObjectInventoryCopy(transactionId, replies);
         }
 
         private void ObserveInventoryCopyEvent(SimulatorQueueMessage message)
         {
-            if (_inventoryCopies.IsEmpty == true || message.Name is not ("BulkUpdateInventory" or "UpdateCreateInventoryItem") || message.Body is not LlsdXml.Map body)
+            if ((_inventoryCopies.IsEmpty == true && _objectInventoryCopies.IsEmpty == true)
+                || message.Name is not ("BulkUpdateInventory" or "UpdateCreateInventoryItem")
+                || message.Body is not LlsdXml.Map body)
             {
                 return;
             }
@@ -124,13 +139,17 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            var replies = new List<InventoryCopyReply>();
             foreach (var entry in items.Items)
             {
                 if (entry is LlsdXml.Map item && InventoryAis.Bits(item, "CallbackID") is { } callback)
                 {
-                    CompleteInventoryCopy(new InventoryCopyReply(callback, ConversationId(item, "ItemID"), ConversationId(item, "FolderID")));
+                    var reply = new InventoryCopyReply(callback, ConversationId(item, "ItemID"), ConversationId(item, "FolderID"), ConversationId(item, "AssetID"));
+                    CompleteInventoryCopy(reply);
+                    replies.Add(reply);
                 }
             }
+            ObserveObjectInventoryCopy(ConversationId(agent, "TransactionID"), replies.ToArray());
         }
 
         private void CompleteInventoryCopy(InventoryCopyReply reply)

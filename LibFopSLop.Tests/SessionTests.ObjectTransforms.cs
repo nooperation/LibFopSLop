@@ -1,0 +1,151 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Text;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public async Task ObjectTransformUsesViewerFieldOrderAndRequiresMatchingFullStateReadback()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var original = new Vector3(120, 130, 25);
+                var position = original + Vector3.UnitX;
+                var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+                var scale = new Vector3(0.75f);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, original, ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var edit = client.Objects.SetTransformAsync(s_objectId, new ObjectTransform(position, Quaternion.Negate(rotation), scale) { UniformScale = true }, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
+                var update = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(63, update.Body.Length);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(33)));
+                Assert.Equal((byte)29, update.Body[37]);
+                Assert.Equal((byte)24, update.Body[38]);
+                Assert.Equal(position.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(39)));
+                Assert.Equal(position.Y, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(43)));
+                Assert.Equal(position.Z, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(47)));
+                Assert.Equal(scale.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(51)));
+                grid.Simulator.Ack(106, update.Sequence);
+                var rotate = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(51, rotate.Body.Length);
+                Assert.Equal((byte)10, rotate.Body[37]);
+                Assert.Equal((byte)12, rotate.Body[38]);
+                Assert.Equal(rotation.Z, BinaryPrimitives.ReadSingleLittleEndian(rotate.Body.AsSpan(47)), 5);
+                grid.Simulator.Ack(107, rotate.Sequence);
+                var refresh = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.Equal(38, refresh.Body.Length);
+                Assert.Equal((byte)0, refresh.Body[33]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(refresh.Body.AsSpan(34)));
+                Assert.False(edit.IsCompleted);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(43, s_objectId, original, ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Position == original && value.Object.Properties is not null);
+                Assert.False(edit.IsCompleted);
+                while (grid.Clock.HasOneShotTimer(TimeSpan.FromMilliseconds(200)) == false)
+                {
+                    token.ThrowIfCancellationRequested();
+                    await Task.Yield();
+                }
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(200));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(43, s_objectId, position, ObjectFlags.None, scale, rotation));
+                var confirmed = await edit;
+                Assert.Equal(position, confirmed.Position);
+                Assert.Equal(scale, confirmed.Scale);
+                Assert.True(MathF.Abs(Quaternion.Dot(rotation, confirmed.Rotation!.Value)) > 0.999999f);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NewerTerseTransformPreservesOlderFullMetadataAndCannotResurrectKilledObjects()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var original = new Vector3(120, 130, 25);
+                var position = original + Vector3.UnitX;
+                var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+                var scale = new Vector3(0.75f);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, original, ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 107, ObjectTerse(43, position, rotation));
+                var moved = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Moved);
+                Assert.Equal(position, moved.Object.Position);
+                Assert.True(MathF.Abs(Quaternion.Dot(rotation, moved.Object.Rotation!.Value)) > 0.999999f);
+                grid.Simulator.Send(MessageId.KillObject, 105, [1, 43, 0, 0, 0]);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, original, ObjectFlags.OwnedByYou, scale));
+                var merged = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Scale == scale);
+                Assert.Equal(position, merged.Object.Position);
+                Assert.Equal(moved.Object.Rotation, merged.Object.Rotation);
+                Assert.Equal(ObjectFlags.OwnedByYou, merged.Object.Flags);
+                grid.Simulator.Send(MessageId.KillObject, 108, [1, 43, 0, 0, 0]);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Removed);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 109, ObjectTerse(43, original, Quaternion.Identity));
+                grid.Simulator.Send(MessageId.StartPingCheck, 110, [1, 0, 0, 0, 0]);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Empty(client.Objects.GetObserved());
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            writer.Write(GridFixture.RegionHandle);
+            writer.Write((ushort)0);
+            writer.Write((byte)1);
+            writer.Write((byte)44);
+            writer.Write(localId);
+            writer.Write((byte)0);
+            writer.Write(false);
+            writer.Write(position.X);
+            writer.Write(position.Y);
+            writer.Write(position.Z);
+            const int VelocityAndAccelerationComponents = 6;
+            for (var component = 0; component < VelocityAndAccelerationComponents; component++)
+            {
+                writer.Write((ushort)32768);
+            }
+
+            foreach (var component in new[] { rotation.X, rotation.Y, rotation.Z, rotation.W })
+            {
+                writer.Write(checked((ushort)MathF.Round((component + 1) * 0.5f * ushort.MaxValue)));
+            }
+            const int AngularVelocityComponents = 3;
+            for (var component = 0; component < AngularVelocityComponents; component++)
+            {
+                writer.Write((ushort)32768);
+            }
+
+            writer.Write((ushort)0);
+            return stream.ToArray();
+        }
+    }
+}

@@ -6,6 +6,9 @@ namespace LibFopSLop.Client
 
     public sealed record InventoryOfferResponseEvent(Guid SenderId, Guid TransactionId, bool Accepted) : ClientEvent;
 
+    /// <summary>Confirms this client's resident-offer decision through delivered-item parent readback, not a sender acknowledgement.</summary>
+    public sealed record InventoryOfferHandledEvent(Guid TransactionId, Guid ItemId, bool Accepted, Guid ParentFolderId) : ClientEvent;
+
     public sealed record FriendshipOfferEvent(Guid SenderId, string SenderName, Guid TransactionId, string Text) : ClientEvent;
 
     public sealed record FriendshipAcceptedEvent(Guid SenderId, string SenderName) : ClientEvent;

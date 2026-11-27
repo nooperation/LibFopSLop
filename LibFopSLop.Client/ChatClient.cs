@@ -1,4 +1,5 @@
 using System.Text;
+using System.Collections.Concurrent;
 
 namespace LibFopSLop.Client
 {
@@ -7,6 +8,7 @@ namespace LibFopSLop.Client
         private const int MaxChatBytes = 1023;
 
         private readonly SecondLifeClient _client;
+        private readonly ConcurrentDictionary<Guid, byte> _muted = new();
 
         internal ChatClient(SecondLifeClient client)
         {
@@ -16,6 +18,32 @@ namespace LibFopSLop.Client
         private ClientSession GetConnectedSession()
         {
             return _client.GetConnectedSession();
+        }
+
+        /// <summary>Locally suppresses text from a resident or object, including nearby chat from objects owned by that resident. Does not change the grid mute list.</summary>
+        public void Mute(Guid id)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            _client.ThrowIfDisposed();
+            _muted.TryAdd(id, 0);
+        }
+
+        public void Unmute(Guid id)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            _client.ThrowIfDisposed();
+            _muted.TryRemove(id, out _);
+        }
+
+        public bool IsMuted(Guid id)
+        {
+            _client.ThrowIfDisposed();
+            return ContainsMuted(id);
+        }
+
+        internal bool ContainsMuted(Guid id)
+        {
+            return _muted.ContainsKey(id);
         }
 
         public Task SetTypingAsync(Guid recipient, bool typing, CancellationToken cancellationToken = default)

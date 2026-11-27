@@ -126,10 +126,16 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName)
         {
+            return TryReadHandshake(body, out supportsServerBake, out regionName, out _);
+        }
+
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName, out ulong regionFlags)
+        {
             supportsServerBake = false;
             regionName = string.Empty;
+            regionFlags = 0;
             var reader = new FieldReader(body);
-            if (reader.TryUInt32(out var ignoredRegionFlags) == false
+            if (reader.TryUInt32(out var legacyRegionFlags) == false
                 || reader.TryUInt8(out var ignoredSimAccess) == false
                 || reader.TryString8(out var name) == false
                 || reader.TryGuid(out var ignoredSimOwner) == false
@@ -160,6 +166,7 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             regionName = name;
+            regionFlags = legacyRegionFlags;
             // The template reader permits missing trailing blocks for older simulators.
             if (reader.AtEnd == true)
             {
@@ -194,13 +201,14 @@ namespace LibFopSLop.Protocol.Wire
 
             for (var index = 0; index < regionInfo4Count; index++)
             {
-                if (reader.TryUInt64(out var ignoredExtendedFlags) == false || reader.TryUInt64(out var protocols) == false)
+                if (reader.TryUInt64(out var extendedFlags) == false || reader.TryUInt64(out var protocols) == false)
                 {
                     return false;
                 }
 
                 if (index == 0)
                 {
+                    regionFlags = extendedFlags;
                     supportsServerBake = (protocols & 1) != 0;
                 }
             }

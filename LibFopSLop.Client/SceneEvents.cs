@@ -41,7 +41,7 @@ namespace LibFopSLop.Client
                 case MessageId.ImprovedTerseObjectUpdate:
                     if (SimMessages.TryReadSceneDeltas(packet.Body, region, out var deltas))
                     {
-                        foreach (var (localId, avatar, position) in deltas)
+                        foreach (var (localId, avatar, position, ignoredRotation) in deltas)
                         {
                             if (_entities.TryGetValue(localId, out var prior) && prior.IsAvatar == avatar && IsNewer(packet.Sequence, prior.Sequence))
                             {
