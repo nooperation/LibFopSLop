@@ -17,6 +17,9 @@ namespace LibFopSLop.Client
 
     public sealed record SceneTrackingLimitEvent(ulong RegionHandle, int Capacity) : ClientEvent;
 
+    /// <summary>Every tracked entity was dropped because the agent changed region.</summary>
+    public sealed record SceneClearedEvent(ulong RegionHandle) : ClientEvent;
+
     internal sealed class SceneTracker(Action<ClientEvent> publish)
     {
         private const int Capacity = 32768;
@@ -24,6 +27,14 @@ namespace LibFopSLop.Client
         private readonly Dictionary<uint, uint> _killed = [];
         private bool _reportedLimit;
 
+        /// <summary>Drops every tracked entity when the agent moves to another region.</summary>
+        public void Reset(ulong region)
+        {
+            _entities.Clear();
+            _killed.Clear();
+            _reportedLimit = false;
+            publish(new SceneClearedEvent(region));
+        }
         public void Observe(Packet packet, ulong region)
         {
             switch (packet.Message)

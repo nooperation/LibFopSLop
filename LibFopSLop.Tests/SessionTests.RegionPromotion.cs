@@ -1,0 +1,165 @@
+using System.Net;
+using System.Numerics;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public async Task CrossedRegionPromotesToTheNewSimulator()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var transitions = client.Subscribe<RegionTransitionStartedEvent>();
+                using var cleared = client.Subscribe<SceneClearedEvent>();
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var clearedReader = cleared.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                grid.Simulator.Send(MessageId.CrossedRegion, 105,
+                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                var transition = await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
+                Assert.Equal(NeighborHandle, transition.RegionHandle);
+                Assert.Equal(new Vector3(10, 20, 30), transition.Position);
+
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                Assert.Equal(GridFixture.CircuitCode, BitConverter.ToUInt32(useCircuit.Body, 0));
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                var clearedEvent = await ExpectEventAsync<SceneClearedEvent>(clearedReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal(NeighborHandle, clearedEvent.RegionHandle);
+                var enteredEvent = await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal("Neighbor Isle", enteredEvent.Name);
+                Assert.Equal(NeighborHandle, enteredEvent.RegionHandle);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task CrossedRegionForAnotherAgentOrBadSeedIsIgnored()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var failures = client.Subscribe<RegionTransitionFailedEvent>();
+                await using var failureReader = failures.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.CrossedRegion, 105,
+                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, Vector3.Zero, agent: Guid.NewGuid()), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 106,
+                    CrossedRegionBody("http://example.invalid/seed", NeighborHandle, Vector3.Zero), PacketFlags.Reliable);
+                var failure = await ExpectEventAsync<RegionTransitionFailedEvent>(failureReader, item => item.Code == "RegionTransitionSeedInvalid");
+                Assert.Equal("CrossedRegion", failure.Kind);
+                grid.Simulator.Send(MessageId.StartPingCheck, 107, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task TeleportStartIsReportedAndTeleportFinishPromotesTheRegion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var started = client.Subscribe<RemoteTeleportStartedEvent>();
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var startedReader = started.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                var startBody = new byte[4];
+                BitConverter.TryWriteBytes(startBody, 0x0000_0010u);
+                grid.Simulator.Send(MessageId.TeleportStart, 105, startBody, PacketFlags.Reliable);
+                var start = await ExpectEventAsync<RemoteTeleportStartedEvent>(startedReader, _ => true);
+                Assert.Equal(0x10u, start.TeleportFlags);
+
+                grid.Simulator.Send(MessageId.TeleportFinish, 106,
+                    TeleportFinishBody(GridFixture.Seed.AbsoluteUri, NeighborHandle), PacketFlags.Reliable);
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Finish Isle", 0));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                var enteredEvent = await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal("Finish Isle", enteredEvent.Name);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] CrossedRegionBody(string seed, ulong handle, Vector3 position, Guid? agent = null)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            writer.Write((agent ?? GridFixture.Agent).ToByteArray(bigEndian: true));
+            writer.Write(GridFixture.Session.ToByteArray(bigEndian: true));
+            writer.Write(IPAddress.Loopback.GetAddressBytes());
+            var port = new byte[2];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(port, 9100);
+            stream.Write(port);
+            writer.Write(handle);
+            var seedBytes = System.Text.Encoding.UTF8.GetBytes(seed);
+            writer.Write(checked((ushort)(seedBytes.Length + 1)));
+            writer.Write(seedBytes);
+            writer.Write((byte)0);
+            writer.Write(position.X);
+            writer.Write(position.Y);
+            writer.Write(position.Z);
+            writer.Write(0f);
+            writer.Write(1f);
+            writer.Write(0f);
+            return stream.ToArray();
+        }
+
+        private static byte[] TeleportFinishBody(string seed, ulong handle)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            writer.Write(GridFixture.Agent.ToByteArray(bigEndian: true));
+            writer.Write(7u);
+            writer.Write(IPAddress.Loopback.GetAddressBytes());
+            var port = new byte[2];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(port, 9100);
+            stream.Write(port);
+            writer.Write(handle);
+            var seedBytes = System.Text.Encoding.UTF8.GetBytes(seed);
+            writer.Write(checked((ushort)(seedBytes.Length + 1)));
+            writer.Write(seedBytes);
+            writer.Write((byte)0);
+            writer.Write((byte)13);
+            writer.Write(0u);
+            return stream.ToArray();
+        }
+    }
+}

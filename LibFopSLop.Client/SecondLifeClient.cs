@@ -36,6 +36,10 @@ namespace LibFopSLop.Client
         public DiagnosticsClient Diagnostics { get; }
         public ParcelClient Parcels { get; }
         public EnvironmentClient Environment { get; }
+        public RegionsClient Regions { get; }
+        public CameraClient Camera { get; }
+        public AgentClient Agent { get; }
+        public DirectoryClient Directory { get; }
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
@@ -100,14 +104,20 @@ namespace LibFopSLop.Client
             Diagnostics = new DiagnosticsClient(this);
             Parcels = new ParcelClient(this);
             Environment = new EnvironmentClient(this);
+            Regions = new RegionsClient(this);
+            Camera = new CameraClient(this);
+            Agent = new AgentClient(this);
+            Directory = new DirectoryClient(this);
         }
 
         private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities)
         {
             var requested = additionalCapabilities?.ToArray();
             var http = new GridHttp();
-            return new SessionServices(http.LoginAsync, http.GrantSeedAsync, endpoint => new SocketTransport(endpoint), TimeProvider.System,
-                http, enableDisplayNames, receiveSimulatorEvents, requested);
+            // One unconnected socket for every simulator so neighbour and teleport destinations can reach the agent.
+            var hub = new DatagramHub();
+            return new SessionServices(http.LoginAsync, http.GrantSeedAsync, hub.Open, TimeProvider.System,
+                http, enableDisplayNames, receiveSimulatorEvents, requested, hub);
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -198,6 +208,7 @@ namespace LibFopSLop.Client
             }
 
             _http?.Dispose();
+            _services.Hub?.Dispose();
             _events.TryComplete();
         }
     }
@@ -210,5 +221,6 @@ namespace LibFopSLop.Client
         GridHttp? CapabilitiesHttp = null,
         bool EnableDisplayNames = false,
         bool ReceiveSimulatorEvents = false,
-        IReadOnlyList<string>? AdditionalCapabilities = null);
+        IReadOnlyList<string>? AdditionalCapabilities = null,
+        DatagramHub? Hub = null);
 }

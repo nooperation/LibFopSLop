@@ -15,7 +15,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **315** (69 implemented, 91 partial, 155 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **315** (88 implemented, 106 partial, 121 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **28**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **141**
 
@@ -40,18 +40,18 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `StartPingCheck` | High | `0x01` | Send, Handler | ✅ Implemented | Responds with CompletePingCheck and sends idle probes. |
 | `CompletePingCheck` | High | `0x02` | Send, Handler | ✅ Implemented | Correlates replies to idle probes. |
 | `UseCircuitCode` | Low | `0xFFFF0003` | Send, Handler | ✅ Implemented | Opens the initial simulator circuit and waits for its ACK. |
-| `TelehubInfo` | Low | `0xFFFF000A` | Handler | ❌ Not implemented |  |
-| `FeatureDisabled` | Low | `0xFFFF0013` | Handler | ❌ Not implemented |  |
-| `EconomyData` | Low | `0xFFFF0019` | Handler | ❌ Not implemented |  |
+| `TelehubInfo` | Low | `0xFFFF000A` | Handler | ✅ Implemented | Reads the telehub object, its fallback transform and the spawn points, caches the hub and publishes it; a null object id clears the cached hub without an event. |
+| `FeatureDisabled` | Low | `0xFFFF0013` | Handler | ✅ Implemented | Reads the error text, agent and transaction and publishes a typed event only for this agent. |
+| `EconomyData` | Low | `0xFFFF0019` | Handler | ✅ Implemented | Reads the seventeen published economy values, caches them on the session and publishes an immutable event; the simulator sends it unprompted. |
 | `AvatarPickerRequest` | Low | `0xFFFF001A` | Send | ❌ Not implemented |  |
 | `AvatarPickerReply` | Low | `0xFFFF001C` | Handler | ❌ Not implemented |  |
 | `PlacesQuery` | Low | `0xFFFF001D` | Send | ❌ Not implemented |  |
-| `DirFindQuery` | Low | `0xFFFF001F` | Send | ❌ Not implemented |  |
-| `DirPlacesQuery` | Low | `0xFFFF0021` | Send | ❌ Not implemented |  |
-| `DirPlacesReply` | Low | `0xFFFF0023` | Handler | ❌ Not implemented |  |
-| `DirPeopleReply` | Low | `0xFFFF0024` | Handler | ❌ Not implemented |  |
+| `DirFindQuery` | Low | `0xFFFF001F` | Send | ✅ Implemented | Sends the viewer directory query (Zerocoded when it shortens the datagram, QueryStart paging, DFQ flag masks) and correlates the reply by query id with a 20 s timeout. |
+| `DirPlacesQuery` | Low | `0xFFFF0021` | Send | ✅ Implemented | Sends the viewer place query with the category byte, the always-empty region name and QueryStart paging, then correlates the reply by query id. |
+| `DirPlacesReply` | Low | `0xFFFF0023` | Handler | ✅ Implemented | Reads the variable QueryData id, place rows and status rows, pairs each row with its status by index and matches the pending query. |
+| `DirPeopleReply` | Low | `0xFFFF0024` | Handler | ✅ Implemented | Reads the agent and query id plus variable person rows (name parts, group, online, reputation), matching the pending query and ignoring other agents. |
 | `DirEventsReply` | Low | `0xFFFF0025` | Handler | ❌ Not implemented |  |
-| `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ❌ Not implemented |  |
+| `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ✅ Implemented | Reads the agent and query id plus variable group rows (name, members, search order), matching the pending query. |
 | `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented |  |
 | `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented |  |
 | `AvatarClassifiedReply` | Low | `0xFFFF002A` | Handler | 🟡 Partial | Reads the target avatar id and classified id/name rows, resolves only the matching pending classifieds request, publishes unsolicited replies as immutable events, and rejects truncated or trailing bodies. |
@@ -68,23 +68,23 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `GroupNoticeRequest` | Low | `0xFFFF003C` | Send | ✅ Implemented | Requests an individual stored notice by UUID. |
 | `TeleportLocationRequest` | Low | `0xFFFF003F` | Send | ✅ Implemented | Requests a same-region teleport with own-agent local arrival confirmation. |
 | `TeleportLocal` | Low | `0xFFFF0040` | Handler | ✅ Implemented | Validates local arrival and updates position, heading and flight before a reliable camera update. |
-| `TeleportLandmarkRequest` | Low | `0xFFFF0041` | Send | ❌ Not implemented |  |
-| `TeleportProgress` | Low | `0xFFFF0042` | Handler | ❌ Not implemented |  |
+| `TeleportLandmarkRequest` | Low | `0xFFFF0041` | Send | ✅ Implemented | Sends the viewer landmark-teleport request (Zerocoded when it saves bytes) and shares the pending-teleport deadline, cancel and failure path. |
+| `TeleportProgress` | Low | `0xFFFF0042` | Handler | ✅ Implemented | Reads the agent, flags and stage text and publishes an immutable progress event only for this agent. |
 | `StartLure` | Low | `0xFFFF0046` | Send | 🟡 Partial | Sends a single-target normal teleport lure; teleport acceptance and region handoff are not implemented. |
-| `TeleportLureRequest` | Low | `0xFFFF0047` | Send | ❌ Not implemented |  |
-| `TeleportCancel` | Low | `0xFFFF0048` | Send | ❌ Not implemented | Not sent: remote teleport progress is not implemented, so there is nothing to cancel; same-region teleport completion is observed through TeleportLocal. |
-| `TeleportStart` | Low | `0xFFFF0049` | Handler | ❌ Not implemented | Remote teleport progress is not tracked: TeleportFinish handoff needs the multi-region manager, while same-region teleports already use TeleportLocal (llstartup.cpp:3084). |
+| `TeleportLureRequest` | Low | `0xFFFF0047` | Send | ✅ Implemented | Accepts a lure with the viewer body including the legacy TeleportFlags field; the simulator derives the real flags. |
+| `TeleportCancel` | Low | `0xFFFF0048` | Send | 🟡 Partial | Sent when a pending cross-region teleport is cancelled or times out; a closed circuit leaves the outcome unknown. |
+| `TeleportStart` | Low | `0xFFFF0049` | Handler | 🟡 Partial | Publishes the simulator teleport flags as an immutable event while a remote teleport is pending. |
 | `TeleportFailed` | Low | `0xFFFF004A` | Handler | ✅ Implemented | Rejects a pending same-region teleport on an own-agent failure reply. |
 | `Undo` | Low | `0xFFFF004B` | Send | ❌ Not implemented |  |
 | `Redo` | Low | `0xFFFF004C` | Send | ❌ Not implemented |  |
 | `UndoLand` | Low | `0xFFFF004D` | Send | ❌ Not implemented |  |
-| `AgentPause` | Low | `0xFFFF004E` | Send | ❌ Not implemented |  |
-| `AgentResume` | Low | `0xFFFF004F` | Send | ❌ Not implemented |  |
+| `AgentPause` | Low | `0xFFFF004E` | Send | ✅ Implemented | Sends the viewer pause self-report with a shared increasing serial number to the active circuit and every open neighbour. |
+| `AgentResume` | Low | `0xFFFF004F` | Send | ✅ Implemented | Sends the viewer resume self-report from the same counter; nothing replies, so only the return of object updates proves it. |
 | `AgentUpdate` | High | `0x04` | Send | 🟡 Partial | Implements headless movement, camera vectors, control flags, and FINISH_ANIM, not every viewer control/state field. |
 | `ChatFromViewer` | Low | `0xFFFF0050` | Send | 🟡 Partial | Sends channel-zero whisper, say, and shout only. |
 | `AgentThrottle` | Low | `0xFFFF0051` | Send | ✅ Implemented | Sends the headless client throttle profile after entry. |
-| `AgentFOV` | Low | `0xFFFF0052` | Send | ❌ Not implemented |  |
-| `AgentHeightWidth` | Low | `0xFFFF0053` | Send | ✅ Implemented | Sends the virtual viewport dimensions after entry. |
+| `AgentFOV` | Low | `0xFFFF0052` | Send | ✅ Implemented | Sends the vertical field of view plus the circuit code and a zero generation counter, rejecting non-finite or out-of-range angles. |
+| `AgentHeightWidth` | Low | `0xFFFF0053` | Send | ✅ Implemented | Sends the world view size the viewer reports (height, then width) with the circuit code and a zero generation counter; replies nothing. |
 | `AgentAnimation` | High | `0x05` | Send | 🟡 Partial | Starts/stops one animation with self signaled-state confirmation; preserves jump and removed-attachment cleanup. No batch control, arbitrary duration handling, or override reset. |
 | `AgentRequestSit` | High | `0x06` | Send | 🟡 Partial | Requests a fresh observed root seat with explicit local offset; requires matching approval and self-parenting. Compound/moving seats and full navigation are absent. |
 | `AgentSit` | High | `0x07` | Send | 🟡 Partial | Sends reliable unencoded sit confirmation only after observed approach arrival when not already seated; ordering is offline-verified, with no live approach claim. |
@@ -122,12 +122,12 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ObjectGrab` | Low | `0xFFFF0075` | Send | ✅ Implemented | Starts a menu touch or grab-driven drag with a zero center offset and explicit unknown-pick surface fields; drag completion requires observed movement, not ACK. |
 | `ObjectGrabUpdate` | Low | `0xFFFF0076` | Send | ✅ Implemented | Streams grab-driven drag updates with the full object UUID, zero initial offset, region grab position and elapsed milliseconds; requires observed root movement. |
 | `ObjectDeGrab` | Low | `0xFFFF0077` | Send | ✅ Implemented | Ends a menu touch or releases a grab, queued even when the drag fails or times out; response must be observed separately. |
-| `ObjectSpinStart` | Low | `0xFFFF0078` | Send | ❌ Not implemented |  |
-| `ObjectSpinUpdate` | Low | `0xFFFF0079` | Send | ❌ Not implemented |  |
-| `ObjectSpinStop` | Low | `0xFFFF007A` | Send | ❌ Not implemented |  |
+| `ObjectSpinStart` | Low | `0xFFFF0078` | Send | 🟡 Partial | Sends the viewer spin-tool start body (agent, session, object) reliably and publishes a typed started event; the simulator applies the spin. |
+| `ObjectSpinUpdate` | Low | `0xFFFF0079` | Send | 🟡 Partial | Sends one spin step with the composed rotation in the viewer three-float quaternion form; confirmation is left to the ordinary object updates. |
+| `ObjectSpinStop` | Low | `0xFFFF007A` | Send | 🟡 Partial | Stops the spin tool for one object and publishes a typed stopped event. |
 | `ModifyLand` | Low | `0xFFFF007C` | Send | ❌ Not implemented |  |
-| `VelocityInterpolateOn` | Low | `0xFFFF007D` | Send | ❌ Not implemented |  |
-| `VelocityInterpolateOff` | Low | `0xFFFF007E` | Send | ❌ Not implemented |  |
+| `VelocityInterpolateOn` | Low | `0xFFFF007D` | Send | ✅ Implemented | Sends the administrative velocity-interpolation toggle to every connected simulator. |
+| `VelocityInterpolateOff` | Low | `0xFFFF007E` | Send | ✅ Implemented | Sends the administrative velocity-interpolation clear to every connected simulator. |
 | `StateSave` | Low | `0xFFFF007F` | Send | ❌ Not implemented |  |
 | `SimWideDeletes` | Low | `0xFFFF0081` | Send | ❌ Not implemented |  |
 | `RequestObjectPropertiesFamily` | Medium | `0xFF05` | Send | 🟡 Partial | Requests one object's hover/pay identity with null request flags using the medium-frequency id and waits for the matching reply; no pay-price or buy flow. |
@@ -154,31 +154,31 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ImprovedTerseObjectUpdate` | High | `0x0F` | Handler | 🟡 Partial | Reads position deltas for known avatars/volumes and packed XYZW volume rotation; merges full metadata without rolling back newer terse transforms. |
 | `KillObject` | High | `0x10` | Handler | 🟡 Partial | Retires tracked scene identities and attachments, publishes object removal, and completes pending owned-root removal waits. |
 | `SimulatorViewerTimeMessage` | Low | `0xFFFF0096` | Handler | 🟡 Partial | Reads the world clock, day/year length, sun direction, phase and angular velocity into a typed event; no sky rendering. |
-| `DisableSimulator` | Low | `0xFFFF0098` | Handler | ❌ Not implemented | Neighbour-region circuit teardown is part of the same multi-region manager (llstartup.cpp:3009). |
+| `DisableSimulator` | Low | `0xFFFF0098` | Handler | 🟡 Partial | Closes every neighbour link and publishes a typed closed event; an empty body is required. |
 | `TransferRequest` | Low | `0xFFFF0099` | Send, Handler | 🟡 Partial | Requests owned script source or plain notecard bytes through inventory authorization on asset channel 2/source 3; no arbitrary file, estate or unowned transfers. |
 | `TransferInfo` | Low | `0xFFFF009A` | Send, Handler | 🟡 Partial | Validates matching inventory-transfer context, resolved source asset and bounded size for the script-source and plain-notecard receivers. |
 | `TransferPacket` | High | `0x11` | Send, Handler | 🟡 Partial | Reassembles bounded script-source and plain-notecard bytes with out-of-order/duplicate handling and requires exact size plus Done status; no general push/file transfer. |
 | `TransferAbort` | Low | `0xFFFF009B` | Send, Handler | 🟡 Partial | Handles matching source abort and queues reliable receiver abort on failed/canceled script-source or notecard downloads. |
-| `RequestXfer` | Low | `0xFFFF009C` | Send, Handler | ❌ Not implemented |  |
-| `SendXferPacket` | High | `0x12` | Send, Handler | ❌ Not implemented |  |
-| `ConfirmXferPacket` | High | `0x13` | Send, Handler | ❌ Not implemented |  |
-| `AbortXfer` | Low | `0xFFFF009D` | Send, Handler | ❌ Not implemented |  |
+| `RequestXfer` | Low | `0xFFFF009C` | Send, Handler | 🟡 Partial | Requests one simulator file by name and cache path with a fresh random xfer id, temporary delete flag, null VFileID and VFileType -1, matching LLXfer_Mem::request; callers can pass any filename such as an offered mute list. |
+| `SendXferPacket` | High | `0x12` | Send, Handler | 🟡 Partial | Reassembles a file from encoded packet numbers (28-bit sequence plus last-packet bit), reads the declared size from packet 0, confirms every accepted packet, re-confirms a resent previous packet, and rejects overflow or a size mismatch. |
+| `ConfirmXferPacket` | High | `0x13` | Send, Handler | 🟡 Partial | Sent for each accepted data packet with the decoded packet number on the same circuit. |
+| `AbortXfer` | Low | `0xFFFF009D` | Send, Handler | 🟡 Partial | Sent with result -1 when the caller cancels or the deadline expires before the file completes. |
 | `AvatarAnimation` | High | `0x14` | Handler | 🟡 Partial | Publishes immutable self/peer signaled snapshots with per-avatar packet ordering, bounded tracking, and available sources; preserves self jump/attachment handling. No rendering. |
 | `AvatarAppearance` | Low | `0xFFFF009E` | Handler | 🟡 Partial | Reads only matching self COF-version confirmation. |
 | `AvatarSitResponse` | High | `0x15` | Handler | 🟡 Partial | Reads all typed sit/camera fields, handles already-seated AutoPilot replies, and confirms self-parenting. Headless camera directives are not applied. |
-| `SetFollowCamProperties` | Low | `0xFFFF009F` | Handler | ❌ Not implemented |  |
-| `ClearFollowCamProperties` | Low | `0xFFFF00A0` | Handler | ❌ Not implemented |  |
-| `CameraConstraint` | High | `0x16` | Handler | ❌ Not implemented |  |
+| `SetFollowCamProperties` | Low | `0xFFFF009F` | Handler | 🟡 Partial | Reads the camera source object and its typed property rows (CAMERA_* ids and floats), tracks the latest row set per source and publishes an immutable event. |
+| `ClearFollowCamProperties` | Low | `0xFFFF00A0` | Handler | 🟡 Partial | Reads the source object id, drops its tracked parameter rows and publishes a cleared event. |
+| `CameraConstraint` | High | `0x16` | Handler | 🟡 Partial | Reads the collision plane vector4 and publishes it as typed state and an event; no rendering or camera movement is implied. |
 | `ObjectProperties` | Medium | `0xFF09` | Handler | ✅ Implemented | Reads all property fields, including permission/sale data, inventory serial, names, and binary texture UUIDs. |
 | `ObjectPropertiesFamily` | Medium | `0xFF0A` | Handler | 🟡 Partial | Reads the single owner/group/mask/sale/category/last-owner/name/description block, resolves only the matching pending object, publishes unsolicited replies as events, and ignores malformed or mismatched bodies. |
-| `RequestPayPrice` | Low | `0xFFFF00A1` | Send | ❌ Not implemented |  |
-| `PayPriceReply` | Low | `0xFFFF00A2` | Handler | ❌ Not implemented |  |
+| `RequestPayPrice` | Low | `0xFFFF00A1` | Send | 🟡 Partial | Sends the ObjectData-only body reliably and unencoded exactly like LLFloaterPay and resolves the matching PayPriceReply without moving money. |
+| `PayPriceReply` | Low | `0xFFFF00A2` | Handler | 🟡 Partial | Reads the object id, default pay price and Variable quick-pay button rows, resolving only the pending request and publishing unsolicited replies as typed events. |
 | `KickUser` | Low | `0xFFFF00A3` | Handler | 🟡 Partial | Recognized for diagnostics but no typed reason/event is exposed. |
 | `GodKickUser` | Low | `0xFFFF00A5` | Send | ❌ Not implemented |  |
 | `EjectUser` | Low | `0xFFFF00A7` | Send | ❌ Not implemented |  |
 | `FreezeUser` | Low | `0xFFFF00A8` | Send | ❌ Not implemented |  |
-| `AvatarPropertiesRequest` | Low | `0xFFFF00A9` | Send | ❌ Not implemented |  |
-| `AvatarPropertiesReply` | Low | `0xFFFF00AB` | Handler | ❌ Not implemented |  |
+| `AvatarPropertiesRequest` | Low | `0xFFFF00A9` | Send | ✅ Implemented | Sends the legacy profile request (agent, session, avatar) reliably and unencoded, matching the reply by avatar id with a 20 s deadline. |
+| `AvatarPropertiesReply` | Low | `0xFFFF00AB` | Handler | ✅ Implemented | Reads the legacy profile text (Variable 2 about text, first-life text, born-on, URL, charter-member index or text, flags), filters the agent and publishes unsolicited replies. |
 | `AvatarInterestsReply` | Low | `0xFFFF00AC` | Handler | ❌ Not implemented |  |
 | `AvatarGroupsReply` | Low | `0xFFFF00AD` | Handler | ❌ Not implemented |  |
 | `AvatarNotesReply` | Low | `0xFFFF00B0` | Handler | ❌ Not implemented |  |
@@ -198,7 +198,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ForceScriptControlRelease` | Low | `0xFFFF00C0` | Send | ✅ Implemented | Requests ordinary personal release of all script-held controls; does not infer release from ACK. |
 | `RevokePermissions` | Low | `0xFFFF00C1` | Send | 🟡 Partial | Queues object-scoped revocation of the authenticated avatar animation/override grants only; rejects server-unsupported bits. Script mask readback proves revocation, not ACK. No combined region-wide stop/reset/stand workflow. |
 | `LoadURL` | Low | `0xFFFF00C2` | Handler | ❌ Not implemented |  |
-| `ScriptTeleportRequest` | Low | `0xFFFF00C3` | Handler | ❌ Not implemented |  |
+| `ScriptTeleportRequest` | Low | `0xFFFF00C3` | Handler | ✅ Implemented | Reads the object name, sim name, position, look at and optional Options flags and publishes a typed offer event; no teleport is implied. |
 | `ParcelOverlay` | Low | `0xFFFF00C4` | Handler | ❌ Not implemented |  |
 | `ParcelPropertiesRequest` | Medium | `0xFF0B` | Send | 🟡 Partial | Requests the parcel covering a region-local rectangle with the selected sequence id; one pending request at a time and offline-verified only because the current grid no longer sends the reply over UDP. |
 | `ParcelPropertiesRequestByID` | Low | `0xFFFF00C5` | Send | ❌ Not implemented |  |
@@ -245,7 +245,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `EstateOwnerMessage` | Low | `0xFFFF0104` | Send, Handler | ❌ Not implemented |  |
 | `GenericMessage` | Low | `0xFFFF0105` | Send, Handler | 🟡 Partial | Sends the avatarclassifiedsrequest and pickinforequest generic methods with empty transaction/invoice ids and ordered string parameters; only these confirmed viewer methods are exposed, and incoming GenericMessage is not dispatched. |
 | `GenericStreamingMessage` | High | `0x1F` | Send, Handler | 🟡 Partial | Reads the u16 method and its Variable 2 payload, decodes the 0x4175 glTF material override notation (object local id, face list, per-face tex/bc/ec/mf/rf) with a bounded LLSD notation parser, resolves the object id from observed scene state, and publishes immutable per-face events; unknown methods and malformed notation are ignored. |
-| `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented | Not sent: the stored mute list is only delivered through the legacy xfer file download after MuteListUpdate, which this client does not implement. Writes use UpdateMuteListEntry/RemoveMuteListEntry. |
+| `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented | Not sent: the legacy mute-list request path is replaced by MuteListUpdate plus the xfer download, which this client now answers by downloading and parsing the offered file. Writes use UpdateMuteListEntry/RemoveMuteListEntry. |
 | `UpdateMuteListEntry` | Low | `0xFFFF0107` | Send | 🟡 Partial | Adds one agent/object/group mute entry with typed name/type/flags and applies it to local chat filtering; the stored list itself is only loaded through the unsupported legacy xfer download. |
 | `RemoveMuteListEntry` | Low | `0xFFFF0108` | Send | 🟡 Partial | Removes only mute entries this client added in the session, refusing unrelated ids; no server readback. |
 | `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads own-agent creation/copy rows, transaction and optional asset identity for personal item callbacks, owned-world take-copy and task-item copies; verifies inventory state. Not a full inventory sync engine. |
@@ -365,12 +365,12 @@ The template flags these messages even if a viewer handler still exists, for exa
 | `DirPopularQueryBackend` | Low | `0xFFFF0034` | Deprecated | None found | ❌ Not implemented |  |
 | `DirPopularReply` | Low | `0xFFFF0035` | Deprecated | None found | ❌ Not implemented |  |
 | `ParcelObjectOwnersReply` | Low | `0xFFFF0039` | UDPDeprecated | Handler | ❌ Not implemented |  |
-| `TeleportFinish` | Low | `0xFFFF0045` | UDPBlackListed | Handler | ❌ Not implemented | Blocked by the single-region session design: the reply carries a new sim host, region handle and seed capability and requires the same circuit swap as CrossedRegion (llviewermessage.cpp:2807-2900). |
+| `TeleportFinish` | Low | `0xFFFF0045` | UDPBlackListed | Handler | 🟡 Partial | Validates the agent id and promotes the destination simulator through the same region swap as CrossedRegion; the remote request, cancel and promotion are offline-verified, not live. |
 | `ObjectPosition` | Medium | `0xFF04` | Deprecated | None found | ❌ Not implemented |  |
 | `ObjectScale` | Low | `0xFFFF005C` | Deprecated | None found | ❌ Not implemented |  |
 | `ViewerStats` | Low | `0xFFFF0083` | UDPDeprecated | None found | ❌ Not implemented |  |
-| `CrossedRegion` | Medium | `0xFF07` | UDPBlackListed | Handler | ❌ Not implemented | Blocked by the single-region session design: the viewer opens a new circuit from the RegionData sim host/port, re-seeds capabilities from SeedCapability and re-runs CompleteAgentMovement, all of which needs a multi-circuit region manager this client does not have (llviewermessage.cpp:3155-3200, send_complete_agent_movement). |
-| `EnableSimulator` | Low | `0xFFFF0097` | UDPBlackListed | Handler | ❌ Not implemented | Neighbour-region circuit creation is part of the same multi-region manager; the client only keeps its current region circuit (llstartup.cpp:3008, process_enable_simulator). |
+| `CrossedRegion` | Medium | `0xFF07` | UDPBlackListed | Handler | 🟡 Partial | Swaps the active transport and circuit for the announced destination, re-seeds capabilities from its seed URL, resets scene/object state and reruns the handshake/movement startup; verified offline with two fake simulators, not live. |
+| `EnableSimulator` | Low | `0xFFFF0097` | UDPBlackListed | Handler | 🟡 Partial | Opens a neighbour simulator circuit with the agent session circuit code, runs its RegionHandshake/RegionHandshakeReply and ping replies on a dedicated transport, and publishes immutable announced/ready/confirmed events; capabilities are seeded only when the region becomes active. |
 | `ParcelProperties` | High | `0x17` | UDPDeprecated | Handler | 🟡 Partial | Parses name/owner/group/area/flags/prims/sale/media/access fields and typed flag helpers, matching only the selected sequence id; the template marks it UDPDeprecated and no live reply was observed, so the event-queue replacement is not implemented. |
 | `ScriptRunningReply` | Low | `0xFFFF00F4` | UDPDeprecated | Handler | ❌ Not implemented | Deprecated UDP form not handled; typed running/compiler state replies are handled through EventQueueGet. |
 | `LargeGenericMessage` | Low | `0xFFFF01AE` | UDPDeprecated | Handler | ❌ Not implemented |  |
@@ -420,7 +420,7 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `ClassifiedGodDelete` | Low | `0xFFFF002F` | None found | ❌ Not implemented |  |
 | `DirLandQueryBackend` | Low | `0xFFFF0031` | None found | ❌ Not implemented |  |
 | `GroupNoticeAdd` | Low | `0xFFFF003D` | None found | ❌ Not implemented |  |
-| `TeleportRequest` | Low | `0xFFFF003E` | None found | ❌ Not implemented |  |
+| `TeleportRequest` | Low | `0xFFFF003E` | None found | ✅ Implemented | Sends a destination named by region UUID; the template defines it but the viewer has no send path, so it is offered only as an unconfirmed alternative. |
 | `DataHomeLocationRequest` | Low | `0xFFFF0043` | None found | ❌ Not implemented |  |
 | `DataHomeLocationReply` | Low | `0xFFFF0044` | None found | ❌ Not implemented |  |
 | `AgentSetAppearance` | Low | `0xFFFF0054` | None found | ❌ Not implemented |  |
@@ -437,7 +437,7 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `TeleportLandingStatusChanged` | Low | `0xFFFF0093` | None found | ❌ Not implemented |  |
 | `ImageData` | High | `0x09` | None found | ❌ Not implemented |  |
 | `ImagePacket` | High | `0x0A` | None found | ❌ Not implemented |  |
-| `ConfirmEnableSimulator` | Medium | `0xFF08` | None found | ❌ Not implemented |  |
+| `ConfirmEnableSimulator` | Medium | `0xFF08` | None found | 🟡 Partial | Accepted only from a neighbour circuit and only for this agent and session, then published as a typed confirmation. |
 | `KickUserAck` | Low | `0xFFFF00A4` | None found | ❌ Not implemented |  |
 | `SystemKickUser` | Low | `0xFFFF00A6` | None found | ❌ Not implemented |  |
 | `AvatarPropertiesRequestBackend` | Low | `0xFFFF00AA` | None found | ❌ Not implemented |  |

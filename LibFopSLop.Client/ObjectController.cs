@@ -40,6 +40,16 @@ namespace LibFopSLop.Client
         private Vector3 _creationRayStart;
         private Vector3 _creationRayEnd;
 
+        internal void Reset()
+        {
+            _objects.Clear();
+            foreach (var state in _states.Values)
+            {
+                state.TrySetException(new ObjectException("RegionChanged"));
+            }
+
+            _states.Clear();
+        }
         public IReadOnlyList<WorldObjectSnapshot> GetObserved()
         {
             lock (_gate)

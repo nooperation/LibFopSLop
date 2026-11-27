@@ -29,11 +29,14 @@ namespace LibFopSLop.Client
 
     public sealed record MuteListEntryRemovedEvent(Guid Id) : ClientEvent;
 
-    /// <summary>The simulator offered a mute-list file; fetching it needs the legacy xfer protocol this client does not run.</summary>
+    /// <summary>The simulator offered a mute-list file; the client downloads and parses it automatically.</summary>
     public sealed record MuteListUpdateAvailableEvent(Guid AgentId, string FileName) : ClientEvent;
 
     /// <summary>The simulator told the viewer to keep using its cached mute list, because no server copy exists.</summary>
     public sealed record MuteListCachePreferredEvent(Guid AgentId) : ClientEvent;
+
+    /// <summary>The stored mute list was downloaded and parsed; entries are server state, not local filters.</summary>
+    public sealed record MuteListDownloadedEvent(IReadOnlyList<ObjectMuteEntry> Entries) : ClientEvent;
 
     public sealed class MuteListException : Exception
     {
@@ -48,6 +51,9 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<Guid, ObjectMuteEntry> _appliedMutes = new();
+        private IReadOnlyList<ObjectMuteEntry> _serverMutes = Array.Empty<ObjectMuteEntry>();
+
+        internal IReadOnlyList<ObjectMuteEntry> ServerMutes => _serverMutes;
 
         internal IReadOnlyList<ObjectMuteEntry> AppliedMutes => _appliedMutes.Values.ToArray();
 
@@ -85,11 +91,75 @@ namespace LibFopSLop.Client
             {
                 case MessageId.MuteListUpdate when SimMessages.TryReadMuteListUpdate(packet.Body, out var agentId, out var fileName):
                     _events.TryWrite(new MuteListUpdateAvailableEvent(agentId, fileName));
+                    if (agentId == AgentId && string.IsNullOrWhiteSpace(fileName) == false)
+                    {
+                        _ = DownloadMuteListAsync(fileName);
+                    }
+
                     break;
                 case MessageId.UseCachedMuteList when SimMessages.TryReadUseCachedMuteList(packet.Body, out var cachedAgentId):
                     _events.TryWrite(new MuteListCachePreferredEvent(cachedAgentId));
                     break;
             }
+        }
+
+        /// <summary>Downloads and parses the stored mute list the simulator advertised.</summary>
+        public async Task<IReadOnlyList<ObjectMuteEntry>> DownloadMuteListAsync(string fileName, CancellationToken token = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+            var bytes = await RequestFileAsync(fileName, XferPath.Cache, token).ConfigureAwait(false);
+            var entries = ParseMuteList(bytes);
+            _serverMutes = entries;
+            _events.TryWrite(new MuteListDownloadedEvent(entries));
+            return entries;
+        }
+
+        private async Task DownloadMuteListAsync(string fileName)
+        {
+            try
+            {
+                await DownloadMuteListAsync(fileName, _stopToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is XferException or OperationCanceledException)
+            {
+                // The server offers the file without a failure reply of its own; the offer event was already published.
+            }
+        }
+
+        /// <summary>Parses the server mute file, one "type uuid name|flags" line per entry.</summary>
+        internal static IReadOnlyList<ObjectMuteEntry> ParseMuteList(ReadOnlySpan<byte> bytes)
+        {
+            var text = System.Text.Encoding.UTF8.GetString(bytes);
+            var entries = new List<ObjectMuteEntry>();
+            foreach (var rawLine in text.Split('\n'))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                var bar = line.IndexOf('|');
+                if (bar < 0)
+                {
+                    continue;
+                }
+
+                var head = line[..bar].Trim();
+                var flagsText = line[(bar + 1)..].Trim();
+                var parts = head.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 3
+                    || int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var type) == false
+                    || Guid.TryParse(parts[1], out var id) == false
+                    || uint.TryParse(flagsText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var flags) == false)
+                {
+                    continue;
+                }
+
+                entries.Add(new ObjectMuteEntry(id, parts[2], (ObjectMuteType)type, flags));
+            }
+
+            return entries.AsReadOnly();
         }
 
         private static void ValidateMuteEntry(ObjectMuteEntry entry)

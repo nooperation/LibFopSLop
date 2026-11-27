@@ -261,10 +261,15 @@ namespace LibFopSLop.Tests
 
         private static byte[] MovementBody(Guid agent)
         {
+            return MovementBody(agent, GridFixture.RegionHandle);
+        }
+
+        private static byte[] MovementBody(Guid agent, ulong regionHandle)
+        {
             var body = new byte[70];
             agent.TryWriteBytes(body, bigEndian: true, out _);
             GridFixture.Session.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
-            BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(56), GridFixture.RegionHandle);
+            BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(56), regionHandle);
             return body;
         }
 

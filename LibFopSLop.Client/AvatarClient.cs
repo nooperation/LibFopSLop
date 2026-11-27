@@ -39,6 +39,16 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetResidentProfileAsync(agentId, cancellationToken);
         }
 
+        /// <summary>
+        /// Requests the legacy UDP profile (AvatarPropertiesRequest) the viewer uses for its legacy profile panel. Modern
+        /// profile fields come from <see cref="GetProfileAsync"/> over the AgentProfile capability.
+        /// </summary>
+        public Task<LegacyAvatarProfile> GetLegacyProfileAsync(Guid agentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            return GetConnectedSession().GetLegacyAvatarProfileAsync(agentId, cancellationToken);
+        }
+
         /// <summary>Changes only the logged-in avatar's Second Life description and confirms exact profile readback.</summary>
         public Task<ResidentProfile> SetAboutAsync(string text, CancellationToken cancellationToken = default)
         {

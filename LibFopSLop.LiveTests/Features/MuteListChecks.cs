@@ -13,6 +13,8 @@ namespace LibFopSLop.LiveTests.Features
             var mutedText = $"LibFopSLop muted probe {nonce}";
             var restoredText = $"LibFopSLop unmuted probe {nonce}";
             using var chats = owner.Subscribe<NearbyChatEvent>();
+            using var updates = owner.Subscribe<MuteListUpdateAvailableEvent>();
+            using var downloaded = owner.Subscribe<MuteListDownloadedEvent>();
 
             // Nearby-chat delivery between the two smoke accounts is not reliable in this harness, so this check exercises the
             // mute messages and the local filter state instead of asserting chat suppression from a peer.
@@ -27,13 +29,49 @@ namespace LibFopSLop.LiveTests.Features
             {
                 throw new LiveCheckException("MuteEntryNotRemoved");
             }
+            // The simulator only offers a stored mute file once the list changes on its side; fetch it when it does.
+            var offer = await TryWaitAsync(updates, TimeSpan.FromSeconds(20), token);
+            var storedMutes = -1;
+            if (offer is not null)
+            {
+                try
+                {
+                    var entries = await owner.Chat.DownloadServerMutesAsync(offer.FileName, token).WaitAsync(TimeSpan.FromSeconds(45), token);
+                    storedMutes = entries.Count;
+                }
+                catch (Exception error) when (error is XferException or TimeoutException)
+                {
+                    storedMutes = -2;
+                }
+            }
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "mute-list",
                 code = "MuteEntrySentAndLocalFilterToggled",
+                muteFileOffered = offer is not null,
+                storedMutes,
                 mutedName = label,
                 removedEntry = true,
             }));
+        }
+
+        private static async Task<MuteListUpdateAvailableEvent?> TryWaitAsync(EventSubscription<MuteListUpdateAvailableEvent> subscription, TimeSpan window, CancellationToken token)
+        {
+            using var deadline = new CancellationTokenSource(window);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                await foreach (var update in subscription.ReadAllAsync(stop.Token))
+                {
+                    return update;
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+            }
+
+            return null;
         }
 
         private static async Task<bool> WaitForTextAsync(EventSubscription<NearbyChatEvent> subscription, string text, TimeSpan window, CancellationToken token)

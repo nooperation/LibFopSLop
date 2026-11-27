@@ -508,6 +508,33 @@ namespace LibFopSLop.Client
 
 
         /// <summary>Toggles the search-inclusion object flag and confirms it through full-update flags.</summary>
+        /// <summary>Reads the object's pay price and quick-pay buttons; no money moves.</summary>
+        public Task<ObjectPayPrice> GetPayPriceAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetPayPriceAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Starts the viewer's spin tool on an owned modifiable object.</summary>
+        public Task StartSpinAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().StartSpinAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Applies one spin step; the simulator broadcasts the new rotation through object updates.</summary>
+        public Task SpinToAsync(Guid objectId, System.Numerics.Quaternion rotation, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().SpinToAsync(objectId, rotation, cancellationToken);
+        }
+
+        /// <summary>Stops spinning the object; the last applied rotation stays.</summary>
+        public Task StopSpinAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().StopSpinAsync(objectId, cancellationToken);
+        }
         /// <summary>Sets one face's PBR material override JSON through the ModifyMaterialParams capability.</summary>
         public Task SetMaterialOverrideAsync(Guid objectId, int face, string gltfJson, CancellationToken cancellationToken = default)
         {

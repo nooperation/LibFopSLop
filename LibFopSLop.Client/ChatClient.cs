@@ -69,6 +69,16 @@ namespace LibFopSLop.Client
 
         /// <summary>Server mute entries this client applied during this session, not the grid's whole list.</summary>
         public IReadOnlyList<ObjectMuteEntry> AppliedServerMutes => GetConnectedSession().AppliedMutes;
+
+        /// <summary>The last stored mute list downloaded from the simulator, if any.</summary>
+        public IReadOnlyList<ObjectMuteEntry> ServerMutes => GetConnectedSession().ServerMutes;
+
+        /// <summary>Downloads the stored mute list file the simulator advertised and parses it.</summary>
+        public Task<IReadOnlyList<ObjectMuteEntry>> DownloadServerMutesAsync(string fileName, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+            return GetConnectedSession().DownloadMuteListAsync(fileName, cancellationToken);
+        }
         public void Unmute(Guid id)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);

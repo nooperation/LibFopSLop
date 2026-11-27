@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Udp;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -381,9 +382,16 @@ namespace LibFopSLop.Tests
                 }));
             }
 
+            private IDatagramTransport OpenTransport(IPEndPoint endpoint)
+            {
+                return endpoint.Equals(NeighborEndPoint) ? Neighbor : Simulator;
+            }
+
             public Guid Agent { get; }
             public ViewerBenefits? Benefits { get; }
             public SimulatorFixture Simulator { get; } = new();
+            public SimulatorFixture Neighbor { get; } = new();
+            public IPEndPoint NeighborEndPoint { get; } = new(IPAddress.Loopback, 9100);
             public ManualClock Clock { get; } = new();
             public Channel<NamePoll> Polls { get; } = Channel.CreateUnbounded<NamePoll>();
             public Channel<NameWrite> Posts { get; } = Channel.CreateUnbounded<NameWrite>();
@@ -411,7 +419,7 @@ namespace LibFopSLop.Tests
             {
                 return new(new SessionServices(
                     (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
-                        GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, _ => Simulator, Clock, _http,
+                        GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, OpenTransport, Clock, _http,
                     enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"]));
             }
 

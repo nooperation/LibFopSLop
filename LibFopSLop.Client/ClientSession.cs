@@ -33,7 +33,7 @@ namespace LibFopSLop.Client
             });
         private readonly CancellationTokenSource _stop = new();
         private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly ReliableCircuit _circuit = new();
+        private ReliableCircuit _circuit = new();
         private readonly MovementController _motion;
         private readonly HashSet<uint> _chatInFlight = [];
         private readonly Queue<NearbyChatEvent> _startupChat = new();
@@ -75,6 +75,8 @@ namespace LibFopSLop.Client
         private byte _pingId;
 
         private int _tickQueued;
+        private int _sendPumpStarted;
+        private int _promoting;
         private int _disconnectQueued;
         private int _queuedChat;
 
@@ -183,6 +185,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
+                CloseAllNeighbors("SessionClosed");
                 CloseCapabilities();
                 _inbox.Writer.TryComplete();
                 _outbox.Writer.TryComplete();
@@ -251,6 +254,11 @@ namespace LibFopSLop.Client
             {
                 case LoggedIn result when !_closing:
                     _login = result.Login;
+                    if (_services.Hub is { } hub)
+                    {
+                        hub.Unrouted = (datagram, source) => _inbox.Writer.TryWrite(new UnroutedDatagram(datagram, source));
+                    }
+
                     Publish(ConnectionStage.LoginAccepted);
                     var token = _stopToken;
                     _ = Task.Run(() => GrantSeedAsync(result.Login, token));
@@ -280,10 +288,30 @@ namespace LibFopSLop.Client
                     _connected.TrySetException(new ConnectionException(_stage, "DisconnectedDuringStartup"));
                     BeginLogout();
                     break;
+                case UnroutedDatagram unrouted when _closing == false && _login is not null:
+                    ObserveUnroutedDatagram(unrouted.Datagram, unrouted.Source);
+                    break;
+                case SendRaw raw when _closing == false:
+                    try
+                    {
+                        _circuit.Send(raw.Kind, raw.Body, raw.Reliable, raw.ZeroCode, Now);
+                        DrainOutput();
+                        raw.Completion.TrySetResult();
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        raw.Completion.TrySetException(error);
+                    }
+
+                    break;
+                case NeighborPacket neighbor when _closing == false && _login is { } neighborLogin:
+                    ObserveRegionChange(neighbor.Packet, neighborLogin);
+                    ObserveRemoteTeleport(neighbor.Packet, neighborLogin);
+                    break;
                 case Incoming incoming:
                     try
                     {
-                        HandlePacket(incoming.Datagram);
+                        HandlePacket(incoming.Datagram, incoming.Transport);
                     }
                     finally
                     {
@@ -343,7 +371,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                _transport = _services.OpenTransport(login.Simulator);
+                Volatile.Write(ref _transport, _services.OpenTransport(login.Simulator));
             }
             catch (Exception error) when (error is SocketException or IOException)
             {
@@ -354,19 +382,34 @@ namespace LibFopSLop.Client
             var transport = _transport;
             var token = _stopToken;
             _ = ReceiveAsync(transport, token);
-            _ = SendAsync(transport, token);
+            if (Interlocked.Exchange(ref _sendPumpStarted, 1) == 0)
+            {
+                _ = SendAsync(token);
+            }
+
             _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(login.CircuitCode, login.Agent, login.Session), true, false, Now);
         }
 
-        private void HandlePacket(byte[] datagram)
+        private void HandlePacket(byte[] datagram, IDatagramTransport transport)
         {
             if (_login is not { } login || _outcome is not null)
             {
                 return;
             }
 
+            // A promoted link replaces the transport; late datagrams from the old simulator are ignored.
+            if (ReferenceEquals(transport, _transport) == false)
+            {
+                return;
+            }
+
             _datagramsReceived++;
             var fresh = _circuit.Receive(datagram, out var packet, out var duplicate);
+            if (fresh)
+            {
+                // Any traffic from this simulator proves the circuit is alive, even mid-teleport when pings pause.
+                _lastPingReply = Now;
+            }
             if (fresh)
             {
                 CountPacket(packet.Message);
@@ -489,6 +532,11 @@ namespace LibFopSLop.Client
 
         private void HandlePayload(Packet packet, LoginData login)
         {
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[packet] {packet.Message} {packet.Body.Length}");
+            }
+
             switch (packet.Message)
             {
                 case MessageId.RegionHandshake when _handshake is null:
@@ -575,8 +623,21 @@ namespace LibFopSLop.Client
                 case MessageId.TeleportLocal when _ready == true && _closing == false:
                     ObserveLocalTeleport(packet);
                     break;
+                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply when _ready == true && _closing == false:
+                    ObserveDirectoryReply(packet, login);
+                    break;
+                case MessageId.AvatarPropertiesReply when _ready == true && _closing == false:
+                    ObserveLegacyAvatarProfile(packet, login);
+                    break;
+                case MessageId.EconomyData or MessageId.TelehubInfo or MessageId.FeatureDisabled when _circuitConfirmed == true:
+                    ObserveRegionExtras(packet, login);
+                    break;
+                case MessageId.TeleportProgress or MessageId.ScriptTeleportRequest when _ready == true && _closing == false:
+                    ObserveTeleportExtras(packet, login);
+                    break;
                 case MessageId.TeleportFailed when _ready == true && _closing == false:
                     ObserveLocalTeleportFailure(packet);
+                    ObserveRemoteTeleport(packet, login);
                     break;
                 case MessageId.AvatarSitResponse when _ready == true && _closing == false:
                     if (SimMessages.TryReadSitResponse(packet.Body, out var sit) == true)
@@ -614,6 +675,21 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.GenericStreamingMessage when _circuitConfirmed == true:
                     ObserveGenericStreamingMessage(packet);
+                    break;
+                case MessageId.PayPriceReply when _ready == true && _closing == false:
+                    ObservePayPrice(packet);
+                    break;
+                case MessageId.SetFollowCamProperties or MessageId.ClearFollowCamProperties or MessageId.CameraConstraint when _ready == true && _closing == false:
+                    ObserveCameraProperties(packet);
+                    break;
+                case MessageId.SendXferPacket or MessageId.AbortXfer when _ready == true && _closing == false:
+                    ObserveXfer(packet);
+                    break;
+                case MessageId.EnableSimulator or MessageId.DisableSimulator when _ready == true && _closing == false:
+                    ObserveRegionTransition(packet);
+                    break;
+                case MessageId.CrossedRegion or MessageId.TeleportFinish or MessageId.TeleportStart when _ready == true && _closing == false:
+                    ObserveRegionChange(packet, login);
                     break;
                 case MessageId.ObjectProperties when _ready == true && _closing == false:
                     Objects.Observe(packet, login.RegionHandle);
@@ -810,7 +886,8 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (now - _lastPingReply >= s_idleTimeout)
+            // A pending teleport legitimately stops simulator pings until the handoff completes.
+            if (Volatile.Read(ref _teleportPending) == 0 && now - _lastPingReply >= s_idleTimeout)
             {
                 Fail("HeartbeatTimeout");
                 return;
@@ -1017,7 +1094,7 @@ namespace LibFopSLop.Client
                 {
                     var datagram = await transport.ReceiveAsync(token).ConfigureAwait(false);
                     var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (!_inbox.Writer.TryWrite(new Incoming(datagram, consumed)))
+                    if (!_inbox.Writer.TryWrite(new Incoming(datagram, transport, consumed)))
                     {
                         return;
                     }
@@ -1034,7 +1111,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task SendAsync(IDatagramTransport transport, CancellationToken token)
+        private async Task SendAsync(CancellationToken token)
         {
             try
             {
@@ -1044,6 +1121,13 @@ namespace LibFopSLop.Client
                     {
                         _inbox.Writer.TryWrite(new OutputFlushed());
                         return;
+                    }
+
+                    // Read the active transport per datagram so a promoted region takes over the shared queue.
+                    var transport = Volatile.Read(ref _transport);
+                    if (transport is null)
+                    {
+                        continue;
                     }
 
                     await transport.SendAsync(output.Datagram, token).ConfigureAwait(false);
@@ -1070,7 +1154,9 @@ namespace LibFopSLop.Client
             HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
         private sealed record CancelConnect : Input;
         private sealed record Disconnect : Input;
-        private sealed record Incoming(byte[] Datagram, TaskCompletionSource Consumed) : Input;
+        private sealed record Incoming(byte[] Datagram, IDatagramTransport Transport, TaskCompletionSource Consumed) : Input;
+        private sealed record UnroutedDatagram(byte[] Datagram, System.Net.IPEndPoint Source) : Input;
+        private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
         private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, CancellationToken Token, TaskCompletionSource Completion) : Input;
         private sealed record ChangeMotion(

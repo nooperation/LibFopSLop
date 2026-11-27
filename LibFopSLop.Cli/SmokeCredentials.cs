@@ -103,6 +103,7 @@ namespace LibFopSLop.Cli
                     return new SmokeSettingsResult(Migrated: migrated);
                 }
 
+                var simulators = ReadSmokeSimulators(root);
                 var clientCount = clients.GetArrayLength();
                 if (clientCount == 0)
                 {
@@ -113,10 +114,10 @@ namespace LibFopSLop.Cli
                 if (verifyChat && clientCount > 1)
                 {
                     var second = ReadSmokeProfile(clients[1], 1, true, protectedPasswords);
-                    return new SmokeSettingsResult(first, second, migrated);
+                    return new SmokeSettingsResult(first, second, migrated, Simulators: simulators);
                 }
 
-                return new SmokeSettingsResult(first, Migrated: migrated);
+                return new SmokeSettingsResult(first, Migrated: migrated, Simulators: simulators);
             }
             catch (CryptographicException)
             {
@@ -274,6 +275,57 @@ namespace LibFopSLop.Cli
             }
         }
 
+        private static IReadOnlyList<SmokeSimulatorProfile> ReadSmokeSimulators(JsonElement root)
+        {
+            if (root.TryGetProperty("simulators", out var array) == false || array.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<SmokeSimulatorProfile>();
+            }
+
+            var simulators = new List<SmokeSimulatorProfile>();
+            foreach (var entry in array.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                var location = ReadString(entry, "location");
+                if (string.IsNullOrWhiteSpace(location) == true)
+                {
+                    continue;
+                }
+
+                var neighbors = new List<string>();
+                if (entry.TryGetProperty("neighbors", out var neighborArray) && neighborArray.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var neighbor in neighborArray.EnumerateArray())
+                    {
+                        if (neighbor.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(neighbor.GetString()) == false)
+                        {
+                            neighbors.Add(neighbor.GetString()!);
+                        }
+                    }
+                }
+
+                simulators.Add(new SmokeSimulatorProfile(location, ReadBool(entry, "scriptsEnabled"),
+                    ReadBool(entry, "buildEnabled"), ReadBool(entry, "lowPopulation"), neighbors.AsReadOnly()));
+            }
+
+            return simulators.AsReadOnly();
+        }
+
+        private static bool ReadBool(JsonElement entry, string name)
+        {
+            return entry.TryGetProperty(name, out var field)
+                && field.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => false,
+                };
+        }
+
         private static string? ReadString(JsonElement client, string name)
         {
             try
@@ -292,8 +344,12 @@ namespace LibFopSLop.Cli
         }
 
         internal sealed record SmokeSettingsResult(SmokeClientProfile? First = null, SmokeClientProfile? Second = null,
-            bool Migrated = false, string? Error = null);
+            bool Migrated = false, string? Error = null,
+            IReadOnlyList<SmokeSimulatorProfile>? Simulators = null);
     }
+
+    /// <summary>One safe-to-visit simulator from the smoke configuration; neighbours are decoded region names.</summary>
+    internal sealed record SmokeSimulatorProfile(string Location, bool ScriptsEnabled, bool BuildEnabled, bool LowPopulation, IReadOnlyList<string> Neighbors);
 
     internal sealed class SmokeClientProfile(string username, LoginCredential credential, string? location)
     {
