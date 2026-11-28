@@ -100,13 +100,33 @@ namespace LibFopSLop.Client
             };
         }
 
+        /// <summary>Latest accepted self appearance; null until the simulator sends one for this agent.</summary>
+        public SelfAppearance? SelfAppearanceSnapshot { get; private set; }
+
         private void ObserveSelfAppearance(Packet packet, Guid agent)
         {
-            if (SimMessages.TryReadSelfAppearance(packet.Body, agent, out var version) && version > _latestSelfAppearance)
+            if (SimMessages.TryReadSelfAppearance(packet.Body, agent, out var appearance) == false
+                || appearance.CofVersion <= _latestSelfAppearance)
             {
-                _latestSelfAppearance = version;
-                CheckOutfitConfirmation();
+                return;
             }
+
+            _latestSelfAppearance = appearance.CofVersion;
+            SelfAppearanceSnapshot = ToSelfAppearance(appearance);
+            _events.TryWrite(new SelfAppearanceReceivedEvent(SelfAppearanceSnapshot));
+            CheckOutfitConfirmation();
+        }
+
+        private static SelfAppearance ToSelfAppearance(SimSelfAppearance appearance)
+        {
+            var attachments = new AvatarAttachment[appearance.Attachments.Count];
+            for (var i = 0; i < attachments.Length; i++)
+            {
+                attachments[i] = new AvatarAttachment(appearance.Attachments[i].ItemId, appearance.Attachments[i].AttachmentPoint);
+            }
+
+            return new SelfAppearance(appearance.AppearanceVersion, appearance.CofVersion, appearance.Flags,
+                appearance.HoverHeight, Array.AsReadOnly(attachments));
         }
 
         private void HandleOutfitBake(OutfitBaked input)

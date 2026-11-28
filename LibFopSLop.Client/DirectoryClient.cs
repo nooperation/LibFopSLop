@@ -70,7 +70,24 @@ namespace LibFopSLop.Client
             return rows.Select(row => new DirectoryGroup(row.GroupId, row.Name, row.Members, row.SearchOrder)).ToArray();
         }
 
-/// <summary>
+        /// <summary>
+        /// Reads one event's record through EventInfoRequest, the message the viewer's event panel and notifier send.
+        /// The legacy event datasource may not answer, in which case this throws RegionException("EventInfoTimeout").
+        /// </summary>
+        public async Task<DirectoryEventInfo> GetEventInfoAsync(uint eventId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(eventId);
+            return await _client.GetConnectedSession().GetEventInfoAsync(eventId, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Adds or removes a notification for an event; the simulator sends no reply, so this completes on send.</summary>
+        public Task SetEventNotificationAsync(uint eventId, bool add, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(eventId);
+            return _client.GetConnectedSession().SetEventNotificationAsync(eventId, add, cancellationToken);
+        }
+
+        /// <summary>
         /// Searches classifieds through the legacy directory (DirClassifiedQuery). Category zero means any category;
         /// the status flags report a banned word or an empty result set, so check them before treating a reply as "no matches".
         /// </summary>

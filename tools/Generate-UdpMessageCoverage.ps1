@@ -80,6 +80,13 @@ $implemented = @{
     'UUIDGroupNameRequest' = 'Sends the same UUIDNameBlock list for group ids.'
     'UUIDGroupNameReply' = 'Reads the group name rows into the same cache and publishes them with the agent name events.'
     'MeanCollisionAlert' = 'Reads the variable collision rows (victim, perpetrator, time, magnitude, type) and publishes them as CollisionAlertEvent.'
+    'LoadURL' = 'Reads the object name/id, owner, group flag, message and URL and publishes LoadUrlRequestedEvent; the client never fetches or opens the URL.'
+    'InitiateDownload' = 'Reads the target agent and both file names, ignores messages for other agents and publishes FileDownloadRequestedEvent without writing any file.'
+    'ImageNotInDatabase' = 'Reads the missing image id and publishes ImageNotFoundEvent.'
+    'EventInfoRequest' = 'Sends the viewer event-panel request (agent, session, event id) and correlates the reply by event id with a 20 s deadline.'
+    'EventInfoReply' = 'Reads the full event record (creator, name, category, String16 description, dates, duration, cover, amount, sim, global position, flags) for this agent and publishes EventInfoReceivedEvent.'
+    'EventNotificationAddRequest' = 'Sends the viewer event-notifier add request; the simulator sends no reply.'
+    'EventNotificationRemoveRequest' = 'Sends the viewer event-notifier remove request; the simulator sends no reply.'
     'ViewerFrozenMessage' = 'Reads the BOOL frozen state, caches it and publishes FrozenStateChangedEvent only when it changes.'
     'AgentPause' = 'Sends the viewer pause self-report with a shared increasing serial number to the active circuit and every open neighbour.'
     'AgentResume' = 'Sends the viewer resume self-report from the same counter; nothing replies, so only the return of object updates proves it.'
@@ -253,9 +260,9 @@ $partial = @{
     'ObjectShape' = 'Edits an owned modifiable root full 23-byte viewer volume parameter block or converts between four presets with full-state confirmation; compressed-update sculpt/mesh merging is absent, and sculpt mapping travels through ObjectExtraParams.'
     'ObjectLink' = 'Links up to 254 owned modifiable roots with root-first framing and requested-part parent readback; larger batching is absent.'
     'ObjectDelink' = 'Extracts specified owned modifiable parts and confirms unparented state; unknown parents/attachments and advanced physics-shape normalization are excluded.'
-    'ObjectUpdate' = 'Reads avatar/volume identity, parent, position, scale/rotation/flags/material, full packed volume parameters, supported primitive presets, attachments, legacy texture-entry/media bytes, and light/flexible/sculpt/projector extra parameters for root edits; compressed shape merging is absent.'
-    'ObjectUpdateCompressed' = 'Reads volume identity, parent, position, scale/rotation/flags/material, packed primitive presets, and attachments; compressed texture entries are not retained for surface edits.'
-    'ImprovedTerseObjectUpdate' = 'Reads position deltas for known avatars/volumes and packed XYZW volume rotation; merges full metadata without rolling back newer terse transforms.'
+    'ObjectUpdate' = 'Reads avatar/volume identity, parent, position, scale/rotation/flags/material, full packed volume parameters, supported primitive presets, attachments, legacy texture-entry/media bytes, hover text and colour, and light/flexible/sculpt/projector extra parameters for root edits; compressed shape merging is absent.'
+    'ObjectUpdateCompressed' = 'Reads volume identity, parent, position, scale/rotation/flags/material, packed primitive presets, attachments, and hover text with its colour when the text flag is set, keeping the previous text otherwise; compressed texture entries are not retained for surface edits.'
+    'ImprovedTerseObjectUpdate' = 'Reads position deltas for known avatars/volumes, packed velocity, acceleration, XYZW volume rotation and angular velocity; merges full metadata without rolling back newer terse transforms and keeps the last motion across full updates.'
     'KillObject' = 'Retires tracked scene identities and attachments, publishes object removal, and completes pending owned-root removal waits.'
     'RemoveInventoryItem' = 'Publishes personal inventory removal notifications; not used to delete items.'
     'AvatarAnimation' = 'Publishes immutable self/peer signaled snapshots with per-avatar packet ordering, bounded tracking, and available sources; preserves self jump/attachment handling. No rendering.'
@@ -264,7 +271,7 @@ $partial = @{
     'ChatFromViewer' = 'Sends channel-zero whisper, say, and shout only.'
     'ChatFromSimulator' = 'Publishes audible nearby chat; typing and not-audible traffic are filtered.'
     'RegionHandshake' = 'Reads the simulator name and fields required for startup and server-side appearance support.'
-    'AvatarAppearance' = 'Reads only matching self COF-version confirmation.'
+    'AvatarAppearance' = 'Reads the self appearance document: appearance and COF versions, flags, hover offset and attachment rows, exposing them through a typed event and reporting the COF version that confirms a bake; texture and visual-parameter state is not interpreted.'
     'KickUser' = 'Recognized for diagnostics but no typed reason/event is exposed.'
     'ImprovedInstantMessage' = 'Direct IM and typing, conference and group text, group invites and notices, inventory and online friendship offers, object and DND events, and teleport request, offer, and decline. Resident inventory decisions act on delivered copies, not legacy reply IMs. See protocol notes for limits and live evidence.'
     'StartLure' = 'Sends a single-target normal teleport lure; teleport acceptance and region handoff are not implemented.'
@@ -489,9 +496,6 @@ $capabilityClassified = @{
     'TextureStats' = @{ Status = 'Out of scope'; Note = 'Rendering analytics upload.' }
     'UntrustedSimulatorMessage' = @{ Status = 'Out of scope'; Note = 'Proxy for unsigned simulator messages; no headless equivalent.' }
     'UpdateExperience' = @{ Status = 'Out of scope'; Note = 'Experience authoring; read-only experience APIs are implemented.' }
-    'UpdateGestureTaskInventory' = @{ Status = 'Tracked'; Note = 'Task gesture upload; the gesture asset format and the agent upload are live-verified, the task variant still needs a world gesture item to target.' }
-    'UpdateMaterialTaskInventory' = @{ Status = 'Tracked'; Note = 'Task material upload; the material asset format and the agent upload are live-verified, the task variant still needs a world material item to target.' }
-    'UpdateSettingsTaskInventory' = @{ Status = 'Tracked'; Note = 'Task settings upload; needs the settings asset format.' }
     'ViewerBenefits' = @{ Status = 'Out of scope'; Note = 'Granted but never fetched; upload prices come from the login benefits.' }
     'ViewerMetrics' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }
     'ViewerStats' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }
@@ -609,6 +613,8 @@ $icons = @{
     'Implemented' = [string][char]0x2705
     'Partial' = [char]::ConvertFromUtf32(0x1F7E1)
     'Not implemented' = [string][char]0x274C
+    'Tracked' = [char]::ConvertFromUtf32(0x1F7E1)
+    'Out of scope' = [string][char]0x274C
 }
 
 $capabilitySourceRoots = @(
@@ -646,6 +652,11 @@ $capabilityRows = foreach ($name in $capabilityNames)
 $capabilityImplementedCount = @($capabilityRows | Where-Object Status -eq 'Implemented').Count
 $capabilityOutOfScopeCount = @($capabilityRows | Where-Object Status -eq 'Out of scope').Count
 $capabilityTrackedCount = @($capabilityRows | Where-Object Status -eq 'Tracked').Count
+$capabilityIcons = @{
+    'Implemented' = $icons['Implemented']
+    'Tracked' = $icons['Tracked']
+    'Out of scope' = $icons['Out of scope']
+}
 $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('# LLUDP message coverage')
 [void] $builder.AppendLine()
@@ -713,13 +724,18 @@ Add-CoverageMatrix 'Legacy or unused, out of scope matrix' 'Deliberately out of 
 Add-CoverageMatrix 'No confirmed viewer LLUDP path coverage matrix' 'No viewer LLUDP send or handler was confirmed. These entries can include server traffic, test messages, and unused or legacy definitions.' $unverifiedRows
 [void] $builder.AppendLine('## Capability coverage matrix')
 [void] $builder.AppendLine()
-[void] $builder.AppendLine('HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCapabilities.cs`). **Implemented** means client or protocol code references the name; the live grid granted 112 of the 118 seed names in the last audit. Tracked and out-of-scope entries carry the reason from `protocol-notes.md`.')
+$capabilityIntro = 'HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCapabilities.cs`). ' +
+    $icons['Implemented'] + ' **Implemented** means client or protocol code references the name; the live grid granted 112 of the 118 seed names in the last audit. ' +
+    $icons['Tracked'] + ' **Tracked** needs a workflow the client cannot reach yet, and ' +
+    $icons['Out of scope'] + ' **Out of scope** is deliberately unimplemented; both carry the reason from `protocol-notes.md`.'
+[void] $builder.AppendLine($capabilityIntro)
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('| Capability | Status | Notes |')
 [void] $builder.AppendLine('|---|---|---|')
 foreach ($row in ($capabilityRows | Sort-Object Status, Name))
 {
-    [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Status) | $($row.Note) |")
+    $status = "$($capabilityIcons[$row.Status]) $($row.Status)"
+    [void] $builder.AppendLine("| ``$($row.Name)`` | $status | $($row.Note) |")
 }
 
 [void] $builder.AppendLine()

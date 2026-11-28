@@ -4,6 +4,30 @@ using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
+    /// <summary>
+    /// RegionHandshake (Low 148) entry snapshot. Trailing blocks are optional: a legacy simulator may stop after
+    /// RegionInfo, so RegionId, the CPU/colo/product strings and the extended flags stay null when absent.
+    /// </summary>
+    public sealed record SimRegionHandshake(uint RegionFlags, byte SimAccess, string SimName, Guid SimOwner,
+        bool IsEstateManager, float WaterHeight, float BillableFactor, Guid CacheId)
+    {
+        public Guid RegionId { get; init; }
+        public int? CpuClassId { get; init; }
+        public int? CpuRatio { get; init; }
+        public string? ColoName { get; init; }
+        public string? ProductSku { get; init; }
+        public string? ProductName { get; init; }
+        public ulong? RegionFlagsExtended { get; init; }
+        public ulong? RegionProtocols { get; init; }
+
+        /// <summary>Bit 0 of RegionProtocols is the server-side bake protocol the appearance code needs.</summary>
+        public bool SupportsServerBake => RegionProtocols is { } protocols && (protocols & 1) != 0;
+
+        public override string ToString()
+        {
+            return nameof(SimRegionHandshake);
+        }
+    }
     public readonly record struct Movement(Guid Agent, Guid Session, ulong RegionHandle, Vector3 Position, Vector3 LookAt);
 
     public readonly record struct SimChat(
@@ -13,6 +37,7 @@ namespace LibFopSLop.Protocol.Wire
         byte SourceType,
         byte ChatType,
         byte Audible,
+        Vector3 Position,
         string Text);
 
     public static partial class SimMessages
@@ -116,23 +141,32 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body)
         {
-            return TryReadHandshake(body, out _);
+            return TryReadHandshake(body, out SimRegionHandshake _);
         }
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake)
         {
-            return TryReadHandshake(body, out supportsServerBake, out _);
+            var ok = TryReadHandshake(body, out SimRegionHandshake handshake);
+            supportsServerBake = ok && handshake.SupportsServerBake;
+            return ok;
         }
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName)
         {
-            return TryReadHandshake(body, out supportsServerBake, out regionName, out _);
+            var ok = TryReadHandshake(body, out SimRegionHandshake handshake);
+            supportsServerBake = ok && handshake.SupportsServerBake;
+            regionName = ok ? handshake.SimName : string.Empty;
+            return ok;
         }
 
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName,
             out ulong regionFlags)
         {
-            return TryReadHandshake(body, out supportsServerBake, out regionName, out regionFlags, out _);
+            var ok = TryReadHandshake(body, out SimRegionHandshake handshake);
+            supportsServerBake = ok && handshake.SupportsServerBake;
+            regionName = ok ? handshake.SimName : string.Empty;
+            regionFlags = ok ? handshake.RegionFlagsExtended ?? handshake.RegionFlags : 0;
+            return ok;
         }
 
         /// <summary>
@@ -142,19 +176,31 @@ namespace LibFopSLop.Protocol.Wire
         public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName,
             out ulong regionFlags, out Guid regionId)
         {
-            supportsServerBake = false;
-            regionName = string.Empty;
-            regionFlags = 0;
-            regionId = Guid.Empty;
+            var ok = TryReadHandshake(body, out SimRegionHandshake handshake);
+            supportsServerBake = ok && handshake.SupportsServerBake;
+            regionName = ok ? handshake.SimName : string.Empty;
+            regionFlags = ok ? handshake.RegionFlagsExtended ?? handshake.RegionFlags : 0;
+            regionId = ok ? handshake.RegionId : Guid.Empty;
+            return ok;
+        }
+
+        /// <summary>
+        /// RegionHandshake (Low 148): the region's full entry snapshot. Trailing blocks are optional, so a simulator that
+        /// stops early still parses; the estate-manager flag, sim owner, colo and product strings are the observable fields
+        /// the viewer keeps from this message (llviewerregion.cpp).
+        /// </summary>
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out SimRegionHandshake handshake)
+        {
+            handshake = null!;
             var reader = new FieldReader(body);
-            if (reader.TryUInt32(out var legacyRegionFlags) == false
-                || reader.TryUInt8(out var ignoredSimAccess) == false
-                || reader.TryString8(out var name) == false
-                || reader.TryGuid(out var ignoredSimOwner) == false
-                || reader.TryBool(out var ignoredIsEstateManager) == false
-                || reader.TryFloat32(out var ignoredWaterHeight) == false
-                || reader.TryFloat32(out var ignoredBillableFactor) == false
-                || reader.TryGuid(out var ignoredCacheId) == false)
+            if (reader.TryUInt32(out var regionFlags) == false
+                || reader.TryUInt8(out var simAccess) == false
+                || reader.TryString8(out var simName) == false
+                || reader.TryGuid(out var simOwner) == false
+                || reader.TryBool(out var isEstateManager) == false
+                || reader.TryFloat32(out var waterHeight) == false
+                || reader.TryFloat32(out var billableFactor) == false
+                || reader.TryGuid(out var cacheId) == false)
             {
                 return false;
             }
@@ -162,7 +208,7 @@ namespace LibFopSLop.Protocol.Wire
             const int TerrainTextureCount = 8;
             for (var index = 0; index < TerrainTextureCount; index++)
             {
-                if (reader.TryGuid(out var ignoredTerrainTexture) == false)
+                if (reader.TryGuid(out _) == false)
                 {
                     return false;
                 }
@@ -171,65 +217,75 @@ namespace LibFopSLop.Protocol.Wire
             const int TerrainHeightCount = 8;
             for (var index = 0; index < TerrainHeightCount; index++)
             {
-                if (reader.TryFloat32(out var ignoredTerrainHeight) == false)
+                if (reader.TryFloat32(out _) == false)
                 {
                     return false;
                 }
             }
 
-            regionName = name;
-            regionFlags = legacyRegionFlags;
+            var snapshot = new SimRegionHandshake(regionFlags, simAccess, simName, simOwner, isEstateManager, waterHeight,
+                billableFactor, cacheId);
             // The template reader permits missing trailing blocks for older simulators.
-            if (reader.AtEnd == true)
+            if (reader.AtEnd == false)
             {
-                return true;
-            }
-            if (reader.TryGuid(out var readRegionId) == false)
-            {
-                return false;
-            }
-
-            regionId = readRegionId;
-
-            if (reader.AtEnd == true)
-            {
-                return true;
-            }
-            if (reader.TryInt32(out var ignoredCpuClassId) == false
-                || reader.TryInt32(out var ignoredCpuRatio) == false
-                || reader.TryString8(out var ignoredColoName) == false
-                || reader.TryString8(out var ignoredProductSku) == false
-                || reader.TryString8(out var ignoredProductName) == false)
-            {
-                return false;
-            }
-
-            if (reader.AtEnd == true)
-            {
-                return true;
-            }
-            if (reader.TryBlockCount(out var regionInfo4Count) == false || reader.Remaining != regionInfo4Count * 2 * sizeof(ulong))
-            {
-                return false;
-            }
-
-            for (var index = 0; index < regionInfo4Count; index++)
-            {
-                if (reader.TryUInt64(out var extendedFlags) == false || reader.TryUInt64(out var protocols) == false)
+                if (reader.TryGuid(out var regionId) == false)
                 {
                     return false;
                 }
 
-                if (index == 0)
+                snapshot = snapshot with { RegionId = regionId };
+            }
+
+            if (reader.AtEnd == false)
+            {
+                if (reader.TryInt32(out var cpuClassId) == false
+                    || reader.TryInt32(out var cpuRatio) == false
+                    || reader.TryString8(out var coloName) == false
+                    || reader.TryString8(out var productSku) == false
+                    || reader.TryString8(out var productName) == false)
                 {
-                    regionFlags = extendedFlags;
-                    supportsServerBake = (protocols & 1) != 0;
+                    return false;
+                }
+
+                snapshot = snapshot with
+                {
+                    CpuClassId = cpuClassId,
+                    CpuRatio = cpuRatio,
+                    ColoName = coloName,
+                    ProductSku = productSku,
+                    ProductName = productName,
+                };
+            }
+
+            if (reader.AtEnd == false)
+            {
+                if (reader.TryBlockCount(out var regionInfo4Count) == false || reader.Remaining != regionInfo4Count * 2 * sizeof(ulong))
+                {
+                    return false;
+                }
+
+                for (var index = 0; index < regionInfo4Count; index++)
+                {
+                    if (reader.TryUInt64(out var extendedFlags) == false || reader.TryUInt64(out var protocols) == false)
+                    {
+                        return false;
+                    }
+
+                    if (index == 0)
+                    {
+                        snapshot = snapshot with { RegionFlagsExtended = extendedFlags, RegionProtocols = protocols };
+                    }
                 }
             }
 
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            handshake = snapshot;
             return true;
         }
-
         public static bool TryReadMovement(ReadOnlySpan<byte> body, out Movement movement)
         {
             movement = default;
@@ -268,6 +324,7 @@ namespace LibFopSLop.Protocol.Wire
                 fields[32],
                 fields[33],
                 fields[34],
+                ReadVector(fields[35..]),
                 ReadString(text));
             return true;
         }

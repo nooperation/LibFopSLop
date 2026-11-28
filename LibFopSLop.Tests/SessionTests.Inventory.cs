@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Threading.Channels;
 using System.Xml.Linq;
 using LibFopSLop.Client;
@@ -251,6 +252,8 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.SimulatorConfirmed, 42), await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true));
+                Assert.Equal(42, client.Appearance.Self!.CofVersion);
+                Assert.Equal(1, client.Appearance.Self.AppearanceVersion);
             }
             finally
             {
@@ -286,18 +289,44 @@ namespace LibFopSLop.Tests
             return body;
         }
 
-        private static byte[] AppearanceBody(Guid agent, int version)
+        private static byte[] AppearanceBody(Guid agent, int version, Vector3? hover = null, (Guid Item, byte Point)? attachment = null,
+            byte appearanceVersion = 1, byte parameterCount = 2)
         {
-            var body = new byte[34];
-            agent.TryWriteBytes(body, bigEndian: true, out _);
-            body[17] = 1;
-            body[19] = 1;
-            body[20] = 1;
-            body[21] = 1;
-            body[22] = 1;
-            body[23] = 1;
-            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(24), version);
-            return body;
+            var body = new List<byte>();
+            body.AddRange(agent.ToByteArray(bigEndian: true));
+            body.Add(0);    // IsTrial
+            body.Add(1);    // TextureEntry is Variable 2: a two-byte length prefix and one placeholder byte
+            body.Add(0);
+            body.Add(0x7F);
+            body.Add(parameterCount);
+            for (var parameter = 0; parameter < parameterCount; parameter++)
+            {
+                body.Add((byte)(parameter + 1));
+            }
+
+            body.Add(1);    // AppearanceData rows
+            body.Add(appearanceVersion);
+            var cofVersion = new byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32LittleEndian(cofVersion, version);
+            body.AddRange(cofVersion);
+            body.AddRange(new byte[sizeof(uint)]);    // Flags
+            var offset = hover ?? Vector3.Zero;
+            body.Add(1);    // AppearanceHover rows
+            foreach (var component in new[] { offset.X, offset.Y, offset.Z })
+            {
+                var value = new byte[sizeof(float)];
+                BinaryPrimitives.WriteSingleLittleEndian(value, component);
+                body.AddRange(value);
+            }
+
+            if (attachment is { } row)
+            {
+                body.Add(1);    // AttachmentBlock rows
+                body.AddRange(row.Item.ToByteArray(bigEndian: true));
+                body.Add(row.Point);
+            }
+
+            return body.ToArray();
         }
     }
 }

@@ -31,5 +31,74 @@ namespace LibFopSLop.Tests
             Assert.Equal(ExtendedFlags, extendedFlags);
             Assert.False(new RegionEnteredEvent("Sandbox", 0) { Flags = extendedFlags }.ScriptExecutionDisabled);
         }
+
+        [Fact]
+        public void HandshakeSnapshotCarriesEstateOwnerColoAndProtocols()
+        {
+            var body = BuildFullHandshake();
+            Assert.True(SimMessages.TryReadHandshake(body, out SimRegionHandshake handshake));
+            Assert.Equal(("Sandbox Island", 0x2Fu), (handshake.SimName, handshake.RegionFlags));
+            Assert.Equal((byte)13, handshake.SimAccess);
+            Assert.Equal(new Guid("11111111-1111-1111-1111-111111111111"), handshake.SimOwner);
+            Assert.True(handshake.IsEstateManager);
+            Assert.Equal((25.5f, 1.75f), (handshake.WaterHeight, handshake.BillableFactor));
+            Assert.Equal(new Guid("22222222-2222-2222-2222-222222222222"), handshake.RegionId);
+            Assert.Equal((-1, 100), (handshake.CpuClassId, handshake.CpuRatio));
+            Assert.Equal(("dc4", "023", "Mainland"), (handshake.ColoName, handshake.ProductSku, handshake.ProductName));
+            Assert.Equal(0x0000_0200_0000_0000UL, handshake.RegionFlagsExtended);
+            Assert.Equal(1UL, handshake.RegionProtocols);
+            Assert.True(handshake.SupportsServerBake);
+
+            // A legacy simulator that stops after RegionInfo leaves the optional fields null.
+            var legacy = BuildFullHandshake(includeRegionId: false);
+            Assert.True(SimMessages.TryReadHandshake(legacy, out SimRegionHandshake old));
+            Assert.Equal(Guid.Empty, old.RegionId);
+            Assert.Null(old.ColoName);
+            Assert.False(old.SupportsServerBake);
+        }
+
+        private static byte[] BuildFullHandshake(bool includeRegionId = true)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(0x2Fu);
+            writer.Write((byte)13);
+            var name = System.Text.Encoding.UTF8.GetBytes("Sandbox Island\0");
+            writer.Write(checked((byte)name.Length));
+            writer.Write(name);
+            writer.Write(new Guid("11111111-1111-1111-1111-111111111111").ToByteArray(bigEndian: true));
+            writer.Write(true);
+            writer.Write(25.5f);
+            writer.Write(1.75f);
+            writer.Write(new Guid("33333333-3333-3333-3333-333333333333").ToByteArray(bigEndian: true));
+            for (var index = 0; index < 8; index++)
+            {
+                writer.Write(new byte[16]);
+            }
+
+            for (var index = 0; index < 8; index++)
+            {
+                writer.Write(0f);
+            }
+
+            if (includeRegionId == true)
+            {
+                writer.Write(new Guid("22222222-2222-2222-2222-222222222222").ToByteArray(bigEndian: true));
+                writer.Write(-1);
+                writer.Write(100);
+                foreach (var text in new[] { "dc4", "023", "Mainland" })
+                {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(text + "\0");
+                    writer.Write(checked((byte)bytes.Length));
+                    writer.Write(bytes);
+                }
+
+                writer.Write((byte)1);
+                writer.Write(0x0000_0200_0000_0000UL);
+                writer.Write(1UL);
+            }
+
+            return stream.ToArray();
+        }
     }
 }

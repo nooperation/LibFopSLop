@@ -56,6 +56,8 @@ namespace LibFopSLop.Client
 
         internal RegionTelehub? Telehub => _telehub;
 
+        internal SimRegionHandshake? Handshake => _regionHandshake;
+
         internal float? Health => _health;
 
         internal bool IsFrozen => _frozen;

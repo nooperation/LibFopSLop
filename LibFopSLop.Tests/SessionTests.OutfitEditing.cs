@@ -49,6 +49,39 @@ namespace LibFopSLop.Tests
             Assert.Contains(pants, entries);
         }
 
+        [Fact]
+        public void OutfitClothingMoveClampsToTheViewerLayerEnd()
+        {
+            // llappearancemgr.cpp:reorderWearable clamps an index at or past the group size to the last slot.
+            var inner = new OutfitEntry(Guid.NewGuid(), "Inner", "@400", InventoryAis.Clothing, 4);
+            var outer = new OutfitEntry(Guid.NewGuid(), "Outer", "@401", InventoryAis.Clothing, 4);
+
+            var entries = OutfitComposition.MoveLayer([.. RequiredBodyParts(), inner, outer], inner.TargetId, 7);
+
+            Assert.Contains(inner with { Description = "@401" }, entries);
+            Assert.Contains(outer with { Description = "@400" }, entries);
+        }
+
+        [Fact]
+        public void OutfitClothingMoveWithOneLayerLeavesTheOrderUnchanged()
+        {
+            // llappearancemgr.cpp:reorderWearable refuses to reorder a single-item group.
+            var shirt = new OutfitEntry(Guid.NewGuid(), "Shirt", "@402", InventoryAis.Clothing, 4);
+
+            var entries = OutfitComposition.MoveLayer([.. RequiredBodyParts(), shirt], shirt.TargetId, 0);
+
+            Assert.Contains(shirt with { Description = "@400" }, entries);
+            Assert.Single(entries, entry => entry.LayerType == 4);
+        }
+
+        [Fact]
+        public void OutfitClothingMoveRejectsANegativeIndex()
+        {
+            var shirt = new OutfitEntry(Guid.NewGuid(), "Shirt", "@400", InventoryAis.Clothing, 4);
+            var pants = new OutfitEntry(Guid.NewGuid(), "Pants", "@500", InventoryAis.Clothing, 5);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => OutfitComposition.MoveLayer([.. RequiredBodyParts(), shirt, pants], shirt.TargetId, -1));
+        }
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

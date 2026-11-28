@@ -188,6 +188,21 @@ namespace LibFopSLop.Client
     {
         public ObjectMaterial? Material { get; init; }
         public byte? MaterialFlags { get; init; }
+
+        /// <summary>Hover text from the ObjectUpdate Text field (llSetText), null when the object shows none.</summary>
+        public string? Text { get; init; }
+
+        /// <summary>Hover-text colour as the four bytes the template carries (LLColor4U).</summary>
+        public byte[]? TextColor { get; init; }
+
+        /// <summary>Linear velocity from the last terse update, null before one arrives.</summary>
+        public Vector3? Velocity { get; init; }
+
+        /// <summary>Linear acceleration from the last terse update, null before one arrives.</summary>
+        public Vector3? Acceleration { get; init; }
+
+        /// <summary>Angular velocity in radians per second from the last terse update.</summary>
+        public Vector3? AngularVelocity { get; init; }
         public ObjectClickAction? ClickAction { get; init; }
         public PrimitiveKind? Kind { get; init; }
         public ObjectShapeParameters? Shape { get; init; }
@@ -360,6 +375,100 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().InsertPersonalScriptAsync(objectId, inventoryItemId, running, cancellationToken);
         }
 
+        /// <summary>Creates a gesture item inside an owned modifiable world root through CreateTaskInventoryItem.</summary>
+        public Task<ObjectInventoryItem> CreateGestureAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return _client.GetConnectedSession().CreateObjectGestureAsync(objectId, name, description, cancellationToken);
+        }
+
+        /// <summary>Creates a material item inside an owned modifiable world root through CreateTaskInventoryItem.</summary>
+        public Task<ObjectInventoryItem> CreateMaterialAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return _client.GetConnectedSession().CreateObjectMaterialAsync(objectId, name, description, cancellationToken);
+        }
+
+        /// <summary>Creates a settings item inside an owned modifiable world root through CreateTaskInventoryItem.</summary>
+        public Task<ObjectInventoryItem> CreateSettingsAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return _client.GetConnectedSession().CreateObjectSettingsAsync(objectId, name, description, cancellationToken);
+        }
+
+        /// <summary>Copies an owned copyable personal gesture into an owned modifiable world root as a new task item.</summary>
+        public Task<ObjectInventoryItem> InsertGestureAsync(Guid objectId, Guid inventoryItemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
+            return _client.GetConnectedSession().InsertPersonalGestureAsync(objectId, inventoryItemId, cancellationToken);
+        }
+
+        /// <summary>Copies an owned copyable personal material into an owned modifiable world root as a new task item.</summary>
+        public Task<ObjectInventoryItem> InsertMaterialAsync(Guid objectId, Guid inventoryItemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
+            return _client.GetConnectedSession().InsertPersonalMaterialAsync(objectId, inventoryItemId, cancellationToken);
+        }
+
+        /// <summary>Copies an owned copyable personal settings item into an owned modifiable world root as a new task item.</summary>
+        public Task<ObjectInventoryItem> InsertSettingsAsync(Guid objectId, Guid inventoryItemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
+            return _client.GetConnectedSession().InsertPersonalSettingsAsync(objectId, inventoryItemId, cancellationToken);
+        }
+        /// <summary>Saves a world gesture item through UpdateGestureTaskInventory and confirms the new asset id.</summary>
+        public Task<Guid> SaveGestureAsync(Guid objectId, Guid itemId, Protocol.GestureFile gesture, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().SaveObjectGestureAsync(objectId, itemId, gesture, cancellationToken);
+        }
+
+        /// <summary>Saves a world material item through UpdateMaterialTaskInventory and confirms the new asset id.</summary>
+        public Task<Guid> SaveMaterialAsync(Guid objectId, Guid itemId, Protocol.MaterialAsset material, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().SaveObjectMaterialAsync(objectId, itemId, material, cancellationToken);
+        }
+
+        /// <summary>Saves a world settings item through UpdateSettingsTaskInventory and confirms the new asset id.</summary>
+        public Task<Guid> SaveSettingsAsync(Guid objectId, Guid itemId, Protocol.LlsdXml.Value settings, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().SaveObjectSettingsAsync(objectId, itemId, settings, cancellationToken);
+        }
+
+        /// <summary>Reads a world gesture item's asset through an authorized transfer.</summary>
+        public Task<ObjectGestureAsset> GetGestureAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectGestureAsync(objectId, itemId, cancellationToken);
+        }
+
+        /// <summary>Reads a world material item's asset through an authorized transfer.</summary>
+        public Task<ObjectMaterialAsset> GetMaterialAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectMaterialAsync(objectId, itemId, cancellationToken);
+        }
+
+        /// <summary>Reads a world settings item's asset through an authorized transfer.</summary>
+        public Task<ObjectSettingsAsset> GetSettingsAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectSettingsAsync(objectId, itemId, cancellationToken);
+        }
         /// <summary>Copies an owned copyable plain personal notecard into an owned modifiable world root and confirms exact assets and original retention.</summary>
         public Task<ObjectInventoryItem> InsertNotecardAsync(Guid objectId, Guid inventoryItemId, CancellationToken cancellationToken = default)
         {

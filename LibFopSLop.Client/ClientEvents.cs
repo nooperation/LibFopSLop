@@ -80,7 +80,8 @@ namespace LibFopSLop.Client
         ChatSource Source,
         NearbyChatKind Kind,
         ChatAudibility Audibility,
-        string Text) : ClientEvent;
+        string Text,
+        System.Numerics.Vector3 Position) : ClientEvent;
 
     public enum ChatSource : byte
     {

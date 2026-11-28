@@ -52,11 +52,11 @@ namespace LibFopSLop.Client
                 case MessageId.ImprovedTerseObjectUpdate:
                     if (SimMessages.TryReadSceneDeltas(packet.Body, region, out var deltas))
                     {
-                        foreach (var (localId, avatar, position, ignoredRotation) in deltas)
+                        foreach (var delta in deltas)
                         {
-                            if (_entities.TryGetValue(localId, out var prior) && prior.IsAvatar == avatar && IsNewer(packet.Sequence, prior.Sequence))
+                            if (_entities.TryGetValue(delta.Id, out var prior) && prior.IsAvatar == delta.IsAvatar && IsNewer(packet.Sequence, prior.Sequence))
                             {
-                                Apply(prior, prior.Entity with { Position = position }, avatar, packet.Sequence, full: false);
+                                Apply(prior, prior.Entity with { Position = delta.Position }, delta.IsAvatar, packet.Sequence, full: false);
                             }
                         }
                     }

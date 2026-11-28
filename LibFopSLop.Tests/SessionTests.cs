@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Net;
 using System.Text;
 using LibFopSLop.Client;
@@ -81,7 +82,7 @@ namespace LibFopSLop.Tests
 
                 var chat = await ExpectEventAsync<NearbyChatEvent>(events, _ => true);
                 Assert.Equal(new NearbyChatEvent("Pat", GridFixture.Agent, GridFixture.Session, ChatSource.Agent,
-                    NearbyChatKind.Normal, ChatAudibility.Fully, "Hi"), chat);
+                    NearbyChatKind.Normal, ChatAudibility.Fully, "Hi", Vector3.Zero), chat);
 
                 await client.Chat.SendNearbyAsync("Hello", token);
                 var outbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);

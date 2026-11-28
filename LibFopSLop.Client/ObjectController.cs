@@ -1214,6 +1214,13 @@ namespace LibFopSLop.Client
                             Kind = IdentifyShape(row.Shape),
                             Shape = row.ShapeIsPacked == false && row.Shape is { } shape ? ToShapeParameters(shape) : previous?.Shape,
                             ExtraParams = row.ExtraParams ?? previous?.ExtraParams,
+                            // Compressed updates omit text unless FLAGS_TEXT is set, so keep the previous value then.
+                            Text = row.HasText ? row.Text : previous?.Text,
+                            TextColor = row.HasText ? row.TextColor : previous?.TextColor,
+                            // Full updates carry no motion; the viewer keeps the last terse velocity and acceleration.
+                            Velocity = previous?.Velocity,
+                            Acceleration = previous?.Acceleration,
+                            AngularVelocity = previous?.AngularVelocity,
                         };
                         _objects[row.Id] = current;
                         publish(new ObjectChangedEvent(added ? SceneChange.Added : SceneChange.Updated, current));
@@ -1242,7 +1249,14 @@ namespace LibFopSLop.Client
 
                         _terseSequences[row.Id] = packet.Sequence;
                         var previous = _objects[id];
-                        var current = previous with { Position = row.Position, Rotation = row.Rotation ?? previous.Rotation };
+                        var current = previous with
+                        {
+                            Position = row.Position,
+                            Rotation = row.Rotation ?? previous.Rotation,
+                            Velocity = row.Velocity ?? previous.Velocity,
+                            Acceleration = row.Acceleration ?? previous.Acceleration,
+                            AngularVelocity = row.AngularVelocity ?? previous.AngularVelocity,
+                        };
                         _objects[id] = current;
                         publish(new ObjectChangedEvent(current.Position != previous.Position ? SceneChange.Moved : SceneChange.Updated, current));
                     }

@@ -91,15 +91,23 @@ namespace LibFopSLop.Tests
                 var scale = new Vector3(0.75f);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, original, ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
-                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 107, ObjectTerse(43, position, rotation));
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 107,
+                    ObjectTerse(43, position, rotation, velocity: new Vector3(1.5f, 0f, -2f), acceleration: new Vector3(0f, 0.5f, 0f)));
                 var moved = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Moved);
                 Assert.Equal(position, moved.Object.Position);
                 Assert.True(MathF.Abs(Quaternion.Dot(rotation, moved.Object.Rotation!.Value)) > 0.999999f);
+                Assert.Equal(1.5f, moved.Object.Velocity!.Value.X, 0.01f);
+                Assert.Equal(0f, moved.Object.Velocity.Value.Y, 0.01f);
+                Assert.Equal(-2f, moved.Object.Velocity.Value.Z, 0.01f);
+                Assert.Equal(0.5f, moved.Object.Acceleration!.Value.Y, 0.01f);
+                Assert.Equal(0f, moved.Object.AngularVelocity!.Value.X, 0.01f);
                 grid.Simulator.Send(MessageId.KillObject, 105, [1, 43, 0, 0, 0]);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, original, ObjectFlags.OwnedByYou, scale));
                 var merged = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Scale == scale);
                 Assert.Equal(position, merged.Object.Position);
                 Assert.Equal(moved.Object.Rotation, merged.Object.Rotation);
+                Assert.Equal(moved.Object.Velocity, merged.Object.Velocity);
+                Assert.Equal(moved.Object.Acceleration, merged.Object.Acceleration);
                 Assert.Equal(ObjectFlags.OwnedByYou, merged.Object.Flags);
                 grid.Simulator.Send(MessageId.KillObject, 108, [1, 43, 0, 0, 0]);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Removed);
@@ -114,7 +122,8 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation)
+        private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation,
+            Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -128,24 +137,29 @@ namespace LibFopSLop.Tests
             writer.Write(position.X);
             writer.Write(position.Y);
             writer.Write(position.Z);
-            const int VelocityAndAccelerationComponents = 6;
-            for (var component = 0; component < VelocityAndAccelerationComponents; component++)
-            {
-                writer.Write((ushort)32768);
-            }
-
+            WritePackedVector(writer, velocity ?? Vector3.Zero, 128f);
+            WritePackedVector(writer, acceleration ?? Vector3.Zero, 64f);
             foreach (var component in new[] { rotation.X, rotation.Y, rotation.Z, rotation.W })
             {
                 writer.Write(checked((ushort)MathF.Round((component + 1) * 0.5f * ushort.MaxValue)));
             }
-            const int AngularVelocityComponents = 3;
-            for (var component = 0; component < AngularVelocityComponents; component++)
-            {
-                writer.Write((ushort)32768);
-            }
 
+            WritePackedVector(writer, angularVelocity ?? Vector3.Zero, 64f);
             writer.Write((ushort)0);
             return stream.ToArray();
+        }
+
+        /// <summary>Inverse of LLQuantize::U16_to_F32 as unpackUpdate uses it for terse motion fields.</summary>
+        private static void WritePackedVector(BinaryWriter writer, Vector3 value, float limit)
+        {
+            writer.Write(Quantize(value.X, limit));
+            writer.Write(Quantize(value.Y, limit));
+            writer.Write(Quantize(value.Z, limit));
+        }
+
+        private static ushort Quantize(float value, float limit)
+        {
+            return checked((ushort)Math.Clamp(MathF.Round((value + limit) / (2f * limit) * ushort.MaxValue), 0f, ushort.MaxValue));
         }
     }
 }

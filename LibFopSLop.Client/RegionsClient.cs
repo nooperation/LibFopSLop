@@ -29,6 +29,12 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
             return _client.GetConnectedSession().GetRegionHandleAsync(regionId, cancellationToken);
         }
+        /// <summary>
+        /// The region handshake snapshot: sim owner, estate-manager flag, water height, colo and product strings, and the
+        /// protocol bits. Optional blocks the simulator omits stay null.
+        /// </summary>
+        public Protocol.Wire.SimRegionHandshake? Handshake => _client.GetConnectedSession().Handshake;
+
         /// <summary>The last economy values the region published, or null before the first EconomyData.</summary>
         public RegionEconomy? Economy => _client.GetConnectedSession().Economy;
 

@@ -112,9 +112,19 @@ namespace LibFopSLop.Client
             }
 
             var layers = normalized.Where(candidate => candidate.AssetType == InventoryAis.Clothing && candidate.LayerType == type).ToList();
+            if (index < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(index));
+            }
+
+            // The viewer has nothing to reorder below two items and clamps a larger index to the last slot.
+            if (layers.Count < 2)
+            {
+                return normalized;
+            }
             if (index >= layers.Count)
             {
-                throw new InvalidOperationException("The layer index is outside this clothing type's stack.");
+                index = layers.Count - 1;
             }
 
             layers.Remove(entry);

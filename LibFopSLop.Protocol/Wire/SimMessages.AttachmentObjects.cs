@@ -16,6 +16,11 @@ namespace LibFopSLop.Protocol.Wire
         public bool ShapeIsPacked { get; init; }
         public ReadOnlyMemory<byte> TextureEntry { get; init; }
         public string? MediaUrl { get; init; }
+        public string? Text { get; init; }
+        public byte[]? TextColor { get; init; }
+
+        /// <summary>True when this update carried the text field; compressed updates omit it unless FLAGS_TEXT is set.</summary>
+        public bool HasText { get; init; }
         public SimExtraParams? ExtraParams { get; init; }
     }
 
@@ -78,7 +83,7 @@ namespace LibFopSLop.Protocol.Wire
                 const int PrimitiveShapeSize = 23;
                 if (body.Length < ParentAndFlagsSize + PrimitiveShapeSize
                     || TryReadPrimitiveShape(body.Slice(ParentAndFlagsSize, PrimitiveShapeSize), packed: false, out var shape) == false
-                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted, out var textureEntry, out var mediaUrl, out var extraParams) == false)
+                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted, out var textureEntry, out var mediaUrl, out var extraParams, out var text, out var textColor) == false)
                 {
                     return false;
                 }
@@ -105,6 +110,9 @@ namespace LibFopSLop.Protocol.Wire
                         Shape = sculpted == true ? null : shape,
                         TextureEntry = textureEntry.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureEntry.ToArray(),
                         MediaUrl = mediaUrl,
+                        Text = text,
+                        TextColor = textColor.IsEmpty == true ? null : textColor.ToArray(),
+                        HasText = true,
                         ExtraParams = extraParams,
                     });
                 }
@@ -156,7 +164,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape);
+            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape, out var text, out var textColor);
             entries.Add(new SimSceneObject(localId, parent, objectId, item, false, FinitePosition(body[40..]))
             {
                 Scale = FinitePosition(body[28..]),
@@ -167,6 +175,9 @@ namespace LibFopSLop.Protocol.Wire
                 ClickAction = clickAction,
                 Shape = shape,
                 ShapeIsPacked = shape is not null,
+                Text = text,
+                TextColor = textColor,
+                HasText = (flags & 4) != 0,
             });
             return true;
         }
@@ -177,7 +188,11 @@ namespace LibFopSLop.Protocol.Wire
             return IsFinitePosition(position) ? position : null;
         }
 
-        internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out (uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation)[] deltas)
+        /// <summary>One ImprovedTerseObjectUpdate row. Velocity, acceleration and angular velocity are in region units per second.</summary>
+        internal readonly record struct SimSceneDelta(uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation,
+            Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity);
+
+        internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out SimSceneDelta[] deltas)
         {
             deltas = [];
             if (ReadObjectHeader(ref body, region, out var count) == false)
@@ -186,10 +201,10 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             const int CollisionPlaneSize = 4 * sizeof(float);
-            const int PackedVelocitySize = 3 * sizeof(ushort);
-            const int PackedAccelerationSize = 3 * sizeof(ushort);
-            const int PackedQuaternionSize = 4 * sizeof(ushort);
-            var rows = new List<(uint, bool, Vector3, Quaternion?)>(count);
+            const float VelocityLimit = 128f;
+            const float AccelerationLimit = 64f;
+            const float AngularVelocityLimit = 64f;
+            var rows = new List<SimSceneDelta>(count);
             for (var i = 0; i < count; i++)
             {
                 if (TryReadField(ref body, 0, 1, out var transform) == false || TryReadField(ref body, 0, 2, out _) == false
@@ -208,18 +223,25 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
+                // LLViewerObject::unpackUpdate always reads velocity, acceleration, rotation and angular velocity.
+                Vector3? velocity = null;
+                Vector3? acceleration = null;
                 Quaternion? rotation = null;
-                if (fields.Remaining >= PackedVelocitySize + PackedAccelerationSize + PackedQuaternionSize)
+                Vector3? angularVelocity = null;
+                if (TryReadPackedVector(ref fields, VelocityLimit, out var packedVelocity) == true
+                    && TryReadPackedVector(ref fields, AccelerationLimit, out var packedAcceleration) == true
+                    && fields.TryPackedQuaternion(out var packedRotation) == true
+                    && TryReadPackedVector(ref fields, AngularVelocityLimit, out var packedAngularVelocity) == true)
                 {
-                    fields.TrySkip(PackedVelocitySize + PackedAccelerationSize);
-                    if (fields.TryPackedQuaternion(out var packedRotation) == true)
-                    {
-                        rotation = packedRotation;
-                    }
+                    velocity = packedVelocity;
+                    acceleration = packedAcceleration;
+                    rotation = packedRotation;
+                    angularVelocity = packedAngularVelocity;
                 }
+
                 if (IsFinitePosition(position) == true)
                 {
-                    rows.Add((localId, avatar, position, rotation));
+                    rows.Add(new SimSceneDelta(localId, avatar, position, rotation, velocity, acceleration, angularVelocity));
                 }
             }
 
@@ -227,9 +249,29 @@ namespace LibFopSLop.Protocol.Wire
             return body.IsEmpty;
         }
 
-        private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape)
+        /// <summary>LLQuantize::U16_to_F32: value / 65535 * (upper - lower) + lower.</summary>
+        private static float U16ToFloat(ushort value, float lower, float upper)
+        {
+            return value * (1f / ushort.MaxValue) * (upper - lower) + lower;
+        }
+
+        private static bool TryReadPackedVector(ref FieldReader fields, float limit, out Vector3 value)
+        {
+            value = default;
+            if (fields.TryUInt16(out var x) == false || fields.TryUInt16(out var y) == false || fields.TryUInt16(out var z) == false)
+            {
+                return false;
+            }
+
+            value = new Vector3(U16ToFloat(x, -limit, limit), U16ToFloat(y, -limit, limit), U16ToFloat(z, -limit, limit));
+            return true;
+        }
+        private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape,
+            out string? text, out byte[]? textColor)
         {
             shape = null;
+            text = null;
+            textColor = null;
             if ((flags & 2) != 0)
             {
                 if (SkipBytes(ref tail, 1) == false)
@@ -243,8 +285,20 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             // Hover text and RGBA, media URL, then legacy particle data.
-            if (((flags & 4) != 0 && (TryReadPackedString(ref tail, out _) == false || SkipBytes(ref tail, 4) == false))
-                || ((flags & 0x200) != 0 && TryReadPackedString(ref tail, out _) == false)
+            if ((flags & 4) != 0)
+            {
+                if (TryReadPackedString(ref tail, out var textField) == false || tail.Length < 4)
+                {
+                    return Guid.Empty;
+                }
+
+                var trimmed = Encoding.UTF8.GetString(textField).TrimEnd('\0');
+                text = trimmed.Length == 0 ? null : trimmed;
+                textColor = tail[..4].ToArray();
+                tail = tail[4..];
+            }
+
+            if (((flags & 0x200) != 0 && TryReadPackedString(ref tail, out _) == false)
                 || ((flags & 8) != 0 && SkipBytes(ref tail, 86) == false)
                 || tail.IsEmpty)
             {
@@ -334,21 +388,21 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
-            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams)
+            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor)
         {
             nameValues = default;
             ownerId = Guid.Empty;
@@ -356,12 +410,26 @@ namespace LibFopSLop.Protocol.Wire
             textureEntry = default;
             mediaUrl = null;
             extraParams = new SimExtraParams();
+            text = null;
+            textColor = default;
             if (TryReadField(ref body, 31, 2, out var textureField) == false
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 0, 2, out nameValues) == false
                 || TryReadField(ref body, 0, 2, out _) == false
-                || TryReadField(ref body, 0, 1, out _) == false
-                || TryReadField(ref body, 4, 1, out var mediaField) == false
+                || TryReadField(ref body, 0, 1, out var textField) == false)
+            {
+                return false;
+            }
+
+            // TextColor is a fixed four-byte LLColor4U with no length prefix.
+            if (body.Length < 4)
+            {
+                return false;
+            }
+
+            var textColorField = body[..4];
+            body = body[4..];
+            if (TryReadField(ref body, 0, 1, out var mediaField) == false
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 0, 1, out var extraParameters) == false
                 || body.Length < 66)
@@ -376,6 +444,13 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             sculpted = extraParams.Sculpt is not null;
+            textColor = textColorField;
+            text = Encoding.UTF8.GetString(textField).TrimEnd('\0');
+            if (text.Length == 0)
+            {
+                text = null;
+            }
+
             textureEntry = textureField;
             mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             body = body[66..];

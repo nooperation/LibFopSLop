@@ -47,6 +47,7 @@ namespace LibFopSLop.Client
         private uint? _useCircuit;
         private uint? _handshake;
         private string _regionName = string.Empty;
+        private SimRegionHandshake? _regionHandshake;
         private ulong _regionFlags;
         private Guid _regionId;
         private uint? _movementRequest;
@@ -541,12 +542,17 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.RegionHandshake when _handshake is null:
-                    if (SimMessages.TryReadHandshake(packet.Body, out _supportsServerBake, out _regionName, out _regionFlags, out _regionId) == false)
+                    if (SimMessages.TryReadHandshake(packet.Body, out SimRegionHandshake handshake) == false)
                     {
                         _invalidHandshakes++;
                         break;
                     }
 
+                    _regionHandshake = handshake;
+                    _supportsServerBake = handshake.SupportsServerBake;
+                    _regionName = handshake.SimName;
+                    _regionFlags = handshake.RegionFlagsExtended ?? handshake.RegionFlags;
+                    _regionId = handshake.RegionId;
                     Publish(ConnectionStage.RegionHandshakeReceived);
                     _handshake = _circuit.Send(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(login.Agent, login.Session), true, true, Now);
                     break;
@@ -647,6 +653,18 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.UUIDGroupNameReply when _circuitConfirmed == true:
                     ObserveGroupNames(packet);
+                    break;
+                case MessageId.EventInfoReply when _ready == true && _closing == false:
+                    ObserveEventInfo(packet, login);
+                    break;
+                case MessageId.LoadURL when _circuitConfirmed == true:
+                    ObserveLoadUrl(packet);
+                    break;
+                case MessageId.InitiateDownload when _circuitConfirmed == true:
+                    ObserveInitiateDownload(packet);
+                    break;
+                case MessageId.ImageNotInDatabase when _circuitConfirmed == true:
+                    ObserveImageNotInDatabase(packet);
                     break;
                 case MessageId.HealthMessage or MessageId.MeanCollisionAlert or MessageId.ViewerFrozenMessage when _circuitConfirmed == true:
                     ObserveSimAlerts(packet);
@@ -826,7 +844,8 @@ namespace LibFopSLop.Client
                 (ChatSource)chat.SourceType,
                 (NearbyChatKind)chat.ChatType,
                 (ChatAudibility)chat.Audible,
-                chat.Text);
+                chat.Text,
+                chat.Position);
             if (_ready)
             {
                 _events.TryWrite(update);

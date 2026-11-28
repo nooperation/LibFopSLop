@@ -14,6 +14,23 @@ namespace LibFopSLop.Protocol.Wire
         public uint? HardMaxObjects { get; init; }
         public ulong? RegionFlagsExtended { get; init; }
 
+        /// <summary>RegionInfo5 chat ranges, present when the region publishes them (llfloatergodtools.cpp:251-272).</summary>
+        public float? ChatWhisperRange { get; init; }
+        public float? ChatNormalRange { get; init; }
+        public float? ChatShoutRange { get; init; }
+        public float? ChatWhisperOffset { get; init; }
+        public float? ChatNormalOffset { get; init; }
+        public float? ChatShoutOffset { get; init; }
+        public uint? ChatFlags { get; init; }
+
+        /// <summary>CombatSettings trailing block, when the region publishes one.</summary>
+        public uint? CombatFlags { get; init; }
+        public byte? OnDeath { get; init; }
+        public float? DamageThrottle { get; init; }
+        public float? RegenerationRate { get; init; }
+        public float? InvulnerabilityTime { get; init; }
+        public float? DamageLimit { get; init; }
+
         public override string ToString()
         {
             return nameof(SimRegionInfo);
@@ -100,8 +117,106 @@ namespace LibFopSLop.Protocol.Wire
                 core = core with { RegionFlagsExtended = flagsExtended[0] };
             }
 
+            // Trailing variable blocks are optional and may be absent; each is probed on a copy first.
+            var probe = reader;
+            if (TryReadRegionInfo5(ref probe, out var chat) && IsBlockBoundary(probe))
+            {
+                reader = probe;
+                core = core with
+                {
+                    ChatWhisperRange = chat.WhisperRange,
+                    ChatNormalRange = chat.NormalRange,
+                    ChatShoutRange = chat.ShoutRange,
+                    ChatWhisperOffset = chat.WhisperOffset,
+                    ChatNormalOffset = chat.NormalOffset,
+                    ChatShoutOffset = chat.ShoutOffset,
+                    ChatFlags = chat.Flags,
+                };
+            }
+
+            probe = reader;
+            if (TryReadCombatSettings(ref probe, out var combat) && IsBlockBoundary(probe))
+            {
+                reader = probe;
+                core = core with
+                {
+                    CombatFlags = combat.Flags,
+                    OnDeath = combat.OnDeath,
+                    DamageThrottle = combat.DamageThrottle,
+                    RegenerationRate = combat.RegenerationRate,
+                    InvulnerabilityTime = combat.InvulnerabilityTime,
+                    DamageLimit = combat.DamageLimit,
+                };
+            }
+
             info = core;
             return true;
+        }
+
+        private static bool TryReadRegionInfo5(ref FieldReader reader, out (float WhisperRange, float NormalRange, float ShoutRange,
+            float WhisperOffset, float NormalOffset, float ShoutOffset, uint Flags) chat)
+        {
+            chat = default;
+            // RegionInfo5 is a variable block; an absent or truncated block leaves the values null.
+            if (reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            if (count != 1)
+            {
+                // Skip an unexpected block count rather than misreading the trailing fields.
+                return false;
+            }
+
+            if (reader.TryFloat32(out var whisperRange) == false
+                || reader.TryFloat32(out var normalRange) == false
+                || reader.TryFloat32(out var shoutRange) == false
+                || reader.TryFloat32(out var whisperOffset) == false
+                || reader.TryFloat32(out var normalOffset) == false
+                || reader.TryFloat32(out var shoutOffset) == false
+                || reader.TryUInt32(out var flags) == false)
+            {
+                return false;
+            }
+
+            chat = (whisperRange, normalRange, shoutRange, whisperOffset, normalOffset, shoutOffset, flags);
+            return true;
+        }
+
+        private static bool TryReadCombatSettings(ref FieldReader reader, out (uint Flags, byte OnDeath, float DamageThrottle,
+            float RegenerationRate, float InvulnerabilityTime, float DamageLimit) combat)
+        {
+            combat = default;
+            if (reader.TryBlockCount(out var count) == false || count != 1)
+            {
+                return false;
+            }
+
+            if (reader.TryUInt32(out var flags) == false
+                || reader.TryUInt8(out var onDeath) == false
+                || reader.TryFloat32(out var throttle) == false
+                || reader.TryFloat32(out var regeneration) == false
+                || reader.TryFloat32(out var invulnerability) == false
+                || reader.TryFloat32(out var damageLimit) == false)
+            {
+                return false;
+            }
+
+            combat = (flags, onDeath, throttle, regeneration, invulnerability, damageLimit);
+            return true;
+        }
+
+        private static bool IsBlockBoundary(FieldReader reader)
+        {
+            // A valid boundary is the end of the body or a plausible block count byte.
+            if (reader.AtEnd == true)
+            {
+                return true;
+            }
+
+            var peek = reader;
+            return peek.TryBlockCount(out var count) == true && count <= 8;
         }
 
         private static bool ReadRegionInfoProduct(ref FieldReader reader, out string? sku, out string? name, out uint? maxAgents,

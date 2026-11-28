@@ -11,6 +11,15 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
+        /// <summary>Latest accepted self appearance; null until the simulator sends one for this agent.</summary>
+        public SelfAppearance? Self
+        {
+            get
+            {
+                return GetConnectedSession().SelfAppearanceSnapshot;
+            }
+        }
+
         private ClientSession GetConnectedSession()
         {
             return _client.GetConnectedSession();

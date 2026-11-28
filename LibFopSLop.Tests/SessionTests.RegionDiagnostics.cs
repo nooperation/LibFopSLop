@@ -24,7 +24,7 @@ namespace LibFopSLop.Tests
                 var request = await grid.Simulator.ExpectAsync(MessageId.RequestRegionInfo, token);
                 Assert.Equal(32, request.Body.Length);
                 Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
-                grid.Simulator.Send(MessageId.RegionInfo, 105, RegionInfoBody(withProduct: true, extended: true));
+                grid.Simulator.Send(MessageId.RegionInfo, 105, RegionInfoBody(withProduct: true, extended: true, withChatRanges: true, withCombat: true));
                 var info = await requesting;
                 Assert.Equal("Sandbox Island", info.SimName);
                 Assert.Equal(42u, info.EstateId);
@@ -36,6 +36,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Premium", info.ProductSku);
                 Assert.Equal(120u, info.MaxAgents32);
                 Assert.Equal(0x0000_0002_0000_0000UL, info.RegionFlagsExtended);
+                Assert.Equal((10f, 20f, 30f, 1f, 2f, 3f, 0x2u), (info.ChatWhisperRange, info.ChatNormalRange,
+                    info.ChatShoutRange, info.ChatWhisperOffset, info.ChatNormalOffset, info.ChatShoutOffset, info.ChatFlags));
+                Assert.Equal((0x5u, (byte)0, 0.5f, 1.5f, 2.5f, 3.5f), (info.CombatFlags, info.OnDeath, info.DamageThrottle,
+                    info.RegenerationRate, info.InvulnerabilityTime, info.DamageLimit));
                 Assert.Equal("Sandbox Island", (await ExpectEventAsync<RegionInfoReceivedEvent>(reader, item => item.Info.SimName == "Sandbox Island")).Info.SimName);
             }
             finally
@@ -116,7 +120,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] RegionInfoBody(bool withProduct, bool extended)
+        private static byte[] RegionInfoBody(bool withProduct, bool extended, bool withChatRanges = false, bool withCombat = false)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -158,6 +162,29 @@ namespace LibFopSLop.Tests
             {
                 writer.Write((byte)1);
                 writer.Write(0x0000_0002_0000_0000UL);
+            }
+
+            if (withChatRanges == true)
+            {
+                writer.Write((byte)1);
+                writer.Write(10f);
+                writer.Write(20f);
+                writer.Write(30f);
+                writer.Write(1f);
+                writer.Write(2f);
+                writer.Write(3f);
+                writer.Write(0x2u);
+            }
+
+            if (withCombat == true)
+            {
+                writer.Write((byte)1);
+                writer.Write(0x5u);
+                writer.Write((byte)0);
+                writer.Write(0.5f);
+                writer.Write(1.5f);
+                writer.Write(2.5f);
+                writer.Write(3.5f);
             }
 
             return stream.ToArray();

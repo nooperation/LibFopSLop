@@ -172,6 +172,10 @@ namespace LibFopSLop.Client
             {
                 _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text) { IsOffline = message.IsOffline, SentAt = message.SentAt });
             }
+            else if (message.Dialog is InstantDialog.SessionInvite or InstantDialog.SessionConferenceStart)
+            {
+                PublishLegacySessionInvite(message);
+            }
             else if (message.Dialog == InstantDialog.SessionMessage)
             {
                 var group = _groupChats.FirstOrDefault(pair => pair.Value == message.Conversation).Key;
@@ -209,6 +213,14 @@ namespace LibFopSLop.Client
                 case InstantDialog.FriendshipAccepted when message.FromGroup == false:
                     _events.TryWrite(new FriendshipAcceptedEvent(message.Sender, message.SenderName));
                     break;
+                case InstantDialog.FriendshipDeclinedDeprecated when message.FromGroup == false:
+                    if (message.Conversation != Guid.Empty)
+                    {
+                        _friendshipOffers.TryRemove(message.Conversation, out _);
+                    }
+
+                    _events.TryWrite(new FriendshipDeclinedEvent(message.Sender, message.SenderName));
+                    break;
                 case InstantDialog.TypingStart or InstantDialog.TypingStop when message.FromGroup == false && message.IsOffline == false:
                     _events.TryWrite(new InstantMessageTypingEvent(message.Sender, message.SenderName, message.Dialog == InstantDialog.TypingStart));
                     break;
@@ -232,6 +244,10 @@ namespace LibFopSLop.Client
                     break;
                 case InstantDialog.TeleportDeclined:
                     _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Declined, message.Text));
+                    break;
+                case InstantDialog.TeleportAccepted:
+                    _teleportOffers.TryRemove(message.Conversation, out _);
+                    _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Accepted, message.Text));
                     break;
             }
         }
@@ -313,6 +329,42 @@ namespace LibFopSLop.Client
             }
 
             _events.TryWrite(new ConferenceInvitationEvent(id, sender, ConversationText(body, "from_name") ?? string.Empty, text));
+        }
+
+        /// <summary>
+        /// Handles the legacy IM session invitation that the viewer shows as an ad-hoc conference invite
+        /// (IM_SESSION_INVITE/IM_SESSION_CONFERENCE_START in llimprocessing.cpp). A group session id belongs to group chat,
+        /// which arrives as GroupChatStart instead, so it is ignored here.
+        /// </summary>
+        private void PublishLegacySessionInvite(SimInstantMessage message)
+        {
+            if (message.Conversation == Guid.Empty || message.Sender == AgentId)
+            {
+                return;
+            }
+
+            if (_groupChats.Any(pair => pair.Value == message.Conversation) == true)
+            {
+                return;
+            }
+
+            if (_conferences.TryGetValue(message.Conversation, out var state) == true)
+            {
+                if (state == ConferenceState.Invited && message.Dialog == InstantDialog.SessionConferenceStart)
+                {
+                    _conferences.TryUpdate(message.Conversation, ConferenceState.Joined, ConferenceState.Invited);
+                }
+
+                return;
+            }
+
+            if (_conferences.TryAdd(message.Conversation, ConferenceState.Invited) == false)
+            {
+                return;
+            }
+
+            _events.TryWrite(new ConferenceInvitationEvent(message.Conversation, message.Sender, message.SenderName,
+                string.IsNullOrEmpty(message.Text) ? null : message.Text));
         }
 
         private static Guid ConversationId(LlsdXml.Map map, string key)

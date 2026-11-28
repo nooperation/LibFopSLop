@@ -201,9 +201,108 @@ namespace LibFopSLop.Tests
             Assert.Empty(trailing);
         }
 
+        [Fact]
+        public async Task ObjectUpdateExposesHoverTextAndColourAndClearsWhenRemoved()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou,
+                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0xFF]));
+                var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                Assert.Equal("LibFopSLop hover", first.Object.Text);
+                Assert.Equal(new byte[] { 0x11, 0x22, 0x33, 0xFF }, first.Object.TextColor);
+
+                // An update always carries the object's current text, so an empty field clears the hover text.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou, textColor: [0x11, 0x22, 0x33, 0xFF]));
+                var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Text is null && update.Object.Id == s_objectId);
+                Assert.Null(cleared.Object.Text);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+        [Fact]
+        public async Task CompressedObjectUpdateParsesHoverTextOnlyWhenFlagIsSet()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou,
+                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0xFF]));
+                var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                Assert.Equal("LibFopSLop hover", first.Object.Text);
+
+                // FLAGS_TEXT is not set, so the compressed payload carries no text and the last known value stays.
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121,
+                    CompressedObject(60, 0, s_objectId, 0x20, x: 125f));
+                var moved = await ExpectEventAsync<ObjectChangedEvent>(reader,
+                    update => update.Object.Id == s_objectId && update.Object.Position?.X is 125f);
+                Assert.Equal("LibFopSLop hover", moved.Object.Text);
+                Assert.Equal(new byte[] { 0x11, 0x22, 0x33, 0xFF }, moved.Object.TextColor);
+
+                // With FLAGS_TEXT the compressed payload replaces both the text and its colour.
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 122,
+                    CompressedObject(60, 0, s_objectId, 0x20 | 0x04, x: 126f,
+                        text: "compressed hover", textColor: [0x44, 0x55, 0x66, 0xFF]));
+                var replaced = await ExpectEventAsync<ObjectChangedEvent>(reader,
+                    update => update.Object.Id == s_objectId && update.Object.Position?.X is 126f);
+                Assert.Equal("compressed hover", replaced.Object.Text);
+                Assert.Equal(new byte[] { 0x44, 0x55, 0x66, 0xFF }, replaced.Object.TextColor);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] CompressedObject(byte localId, uint parent, Guid id, uint flags, float x = 0f,
+            string? text = null, byte[]? textColor = null)
+        {
+            var textBytes = text is null ? [] : System.Text.Encoding.UTF8.GetBytes(text);
+            var carriesText = (flags & 0x04) != 0;
+            var textPayload = carriesText ? textBytes.Length + 1 + 4 : 0;
+            var body = new byte[17 + 88 + textPayload];
+            BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
+            body[10] = 1;
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15), (ushort)(88 + textPayload));
+            var entry = body.AsSpan(17);
+            id.TryWriteBytes(entry, bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[16..], localId);
+            entry[20] = 9;
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[64..], flags);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[84..], parent);
+            BinaryPrimitives.WriteSingleLittleEndian(entry[40..], x);
+            if (carriesText)
+            {
+                var tail = entry[88..];
+                textBytes.CopyTo(tail);
+                tail[textBytes.Length] = 0;
+                (textColor ?? [0, 0, 0, 0xFF]).CopyTo(tail[(textBytes.Length + 1)..]);
+            }
+
+            return body;
+        }
         private static byte[] ObjectFull(byte localId, Guid id, Vector3 position, ObjectFlags flags, Vector3? scale = null, Quaternion? rotation = null,
             ObjectMaterial material = ObjectMaterial.Wood, PrimitiveKind kind = PrimitiveKind.Cube, uint parentLocalId = 0, ObjectClickAction clickAction = ObjectClickAction.Touch,
-            byte[]? textureEntry = null, string? mediaUrl = null, byte[]? shapeBytes = null, byte[]? extraParams = null)
+            byte[]? textureEntry = null, string? mediaUrl = null, byte[]? shapeBytes = null, byte[]? extraParams = null,
+            string? text = null, byte[]? textColor = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -251,8 +350,8 @@ namespace LibFopSLop.Tests
             writer.Write((byte)0); // TextureAnim
             writer.Write((ushort)0); // NameValue
             writer.Write((ushort)0); // Data
-            writer.Write((byte)0); // Text
-            writer.Write(new byte[4]); // TextColor
+            WriteVariableString(writer, text ?? ""); // Text
+            writer.Write(textColor ?? new byte[4]); // TextColor
             WriteVariableString(writer, mediaUrl ?? "");
             writer.Write((byte)0); // PSBlock
             if (extraParams is null)

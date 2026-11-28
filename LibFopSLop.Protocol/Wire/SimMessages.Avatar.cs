@@ -66,7 +66,7 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 // Skip the remaining ObjectData fields before inspecting any next block.
-                if (TrySkipObjectFields(ref body, out _, out _, out _, out _, out _, out _) == false)
+                if (TrySkipObjectFields(ref body, out _, out _, out _, out _, out _, out _, out _, out _) == false)
                 {
                     return false;
                 }

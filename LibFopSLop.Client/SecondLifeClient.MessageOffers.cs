@@ -12,6 +12,9 @@ namespace LibFopSLop.Client
     public sealed record FriendshipOfferEvent(Guid SenderId, string SenderName, Guid TransactionId, string Text) : ClientEvent;
 
     public sealed record FriendshipAcceptedEvent(Guid SenderId, string SenderName) : ClientEvent;
+
+    /// <summary>Published when a peer declines a friendship offer through the deprecated IM dialog the viewer still reads.</summary>
+    public sealed record FriendshipDeclinedEvent(Guid SenderId, string SenderName) : ClientEvent;
     /// <summary>Buddy presence from OnlineNotification (Low 322); the viewer applies it to tracked buddies.</summary>
     public sealed record FriendOnlineEvent(IReadOnlyList<Guid> AgentIds) : ClientEvent;
 

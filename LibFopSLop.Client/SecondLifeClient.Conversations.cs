@@ -16,7 +16,7 @@ namespace LibFopSLop.Client
 
     public sealed record DoNotDisturbMessageEvent(Guid SenderId, string SenderName, string Text) : ClientEvent;
 
-    public enum TeleportMessageKind { Offer, Request, Declined }
+    public enum TeleportMessageKind { Offer, Request, Declined, Accepted }
 
     public sealed record TeleportMessageEvent(Guid SenderId, string SenderName, Guid TransactionId, TeleportMessageKind Kind, string Text) : ClientEvent;
 

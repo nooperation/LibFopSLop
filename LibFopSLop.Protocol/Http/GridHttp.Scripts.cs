@@ -99,6 +99,50 @@ namespace LibFopSLop.Protocol.Http
             return ReadUploadedAssetId(response, status);
         }
 
+        /// <summary>Uploads a gesture asset into an existing world gesture item through UpdateGestureTaskInventory.</summary>
+        public async Task<Guid> UploadGestureTaskAsync(RegionCapabilities grants, Guid objectId, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, GestureCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = TaskMetadata(objectId, itemId);
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateGestureTaskInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+
+        /// <summary>Uploads a material asset into an existing world material item through UpdateMaterialTaskInventory.</summary>
+        public async Task<Guid> UploadMaterialTaskAsync(RegionCapabilities grants, Guid objectId, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, MaterialCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = TaskMetadata(objectId, itemId);
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateMaterialTaskInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+
+        /// <summary>Uploads a settings asset into an existing world settings item through UpdateSettingsTaskInventory.</summary>
+        public async Task<Guid> UploadSettingsTaskAsync(RegionCapabilities grants, Guid objectId, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, SettingsCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = TaskMetadata(objectId, itemId);
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateSettingsTaskInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+
+        private static LlsdXml.Map TaskMetadata(Guid objectId, Guid itemId)
+        {
+            return new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["task_id"] = new LlsdXml.Scalar<Guid>(objectId),
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+            });
+        }
         /// <summary>
         /// Uploads an environment settings asset to an existing settings item through UpdateSettingsAgentInventory, the
         /// endpoint the viewer environment editor uses (llsettingsvo.cpp:202-260). Free inventory upload.
