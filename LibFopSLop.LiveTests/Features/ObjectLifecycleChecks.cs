@@ -22,7 +22,9 @@ namespace LibFopSLop.LiveTests.Features
 
             var avatarPosition = positionReader.Current.Position;
             var rezPosition = avatarPosition + new Vector3(2, 0, 0);
-            using var changes = observer.Subscribe<ObjectChangedEvent>();
+            // The experiment can take a minute while the observer queue is not drained; the region's
+            // unrelated object traffic must not exhaust the subscription before the cleanup event.
+            using var changes = observer.Subscribe<ObjectChangedEvent>(capacity: 8192);
             using var observationToken = CancellationTokenSource.CreateLinkedTokenSource(token);
             await using var observedChanges = changes.ReadAllAsync(observationToken.Token).GetAsyncEnumerator(observationToken.Token);
             var baseline = first.Objects.GetObserved().Select(item => item.Id).ToHashSet();
@@ -142,6 +144,11 @@ namespace LibFopSLop.LiveTests.Features
             catch (OperationCanceledException) when (token.IsCancellationRequested == false)
             {
                 throw new LiveCheckException("ObserverObjectEventTimeout");
+            }
+            catch (InvalidOperationException)
+            {
+                // The bounded subscription closed after falling behind; report a check failure, not a process crash.
+                throw new LiveCheckException("ObserverSubscriptionFellBehind");
             }
             finally
             {

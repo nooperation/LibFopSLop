@@ -17,9 +17,9 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        private readonly TaskCompletionSource<RegionContext> _queueReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile TaskCompletionSource<RegionContext> _queueReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private RegionCapabilities? _capabilities;
-        private RegionContext? _regionContext;
+        private volatile RegionContext? _regionContext;
         private CancellationTokenSource? _capabilityStop;
         private volatile bool _eventQueueReady;
         private volatile SimulatorFeatures? _simulatorFeatures;
@@ -165,6 +165,12 @@ namespace LibFopSLop.Client
                     throw;
                 }
 
+                if (Interlocked.Read(ref _capabilityGeneration) != observedGeneration)
+                {
+                    // A region transition replaced this context while the seed request was in flight.
+                    return;
+                }
+
                 context.Grants = grants;
                 _capabilities = grants;
                 Interlocked.Increment(ref _capabilityGeneration);
@@ -187,6 +193,12 @@ namespace LibFopSLop.Client
         {
             if (_services.CapabilitiesHttp is not { } http || _capabilities is not { } grants)
             {
+                return;
+            }
+
+            if (_regionContext is not null)
+            {
+                // One capability cycle per region; a promoted seed and the startup path may race here.
                 return;
             }
 
@@ -252,7 +264,7 @@ namespace LibFopSLop.Client
                         }
 
                         var terminal = error.HttpStatus is 401 or 403 or 404 or 410 || ++failures >= 3;
-                        _inbox.Writer.TryWrite(new QueueFailure(terminal, error));
+                        _inbox.Writer.TryWrite(new QueueFailure(context, terminal, error));
                         if (terminal)
                         {
                             return;
@@ -278,7 +290,7 @@ namespace LibFopSLop.Client
                     HandleOutfitRuntimeCommand(command);
                     break;
                 case QueueBatch batch:
-                    if (!_closing)
+                    if (!_closing && ReferenceEquals(batch.Context, _regionContext))
                     {
                         DispatchEventBatch(batch);
                     }
@@ -286,6 +298,12 @@ namespace LibFopSLop.Client
                     batch.Consumed.TrySetResult();
                     break;
                 case QueueFailure failure when !_closing:
+                    if (ReferenceEquals(failure.Context, _regionContext) == false)
+                    {
+                        // The previous region's poll reported after a transition; it cannot stop the new queue.
+                        break;
+                    }
+
                     if (failure.Terminal)
                     {
                         StopEventQueue("EventQueueFailed", failure.Error);
@@ -356,8 +374,21 @@ namespace LibFopSLop.Client
             _featuresReady?.TrySetCanceled();
             _featuresReady = null;
             _simulatorFeatures = null;
+            _regionContext = null;
+            _eventQueueReady = false;
             _queueReady.TrySetCanceled();
             FinishNamePost(DisplayNameChangeOutcome.Unconfirmed);
+        }
+
+        /// <summary>
+        /// Clears the old region's grants and event-queue state before a promoted region seeds its own,
+        /// matching LLViewerRegion::setSeedCapability's capability/event-poll reset.
+        /// </summary>
+        private void BeginPromotedRegionCapabilities()
+        {
+            _capabilities = null;
+            Interlocked.Increment(ref _capabilityGeneration);
+            _queueReady = new TaskCompletionSource<RegionContext>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         private sealed class RegionContext(Movement movement, RegionCapabilities grants, CancellationToken token)
@@ -367,6 +398,6 @@ namespace LibFopSLop.Client
             public CancellationToken Token { get; } = token;
         }
         private sealed record QueueBatch(RegionContext Context, EventQueueBatch Batch, bool Duplicate, TaskCompletionSource Consumed) : Input;
-        private sealed record QueueFailure(bool Terminal, GridException Error) : Input;
+        private sealed record QueueFailure(RegionContext Context, bool Terminal, GridException Error) : Input;
     }
 }

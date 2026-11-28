@@ -251,6 +251,8 @@ namespace LibFopSLop.LiveTests
                     WriteStatus("ready", "RegionEntered", activeBot);
                 }
 
+                // Feature checks act through the first client; cleanup still reports each bot separately.
+                activeBot = 1;
                 if (feature is "objects" or "object-editing" or "object-linking" or "object-inventory" or "object-scripts"
                     or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
                     or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "object-inventory-metadata"
@@ -602,6 +604,15 @@ namespace LibFopSLop.LiveTests
             catch (LiveCheckException error)
             {
                 WriteStatus("failure", error.Code, activeBot);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == true)
+            {
+                WriteStatus("failure", "LiveTestCanceledOrTimedOut", activeBot);
+            }
+            catch (Exception error)
+            {
+                // Keep an unexpected harness exception bounded: report its safe type, then run the logout path.
+                WriteStatus("failure", "LiveTest" + error.GetType().Name, activeBot);
             }
             finally
             {

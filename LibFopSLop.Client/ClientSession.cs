@@ -267,13 +267,27 @@ namespace LibFopSLop.Client
                     break;
                 case SeedGranted seed when !_closing:
                     _capabilities = seed.Capabilities;
-                    Publish(ConnectionStage.SeedGranted);
+                    var initialSeed = _useCircuit is null;
+                    if (initialSeed == true)
+                    {
+                        Publish(ConnectionStage.SeedGranted);
+                    }
+
                     if (_capabilities is { } grants)
                     {
                         _events.TryWrite(new CapabilitiesGrantedEvent(grants.Names));
                     }
 
-                    OpenCircuit();
+                    if (initialSeed == true)
+                    {
+                        OpenCircuit();
+                    }
+                    else if (_ready == true && _movement is { } movement)
+                    {
+                        // A promoted region's seed may arrive after its circuit is already ready.
+                        StartCapabilities(movement);
+                    }
+
                     break;
                 case NetworkFailed failure when !_closing:
                     Fail(failure);
@@ -1088,7 +1102,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task GrantSeedAsync(LoginData login, CancellationToken token)
+        private async Task GrantSeedAsync(LoginData login, CancellationToken token, string? promotedKind = null)
         {
             try
             {
@@ -1102,6 +1116,12 @@ namespace LibFopSLop.Client
                     await _services.GrantSeed(login, token).ConfigureAwait(false);
                     _inbox.Writer.TryWrite(new SeedGranted(null));
                 }
+            }
+            catch (GridException error) when (promotedKind is not null)
+            {
+                // The viewer reports a failed capability seed for the new region instead of logging out.
+                _events.TryWrite(new RegionTransitionFailedEvent(promotedKind, "RegionTransitionSeedFailed"));
+                _events.TryWrite(new CapabilityRefreshFailedEvent(error.Code.ToString(), error.HttpStatus));
             }
             catch (GridException error)
             {

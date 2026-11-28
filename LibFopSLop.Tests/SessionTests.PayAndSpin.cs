@@ -104,11 +104,17 @@ namespace LibFopSLop.Tests
                 await using var constraintReader = constraint.ReadAllAsync(token).GetAsyncEnumerator(token);
 
                 grid.Simulator.Send(MessageId.SetFollowCamProperties, 105,
-                    FollowCamBody(s_objectId, (CameraPropertyType.Active, 1f), (CameraPropertyType.Distance, 3.5f)), PacketFlags.Reliable);
+                    FollowCamBody(s_objectId, (12, 1f), (7, 3.5f)), PacketFlags.Reliable);
                 var update = await ExpectEventAsync<CameraFollowPropertiesEvent>(propertiesReader, item => item.SourceId == s_objectId);
                 Assert.Equal(2, update.Properties.Count);
-                Assert.Equal(CameraPropertyType.Active, update.Properties[0].Type);
+                Assert.Equal(12, update.Properties[0].Type);
+                Assert.Equal(7, update.Properties[1].Type);
                 Assert.Equal(3.5f, update.Properties[1].Value);
+                Assert.Equal(12, CameraPropertyType.Active);
+                Assert.Equal(7, CameraPropertyType.Distance);
+                Assert.Equal(8, CameraPropertyType.BehindnessAngle);
+                Assert.Equal(17, CameraPropertyType.Focus);
+                Assert.Equal(1, CameraPropertyType.FocusOffset);
                 Assert.Single(client.Camera.FollowedObjects);
 
                 grid.Simulator.Send(MessageId.CameraConstraint, 106, ConstraintBody(new Vector4(0, 1, 0, 2.5f)), PacketFlags.None);

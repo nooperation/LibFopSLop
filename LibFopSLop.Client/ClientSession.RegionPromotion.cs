@@ -56,11 +56,14 @@ namespace LibFopSLop.Client
                 _ready = false;
                 _closing = false;
 
-                // The old region's capability scope and neighbour links end here; the new region seeds its own.
+                // The old region's capability scope, event queue and neighbour links end here; the new region
+                // seeds its own from its announcement, as LLViewerRegion::setSeedCapability does.
                 CloseCapabilities();
+                BeginPromotedRegionCapabilities();
                 CloseAllNeighbors("RegionChanged");
                 _scene.Reset(simulator.RegionHandle);
                 Objects.Reset();
+                ResetRegionScopedSessionState();
 
                 var next = new LoginData(previous.Agent, previous.Session, previous.CircuitCode, simulator.EndPoint,
                     simulator.RegionHandle, seed)
@@ -84,6 +87,9 @@ namespace LibFopSLop.Client
                 _movementRequestExpired = false;
                 _regionName = string.Empty;
                 _regionFlags = 0;
+                _regionHandshake = null;
+                _regionId = Guid.Empty;
+                _supportsServerBake = false;
                 _avatarParentId = 0;
                 _avatarSequence = null;
                 _avatarLocalId = 0;
@@ -92,10 +98,12 @@ namespace LibFopSLop.Client
                 _ = ReceiveAsync(transport, _stopToken);
                 stale?.Dispose();
 
-                Publish(ConnectionStage.CircuitEstablished);
                 _useCircuit = _circuit.Send(MessageId.UseCircuitCode,
                     SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now);
                 DrainOutput();
+
+                // The seed is independent of the circuit handshake, matching the viewer's setSeedCapability call.
+                _ = Task.Run(() => GrantSeedAsync(next, _stopToken, kind));
                 _events.TryWrite(new AvatarPositionEvent(next.RegionHandle, position));
                 _ = lookAt;
                 await Task.CompletedTask.ConfigureAwait(false);
@@ -103,6 +111,43 @@ namespace LibFopSLop.Client
             finally
             {
                 Interlocked.Exchange(ref _promoting, 0);
+            }
+        }
+
+        /// <summary>
+        /// Packet sequences and local IDs are circuit-scoped. Keep old workflow completions from matching
+        /// packets on the new circuit, and discard prompts whose objects belonged to the old region.
+        /// </summary>
+        private void ResetRegionScopedSessionState()
+        {
+            _chatInFlight.Clear();
+            _pingsInFlight.Clear();
+            _objectPackets.Clear();
+            _pingId = 0;
+            _nextPing = Now;
+            _lastTeleportSequence = null;
+            _latestSelfAppearance = -1;
+            _acceptedOutfitVersion = null;
+            _scriptPermissions.Clear();
+            _scriptDialogs.Clear();
+
+            // AvatarAnimation and attachment tracking compare LLUDP packet sequences. A new circuit
+            // restarts those sequences, so keeping the old region's values would discard new updates.
+            _avatarAnimationPackets.Clear();
+            _selfAnimationState = null;
+            _animationLimitReported = false;
+            _attachmentObjects.Clear();
+            _attachmentAnimationSources.Clear();
+            _attachmentAnimationSequences.Clear();
+            _objectAnimations.Clear();
+            _followCameras.Clear();
+            _cameraConstraintPlane = null;
+
+            var localTeleport = _pendingLocalTeleport;
+            _pendingLocalTeleport = null;
+            if (localTeleport?.Token.IsCancellationRequested == false)
+            {
+                localTeleport.Completion.TrySetException(new LocalTeleportException("LocalTeleportRegionChanged"));
             }
         }
 

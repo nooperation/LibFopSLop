@@ -18,12 +18,23 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
+                Assert.Equal(1, grid.SeedRequests);
+                var firstPoll = await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal("undef", firstPoll.Ack.Name);
                 using var transitions = client.Subscribe<RegionTransitionStartedEvent>();
                 using var cleared = client.Subscribe<SceneClearedEvent>();
                 using var entered = client.Subscribe<RegionEnteredEvent>();
+                using var animations = client.Subscribe<AvatarAnimationStateEvent>();
                 await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var clearedReader = cleared.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var animationReader = animations.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // The old circuit's high packet sequence must not suppress the new circuit's low sequence.
+                grid.Simulator.Send(MessageId.AvatarAnimation, 500,
+                    AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
+                await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader,
+                    item => item.State.AvatarId == GridFixture.Session && item.State.PacketSequence == 500);
 
                 grid.Simulator.Send(MessageId.CrossedRegion, 105,
                     CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
@@ -43,6 +54,17 @@ namespace LibFopSLop.Tests
                 var enteredEvent = await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == NeighborHandle);
                 Assert.Equal("Neighbor Isle", enteredEvent.Name);
                 Assert.Equal(NeighborHandle, enteredEvent.RegionHandle);
+
+                grid.Neighbor.Send(MessageId.AvatarAnimation, 104,
+                    AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
+                var afterPromotion = await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader,
+                    item => item.State.AvatarId == GridFixture.Session && item.State.PacketSequence == 104);
+                Assert.Single(afterPromotion.State.Animations);
+
+                // The new region re-requests its seed and starts a fresh event queue, as the viewer does.
+                var secondPoll = await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal("undef", secondPoll.Ack.Name);
+                Assert.Equal(2, grid.SeedRequests);
             }
             finally
             {

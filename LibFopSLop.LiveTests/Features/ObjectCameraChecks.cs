@@ -5,41 +5,56 @@ namespace LibFopSLop.LiveTests.Features
 {
     internal static class ObjectCameraChecks
     {
-        // The script needs PERMISSION_CONTROL_CAMERA before llSetCameraParams has any effect; the touch toggles it.
-        private const string CameraSource = """
-            integer armed;
+        // Camera control is an automatic permission for attachments and seated objects; a world-root cube
+        // cannot be granted it. The nonce proves the script ran and reports the actual permission mask.
+        private static string BuildSource(string nonce)
+        {
+            return $$"""
+                integer armed;
 
-            default
-            {
-                state_entry()
+                default
                 {
-                    // Ask at start instead of on touch so the request does not depend on touch delivery to the script.
-                    llRequestPermissions(llGetOwner(), PERMISSION_CONTROL_CAMERA | PERMISSION_TRACK_CAMERA);
-                }
+                    state_entry()
+                    {
+                        llInstantMessage(llGetOwner(), "{{nonce}} started");
+                    }
 
-                touch_start(integer count)
-                {
-                    if (armed != 0)
+                    attach(key id)
                     {
-                        llClearCameraParams();
-                        armed = 0;
+                        if (id != NULL_KEY)
+                        {
+                            llRequestPermissions(llGetOwner(), PERMISSION_CONTROL_CAMERA | PERMISSION_TRACK_CAMERA);
+                        }
                     }
-                    else
-                    {
-                        llRequestPermissions(llDetectedKey(0), PERMISSION_CONTROL_CAMERA | PERMISSION_TRACK_CAMERA);
-                    }
-                }
 
-                run_time_permissions(integer permissions)
-                {
-                    if ((permissions & PERMISSION_CONTROL_CAMERA) != 0)
+                    run_time_permissions(integer permissions)
                     {
-                        llSetCameraParams([CAMERA_ACTIVE, 1, CAMERA_DISTANCE, 3.0, CAMERA_BEHINDNESS_ANGLE, 0.0]);
-                        armed = 1;
+                        if ((permissions & PERMISSION_CONTROL_CAMERA) != 0)
+                        {
+                            llInstantMessage(llGetOwner(), "{{nonce}} granted " + (string)permissions);
+                            llSetCameraParams([CAMERA_ACTIVE, 1, CAMERA_DISTANCE, 3.0, CAMERA_BEHINDNESS_ANGLE, 0.0]);
+                            armed = 1;
+                            llSetTimerEvent(2.0);
+                        }
+                        else
+                        {
+                            llInstantMessage(llGetOwner(), "{{nonce}} denied " + (string)permissions);
+                        }
+                    }
+
+                    timer()
+                    {
+                        llSetTimerEvent(0.0);
+                        if (armed != 0)
+                        {
+                            llClearCameraParams();
+                            armed = 0;
+                            llInstantMessage(llGetOwner(), "{{nonce}} cleared");
+                        }
                     }
                 }
-            }
-            """;
+                """;
+        }
 
         public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token)
         {
@@ -47,10 +62,12 @@ namespace LibFopSLop.LiveTests.Features
             var folder = skeleton.Folders.FirstOrDefault(candidate => candidate.PreferredType == 10)
                 ?? throw new LiveCheckException("ScriptsFolderMissing");
             var nonce = Guid.NewGuid().ToString("N");
+            var source = BuildSource(nonce);
             var personal = await owner.Inventory.CreateScriptAsync(folder.Id, "LibFopSLop camera " + nonce, "Camera source probe", token);
+            var attached = false;
             try
             {
-                var compiled = await owner.Inventory.UploadScriptAsync(personal.Id, CameraSource, token);
+                var compiled = await owner.Inventory.UploadScriptAsync(personal.Id, source, token);
                 if (compiled.Compiled != true)
                 {
                     Console.WriteLine(JsonSerializer.Serialize(new
@@ -62,6 +79,7 @@ namespace LibFopSLop.LiveTests.Features
                     throw new LiveCheckException("CameraSourceCompileUnconfirmed");
                 }
 
+                using var messages = owner.Subscribe<ObjectInstantMessageEvent>();
                 using var questions = owner.Subscribe<ScriptPermissionRequestEvent>();
                 using var properties = owner.Subscribe<CameraFollowPropertiesEvent>();
                 using var cleared = owner.Subscribe<CameraFollowClearedEvent>();
@@ -72,18 +90,47 @@ namespace LibFopSLop.LiveTests.Features
                     throw new LiveCheckException("CameraSourceNotRunning");
                 }
 
-                var request = await ReadAsync(questions, item => item.Request.ObjectId == objectId, TimeSpan.FromSeconds(30), token)
-                    ?? throw new LiveCheckException("CameraPermissionNotRequested");
-                if ((request.Request.Requested & ScriptPermissions.ControlCamera) == 0)
+                var started = await ReadAsync(messages,
+                    item => item.ObjectId == objectId && item.Text == nonce + " started", TimeSpan.FromSeconds(20), token)
+                    ?? throw new LiveCheckException("CameraScriptNotExecuted");
+                Console.WriteLine(JsonSerializer.Serialize(new
                 {
-                    throw new LiveCheckException("CameraPermissionRequestedWrongBits");
+                    kind = "object-camera",
+                    code = "CameraScriptExecuted",
+                    objectId,
+                    started.ObjectId,
+                }));
+
+                var attachedState = await owner.Objects.AttachAsync(objectId, AttachmentPoint.Chest, cancellationToken: token);
+                if (attachedState.ParentLocalId == 0)
+                {
+                    throw new LiveCheckException("CameraAttachmentNotObserved");
                 }
 
-                await owner.Scripts.AnswerPermissionsAsync(request.Request.Id, ScriptPermissions.ControlCamera, token);
+                attached = true;
+                var peerState = await observer.Objects.GetStateAsync(objectId, token);
+                if (peerState.ParentLocalId == 0)
+                {
+                    throw new LiveCheckException("CameraAttachmentNotObservedByPeer");
+                }
+
+                var granted = await WaitForGrantAsync(owner, messages, questions, objectId, nonce, token);
+                if (granted.Text.StartsWith(nonce + " granted", StringComparison.Ordinal) == false)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "object-camera",
+                        code = "CameraPermissionDenied",
+                        objectId,
+                        result = granted.Text,
+                    }));
+                    throw new LiveCheckException("CameraPermissionDenied");
+                }
+
                 var follow = await ReadAsync(properties, item => item.SourceId == objectId, TimeSpan.FromSeconds(30), token)
                     ?? throw new LiveCheckException("CameraFollowPropertiesNotObserved");
                 var distance = follow.Properties.FirstOrDefault(row => row.Type == CameraPropertyType.Distance);
-                if (Math.Abs(distance.Value - 3.0f) > 0.01f)
+                if (distance is null || Math.Abs(distance.Value - 3.0f) > 0.01f)
                 {
                     throw new LiveCheckException("CameraFollowDistanceDidNotMatch");
                 }
@@ -93,10 +140,10 @@ namespace LibFopSLop.LiveTests.Features
                     kind = "object-camera",
                     code = "CameraFollowObserved",
                     objectId,
+                    permissionResult = granted.Text,
                     properties = follow.Properties.Select(row => new { row.Type, row.Value }).ToArray(),
                 }));
 
-                await owner.Objects.RequestTouchAsync(objectId, token);
                 var clearedEvent = await ReadAsync(cleared, item => item.SourceId == objectId, TimeSpan.FromSeconds(30), token)
                     ?? throw new LiveCheckException("CameraFollowClearNotObserved");
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -105,11 +152,90 @@ namespace LibFopSLop.LiveTests.Features
                     code = "CameraFollowCleared",
                     objectId = clearedEvent.SourceId,
                 }));
-                await observer.Objects.RequestTouchAsync(objectId, token);
             }
             finally
             {
-                await ScopedCleanupAsync(owner, personal.Id, token);
+                await DropIfAttachedAsync(owner, objectId, attached);
+                await ScopedCleanupAsync(owner, personal.Id);
+            }
+        }
+
+        /// <summary>
+        /// A normal attachment receives camera permission without a prompt; if a prompt is sent, answer it.
+        /// </summary>
+        private static async Task<ObjectInstantMessageEvent> WaitForGrantAsync(
+            SecondLifeClient owner,
+            EventSubscription<ObjectInstantMessageEvent> messages,
+            EventSubscription<ScriptPermissionRequestEvent> questions,
+            Guid objectId,
+            string nonce,
+            CancellationToken token)
+        {
+            var grant = ReadAsync(messages,
+                item => item.ObjectId == objectId
+                    && (item.Text.StartsWith(nonce + " granted", StringComparison.Ordinal)
+                        || item.Text.StartsWith(nonce + " denied", StringComparison.Ordinal)),
+                TimeSpan.FromSeconds(30), token);
+            var question = ReadAsync(questions, item => item.Request.ObjectId == objectId, TimeSpan.FromSeconds(5), token);
+            var first = await Task.WhenAny(grant, question);
+            if (ReferenceEquals(first, question))
+            {
+                var request = await question;
+                if (request is not null)
+                {
+                    if ((request.Request.Requested & ScriptPermissions.ControlCamera) == 0)
+                    {
+                        throw new LiveCheckException("CameraPermissionRequestedWrongBits");
+                    }
+
+                    var answer = request.Request.Requested
+                        & (ScriptPermissions.ControlCamera | ScriptPermissions.TrackCamera);
+                    await owner.Scripts.AnswerPermissionsAsync(request.Request.Id, answer, token);
+                }
+            }
+
+            return await grant ?? throw new LiveCheckException("CameraPermissionNotGranted");
+        }
+
+        private static async Task DropIfAttachedAsync(SecondLifeClient owner, Guid objectId, bool attached)
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30), TimeProvider.System);
+            try
+            {
+                if (attached == false)
+                {
+                    try
+                    {
+                        var state = await owner.Objects.GetStateAsync(objectId, cleanup.Token);
+                        attached = state.ParentLocalId != 0;
+                    }
+                    catch (ObjectException)
+                    {
+                        // An ambiguous attach may have succeeded; make one bounded drop attempt anyway.
+                        attached = true;
+                    }
+                }
+
+                if (attached == true)
+                {
+                    await owner.Objects.DropAttachmentAsync(objectId, cleanup.Token);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "object-camera",
+                        code = "CameraAttachmentDropped",
+                        objectId,
+                    }));
+                }
+            }
+            catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "object-camera",
+                    code = "CameraAttachmentDropUnconfirmed",
+                    objectId,
+                    error = error.Message,
+                }));
             }
         }
 
@@ -135,15 +261,15 @@ namespace LibFopSLop.LiveTests.Features
             return default;
         }
 
-        private static async Task ScopedCleanupAsync(SecondLifeClient owner, Guid scriptItemId, CancellationToken token)
+        private static async Task ScopedCleanupAsync(SecondLifeClient owner, Guid scriptItemId)
         {
             // The lifecycle harness removes the object and its task inventory; the personal copy is trashed and purged here.
+            // Cleanup is deliberately independent of the caller's cancellation so a failed or canceled run still tidies up.
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30), TimeProvider.System);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cleanup.Token);
             try
             {
-                await owner.Inventory.TrashItemAsync(scriptItemId, linked.Token);
-                await owner.Inventory.DeleteTrashedItemAsync(scriptItemId, linked.Token);
+                await owner.Inventory.TrashItemAsync(scriptItemId, cleanup.Token);
+                await owner.Inventory.DeleteTrashedItemAsync(scriptItemId, cleanup.Token);
             }
             catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)
             {
