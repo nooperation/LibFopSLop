@@ -676,6 +676,18 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetBehaviorAsync(objectId, behavior, cancellationToken);
         }
 
+        /// <summary>Reads the server resource and physics weights (GetObjectCost capability) for owned or observed objects.</summary>
+        public Task<IReadOnlyList<Protocol.Http.ServerObjectCost>> GetServerCostsAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetObjectCostsAsync(objectIds, cancellationToken);
+        }
+
+
+        /// <summary>Reads the server selection totals (ResourceCostSelected capability) for roots or individual prims.</summary>
+        public Task<Protocol.Http.SelectionCost> GetSelectionCostAsync(IReadOnlyList<Guid> objectIds, bool roots = true, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetSelectionCostAsync(objectIds, roots, cancellationToken);
+        }
         public Task<ObjectPhysicsSnapshot> GetPhysicsAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);

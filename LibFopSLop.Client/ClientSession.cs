@@ -727,6 +727,9 @@ namespace LibFopSLop.Client
                 case MessageId.DeRezAck when _ready == true && _closing == false:
                     ObserveObjectDerezAck(packet);
                     break;
+                case MessageId.OnlineNotification or MessageId.OfflineNotification or MessageId.TerminateFriendship or MessageId.ChangeUserRights when _ready && !_closing:
+                    ObserveFriendshipPacket(packet);
+                    break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent);
                     break;

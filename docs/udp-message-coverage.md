@@ -15,7 +15,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **307** (100 implemented, 115 partial, 92 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **307** (100 implemented, 119 partial, 88 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **27**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **126**
 - [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **24**
@@ -265,7 +265,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `RezObjectFromNotecard` | Low | `0xFFFF0126` | Send | ❌ Not implemented |  |
 | `AcceptFriendship` | Low | `0xFFFF0129` | Send | 🟡 Partial | Responds to a pending online offer; no offline capability or friends-list readback. |
 | `DeclineFriendship` | Low | `0xFFFF012A` | Send | 🟡 Partial | Responds to a pending online offer; no offline capability support. |
-| `TerminateFriendship` | Low | `0xFFFF012C` | Send, Handler | ❌ Not implemented |  |
+| `TerminateFriendship` | Low | `0xFFFF012C` | Send, Handler | 🟡 Partial | Sends the viewer body (AgentData ids plus ExBlock.OtherID) and publishes the peer-relayed termination; live two-bot run confirmed both directions. |
 | `OfferCallingCard` | Low | `0xFFFF012D` | Handler | ✅ Implemented | Sends the offer wire form and reads the relayed 64-byte offer (agent, session, destination, transaction id) into a typed event; LIVE-VERIFIED: the peer received the offer with the matching transaction id. |
 | `AcceptCallingCard` | Low | `0xFFFF012E` | Send, Handler | ✅ Implemented | Sends the viewer accept body (transaction id plus a variable folder block) and the peer inventory receives the calling card; LIVE-VERIFIED: the card appeared in the recipient Friends folder. |
 | `DeclineCallingCard` | Low | `0xFFFF012F` | Send, Handler | ✅ Implemented | Sends the viewer decline body (transaction id only); the viewer also answers DoNotDisturb automatically, which this API leaves to the caller. |
@@ -281,9 +281,9 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `MuteListUpdate` | Low | `0xFFFF013E` | Handler | 🟡 Partial | Publishes the offered mute-list filename as an event; the file requires the legacy xfer download this client does not implement. |
 | `UseCachedMuteList` | Low | `0xFFFF013F` | Handler | 🟡 Partial | Publishes the simulator's directive to keep using the cached mute list as a typed event. |
 | `GrantUserRights` | Low | `0xFFFF0140` | Send | ❌ Not implemented |  |
-| `ChangeUserRights` | Low | `0xFFFF0141` | Handler | ❌ Not implemented |  |
-| `OnlineNotification` | Low | `0xFFFF0142` | Handler | ❌ Not implemented |  |
-| `OfflineNotification` | Low | `0xFFFF0143` | Handler | ❌ Not implemented |  |
+| `ChangeUserRights` | Low | `0xFFFF0141` | Handler | 🟡 Partial | Reads AgentData.AgentID plus the variable Rights block and publishes the granted powers; it does not apply them to owned objects. |
+| `OnlineNotification` | Low | `0xFFFF0142` | Handler | 🟡 Partial | Publishes the variable agent ids as typed presence; it does not keep a buddy roster. |
+| `OfflineNotification` | Low | `0xFFFF0143` | Handler | 🟡 Partial | Publishes the variable agent ids as typed presence; it does not keep a buddy roster. |
 | `NameValuePair` | Low | `0xFFFF0149` | Handler | ❌ Not implemented |  |
 | `RemoveNameValuePair` | Low | `0xFFFF014A` | Handler | ❌ Not implemented |  |
 | `SoundTrigger` | High | `0x1D` | Send, Handler | 🟡 Partial | Reads the positional sound asset, owner/object/parent ids, region handle, region-local position and gain and publishes an immutable event; no audio playback, attenuation or mute policy. |

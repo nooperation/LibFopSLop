@@ -259,6 +259,10 @@ $partial = @{
     'RetrieveInstantMessages' = 'Sends the legacy AgentData-only request for grids without the ReadOfflineMsgs capability; replies arrive as ordinary ImprovedInstantMessage events, while capability retrieval parses typed offline records.'
     'AcceptFriendship' = 'Responds to a pending online offer; no offline capability or friends-list readback.'
     'DeclineFriendship' = 'Responds to a pending online offer; no offline capability support.'
+    'TerminateFriendship' = 'Sends the viewer body (AgentData ids plus ExBlock.OtherID) and publishes the peer-relayed termination; live two-bot run confirmed both directions.'
+    'OnlineNotification' = 'Publishes the variable agent ids as typed presence; it does not keep a buddy roster.'
+    'OfflineNotification' = 'Publishes the variable agent ids as typed presence; it does not keep a buddy roster.'
+    'ChangeUserRights' = 'Reads AgentData.AgentID plus the variable Rights block and publishes the granted powers; it does not apply them to owned objects.'
     'AgentDataUpdate' = 'Reads only active-group confirmation.'
     'RezMultipleAttachmentsFromInv' = 'Queues current-outfit attachment rezzing without attachment-point selection or object confirmation.'
 }

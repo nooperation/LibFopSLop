@@ -210,7 +210,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         private async Task<(byte[] Body, int Status, string? MediaType)> SendAsync(HttpRequestMessage request, string? accept,
-            CancellationToken ct, bool headersOnly = false)
+            CancellationToken ct, bool headersOnly = false, bool allowRedirect = false)
         {
             if (accept is not null)
             {
@@ -229,6 +229,12 @@ namespace LibFopSLop.Protocol.Http
                 observedStatus = status;
                 if (status >= 300 && status < 400)
                 {
+                    if (allowRedirect == true)
+                    {
+                        // Some capabilities redirect to a page the viewer reads through the Location header.
+                        return ([], status, null);
+                    }
+
                     throw new GridException(GridErrorCode.RedirectNotSupported, httpStatus: status);
                 }
 

@@ -111,12 +111,12 @@ namespace LibFopSLop.Client
         }
 
         public async Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken token,
-            ReadOnlyMemory<byte>? body, string? contentType, string? resource)
+            ReadOnlyMemory<byte>? body, string? contentType, string? resource, bool allowRedirect = false)
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var response = await WithCapabilityRefreshAsync(context,
-                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource),
+                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect),
                 cancel.Token).ConfigureAwait(false);
             cancel.Token.ThrowIfCancellationRequested();
             return response;

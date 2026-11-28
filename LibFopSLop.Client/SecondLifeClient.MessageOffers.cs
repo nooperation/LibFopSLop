@@ -12,4 +12,15 @@ namespace LibFopSLop.Client
     public sealed record FriendshipOfferEvent(Guid SenderId, string SenderName, Guid TransactionId, string Text) : ClientEvent;
 
     public sealed record FriendshipAcceptedEvent(Guid SenderId, string SenderName) : ClientEvent;
+    /// <summary>Buddy presence from OnlineNotification (Low 322); the viewer applies it to tracked buddies.</summary>
+    public sealed record FriendOnlineEvent(IReadOnlyList<Guid> AgentIds) : ClientEvent;
+
+    /// <summary>Buddy presence from OfflineNotification (Low 323).</summary>
+    public sealed record FriendOfflineEvent(IReadOnlyList<Guid> AgentIds) : ClientEvent;
+
+    /// <summary>TerminateFriendship (Low 300) ends the relationship for both sides.</summary>
+    public sealed record FriendshipTerminatedEvent(Guid OtherId) : ClientEvent;
+
+    /// <summary>ChangeUserRights (Low 319) reports buddy powers granted to and from this resident.</summary>
+    public sealed record FriendRightsChangedEvent(Guid AgentId, IReadOnlyList<(Guid RelatedId, uint Rights)> Rights) : ClientEvent;
 }

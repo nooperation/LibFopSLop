@@ -29,6 +29,7 @@ namespace LibFopSLop.Protocol.Http
         UploadChargeNotAllowed,
         ResidentSearchRejected,
         ObjectPhysicsRequestRejected,
+        ObjectCostRequestRejected,
         ObjectMediaRejected,
     }
 
@@ -74,6 +75,7 @@ namespace LibFopSLop.Protocol.Http
                 GridErrorCode.InvalidUploadEndpoint => "The upload endpoint is not a valid HTTPS endpoint on the granted capability origin.",
                 GridErrorCode.UploadChargeNotAllowed => "Paid uploads are not authorized by this client.",
                 GridErrorCode.ObjectPhysicsRequestRejected => "The simulator rejected the object physics query.",
+            GridErrorCode.ObjectCostRequestRejected => "The simulator rejected the object cost query.",
                 GridErrorCode.ResidentSearchRejected => "The resident search service rejected the query.",
                 GridErrorCode.ObjectMediaRejected => "The region media service rejected the request.",
                 _ => "The grid request failed.",

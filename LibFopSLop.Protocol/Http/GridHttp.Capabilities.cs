@@ -11,7 +11,8 @@ namespace LibFopSLop.Protocol.Http
             CancellationToken ct,
             ReadOnlyMemory<byte>? body = null,
             string? contentType = null,
-            string? resource = null)
+            string? resource = null,
+            bool allowRedirect = false)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentNullException.ThrowIfNull(method);
@@ -63,7 +64,7 @@ namespace LibFopSLop.Protocol.Http
                 }
             }
 
-            var response = await SendAsync(request, null, ct).ConfigureAwait(false);
+            var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect).ConfigureAwait(false);
             return new CapabilityResponse(response.Status, response.MediaType, response.Body);
         }
 
@@ -248,6 +249,12 @@ namespace LibFopSLop.Protocol.Http
         public LlsdXml.Value ReadLlsdXml()
         {
             return GridHttp.ReadCapabilityBody(_body, Status);
+        }
+
+        /// <summary>Reads the body as UTF-8 text, for capabilities that serve pages or plain text.</summary>
+        public string ReadText()
+        {
+            return _body.Length == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(_body);
         }
     }
 

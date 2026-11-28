@@ -20,7 +20,29 @@ namespace LibFopSLop.Client
             return GetConnectedSession().OfferFriendshipAsync(recipient, text, cancellationToken);
         }
 
-        /// <summary>Queues a response to an online friendship offer.</summary>
+        /// <summary>
+        /// Accepts a friendship offer that arrived offline through the AcceptFriendship capability; the viewer answers
+        /// online offers with the UDP message instead.
+        /// </summary>
+        public Task AcceptOfflineOfferAsync(Guid fromAgentId, string agentName, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(fromAgentId, Guid.Empty);
+            ChatClient.ValidateResidentMessage(fromAgentId, agentName, 63);
+            return GetConnectedSession().AcceptOfflineFriendshipAsync(fromAgentId, agentName, cancellationToken);
+        }
+
+        /// <summary>Declines a friendship offer that arrived offline through the DeclineFriendship capability.</summary>
+        public Task DeclineOfflineOfferAsync(Guid fromAgentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(fromAgentId, Guid.Empty);
+            return GetConnectedSession().DeclineOfflineFriendshipAsync(fromAgentId, cancellationToken);
+        }
+        /// <summary>Ends a friendship for both sides with TerminateFriendship (Low 300).</summary>
+        public Task TerminateAsync(Guid other, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().TerminateFriendshipAsync(other, cancellationToken);
+        }        /// <summary>Queues a response to an online friendship offer.</summary>
+
         public Task RespondToOfferAsync(Guid transactionId, bool accept, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(transactionId, Guid.Empty);

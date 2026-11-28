@@ -1,0 +1,94 @@
+using System.Text;
+using System.Xml.Linq;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
+
+namespace LibFopSLop.Tests
+{
+    public sealed class PersistentChatTests
+    {
+        private static readonly Guid Peer = new("aaaa1111-2222-3333-4444-555566667777");
+        private static readonly Guid Cursor = new("11111111-1111-1111-1111-111111111111");
+
+        [Fact]
+        public async Task PersistentChatUsesTheViewerConversationIdAndPagingContract()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var conversationId = GridHttp.DirectConversationId(GridFixture.Agent, Peer);
+            Assert.Equal(GridHttp.DirectConversationId(Peer, GridFixture.Agent), conversationId);
+
+            var grants = new RegionCapabilities(new Dictionary<string, Uri>
+            {
+                ["PersistentChatConversationsRequest"] = new("https://example.invalid/conversations"),
+                ["PersistentChatHistoryRequest"] = new("https://example.invalid/history"),
+            });
+            using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
+            {
+                switch (request.RequestUri!.AbsolutePath)
+                {
+                    case "/conversations":
+                        Assert.Equal(HttpMethod.Get, request.Method);
+                        return GridFixture.Ok("<llsd><array>" +
+                            $"<map><key>conversation_type</key><string>direct</string><key>conversation_id</key><string>{conversationId}</string>" +
+                            $"<key>other_participant_id</key><string>{Peer:D}</string><key>last_msg_id</key><string>{Cursor:D}</string></map>" +
+                            "<map><key>conversation_type</key><string>group</string><key>conversation_id</key><string>group-1</string>" +
+                            "<key>other_participant_id</key><uuid>00000000-0000-0000-0000-000000000000</uuid><key>last_msg_id</key><string>x</string></map>" +
+                            "</array></llsd>");
+                    case "/history":
+                        Assert.Equal(HttpMethod.Post, request.Method);
+                        var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                        Assert.Equal(conversationId, Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["conversation_id"]).Data);
+                        Assert.Equal(GridHttp.PersistentChatPageSize, Assert.IsType<LlsdXml.Scalar<int>>(body.Entries["limit"]).Data);
+                        Assert.Equal(Cursor.ToString("D"), Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["before_msg_id"]).Data);
+                        return GridFixture.Ok("<llsd><map>" +
+                            $"<key>conversation_id</key><string>{conversationId}</string><key>limit</key><integer>{GridHttp.PersistentChatPageSize}</integer>" +
+                            $"<key>before_msg_id</key><string>{Cursor:D}</string><key>messages</key><array>" +
+                            $"<map><key>conversation_id</key><string>{conversationId}</string><key>msg_id</key><string>{Cursor:D}</string>" +
+                            $"<key>from_id</key><string>{GridFixture.Agent:D}</string><key>from_name</key><string>Fixture Bot</string>" +
+                            "<key>message</key><string>hello</string><key>dialog</key><integer>0</integer>" +
+                            "<key>created_at</key><string>2026-11-28T00:06:52.339000</string></map>" +
+                            "</array></map></llsd>");
+                    default:
+                        throw new Xunit.Sdk.XunitException("Unexpected request " + request.RequestUri.AbsolutePath);
+                }
+            }));
+
+            var conversations = await http.GetPersistentChatConversationsAsync(grants, token);
+            Assert.Equal(2, conversations.Count);
+            var direct = conversations[0];
+            Assert.Equal("direct", direct.ConversationType);
+            Assert.Equal(conversationId, direct.ConversationId);
+            Assert.Equal(Peer, direct.OtherParticipantId);
+            Assert.Equal(Cursor.ToString("D"), direct.LastMessageId);
+
+            var page = await http.GetPersistentChatHistoryAsync(grants, GridFixture.Agent, Peer, Cursor.ToString("D"), token);
+            Assert.Equal(conversationId, page.ConversationId);
+            Assert.Equal(GridHttp.PersistentChatPageSize, page.Limit);
+            Assert.Equal(Cursor.ToString("D"), page.BeforeMessageId);
+            var message = Assert.Single(page.Messages);
+            Assert.Equal(GridFixture.Agent, message.FromId);
+            Assert.Equal("Fixture Bot", message.FromName);
+            Assert.Equal("hello", message.Text);
+            Assert.Equal(0, message.Dialog);
+            Assert.Equal(Cursor.ToString("D"), page.NextCursor);
+        }
+
+        [Fact]
+        public async Task PersisentChatRejectsAForeignConversationEcho()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri>
+            {
+                ["PersistentChatHistoryRequest"] = new("https://example.invalid/history"),
+            });
+            using var http = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
+                "<llsd><map><key>conversation_id</key><string>other_conversation</string><key>limit</key><integer>100</integer>" +
+                "<key>messages</key><array /></map></llsd>"))));
+
+            var error = await Assert.ThrowsAsync<GridException>(() =>
+                http.GetPersistentChatHistoryAsync(grants, GridFixture.Agent, Peer, null, token));
+            Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
+        }
+    }
+}

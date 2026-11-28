@@ -236,6 +236,13 @@ The viewer still registers the legacy UDP inventory notifications even though AI
 - Sends: `client.Inventory.ChangeItemFlagsAsync(itemId, flags)` (`ChangeInventoryItemFlags`, sent unconditionally by `LLTracker::setLandmarkVisited`) and `client.Inventory.MoveFolderAsync(folderId, parentId, stamp)` (`MoveInventoryFolder`, sent unconditionally by `LLViewerInventoryCategory::updateParentOnServer` and by folder-to-trash moves). These are current viewer behaviour, not fallbacks; AIS stays authoritative, so confirm both by readback.
 - **Live-verified:** `--feature inventory-notecards` now asserts the UDP notification. Both smoke bots received `UpdateCreateInventoryItem` matched by the created notecard id (`"code":"UpdateCreateInventoryItem"`), so this notification path is confirmed alive on the grid; the other notifications remain offline-only because our mutations go through AIS.
 - Task-inventory listing already follows the viewer's preferred path: the `RequestTaskInventory` capability (`client.Objects.GetInventoryAsync`). The viewer only falls back to UDP `RequestTaskInventory`/`ReplyTaskInventory` plus an xfer of a legacy text stream when that capability is missing, which this grid does not exercise.
+### Capability coverage extras
+
+- `client.Diagnostics.GetAbuseCategoriesAsync(language)` reads the `AbuseCategories` capability (root map with a `categories` array of `category`/`description_localized` rows).
+- `client.Diagnostics.GetProductInfoAsync()` reads the `ProductInfoRequest` capability (array of `sku`/`name`/`description`).
+- `client.Diagnostics.GetServerReleaseNotesAsync()` returns `ServerReleaseNotes(status, body)`; the viewer requests this capability without following redirects, so a **3xx** answer is the expected result and carries no body.
+- `client.Avatar.GetUserInfoAsync()` / `SetDirectoryVisibilityAsync(value)` use the `UserInfo` capability. The GET returns `directory_visibility`, `im_via_email` and `email`; the POST must send **`dir_visibility`** (the key the viewer uses), which the live grid enforces by rejecting any other key with "Invalid visibility setting".
+- `--feature capability-audit` lists the 112 granted capability names (never the URLs); `--feature capability-extras` exercises the four above. Live: 14 abuse categories, 26 product skus, release notes 301, and a UserInfo write answered `success:1`, with both logouts peer-confirmed.
 ### Group membership settings
 
 - `client.Groups.SetContributionAsync(groupId, amount)` sends the viewer's own weekly contribution (`SetGroupContribution`, `llagent.cpp:3225`); `client.Groups.SetAcceptNoticesAsync(groupId, acceptNotices, listInProfile)` sends the notice subscription plus list-in-profile flag (`SetGroupAcceptNotices`, `llagent.cpp:3249`).
@@ -315,7 +322,11 @@ The viewer still registers the legacy UDP inventory notifications even though AI
 
 The framework covers the initial region only. Negotiating a capability does not implement its feature: teleport, voice, and region crossings do not have built-in handlers yet.
 
+Inventory reads and writes use the viewer's current `InventoryAPIv3`/`LibraryAPIv3` endpoints. The older AIS v1 names (`CreateInventoryCategory`, `FetchInventory2`, `FetchInventoryDescendents2`, `FetchLib2`, `FetchLibDescendents2`) are only fallbacks in the viewer and are deliberately not implemented; neither are the analytics endpoints (`ViewerMetrics`, `ViewerStats`, `TextureStats`, `SearchStatRequest`, `SearchStatTracking`), the never-called `MapLayer` grant, the experience-only `GetMetadata` lookup, or the rendering-only grants. See [protocol notes](docs/protocol-notes.md#remaining-capability-classifications) for the evidence behind each.
+
 ### Inventory and current outfit
+
+`client.Inventory.GetAssetAsync(assetId, ViewerAssetType, token)` downloads raw asset bytes through the viewer's `ViewerAsset` capability, which takes the same `<type>_id=<uuid>` query the viewer builds and returns the bytes unchanged. It is a viewer-faithful path that the current grid does not grant, so live asset reads keep using the authorized UDP transfer. See the protocol notes for the live finding.
 
 `client.Inventory.GetSkeleton()` returns the personal root ID and folder metadata from login, not cached item contents. `client.Inventory.FetchFolderAsync(folderId)` fetches one level of versioned contents on demand. Select `InventorySource.Library` for the separate read-only library. `client.Appearance.FetchCurrentOutfitAsync()` uses the special Current Outfit Folder (COF) endpoint and returns its links and any embedded targets separately. A link's ID identifies the link, not the item or folder it points to.
 
@@ -359,6 +370,8 @@ Values follow the viewer's own limits: light radius 0-20, falloff 0-2, cutoff 0-
 Fees come from the login reply's `account_level_benefits` (`client.Uploads.Benefits`), which is how the viewer obtains them; the `ViewerBenefits` capability is only requested in the seed list and is not fetched for pricing. `expected_upload_cost` uses the texture, sound, or animation price, and textures above 1024×1024 use the lowest published large-texture price read from the encoded image's own dimensions. When the price is above zero the client reads the balance first and refuses the upload with `InsufficientFunds` instead of letting the grid decline it. Pass `ExpectedUploadCost` to override the computed value, including `0` on grids that omit benefits. Uploads are never retried automatically after a rejection; a refused or timed-out attempt can leave an unknown outcome and should be checked in the destination folder.
 
 The client does not encode or resize assets: supply JPEG2000 texture bytes (a raw codestream worked on the live grid) and already-converted sound or animation files, and size them yourself. GLTF/mesh, snapshot/feed uploads, material uploads, and script uploads use different paths and are not part of this API.
+
+A paid texture upload is live-confirmed: `--bots 2 --feature asset-upload` in the live project uploads one 10 L$ texture, checks the balance moved by exactly the reported `upload_price`, verifies the created item, and removes it. Each run costs the grid fee, so run it sparingly.
 
 On login, the client waits for its own avatar object, fetches the existing COF, and requests server-side baking for the actual fetched version when the region supports it. `OutfitInitializationEvent` reports `BakeAccepted` separately from `SimulatorConfirmed`, which requires a self-appearance packet with the matching version. Chat and movement do not wait for this. An empty outfit is not modified or baked; initializing a brand-new account and legacy baking are not supported.
 
@@ -405,6 +418,42 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-messaging
 ```
 
 The check matches unique text at the recipient, exercises typing and teleport offers/requests without moving either avatar, and requires both logouts to be peer-confirmed. With `badcoder` as the primary profile and `nopbot` as the peer, it also copies the Library torch, offers the disposable copy, verifies recipient ownership via inventory readback, and moves only the two smoke items to Trash. It does not purge Trash, change friendships, or retrieve the offline inbox. See [protocol notes](docs/protocol-notes.md#resident-im-dialog-coverage) for per-workflow limits.
+
+### Friends and presence
+
+`client.Friends.OfferAsync(agentId, text, token)` sends the viewer's online friendship offer. The recipient sees `FriendshipOfferEvent` and answers with `RespondToOfferAsync(transactionId, accept, token)`; the offerer gets `FriendshipAcceptedEvent`. On acceptance the grid pushes presence notifications, published as `FriendOnlineEvent` and `FriendOfflineEvent` with immutable agent-id lists. `client.Friends.TerminateAsync(agentId, token)` ends the friendship for both sides and the peer receives `FriendshipTerminatedEvent`; `FriendRightsChangedEvent` reports buddy powers granted through `ChangeUserRights`. The client does not cache a buddy roster or apply rights to owned objects, and no `FormFriendship` handling is claimed.
+
+To verify the whole chain with the two smoke profiles:
+
+```powershell
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature friendship
+```
+
+It offers, accepts, waits for the presence push, then terminates, leaving the pair unfriended. No offline friendship retrieval or capability-based friendship calls are sent.
+
+`client.Avatar.GetAgentProfileAsync(agentId, token)` reads the modern resident profile through the `AgentProfile` capability (images, partner, about texts, member-since, customer type, notes, flags, groups and picks). The older UDP `GetProfileAsync` remains for the legacy reply path the viewer still uses for legacy callers. The capability does not report presence for non-friends.
+
+`client.Friends.AcceptOfflineOfferAsync(fromAgentId, agentName, token)` and `DeclineOfflineOfferAsync(fromAgentId, token)` answer an offer that arrived offline through the friendship capabilities; online offers keep using the UDP message, exactly as the viewer splits the two.
+
+### Persistent chat history
+
+`client.Chat.GetPersistentConversationsAsync(token)` lists the chat service's conversations for the account (direct, group and ad-hoc) with the other participant and last message id for direct rows. `client.Chat.GetPersistentHistoryAsync(residentId, beforeMessageId, token)` reads direct-message history newest first; pass the previous page's `NextCursor` as `beforeMessageId` to page backwards. Conversation ids are the viewer's deterministic `agent_resident` pair in lowercase order, and pages are the viewer's fixed 100 rows.
+
+```powershell
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature persistent-chat
+```
+
+The check sends one direct IM, waits for the conversation to appear in the list, and requires the exact text in the history page. The client does not build the viewer's local CSV archive or backfill from it.
+
+### Server object weights
+
+`client.Objects.GetServerCostsAsync(objectIds, token)` reads the server's `GetObjectCost` answer (`resource_cost`, `linked_set_resource_cost`, `physics_cost`, `linked_set_physics_cost`), and `GetSelectionCostAsync(objectIds, roots, token)` reads `ResourceCostSelected` totals (`physics`, `streaming`, `simulation`) for a whole linkset (`roots: true`) or individual prims. `client.Objects.GetPhysicsAsync` already reads the same-shaped `GetObjectPhysicsData` document. These are read-only cloud queries; nothing in the client recomputes viewer-side cost estimates.
+
+```powershell
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature object-metrics
+```
+
+The check creates its own cube, reads all three answers, and removes the cube.
 
 ### Groups
 

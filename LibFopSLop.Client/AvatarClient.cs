@@ -33,12 +33,33 @@ namespace LibFopSLop.Client
         /// <summary>Last observed region-local position, or null before the simulator sends this avatar.</summary>
         public AvatarLocation? Location => GetConnectedSession().CurrentLocation;
 
+        /// <summary>
+        /// Reads a resident profile through the AgentProfile capability, which is the viewer's current profile path.
+        /// The legacy AvatarPropertiesRequest/Reply pair remains available as <see cref="GetProfileAsync"/>.
+        /// </summary>
+        public Task<Protocol.Http.AgentProfileDocument> GetAgentProfileAsync(Guid agentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            return GetConnectedSession().GetAgentProfileAsync(agentId, cancellationToken);
+        }
         public Task<ResidentProfile> GetProfileAsync(Guid agentId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
             return GetConnectedSession().GetResidentProfileAsync(agentId, cancellationToken);
         }
 
+        /// <summary>Reads this account's directory settings through the UserInfo capability.</summary>
+        public Task<AccountUserInfo> GetUserInfoAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().GetUserInfoAsync(cancellationToken);
+        }
+
+        /// <summary>Changes this account's directory visibility through the UserInfo capability.</summary>
+        public Task<bool> SetDirectoryVisibilityAsync(string visibility, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(visibility);
+            return GetConnectedSession().SetDirectoryVisibilityAsync(visibility, cancellationToken);
+        }
         /// <summary>
         /// Requests the legacy UDP profile (AvatarPropertiesRequest) the viewer uses for its legacy profile panel. Modern
         /// profile fields come from <see cref="GetProfileAsync"/> over the AgentProfile capability.

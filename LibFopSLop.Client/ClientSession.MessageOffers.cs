@@ -152,5 +152,77 @@ namespace LibFopSLop.Client
         }
 
         private sealed record PendingInventoryOffer(Guid Sender, InventoryOfferSource Source, Guid? ItemId);
+        /// <summary>
+        /// Accepts a friendship offer that arrived offline, which is the only case the viewer answers through the
+        /// AcceptFriendship capability instead of the UDP message.
+        /// </summary>
+        public async Task AcceptOfflineFriendshipAsync(Guid fromAgentId, string agentName, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var success = await _services.CapabilitiesHttp!.AcceptOfflineFriendshipAsync(context.Grants, fromAgentId, agentName, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            if (success == false)
+            {
+                throw new RegionException("FriendshipOfferAcceptRejected");
+            }
+        }
+
+        /// <summary>Declines an offline friendship offer through the DeclineFriendship capability.</summary>
+        public async Task DeclineOfflineFriendshipAsync(Guid fromAgentId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var success = await _services.CapabilitiesHttp!.DeclineOfflineFriendshipAsync(context.Grants, fromAgentId, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            if (success == false)
+            {
+                throw new RegionException("FriendshipOfferDeclineRejected");
+            }
+        }
+        public Task TerminateFriendshipAsync(Guid other, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(other, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(other, AgentId);
+            var login = _login!;
+            return QueueGroupPacketAsync(MessageId.TerminateFriendship, SimMessages.TerminateFriendship(login.Agent, login.Session, other), token);
+        }
+
+        /// <summary>Handles the buddy-list messages the viewer routes through LLAvatarTracker::registerCallbacks.</summary>
+        private void ObserveFriendshipPacket(Packet packet)
+        {
+            switch (packet.Message)
+            {
+                case MessageId.OnlineNotification or MessageId.OfflineNotification:
+                    if (SimMessages.TryReadPresenceNotification(packet.Body, out var ids) == false)
+                    {
+                        return;
+                    }
+
+                    if (ids.Count == 0)
+                    {
+                        return;
+                    }
+
+                    _events.TryWrite(packet.Message == MessageId.OnlineNotification ? new FriendOnlineEvent(ids) : new FriendOfflineEvent(ids));
+                    return;
+                case MessageId.TerminateFriendship:
+                    if (SimMessages.TryReadTerminateFriendship(packet.Body, out var other) == false)
+                    {
+                        return;
+                    }
+
+                    _events.TryWrite(new FriendshipTerminatedEvent(other));
+                    return;
+                case MessageId.ChangeUserRights:
+                    if (SimMessages.TryReadChangeUserRights(packet.Body, out var agent, out var rights) == false)
+                    {
+                        return;
+                    }
+
+                    _events.TryWrite(new FriendRightsChangedEvent(agent, rights));
+                    return;
+            }
+        }
     }
 }

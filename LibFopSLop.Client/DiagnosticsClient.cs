@@ -20,6 +20,24 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Requests the region/estate information document; anyone may ask, and the reply is matched to the request.</summary>
+        /// <summary>Reads the abuse-report categories the simulator offers (AbuseCategories capability).</summary>
+        public Task<IReadOnlyList<AbuseCategory>> GetAbuseCategoriesAsync(string? language = null,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAbuseCategoriesAsync(language, cancellationToken);
+        }
+
+        /// <summary>Reads the product/land sku descriptions (ProductInfoRequest capability).</summary>
+        public Task<IReadOnlyList<CapabilityProductInfo>> GetProductInfoAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetProductInfoAsync(cancellationToken);
+        }
+
+        /// <summary>Fetches the simulator release-notes page body (ServerReleaseNotes capability).</summary>
+        public Task<ServerReleaseNotes> GetServerReleaseNotesAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetServerReleaseNotesAsync(cancellationToken);
+        }
         public Task<SimRegionInfo> GetRegionInfoAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetRegionInfoAsync(cancellationToken);

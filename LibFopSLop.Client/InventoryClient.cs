@@ -271,6 +271,15 @@ namespace LibFopSLop.Client
             return GetConnectedSession().RespondToInventoryOfferAsync(transactionId, destinationFolderId, cancellationToken);
         }
 
+        /// <summary>
+        /// Downloads raw asset bytes through the viewer's ViewerAsset capability instead of an authorized UDP transfer.
+        /// The caller supplies the asset type; nothing is decoded.
+        /// </summary>
+        public Task<byte[]> GetAssetAsync(Guid assetId, Protocol.Http.ViewerAssetType type, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
+            return GetConnectedSession().GetViewerAssetAsync(type, assetId, cancellationToken);
+        }
         public Task<InventoryItem> FetchItemAsync(Guid itemId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);

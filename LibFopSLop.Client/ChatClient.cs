@@ -97,6 +97,22 @@ namespace LibFopSLop.Client
             return _muted.ContainsKey(id);
         }
 
+        /// <summary>Lists the account's persistent-chat conversations (direct, group and ad-hoc) from the chat service.</summary>
+        public Task<IReadOnlyList<Protocol.Http.PersistentChatConversation>> GetPersistentConversationsAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().GetPersistentChatConversationsAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads one page of service-side direct-message history. Pages arrive newest first; pass the previous page's
+        /// <c>NextCursor</c> as <paramref name="beforeMessageId"/> to walk backwards.
+        /// </summary>
+        public Task<Protocol.Http.PersistentChatPage> GetPersistentHistoryAsync(Guid residentId, string? beforeMessageId = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(residentId, Guid.Empty);
+            return GetConnectedSession().GetPersistentChatHistoryAsync(residentId, beforeMessageId, cancellationToken);
+        }
         public Task SetTypingAsync(Guid recipient, bool typing, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
