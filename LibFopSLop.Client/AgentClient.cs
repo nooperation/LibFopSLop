@@ -47,6 +47,31 @@ namespace LibFopSLop.Client
         /// Toggles the simulator's velocity interpolation for this agent (<c>VelocityInterpolateOn</c>/<c>Off</c>).
         /// The template marks both NotTrusted and administrative, so a simulator may ignore them.
         /// </summary>
+        /// <summary>
+        /// Sets home to the given region position through the HomeLocation capability. The viewer sends the current
+        /// position and look-at axis; a <c>true</c> result is the server's acceptance, which it also echoes as a chat alert.
+        /// </summary>
+        public Task<bool> SetHomeLocationAsync(System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SetHomeLocationAsync(position, lookAt, cancellationToken);
+        }
+        /// <summary>Writes the account language setting through the UpdateAgentLanguage capability.</summary>
+        public Task SetLanguageAsync(string language, bool languageIsPublic = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(language);
+            return _client.GetConnectedSession().SetAgentLanguageAsync(language, languageIsPublic, cancellationToken);
+        }
+
+        /// <summary>
+        /// Writes the maximum maturity preference through UpdateAgentInformation and returns the value the server echoes
+        /// back. The echo is the only readback the capability offers.
+        /// </summary>
+        public Task<Protocol.Http.MaturityPreference> SetMaturityPreferenceAsync(Protocol.Http.MaturityPreference preference,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SetMaturityPreferenceAsync(preference, cancellationToken);
+        }
         public Task SetVelocityInterpolationAsync(bool enabled, CancellationToken token)
         {
             return _client.GetConnectedSession().SendVelocityInterpolationAsync(enabled, token);

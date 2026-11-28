@@ -419,6 +419,25 @@ dotnet run --project LibFopSLop.Cli -- --live-smoke-test --verify-messaging
 
 The check matches unique text at the recipient, exercises typing and teleport offers/requests without moving either avatar, and requires both logouts to be peer-confirmed. With `badcoder` as the primary profile and `nopbot` as the peer, it also copies the Library torch, offers the disposable copy, verifies recipient ownership via inventory readback, and moves only the two smoke items to Trash. It does not purge Trash, change friendships, or retrieve the offline inbox. See [protocol notes](docs/protocol-notes.md#resident-im-dialog-coverage) for per-workflow limits.
 
+### Parcels, uploads and script metadata
+
+`client.Parcels.GetParcelIdAsync(position, token)` resolves the parcel you stand on through `RemoteParcelRequest`, `GetLandResourcesAsync(parcelId, token)` returns the script-resource summary/details URLs, and `GetDocumentAsync(url, token)` fetches one of those absolute HTTPS documents. `client.Uploads.GetMeshUploadPermissionAsync(token)` reads the mesh upload permission flag, and `client.Scripts.GetDefinitionsAsync(token)` reads the `ScriptDefinitions` documents the viewer prefers (gzip-compressed binary LLSD, returned as a file-name to bytes map), and `GetLslSyntaxAsync(token)` reads the legacy `LSLSyntax` keyword document with its schema version.
+
+`client.Objects.SaveNotecardAsync(objectId, itemId, text, token)` replaces an owned task notecard's text through `UpdateNotecardTaskInventory` and confirms the new asset id by reading the task inventory again. `client.Agent.SetLanguageAsync`, `SetMaturityPreferenceAsync` and `SetHomeLocationAsync` write the account language, maximum maturity and home location; maturity returns the server's echoed value and home returns the server's success flag. The sandbox region currently answers `success:"false"` for home placement.
+
+Paid uploads are never retried after the uploader request: the grid can charge the fee even when the upload fails, so `UploadsClient` retries only free uploads.
+
+`client.Experiences.SearchAsync(query, page, token)` and `GetAsync(id, token)` read the grid's experiences (`FindExperienceByName` and `GetExperienceInfo`). `GetAllowedAsync`, `GetAgentAsync`, `GetAdminAsync`, `GetCreatorAsync` and `GetRegionExperiencesAsync` read the experience id lists, and `GetPreferenceAsync`/`SetPreferenceAsync`/`ForgetPreferenceAsync`/`IsAdminAsync` read and change one resident's experience preference. Rows keep the full LLSD document; experience authoring and admin writes are out of scope. Deleting a preference removes the id from the allowed list even for a grid default, so the live check round-trips a searched experience instead.
+
+To verify these reads and writes without changing anything else:
+
+```powershell
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature region-reads
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature task-notecard-save
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature agent-settings
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature experiences
+```
+
 ### Friends and presence
 
 `client.Friends.OfferAsync(agentId, text, token)` sends the viewer's online friendship offer. The recipient sees `FriendshipOfferEvent` and answers with `RespondToOfferAsync(transactionId, accept, token)`; the offerer gets `FriendshipAcceptedEvent`. On acceptance the grid pushes presence notifications, published as `FriendOnlineEvent` and `FriendOfflineEvent` with immutable agent-id lists. `client.Friends.TerminateAsync(agentId, token)` ends the friendship for both sides and the peer receives `FriendshipTerminatedEvent`; `FriendRightsChangedEvent` reports buddy powers granted through `ChangeUserRights`. The client does not cache a buddy roster or apply rights to owned objects, and no `FormFriendship` handling is claimed.
@@ -433,7 +452,11 @@ It offers, accepts, waits for the presence push, then terminates, leaving the pa
 
 `client.Avatar.GetAgentProfileAsync(agentId, token)` reads the modern resident profile through the `AgentProfile` capability (images, partner, about texts, member-since, customer type, notes, flags, groups and picks). The older UDP `GetProfileAsync` remains for the legacy reply path the viewer still uses for legacy callers. The capability does not report presence for non-friends.
 
-`client.Friends.AcceptOfflineOfferAsync(fromAgentId, agentName, token)` and `DeclineOfflineOfferAsync(fromAgentId, token)` answer an offer that arrived offline through the friendship capabilities; online offers keep using the UDP message, exactly as the viewer splits the two.
+`client.Friends.AcceptOfflineOfferAsync(fromAgentId, ownName, token)` and `DeclineOfflineOfferAsync(fromAgentId, token)` answer an offer that arrived offline through the friendship capabilities; the name passed is your own resident name, which the viewer sends as `agent_name`. Online offers keep using the UDP message: the live grid rejects the capability form for an online offer with `success:false`, which is why the two paths stay separate.
+
+### Group invitations
+
+`client.Groups.InviteAsync` and `RespondToInvitationAsync` handle online invitations through the group IM flow. `RespondToOfflineInvitationAsync(groupId, accept, token)` answers an invitation that arrived offline through the `AcceptGroupInvite`/`DeclineGroupInvite` capabilities; the service rejects the call with `success:false` when no invitation is pending.
 
 ### Persistent chat history
 

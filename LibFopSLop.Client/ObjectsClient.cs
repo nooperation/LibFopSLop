@@ -369,6 +369,17 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Downloads an owned copyable task notecard as strict plain version-2 text, without embedded inventory.</summary>
+        /// <summary>
+        /// Replaces an owned task notecard's text through UpdateNotecardTaskInventory and confirms the new asset id by
+        /// reading the task inventory again.
+        /// </summary>
+        public Task<ObjectNotecard> SaveNotecardAsync(Guid objectId, Guid itemId, string text, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(text);
+            return _client.GetConnectedSession().SaveObjectNotecardAsync(objectId, itemId, text, cancellationToken);
+        }
         public Task<ObjectNotecard> GetNotecardAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);

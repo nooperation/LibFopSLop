@@ -21,6 +21,44 @@ namespace LibFopSLop.Client
             return Objects.RunInventoryMutationAsync(objectId, "ReadNotecard", ct => GetObjectNotecardCoreAsync(objectId, itemId, ct), token);
         }
 
+        /// <summary>
+        /// Replaces an owned task notecard's text through the UpdateNotecardTaskInventory capability, then reads the new
+        /// asset id back from a fresh task-inventory read. The viewer saves task notecards through the same endpoint.
+        /// </summary>
+        public Task<ObjectNotecard> SaveObjectNotecardAsync(Guid objectId, Guid itemId, string text, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            return Objects.RunInventoryMutationAsync(objectId, "SaveNotecard", ct => SaveObjectNotecardCoreAsync(objectId, itemId, text, ct), token);
+        }
+
+        private async Task<ObjectNotecard> SaveObjectNotecardCoreAsync(Guid objectId, Guid itemId, string text, CancellationToken token)
+        {
+            await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);
+            var before = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
+            var item = before.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
+                ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
+            if (item.Details.Item.AssetType != 7 || item.Details.OwnerId != AgentId || item.Details.IsGroupOwned == true)
+            {
+                throw new ObjectException("ObjectNotecardNotWritable", objectId);
+            }
+
+            var asset = NotecardCodec.Encode(text);
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var assetId = await _services.CapabilitiesHttp!.UploadTaskNotecardAsync(context.Grants, objectId, itemId, asset, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            var after = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
+            var updated = after.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
+                ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
+            if (updated.Details.AssetId is not { } readback || readback != assetId)
+            {
+                throw new ObjectException("ObjectNotecardSaveReadbackMismatch", objectId);
+            }
+
+            var result = new ObjectNotecard(objectId, itemId, assetId, text, asset.Length);
+            _events.TryWrite(new ObjectNotecardReadEvent(result));
+            return result;
+        }
         private async Task<ObjectNotecard> GetObjectNotecardCoreAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
             await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);

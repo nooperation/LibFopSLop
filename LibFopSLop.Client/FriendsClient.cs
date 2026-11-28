@@ -21,7 +21,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Accepts a friendship offer that arrived offline through the AcceptFriendship capability; the viewer answers
+        /// Accepts a friendship offer that arrived offline through the AcceptFriendship capability. <paramref name="agentName"/> must be this resident's own full name; the viewer answers
         /// online offers with the UDP message instead.
         /// </summary>
         public Task AcceptOfflineOfferAsync(Guid fromAgentId, string agentName, CancellationToken cancellationToken = default)

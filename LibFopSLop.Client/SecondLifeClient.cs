@@ -41,6 +41,7 @@ namespace LibFopSLop.Client
         public AgentClient Agent { get; }
         public DirectoryClient Directory { get; }
         public CallingCardsClient CallingCards { get; }
+        public ExperiencesClient Experiences { get; }
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
@@ -110,6 +111,7 @@ namespace LibFopSLop.Client
             Agent = new AgentClient(this);
             Directory = new DirectoryClient(this);
             CallingCards = new CallingCardsClient(this);
+            Experiences = new ExperiencesClient(this);
         }
 
         private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities)

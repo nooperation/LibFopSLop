@@ -79,6 +79,12 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "persistent-chat"] or ["--bots", "2", "--feature", "persistent-chat"] => (2, "persistent-chat"),
                 ["--feature", "viewer-asset"] or ["--bots", "2", "--feature", "viewer-asset"] => (2, "viewer-asset"),
                 ["--feature", "agent-profile"] or ["--bots", "2", "--feature", "agent-profile"] => (2, "agent-profile"),
+                ["--feature", "region-reads"] or ["--bots", "2", "--feature", "region-reads"] => (2, "region-reads"),
+                ["--feature", "task-notecard-save"] or ["--bots", "2", "--feature", "task-notecard-save"] => (2, "task-notecard-save"),
+                ["--feature", "agent-settings"] or ["--bots", "2", "--feature", "agent-settings"] => (2, "agent-settings"),
+                ["--feature", "experiences"] or ["--bots", "2", "--feature", "experiences"] => (2, "experiences"),
+                ["--feature", "group-invite-offline"] or ["--bots", "2", "--feature", "group-invite-offline"] => (2, "group-invite-offline"),
+                ["--feature", "offline-friendship"] or ["--bots", "2", "--feature", "offline-friendship"] => (2, "offline-friendship"),
         ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
         ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
         ["--feature", "object-buy"] or ["--bots", "2", "--feature", "object-buy"] => (2, "object-buy"),
@@ -125,7 +131,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|capability-audit|capability-extras|mute-list|parcel-read|offline-messages|asset-upload|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|agent-settings|experiences|group-invite-offline|offline-friendship|capability-audit|capability-extras|mute-list|parcel-read|offline-messages|asset-upload|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -311,7 +317,25 @@ namespace LibFopSLop.LiveTests
             {
                 await CapabilityAuditChecks.RunAsync(clients[0], clients[1], token);
             }
-                else if (feature == "agent-profile")
+                else if (feature == "offline-friendship")
+                {
+                    await OfflineFriendshipChecks.RunAsync(clients[0], clients[1], token);
+                }                else if (feature == "group-invite-offline")
+                {
+                    await GroupInviteOfflineChecks.RunAsync(clients[0], token);
+                }                else if (feature == "experiences")
+                {
+                    await ExperiencesChecks.RunAsync(clients[0], token);
+                }                else if (feature == "agent-settings")
+                {
+                    await AgentSettingsChecks.RunAsync(clients[0], token);
+                }                else if (feature == "task-notecard-save")
+                {
+                    await TaskNotecardSaveChecks.RunAsync(clients[0], token);
+                }                else if (feature == "region-reads")
+                {
+                    await RegionReadChecks.RunAsync(clients[0], token);
+                }                else if (feature == "agent-profile")
                 {
                     await AgentProfileChecks.RunAsync(clients[0], clients[1], token);
                 }                else if (feature == "viewer-asset")

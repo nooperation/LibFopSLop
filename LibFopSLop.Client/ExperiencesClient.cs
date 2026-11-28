@@ -1,0 +1,90 @@
+namespace LibFopSLop.Client
+{
+    /// <summary>Read-only access to the grid's experiences.</summary>
+    public sealed class ExperiencesClient
+    {
+        private readonly SecondLifeClient _client;
+
+        internal ExperiencesClient(SecondLifeClient client)
+        {
+            _client = client;
+        }
+
+        /// <summary>Reads one experience by id through the GetExperienceInfo capability.</summary>
+        public Task<Protocol.Http.ExperienceRow?> GetAsync(Guid experienceId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            return _client.GetConnectedSession().GetExperienceAsync(experienceId, cancellationToken);
+        }
+
+        /// <summary>Reads the allowed, blocked and owned experience lists (GetExperiences).</summary>
+        public Task<Protocol.Http.GridHttp.ExperienceIdLists> GetAllowedAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAllowedExperiencesAsync(cancellationToken);
+        }
+
+        /// <summary>Reads the experiences this resident owns or contributes to (AgentExperiences).</summary>
+        public Task<IReadOnlyList<Guid>> GetAgentAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAgentExperiencesAsync(cancellationToken);
+        }
+
+        /// <summary>Reads the experiences this resident administers (GetAdminExperiences).</summary>
+        public Task<IReadOnlyList<Guid>> GetAdminAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAdminExperiencesAsync(cancellationToken);
+        }
+
+        /// <summary>Reads the experiences this resident contributes to (GetCreatorExperiences).</summary>
+        public Task<IReadOnlyList<Guid>> GetCreatorAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetCreatorExperiencesAsync(cancellationToken);
+        }
+
+        /// <summary>Reads the experiences the current region allows (RegionExperiences).</summary>
+        public Task<IReadOnlyList<Guid>> GetRegionExperiencesAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetRegionExperiencesAsync(cancellationToken);
+        }
+
+        /// <summary>Reads whether this resident contributes to an experience.</summary>
+        public Task<bool> IsContributorAsync(Guid experienceId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            return _client.GetConnectedSession().IsExperienceContributorAsync(experienceId, cancellationToken);
+        }
+        /// <summary>Reads this resident's preference for one experience.</summary>
+        public Task<string?> GetPreferenceAsync(Guid experienceId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            return _client.GetConnectedSession().GetExperiencePreferenceAsync(experienceId, cancellationToken);
+        }
+
+        /// <summary>Writes this resident's preference for one experience ("Allow" or "Block").</summary>
+        public Task SetPreferenceAsync(Guid experienceId, string permission, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            return _client.GetConnectedSession().SetExperiencePreferenceAsync(experienceId, permission, cancellationToken);
+        }
+
+        /// <summary>Forgets this resident's preference for one experience, restoring the default.</summary>
+        public Task ForgetPreferenceAsync(Guid experienceId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            return _client.GetConnectedSession().ForgetExperiencePreferenceAsync(experienceId, cancellationToken);
+        }
+
+        /// <summary>Reads whether this resident administers an experience.</summary>
+        public Task<bool> IsAdminAsync(Guid experienceId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            return _client.GetConnectedSession().IsExperienceAdminAsync(experienceId, cancellationToken);
+        }
+        /// <summary>Searches experiences by name through the FindExperienceByName capability.</summary>
+        public Task<IReadOnlyList<Protocol.Http.ExperienceRow>> SearchAsync(string query, int page = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(query);
+            return _client.GetConnectedSession().FindExperiencesAsync(query, page, cancellationToken);
+        }
+    }
+}

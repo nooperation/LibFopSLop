@@ -188,6 +188,21 @@ namespace LibFopSLop.Client
             return QueueGroupPacketAsync(MessageId.TerminateFriendship, SimMessages.TerminateFriendship(login.Agent, login.Session, other), token);
         }
 
+        /// <summary>
+        /// Answers an offline group invitation through the AcceptGroupInvite or DeclineGroupInvite capability. Online
+        /// invitations are answered through the group IM flow instead.
+        /// </summary>
+        public async Task RespondToOfflineGroupInviteAsync(Guid groupId, bool accept, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var success = await _services.CapabilitiesHttp!.RespondToOfflineGroupInviteAsync(context.Grants, groupId, accept, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            if (success == false)
+            {
+                throw new GroupException(accept ? "GroupInviteAcceptRejected" : "GroupInviteDeclineRejected");
+            }
+        }
         /// <summary>Handles the buddy-list messages the viewer routes through LLAvatarTracker::registerCallbacks.</summary>
         private void ObserveFriendshipPacket(Packet packet)
         {

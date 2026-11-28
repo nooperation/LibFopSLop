@@ -40,6 +40,25 @@ namespace LibFopSLop.Client
 
         /// <summary>Requests the parcel dwell counter by parcel local id and waits for the reply.</summary>
         /// <summary>Requests the region estate covenant (EstateCovenantRequest) and reads EstateCovenantReply.</summary>
+        /// <summary>Resolves the parcel id at a region position through the RemoteParcelRequest capability.</summary>
+        public Task<Guid> GetParcelIdAsync(System.Numerics.Vector3 regionLocalPosition, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetParcelIdAsync(regionLocalPosition, cancellationToken);
+        }
+
+        /// <summary>Reads the LandResources answer (script resource summary/details URLs) for a parcel.</summary>
+        public Task<Protocol.Http.LandResourceDocuments> GetLandResourcesAsync(Guid parcelId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(parcelId, Guid.Empty);
+            return _client.GetConnectedSession().GetLandResourcesAsync(parcelId, cancellationToken);
+        }
+
+        /// <summary>Fetches an absolute HTTPS document URL a capability returned, such as a script resource summary.</summary>
+        public Task<Protocol.LlsdXml.Value> GetDocumentAsync(Uri endpoint, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(endpoint);
+            return _client.GetConnectedSession().GetAbsoluteDocumentAsync(endpoint, cancellationToken);
+        }
         public Task<EstateCovenant> GetCovenantAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetEstateCovenantAsync(cancellationToken);

@@ -212,6 +212,15 @@ namespace LibFopSLop.Client
             return GetConnectedSession().RespondToGroupInvitationAsync(invitationId, accept, cancellationToken);
         }
 
+        /// <summary>
+        /// Answers an invitation that arrived offline through the AcceptGroupInvite or DeclineGroupInvite capability.
+        /// Online invitations are answered with <see cref="RespondToInvitationAsync"/>.
+        /// </summary>
+        public Task RespondToOfflineInvitationAsync(Guid groupId, bool accept, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().RespondToOfflineGroupInviteAsync(groupId, accept, cancellationToken);
+        }
         public Task StartChatAsync(Guid groupId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);

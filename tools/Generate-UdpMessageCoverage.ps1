@@ -432,6 +432,70 @@ $legacyOutOfScope = @{
     'UpdateUserInfo' = 'Deprecated UDP directory-visibility edit; the capability path handles it.'
 }
 
+# Capability names from the viewer seed list that have no code. Every name must appear here or in the source scan.
+$capabilityClassified = @{
+    'AgentState' = @{ Status = 'Out of scope'; Note = 'Server-side pathfinding agent state used by the pathfinding tools.' }
+    'AttachmentResources' = @{ Status = 'Out of scope'; Note = 'Rendering resource hints for attachments.' }
+    'AvatarRenderInfo' = @{ Status = 'Out of scope'; Note = 'Rendering appearance data.' }
+    'CharacterProperties' = @{ Status = 'Out of scope'; Note = 'Avatar shape parameter dump/upload used by the appearance editor.' }
+    'CopyInventoryFromNotecard' = @{ Status = 'Tracked'; Note = 'Copies an item embedded inside a notecard; needs an embedded-inventory notecard this client cannot create or parse yet.' }
+    'CreateInventoryCategory' = @{ Status = 'Out of scope'; Note = 'AIS v1 folder creation; the client uses InventoryAPIv3.' }
+    'DirectDelivery' = @{ Status = 'Out of scope'; Note = 'Marketplace delivery.' }
+    'DispatchRegionInfo' = @{ Status = 'Out of scope'; Note = 'Region combat/dispatch settings for estate owners.' }
+    'EnvironmentSettings' = @{ Status = 'Out of scope'; Note = 'Region environment editing; reads use ExtEnvironment.' }
+    'EstateAccess' = @{ Status = 'Out of scope'; Note = 'Estate access lists for estate owners.' }
+    'ExperienceQuery' = @{ Status = 'Out of scope'; Note = 'Experience query used by the environment editor path, not by the read-only experience API.' }
+    'FetchInventory2' = @{ Status = 'Out of scope'; Note = 'AIS v1 item fetch; the client uses InventoryAPIv3.' }
+    'FetchInventoryDescendents2' = @{ Status = 'Out of scope'; Note = 'AIS v1 folder fetch; the client uses InventoryAPIv3.' }
+    'FetchLib2' = @{ Status = 'Out of scope'; Note = 'AIS v1 library fetch; the client uses LibraryAPIv3.' }
+    'FetchLibDescendents2' = @{ Status = 'Out of scope'; Note = 'AIS v1 library folder fetch; the client uses LibraryAPIv3.' }
+    'GetMetadata' = @{ Status = 'Out of scope'; Note = 'Experience association lookup used by the script editor; this client has no experiences editor.' }
+    'GroupExperiences' = @{ Status = 'Tracked'; Note = 'Needs a group id; the named test group UUID is not discoverable to these accounts.' }
+    'GroupProposalBallot' = @{ Status = 'Out of scope'; Note = 'Legacy group voting; the viewer requests it but no current caller uses the ballot path.' }
+    'IncrementCOFVersion' = @{ Status = 'Out of scope'; Note = 'Granted but never called; COF versions move through AIS writes here.' }
+    'InterestList' = @{ Status = 'Out of scope'; Note = '360-capture object streaming, not object updates.' }
+    'InventoryThumbnailUpload' = @{ Status = 'Out of scope'; Note = 'Snapshot thumbnail upload; this client has no snapshot path.' }
+    'MapLayer' = @{ Status = 'Out of scope'; Note = 'Granted but never called by the viewer.' }
+    'MapLayerGod' = @{ Status = 'Out of scope'; Note = 'God-only map layer tooling.' }
+    'ModifyRegion' = @{ Status = 'Out of scope'; Note = 'God/estate region editing.' }
+    'NavMeshGenerationStatus' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
+    'ObjectNavMeshProperties' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
+    'ParcelPropertiesUpdate' = @{ Status = 'Out of scope'; Note = 'Parcel editing; needs owned land and estate rights.' }
+    'ParcelVoiceInfoRequest' = @{ Status = 'Out of scope'; Note = 'Voice channel information; the client has no voice stack.' }
+    'ProvisionVoiceAccountRequest' = @{ Status = 'Out of scope'; Note = 'Voice account provisioning.' }
+    'RegionObjects' = @{ Status = 'Out of scope'; Note = 'Debug object enumeration for rendering capture.' }
+    'RegionSchedule' = @{ Status = 'Out of scope'; Note = 'God/estate region scheduling.' }
+    'RenderMaterials' = @{ Status = 'Out of scope'; Note = 'Material rendering limits for the draw pipeline.' }
+    'RequestTextureDownload' = @{ Status = 'Out of scope'; Note = 'Texture fetch for rendering.' }
+    'RetrieveNavMeshSrc' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh data.' }
+    'SearchStatRequest' = @{ Status = 'Out of scope'; Note = 'Classified-ad analytics.' }
+    'SearchStatTracking' = @{ Status = 'Out of scope'; Note = 'Classified-ad click analytics.' }
+    'SendPostcard' = @{ Status = 'Out of scope'; Note = 'Sends email; a smoke run must not trigger it.' }
+    'SendUserReport' = @{ Status = 'Out of scope'; Note = 'Files an abuse report; not appropriate for automated runs.' }
+    'SendUserReportWithScreenshot' = @{ Status = 'Out of scope'; Note = 'Files an abuse report with an image.' }
+    'SimConsoleAsync' = @{ Status = 'Out of scope'; Note = 'Region console for estate/god operators.' }
+    'SpatialVoiceModerationRequest' = @{ Status = 'Out of scope'; Note = 'Voice moderation.' }
+    'StartGroupProposal' = @{ Status = 'Out of scope'; Note = 'Legacy group voting; no current caller.' }
+    'TerrainNavMeshProperties' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
+    'TextureStats' = @{ Status = 'Out of scope'; Note = 'Rendering analytics upload.' }
+    'UntrustedSimulatorMessage' = @{ Status = 'Out of scope'; Note = 'Proxy for unsigned simulator messages; no headless equivalent.' }
+    'UpdateExperience' = @{ Status = 'Out of scope'; Note = 'Experience authoring; read-only experience APIs are implemented.' }
+    'UpdateGestureAgentInventory' = @{ Status = 'Tracked'; Note = 'Gesture asset upload; needs the gesture asset format and gesture item creation.' }
+    'UpdateGestureTaskInventory' = @{ Status = 'Tracked'; Note = 'Task gesture upload; needs the gesture asset format.' }
+    'UpdateMaterialAgentInventory' = @{ Status = 'Tracked'; Note = 'Material asset upload; needs the GLTF material asset format and material item creation.' }
+    'UpdateMaterialTaskInventory' = @{ Status = 'Tracked'; Note = 'Task material upload; needs the material asset format.' }
+    'UpdateSettingsAgentInventory' = @{ Status = 'Tracked'; Note = 'Environment settings asset upload; needs the settings asset format.' }
+    'UpdateSettingsTaskInventory' = @{ Status = 'Tracked'; Note = 'Task settings upload; needs the settings asset format.' }
+    'ViewerBenefits' = @{ Status = 'Out of scope'; Note = 'Granted but never fetched; upload prices come from the login benefits.' }
+    'ViewerMetrics' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }
+    'ViewerStats' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }
+    'VoiceSignalingRequest' = @{ Status = 'Out of scope'; Note = 'WebRTC signaling; the client has no voice stack.' }
+    'EstateChangeInfo' = @{ Status = 'Out of scope'; Note = 'God/estate region change history.' }
+    'ObjectAnimation' = @{ Status = 'Out of scope'; Note = 'Simulator object animation channel; the client tracks avatar animation only.' }
+    'UploadBakedTexture' = @{ Status = 'Tracked'; Note = 'Server-side bake upload; this client requests baking and waits for the simulator appearance confirmation instead of uploading textures.' }
+    'ViewerStartAuction' = @{ Status = 'Out of scope'; Note = 'Legacy auction start; the viewer requests it but no current caller uses it.' }
+}
+
 $sharedOnly = @{
     'AddCircuitCode' = 'Shared circuit registration; the template identifies the sender and recipient as servers.'
     'CreateTrustedCircuit' = 'Shared transport trust handshake requires a server shared secret.'
@@ -541,6 +605,41 @@ $icons = @{
     'Not implemented' = [string][char]0x274C
 }
 
+$capabilitySourceRoots = @(
+    (Join-Path $PSScriptRoot '..\LibFopSLop.Client'),
+    (Join-Path $PSScriptRoot '..\LibFopSLop.Protocol')
+)
+$capabilityDeclarations = Join-Path $PSScriptRoot '..\LibFopSLop.Protocol\Http\RegionCapabilities.cs'
+if ((Test-Path -LiteralPath $capabilityDeclarations -PathType Leaf) -eq $false)
+{
+    throw "The capability seed list was not found at '$capabilityDeclarations'."
+}
+
+$capabilityNames = [regex]::Matches([System.IO.File]::ReadAllText([System.IO.Path]::GetFullPath($capabilityDeclarations)), '"([A-Za-z0-9]+)"') |
+    ForEach-Object { $_.Groups[1].Value } |
+    Sort-Object -Unique
+$capabilitySource = (Get-ChildItem -Path $capabilitySourceRoots -Recurse -File |
+    Where-Object { $_.Extension -eq '.cs' -and $_.Name -ne 'RegionCapabilities.cs' } |
+    ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n"
+$capabilityRows = foreach ($name in $capabilityNames)
+{
+    $implementedCapability = $capabilitySource.Contains('"' + $name + '"')
+    if ($implementedCapability)
+    {
+        [pscustomobject] @{ Name = $name; Status = 'Implemented'; Note = 'Referenced by client or protocol code; see protocol-notes.md for the live result.' }
+        continue
+    }
+
+    if ($capabilityClassified.ContainsKey($name) -eq $false)
+    {
+        throw "Capability '$name' has no code and no classification entry."
+    }
+
+    [pscustomobject] @{ Name = $name; Status = $capabilityClassified[$name].Status; Note = $capabilityClassified[$name].Note }
+}
+$capabilityImplementedCount = @($capabilityRows | Where-Object Status -eq 'Implemented').Count
+$capabilityOutOfScopeCount = @($capabilityRows | Where-Object Status -eq 'Out of scope').Count
+$capabilityTrackedCount = @($capabilityRows | Where-Object Status -eq 'Tracked').Count
 $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('# LLUDP message coverage')
 [void] $builder.AppendLine()
@@ -563,6 +662,7 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine("- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **$($deprecatedRows.Count)**")
 [void] $builder.AppendLine("- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **$($unverifiedRows.Count)**")
 [void] $builder.AppendLine("- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **$($outOfScopeRows.Count)**")
+[void] $builder.AppendLine("- [Capability coverage](#capability-coverage-matrix): **$($capabilityRows.Count)** seed names ($capabilityImplementedCount implemented, $capabilityTrackedCount tracked, $capabilityOutOfScopeCount out of scope)")
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Regeneration')
 [void] $builder.AppendLine()
@@ -572,7 +672,7 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Generate-UdpMessageCoverage.ps1 -ViewerRoot D:\libs\viewer')
 [void] $builder.AppendLine('```')
 [void] $builder.AppendLine()
-[void] $builder.AppendLine('The generator verifies that every `MessageId` enum member has an explicit Implemented or Partial review entry. Newly implemented packet behavior therefore requires updating the status map before regeneration succeeds.')
+[void] $builder.AppendLine('The generator verifies that every `MessageId` enum member has an explicit Implemented or Partial review entry, and that every capability name in the seed list is either referenced by code or classified here. Newly implemented packet or capability behavior therefore requires updating the status maps before regeneration succeeds.')
 [void] $builder.AppendLine()
 function Add-CoverageMatrix($title, $description, $sectionRows, [switch] $showLifecycle)
 {
@@ -605,6 +705,18 @@ Add-CoverageMatrix 'Viewer coverage matrix' 'The viewer has a send or receive pa
 Add-CoverageMatrix 'Deprecated or UDP-blacklisted coverage matrix' 'The template flags these messages even if a viewer handler still exists, for example when a message can arrive over HTTP.' $deprecatedRows -ShowLifecycle
 Add-CoverageMatrix 'Legacy or unused, out of scope matrix' 'Deliberately out of scope: legacy UDP transport that current official Second Life servers replace with capabilities, or viewer paths that no longer exist. This client targets current official servers only and implements no fallbacks for these messages.' $outOfScopeRows
 Add-CoverageMatrix 'No confirmed viewer LLUDP path coverage matrix' 'No viewer LLUDP send or handler was confirmed. These entries can include server traffic, test messages, and unused or legacy definitions.' $unverifiedRows
+[void] $builder.AppendLine('## Capability coverage matrix')
+[void] $builder.AppendLine()
+[void] $builder.AppendLine('HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCapabilities.cs`). **Implemented** means client or protocol code references the name; the live grid granted 112 of the 118 seed names in the last audit. Tracked and out-of-scope entries carry the reason from `protocol-notes.md`.')
+[void] $builder.AppendLine()
+[void] $builder.AppendLine('| Capability | Status | Notes |')
+[void] $builder.AppendLine('|---|---|---|')
+foreach ($row in ($capabilityRows | Sort-Object Status, Name))
+{
+    [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Status) | $($row.Note) |")
+}
+
+[void] $builder.AppendLine()
 
 $outputDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($OutputPath))
 [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null

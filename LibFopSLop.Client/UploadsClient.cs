@@ -16,6 +16,11 @@ namespace LibFopSLop.Client
         public ViewerBenefits? Benefits => _client.GetConnectedSession().LoginBenefits;
 
         /// <summary>Uploads caller-encoded JPEG2000 bytes as a personal texture and confirms the created item by readback.</summary>
+        /// <summary>Reads the region's mesh upload permission (MeshUploadFlag capability).</summary>
+        public Task<Protocol.Http.MeshUploadPermission> GetMeshUploadPermissionAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetMeshUploadPermissionAsync(cancellationToken);
+        }
         public Task<UploadedAsset> UploadTextureAsync(ReadOnlyMemory<byte> jpeg2000, string name, string description = "",
             Guid? folderId = null, CancellationToken cancellationToken = default)
         {

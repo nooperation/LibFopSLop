@@ -99,6 +99,24 @@ namespace LibFopSLop.Protocol.Http
             return ReadUploadedAssetId(response, status);
         }
 
+        /// <summary>
+        /// Uploads task-notecard text to UpdateNotecardTaskInventory, the endpoint the viewer's notecard editor uses for
+        /// an object's notecard (llpreviewnotecard.cpp:520-553). This is a free inventory upload, not a paid asset upload.
+        /// </summary>
+        public async Task<Guid> UploadTaskNotecardAsync(RegionCapabilities grants, Guid objectId, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, NotecardCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["task_id"] = new LlsdXml.Scalar<Guid>(objectId),
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateNotecardTaskInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
         private async Task<(LlsdXml.Map Response, int Status)> UploadFreeInventoryAssetAsync(
             RegionCapabilities grants, string capability, LlsdXml.Map metadata, ReadOnlyMemory<byte> source, CancellationToken token)
         {

@@ -19,6 +19,7 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **27**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **126**
 - [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **24**
+- [Capability coverage](#capability-coverage-matrix): **118** seed names (58 implemented, 9 tracked, 51 out of scope)
 
 ## Regeneration
 
@@ -28,7 +29,7 @@ The viewer checkout is documentation input only and is not required by the build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Generate-UdpMessageCoverage.ps1 -ViewerRoot D:\libs\viewer
 ```
 
-The generator verifies that every `MessageId` enum member has an explicit Implemented or Partial review entry. Newly implemented packet behavior therefore requires updating the status map before regeneration succeeds.
+The generator verifies that every `MessageId` enum member has an explicit Implemented or Partial review entry, and that every capability name in the seed list is either referenced by code or classified here. Newly implemented packet or capability behavior therefore requires updating the status maps before regeneration succeeds.
 
 ## Viewer coverage matrix
 
@@ -541,3 +542,128 @@ No viewer LLUDP send or handler was confirmed. These entries can include server 
 | `JoinGroupRequestExtended` | Low | `0xFFFF01AC` | None found | ❌ Not implemented |  |
 | `CreateGroupRequestExtended` | Low | `0xFFFF01AD` | None found | ❌ Not implemented |  |
 | `GameControlInput` | High | `0x20` | None found | ❌ Not implemented | The viewer sends GameControlData; mentions of GameControlInput in viewer UI comments are not packet sends. |
+
+## Capability coverage matrix
+
+HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCapabilities.cs`). **Implemented** means client or protocol code references the name; the live grid granted 112 of the 118 seed names in the last audit. Tracked and out-of-scope entries carry the reason from `protocol-notes.md`.
+
+| Capability | Status | Notes |
+|---|---|---|
+| `AbuseCategories` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AcceptFriendship` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AcceptGroupInvite` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AgentExperiences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AgentPreferences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AgentProfile` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AvatarPickerSearch` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ChatSessionRequest` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `CreateTaskInventoryItem` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `DeclineFriendship` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `DeclineGroupInvite` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `EventQueueGet` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ExperiencePreferences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ExtEnvironment` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `FindExperienceByName` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetAdminExperiences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetCreatorExperiences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetDisplayNames` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetExperienceInfo` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetExperiences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetObjectCost` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GetObjectPhysicsData` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GroupAPIv1` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `GroupMemberData` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `HomeLocation` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `InventoryAPIv3` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `IsExperienceAdmin` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `IsExperienceContributor` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `LandResources` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `LibraryAPIv3` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `LSLSyntax` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `MeshUploadFlag` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ModifyMaterialParams` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `NewFileAgentInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ObjectMedia` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ObjectMediaNavigate` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `PersistentChatConversationsRequest` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `PersistentChatHistoryRequest` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ProductInfoRequest` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ReadOfflineMsgs` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `RegionExperiences` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `RemoteParcelRequest` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `RequestTaskInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ResourceCostSelected` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ScriptDefinitions` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ServerReleaseNotes` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `SetDisplayName` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `SimulatorFeatures` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateAgentInformation` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateAgentLanguage` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateAvatarAppearance` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateNotecardAgentInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateNotecardTaskInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateScriptAgent` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateScriptTask` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UploadAgentProfileImage` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UserInfo` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `ViewerAsset` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `AgentState` | Out of scope | Server-side pathfinding agent state used by the pathfinding tools. |
+| `AttachmentResources` | Out of scope | Rendering resource hints for attachments. |
+| `AvatarRenderInfo` | Out of scope | Rendering appearance data. |
+| `CharacterProperties` | Out of scope | Avatar shape parameter dump/upload used by the appearance editor. |
+| `CreateInventoryCategory` | Out of scope | AIS v1 folder creation; the client uses InventoryAPIv3. |
+| `DirectDelivery` | Out of scope | Marketplace delivery. |
+| `DispatchRegionInfo` | Out of scope | Region combat/dispatch settings for estate owners. |
+| `EnvironmentSettings` | Out of scope | Region environment editing; reads use ExtEnvironment. |
+| `EstateAccess` | Out of scope | Estate access lists for estate owners. |
+| `EstateChangeInfo` | Out of scope | God/estate region change history. |
+| `ExperienceQuery` | Out of scope | Experience query used by the environment editor path, not by the read-only experience API. |
+| `FetchInventory2` | Out of scope | AIS v1 item fetch; the client uses InventoryAPIv3. |
+| `FetchInventoryDescendents2` | Out of scope | AIS v1 folder fetch; the client uses InventoryAPIv3. |
+| `FetchLib2` | Out of scope | AIS v1 library fetch; the client uses LibraryAPIv3. |
+| `FetchLibDescendents2` | Out of scope | AIS v1 library folder fetch; the client uses LibraryAPIv3. |
+| `GetMetadata` | Out of scope | Experience association lookup used by the script editor; this client has no experiences editor. |
+| `GroupProposalBallot` | Out of scope | Legacy group voting; the viewer requests it but no current caller uses the ballot path. |
+| `IncrementCOFVersion` | Out of scope | Granted but never called; COF versions move through AIS writes here. |
+| `InterestList` | Out of scope | 360-capture object streaming, not object updates. |
+| `InventoryThumbnailUpload` | Out of scope | Snapshot thumbnail upload; this client has no snapshot path. |
+| `MapLayer` | Out of scope | Granted but never called by the viewer. |
+| `MapLayerGod` | Out of scope | God-only map layer tooling. |
+| `ModifyRegion` | Out of scope | God/estate region editing. |
+| `NavMeshGenerationStatus` | Out of scope | Pathfinding navmesh tooling. |
+| `ObjectAnimation` | Out of scope | Simulator object animation channel; the client tracks avatar animation only. |
+| `ObjectNavMeshProperties` | Out of scope | Pathfinding navmesh tooling. |
+| `ParcelPropertiesUpdate` | Out of scope | Parcel editing; needs owned land and estate rights. |
+| `ParcelVoiceInfoRequest` | Out of scope | Voice channel information; the client has no voice stack. |
+| `ProvisionVoiceAccountRequest` | Out of scope | Voice account provisioning. |
+| `RegionObjects` | Out of scope | Debug object enumeration for rendering capture. |
+| `RegionSchedule` | Out of scope | God/estate region scheduling. |
+| `RenderMaterials` | Out of scope | Material rendering limits for the draw pipeline. |
+| `RequestTextureDownload` | Out of scope | Texture fetch for rendering. |
+| `RetrieveNavMeshSrc` | Out of scope | Pathfinding navmesh data. |
+| `SearchStatRequest` | Out of scope | Classified-ad analytics. |
+| `SearchStatTracking` | Out of scope | Classified-ad click analytics. |
+| `SendPostcard` | Out of scope | Sends email; a smoke run must not trigger it. |
+| `SendUserReport` | Out of scope | Files an abuse report; not appropriate for automated runs. |
+| `SendUserReportWithScreenshot` | Out of scope | Files an abuse report with an image. |
+| `SimConsoleAsync` | Out of scope | Region console for estate/god operators. |
+| `SpatialVoiceModerationRequest` | Out of scope | Voice moderation. |
+| `StartGroupProposal` | Out of scope | Legacy group voting; no current caller. |
+| `TerrainNavMeshProperties` | Out of scope | Pathfinding navmesh tooling. |
+| `TextureStats` | Out of scope | Rendering analytics upload. |
+| `UntrustedSimulatorMessage` | Out of scope | Proxy for unsigned simulator messages; no headless equivalent. |
+| `UpdateExperience` | Out of scope | Experience authoring; read-only experience APIs are implemented. |
+| `ViewerBenefits` | Out of scope | Granted but never fetched; upload prices come from the login benefits. |
+| `ViewerMetrics` | Out of scope | Viewer telemetry. |
+| `ViewerStartAuction` | Out of scope | Legacy auction start; the viewer requests it but no current caller uses it. |
+| `ViewerStats` | Out of scope | Viewer telemetry. |
+| `VoiceSignalingRequest` | Out of scope | WebRTC signaling; the client has no voice stack. |
+| `CopyInventoryFromNotecard` | Tracked | Copies an item embedded inside a notecard; needs an embedded-inventory notecard this client cannot create or parse yet. |
+| `GroupExperiences` | Tracked | Needs a group id; the named test group UUID is not discoverable to these accounts. |
+| `UpdateGestureAgentInventory` | Tracked | Gesture asset upload; needs the gesture asset format and gesture item creation. |
+| `UpdateGestureTaskInventory` | Tracked | Task gesture upload; needs the gesture asset format. |
+| `UpdateMaterialAgentInventory` | Tracked | Material asset upload; needs the GLTF material asset format and material item creation. |
+| `UpdateMaterialTaskInventory` | Tracked | Task material upload; needs the material asset format. |
+| `UpdateSettingsAgentInventory` | Tracked | Environment settings asset upload; needs the settings asset format. |
+| `UpdateSettingsTaskInventory` | Tracked | Task settings upload; needs the settings asset format. |
+| `UploadBakedTexture` | Tracked | Server-side bake upload; this client requests baking and waits for the simulator appearance confirmation instead of uploading textures. |

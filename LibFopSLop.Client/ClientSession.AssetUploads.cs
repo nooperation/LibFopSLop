@@ -116,7 +116,7 @@ namespace LibFopSLop.Client
             });
             var requestBody = Encoding.UTF8.GetBytes(LlsdXml.Write(body));
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
-            var (itemId, assetId, uploadPrice) = await PostAssetUploadAsync(http, requestBody, request.Data, token).ConfigureAwait(false);
+            var (itemId, assetId, uploadPrice) = await PostAssetUploadAsync(http, requestBody, request.Data, expectedCost, token).ConfigureAwait(false);
             var item = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, token).ConfigureAwait(false);
             if (item.AssetId != assetId
                 || item.Item.ParentId != folderId
@@ -130,7 +130,7 @@ namespace LibFopSLop.Client
         }
 
         private async Task<(Guid ItemId, Guid AssetId, int UploadPrice)> PostAssetUploadAsync(GridHttp http, byte[] requestBody,
-            ReadOnlyMemory<byte> data, CancellationToken token)
+            ReadOnlyMemory<byte> data, int expectedCost, CancellationToken token)
         {
             string? lastDetail = null;
             for (var attempt = 1; attempt <= MaximumAssetUploadAttempts; attempt++)

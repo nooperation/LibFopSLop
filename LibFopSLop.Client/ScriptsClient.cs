@@ -33,6 +33,7 @@ namespace LibFopSLop.Client
         Guid ExperienceId,
         DateTimeOffset ExpiresAt)
     {
+
         public override string ToString()
         {
             return nameof(ScriptPermissionRequest);
@@ -63,6 +64,16 @@ namespace LibFopSLop.Client
 
         private readonly SecondLifeClient _client;
 
+        /// <summary>Reads the ScriptDefinitions documents, which the viewer prefers over the legacy LSLSyntax capability.</summary>
+        public Task<IReadOnlyDictionary<string, byte[]>> GetDefinitionsAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetScriptDefinitionsAsync(cancellationToken);
+        }
+        /// <summary>Reads the region's LSL keyword document (LSLSyntax capability) with its schema version.</summary>
+        public Task<Protocol.Http.LslSyntaxDocument> GetLslSyntaxAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetLslSyntaxAsync(cancellationToken);
+        }
         /// <summary>Requests release of this avatar's controls from all scripts. Submission is not release confirmation; observe ScriptControlsChangedEvent.</summary>
         public Task RequestControlReleaseAsync(CancellationToken cancellationToken = default)
         {
