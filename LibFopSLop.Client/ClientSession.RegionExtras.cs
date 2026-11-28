@@ -33,17 +33,32 @@ namespace LibFopSLop.Client
     /// <summary>Published when the region announces a telehub; a region without one reports a null object id.</summary>
     public sealed record RegionTelehubEvent(RegionTelehub Telehub) : ClientEvent;
 
-    /// <summary>A feature the simulator refused, with the error text and the transaction it belonged to.</summary>
+/// <summary>A feature the simulator refused, with the error text and the transaction it belonged to.</summary>
     public sealed record FeatureDisabledEvent(string ErrorMessage, Guid AgentId, Guid TransactionId) : ClientEvent;
+
+    /// <summary>Published whenever the simulator reports the agent's health percentage (HealthMessage).</summary>
+    public sealed record SimHealthEvent(float Health) : ClientEvent;
+
+    /// <summary>Published when the simulator reports that the agent was bumped (MeanCollisionAlert).</summary>
+    public sealed record CollisionAlertEvent(IReadOnlyList<SimCollision> Collisions) : ClientEvent;
+
+    /// <summary>Published when the simulator freezes or unfreezes the agent (ViewerFrozenMessage).</summary>
+    public sealed record FrozenStateChangedEvent(bool Frozen) : ClientEvent;
 
     internal sealed partial class ClientSession
     {
         private RegionEconomy? _economy;
         private RegionTelehub? _telehub;
+        private float? _health;
+        private bool _frozen;
 
         internal RegionEconomy? Economy => _economy;
 
         internal RegionTelehub? Telehub => _telehub;
+
+        internal float? Health => _health;
+
+        internal bool IsFrozen => _frozen;
 
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<ulong>> _regionHandles = new();
 
@@ -186,6 +201,22 @@ namespace LibFopSLop.Client
             }
         }
 
+        private void ObserveSimAlerts(Packet packet)
+        {
+            switch (packet.Message)
+            {
+                case MessageId.HealthMessage:
+                    ObserveHealthMessage(packet);
+                    break;
+                case MessageId.MeanCollisionAlert:
+                    ObserveMeanCollisionAlert(packet);
+                    break;
+                case MessageId.ViewerFrozenMessage:
+                    ObserveViewerFrozenMessage(packet);
+                    break;
+            }
+        }
+
         private static RegionEconomy Convert(SimEconomyData economy)
         {
             return new RegionEconomy(economy.ObjectCapacity, economy.ObjectCount, economy.PriceUpload,
@@ -193,6 +224,38 @@ namespace LibFopSLop.Client
                 economy.PriceRentLight, economy.PriceObjectRent, economy.PriceObjectScaleFactor, economy.PriceParcelRent,
                 economy.PriceParcelClaim, economy.PriceParcelClaimFactor, economy.PriceObjectClaim,
                 economy.PricePublicObjectDecay, economy.PricePublicObjectDelete, economy.PriceEnergyUnit);
+        }
+
+        private void ObserveHealthMessage(Packet packet)
+        {
+            if (SimMessages.TryReadHealthMessage(packet.Body, out var health) == false)
+            {
+                return;
+            }
+
+            _health = health;
+            _events.TryWrite(new SimHealthEvent(health));
+        }
+
+        private void ObserveMeanCollisionAlert(Packet packet)
+        {
+            if (SimMessages.TryReadMeanCollisionAlert(packet.Body, out var collisions) == false)
+            {
+                return;
+            }
+
+            _events.TryWrite(new CollisionAlertEvent(collisions));
+        }
+
+        private void ObserveViewerFrozenMessage(Packet packet)
+        {
+            if (SimMessages.TryReadViewerFrozenMessage(packet.Body, out var frozen) == false || _frozen == frozen)
+            {
+                return;
+            }
+
+            _frozen = frozen;
+            _events.TryWrite(new FrozenStateChangedEvent(frozen));
         }
     }
 }

@@ -100,6 +100,54 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>
+        /// Uploads an environment settings asset to an existing settings item through UpdateSettingsAgentInventory, the
+        /// endpoint the viewer environment editor uses (llsettingsvo.cpp:202-260). Free inventory upload.
+        /// </summary>
+        public async Task<Guid> UploadSettingsAgentAsync(RegionCapabilities grants, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, SettingsCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateSettingsAgentInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+        /// <summary>
+        /// Uploads a material asset to an existing material item through UpdateMaterialAgentInventory, the endpoint the
+        /// viewer's material editor uses (llmaterialeditor.cpp:1554-1610). Free inventory upload, not a paid asset upload.
+        /// </summary>
+        public async Task<Guid> UploadMaterialAgentAsync(RegionCapabilities grants, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, MaterialCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateMaterialAgentInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+        /// <summary>
+        /// Uploads a gesture asset to an existing gesture item through UpdateGestureAgentInventory, which is the endpoint the
+        /// viewer's gesture editor uses (llpreviewgesture.cpp:1101-1137). Free inventory upload, not a paid asset upload.
+        /// </summary>
+        public async Task<Guid> UploadGestureAgentAsync(RegionCapabilities grants, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, GestureCodec.MaximumAssetBytes, nameof(asset));
+            var metadata = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+            });
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateGestureAgentInventory", metadata, asset, token).ConfigureAwait(false);
+            return ReadUploadedAssetId(response, status);
+        }
+        /// <summary>
         /// Uploads task-notecard text to UpdateNotecardTaskInventory, the endpoint the viewer's notecard editor uses for
         /// an object's notecard (llpreviewnotecard.cpp:520-553). This is a free inventory upload, not a paid asset upload.
         /// </summary>
@@ -146,7 +194,8 @@ namespace LibFopSLop.Protocol.Http
             {
                 Content = new ReadOnlyMemoryContent(source),
             };
-            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            // The viewer posts the file through LLCore's default headers, so the uploader receives llsd+xml.
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(LlsdXml.MediaType);
             var uploaded = await SendAsync(request, LlsdXml.MediaType, token).ConfigureAwait(false);
             var response = ReadCapabilityBody(uploaded.Body, uploaded.Status) as LlsdXml.Map ?? throw InvalidCapability(uploaded.Status);
             RejectUploadCharge(response, uploaded.Status);

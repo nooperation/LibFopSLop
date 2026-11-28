@@ -15,6 +15,15 @@ namespace LibFopSLop.Client
     /// <summary>One legacy directory event row; <see cref="Status"/> is the paired DirEventsReply status flags.</summary>
     public sealed record DirectoryEvent(Guid OwnerId, string Name, uint EventId, string Date, uint UnixTime, uint EventFlags, uint Status);
 
+/// <summary>One classifieds search row; <see cref="ClassifiedFlags"/> uses the viewer's U8 classified flags.</summary>
+    public sealed record DirectoryClassified(Guid ClassifiedId, string Name, byte ClassifiedFlags, DateTimeOffset CreationDate,
+        DateTimeOffset ExpirationDate, int PriceForListing, uint Status)
+    {
+        public bool IsMature => (ClassifiedFlags & Protocol.Wire.ClassifiedFlags.Mature) != 0;
+
+        public bool IsAutoRenew => (ClassifiedFlags & Protocol.Wire.ClassifiedFlags.AutoRenew) != 0;
+    }
+
     /// <summary>One legacy directory place row; <see cref="Status"/> is the paired DirPlacesReply status flags.</summary>
     public sealed record DirectoryPlace(Guid ParcelId, string Name, bool ForSale, bool Auction, float Dwell, uint Status);
 
@@ -61,6 +70,21 @@ namespace LibFopSLop.Client
             return rows.Select(row => new DirectoryGroup(row.GroupId, row.Name, row.Members, row.SearchOrder)).ToArray();
         }
 
+/// <summary>
+        /// Searches classifieds through the legacy directory (DirClassifiedQuery). Category zero means any category;
+        /// the status flags report a banned word or an empty result set, so check them before treating a reply as "no matches".
+        /// </summary>
+        public async Task<IReadOnlyList<DirectoryClassified>> FindClassifiedsAsync(string query, int start = 0, uint category = 0,
+            bool includeMature = true, bool includeAdult = true, CancellationToken cancellationToken = default)
+        {
+            var flags = Protocol.Wire.ClassifiedFlags.PackQuery(includePg: true, includeMature, includeAdult, autoRenew: false);
+            var rows = await _client.GetConnectedSession()
+                .QueryDirectoryClassifiedsAsync(query, flags, category, start, cancellationToken).ConfigureAwait(false);
+            return rows.Select(row => new DirectoryClassified(row.ClassifiedId, row.Name, row.ClassifiedFlags,
+                DateTimeOffset.FromUnixTimeSeconds(row.CreationDate), DateTimeOffset.FromUnixTimeSeconds(row.ExpirationDate),
+                row.PriceForListing, row.Status)).ToArray();
+        }
+
         /// <summary>
         /// Searches places through the legacy directory (DirPlacesQuery). The viewer documents that region-name filtering is
         /// gone, so the region name is always empty; category -1 means "any".
@@ -80,6 +104,7 @@ namespace LibFopSLop.Client
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirGroup>>> _directoryGroups = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirPlace>>> _directoryPlaces = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirEvent>>> _directoryEvents = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirClassified>>> _directoryClassifieds = new();
 
         internal async Task<IReadOnlyList<SimDirPerson>> QueryDirectoryPeopleAsync(string query, uint flags, int start, CancellationToken token)
         {
@@ -149,6 +174,26 @@ namespace LibFopSLop.Client
             }
         }
 
+internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAsync(string query, byte flags, uint category,
+            int start, CancellationToken token)
+        {
+            var queryId = PrepareDirectoryQuery(query, start);
+            var completion = new TaskCompletionSource<IReadOnlyList<SimDirClassified>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _directoryClassifieds[queryId] = completion;
+            try
+            {
+                var login = _login!;
+                await SendRawAsync(MessageId.DirClassifiedQuery,
+                    SimMessages.DirClassifiedQuery(login.Agent, login.Session, queryId, query, flags, category, start),
+                    true, true, token).ConfigureAwait(false);
+                return await AwaitDirectoryReplyAsync(completion.Task, token, queryId).ConfigureAwait(false);
+            }
+            finally
+            {
+                _directoryClassifieds.TryRemove(queryId, out _);
+            }
+        }
+
         private static Guid PrepareDirectoryQuery(string query, int start)
         {
             ArgumentNullException.ThrowIfNull(query);
@@ -213,6 +258,16 @@ namespace LibFopSLop.Client
                         && _directoryEvents.TryGetValue(eventsQuery, out var waitingEvents) == true)
                     {
                         waitingEvents.TrySetResult(events);
+                    }
+
+                    break;
+case MessageId.DirClassifiedReply:
+                    if (SimMessages.TryReadDirClassifiedReply(packet.Body, out var classifiedAgent, out var classifiedQuery,
+                            out var classifieds, out _) == true
+                        && classifiedAgent == login.Agent
+                        && _directoryClassifieds.TryGetValue(classifiedQuery, out var waitingClassifieds) == true)
+                    {
+                        waitingClassifieds.TrySetResult(classifieds);
                     }
 
                     break;

@@ -15,11 +15,11 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **307** (100 implemented, 119 partial, 88 not implemented)
+- [Viewer coverage](#viewer-coverage-matrix): **309** (112 implemented, 119 partial, 78 not implemented)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **27**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **126**
-- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **24**
-- [Capability coverage](#capability-coverage-matrix): **118** seed names (58 implemented, 9 tracked, 51 out of scope)
+- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **22**
+- [Capability coverage](#capability-coverage-matrix): **118** seed names (61 implemented, 6 tracked, 51 out of scope)
 
 ## Regeneration
 
@@ -54,13 +54,15 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `DirPeopleReply` | Low | `0xFFFF0024` | Handler | ✅ Implemented | Reads the agent and query id plus variable person rows (name parts, group, online, reputation), matching the pending query and ignoring other agents. |
 | `DirEventsReply` | Low | `0xFFFF0025` | Handler | 🟡 Partial | Reads the agent and query id plus variable event rows (owner, name, event id, date text, unix time, flags) and pairs each row with its status by index; a live query was answered. |
 | `DirGroupsReply` | Low | `0xFFFF0026` | Handler | ✅ Implemented | Reads the agent and query id plus variable group rows (name, members, search order), matching the pending query. |
+| `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ✅ Implemented | Sends the viewer classifieds query with the byte-packed PG/mature/adult flags, the category and QueryStart paging, then correlates the reply by query id. |
+| `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ✅ Implemented | Reads the variable classified rows (id, name, U8 flags, creation/expiration dates, listing price) plus the status rows, pairs them by index and matches the pending query. |
 | `AvatarClassifiedReply` | Low | `0xFFFF002A` | Handler | 🟡 Partial | Reads the target avatar id and classified id/name rows, resolves only the matching pending classifieds request, publishes unsolicited replies as immutable events, and rejects truncated or trailing bodies. |
 | `ClassifiedInfoRequest` | Low | `0xFFFF002B` | Send | 🟡 Partial | Requests one classified detail by id and correlates the reply by classified id. |
 | `ClassifiedInfoReply` | Low | `0xFFFF002C` | Handler | 🟡 Partial | Reads the full classified record including the String16 description, global position, parcel name, flags and listing price, resolving only the matching pending read. |
 | `ClassifiedInfoUpdate` | Low | `0xFFFF002D` | Send | ❌ Not implemented |  |
 | `ClassifiedDelete` | Low | `0xFFFF002E` | Send | ❌ Not implemented |  |
-| `ParcelInfoRequest` | Low | `0xFFFF0036` | Send | ❌ Not implemented |  |
-| `ParcelInfoReply` | Low | `0xFFFF0037` | Handler | ❌ Not implemented |  |
+| `ParcelInfoRequest` | Low | `0xFFFF0036` | Send | ✅ Implemented | Sends the viewer parcel-info request (agent, session, parcel UUID) reliably and unencoded and resolves the matching ParcelInfoReply; LIVE-VERIFIED: the current parcel resolved by name, sim, areas and dwell. |
+| `ParcelInfoReply` | Low | `0xFFFF0037` | Handler | ✅ Implemented | Reads parcel id, owner, name, description, areas, flags, global position, sim name, snapshot, dwell, sale price and auction id into a typed record; LIVE-VERIFIED alongside the request. |
 | `ParcelObjectOwnersRequest` | Low | `0xFFFF0038` | Send | ❌ Not implemented |  |
 | `GroupNoticesListRequest` | Low | `0xFFFF003A` | Send | ✅ Implemented | Requests stored group notice history. |
 | `GroupNoticesListReply` | Low | `0xFFFF003B` | Handler | ✅ Implemented | Publishes typed pages; the protocol supplies no final-page marker. |
@@ -135,9 +137,9 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `UserReport` | Low | `0xFFFF0085` | Send | ❌ Not implemented |  |
 | `AlertMessage` | Low | `0xFFFF0086` | Handler | ✅ Implemented | Publishes text and structured notification fields with optional addressed-agent validation. |
 | `AgentAlertMessage` | Low | `0xFFFF0087` | Handler | ✅ Implemented | Publishes validated recipient-specific modal/text simulator alerts. |
-| `MeanCollisionAlert` | Low | `0xFFFF0088` | Handler | ❌ Not implemented |  |
-| `ViewerFrozenMessage` | Low | `0xFFFF0089` | Handler | ❌ Not implemented |  |
-| `HealthMessage` | Low | `0xFFFF008A` | Handler | ❌ Not implemented |  |
+| `MeanCollisionAlert` | Low | `0xFFFF0088` | Handler | ✅ Implemented | Reads the variable collision rows (victim, perpetrator, time, magnitude, type) and publishes them as CollisionAlertEvent. |
+| `ViewerFrozenMessage` | Low | `0xFFFF0089` | Handler | ✅ Implemented | Reads the BOOL frozen state, caches it and publishes FrozenStateChangedEvent only when it changes. |
+| `HealthMessage` | Low | `0xFFFF008A` | Handler | ✅ Implemented | Reads the single F32 health percentage, caches it on the session and publishes SimHealthEvent; the simulator sends it on region entry. |
 | `ChatFromSimulator` | Low | `0xFFFF008B` | Handler | 🟡 Partial | Publishes audible nearby chat; typing and not-audible traffic are filtered. |
 | `SimStats` | Low | `0xFFFF008C` | Handler | 🟡 Partial | Reads region coordinates/flags, object capacity, up to 256 performance counters, process id and optional extended flags into a typed snapshot and event; read-only diagnostics with no rendering. |
 | `RequestRegionInfo` | Low | `0xFFFF008D` | Send | 🟡 Partial | Sends the read-only region information request that any resident may use; one pending request at a time with a bounded timeout. |
@@ -224,10 +226,10 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `ParcelDwellReply` | Low | `0xFFFF00DB` | Handler | 🟡 Partial | Reads the parcel id and dwell value and resolves the matching pending request; offline-verified only. |
 | `ParcelGodMarkAsContent` | Low | `0xFFFF00E3` | Send | ❌ Not implemented |  |
 | `ViewerStartAuction` | Low | `0xFFFF00E4` | Send | ❌ Not implemented |  |
-| `UUIDNameRequest` | Low | `0xFFFF00EB` | Send, Handler | ❌ Not implemented |  |
-| `UUIDNameReply` | Low | `0xFFFF00EC` | Send, Handler | ❌ Not implemented |  |
-| `UUIDGroupNameRequest` | Low | `0xFFFF00ED` | Send, Handler | ❌ Not implemented |  |
-| `UUIDGroupNameReply` | Low | `0xFFFF00EE` | Send, Handler | ❌ Not implemented |  |
+| `UUIDNameRequest` | Low | `0xFFFF00EB` | Send, Handler | ✅ Implemented | Sends the variable UUIDNameBlock id list the viewer name cache batches, up to 64 ids per message and without an agent header. |
+| `UUIDNameReply` | Low | `0xFFFF00EC` | Send, Handler | ✅ Implemented | Reads the reply rows, applies the LLDefaultName normalization (empty last name becomes Resident) and fills the session name cache. |
+| `UUIDGroupNameRequest` | Low | `0xFFFF00ED` | Send, Handler | ✅ Implemented | Sends the same UUIDNameBlock list for group ids. |
+| `UUIDGroupNameReply` | Low | `0xFFFF00EE` | Send, Handler | ✅ Implemented | Reads the group name rows into the same cache and publishes them with the agent name events. |
 | `GetScriptRunning` | Low | `0xFFFF00F3` | Send | ✅ Implemented | Requests running/compiler state for an owned task script and waits for a matching EventQueueGet ScriptRunningReply; deprecated UDP reply is not implemented. |
 | `SetScriptRunning` | Low | `0xFFFF00F5` | Send | ✅ Implemented | Sets owned modifiable task-script running state and confirms a matching event-queue state readback; ACK alone is insufficient. |
 | `ScriptReset` | Low | `0xFFFF00F6` | Send | ✅ Implemented | Queues a reset request for an owned modifiable task script; no protocol reset-completion reply exists and execution must be observed separately. |
@@ -244,7 +246,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `EstateOwnerMessage` | Low | `0xFFFF0104` | Send, Handler | ❌ Not implemented |  |
 | `GenericMessage` | Low | `0xFFFF0105` | Send, Handler | 🟡 Partial | Sends the avatarclassifiedsrequest and pickinforequest generic methods with empty transaction/invoice ids and ordered string parameters; only these confirmed viewer methods are exposed, and incoming GenericMessage is not dispatched. |
 | `GenericStreamingMessage` | High | `0x1F` | Send, Handler | 🟡 Partial | Reads the u16 method and its Variable 2 payload, decodes the 0x4175 glTF material override notation (object local id, face list, per-face tex/bc/ec/mf/rf) with a bounded LLSD notation parser, resolves the object id from observed scene state, and publishes immutable per-face events; unknown methods and malformed notation are ignored. |
-| `MuteListRequest` | Low | `0xFFFF0106` | Send | ❌ Not implemented | Not sent: the legacy mute-list request path is replaced by MuteListUpdate plus the xfer download, which this client now answers by downloading and parsing the offered file. Writes use UpdateMuteListEntry/RemoveMuteListEntry. |
+| `MuteListRequest` | Low | `0xFFFF0106` | Send | ✅ Implemented | Sends the viewer MuteListRequest (agent, session, saved CRC; zero forces the file) so the simulator answers MuteListUpdate or UseCachedMuteList; LIVE-VERIFIED: a zero-CRC request produced the stored mute file, which downloaded and parsed through Xfer. |
 | `UpdateMuteListEntry` | Low | `0xFFFF0107` | Send | 🟡 Partial | Adds one agent/object/group mute entry with typed name/type/flags and applies it to local chat filtering; the stored list itself is only loaded through the unsupported legacy xfer download. |
 | `RemoveMuteListEntry` | Low | `0xFFFF0108` | Send | 🟡 Partial | Removes only mute entries this client added in the session, refusing unrelated ids; no server readback. |
 | `UpdateCreateInventoryItem` | Low | `0xFFFF010B` | Handler | 🟡 Partial | Reads own-agent creation/copy rows, transaction and optional asset identity for personal item callbacks, owned-world take-copy and task-item copies; verifies inventory state. Not a full inventory sync engine. |
@@ -385,8 +387,6 @@ Deliberately out of scope: legacy UDP transport that current official Second Lif
 
 | Message | Frequency | Wire ID | Viewer evidence | Status | Notes |
 |---|---|---|---|---|---|
-| `DirClassifiedQuery` | Low | `0xFFFF0027` | Send | ❌ Not implemented | Legacy classified directory query; classifieds are served through the agent profile capabilities. |
-| `DirClassifiedReply` | Low | `0xFFFF0029` | Handler | ❌ Not implemented | Legacy classified directory reply; classifieds are served through the agent profile capabilities. |
 | `DirLandQuery` | Low | `0xFFFF0030` | Send | ❌ Not implemented | Legacy land-for-sale query; the reply is UDPDeprecated, and a live mainland query was never answered. |
 | `DirLandReply` | Low | `0xFFFF0032` | Handler | ❌ Not implemented | UDPDeprecated in the template and never observed live, so the land directory stays out of scope. |
 | `TeleportRequest` | Low | `0xFFFF003E` | None found | ❌ Not implemented | No viewer send path in the current checkout; the client uses TeleportLocationRequest. |
@@ -600,10 +600,13 @@ HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCap
 | `UpdateAgentInformation` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UpdateAgentLanguage` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UpdateAvatarAppearance` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateGestureAgentInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateMaterialAgentInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UpdateNotecardAgentInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UpdateNotecardTaskInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UpdateScriptAgent` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UpdateScriptTask` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
+| `UpdateSettingsAgentInventory` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UploadAgentProfileImage` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `UserInfo` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
 | `ViewerAsset` | Implemented | Referenced by client or protocol code; see protocol-notes.md for the live result. |
@@ -660,10 +663,7 @@ HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCap
 | `VoiceSignalingRequest` | Out of scope | WebRTC signaling; the client has no voice stack. |
 | `CopyInventoryFromNotecard` | Tracked | Copies an item embedded inside a notecard; needs an embedded-inventory notecard this client cannot create or parse yet. |
 | `GroupExperiences` | Tracked | Needs a group id; the named test group UUID is not discoverable to these accounts. |
-| `UpdateGestureAgentInventory` | Tracked | Gesture asset upload; needs the gesture asset format and gesture item creation. |
-| `UpdateGestureTaskInventory` | Tracked | Task gesture upload; needs the gesture asset format. |
-| `UpdateMaterialAgentInventory` | Tracked | Material asset upload; needs the GLTF material asset format and material item creation. |
-| `UpdateMaterialTaskInventory` | Tracked | Task material upload; needs the material asset format. |
-| `UpdateSettingsAgentInventory` | Tracked | Environment settings asset upload; needs the settings asset format. |
+| `UpdateGestureTaskInventory` | Tracked | Task gesture upload; the gesture asset format and the agent upload are live-verified, the task variant still needs a world gesture item to target. |
+| `UpdateMaterialTaskInventory` | Tracked | Task material upload; the material asset format and the agent upload are live-verified, the task variant still needs a world material item to target. |
 | `UpdateSettingsTaskInventory` | Tracked | Task settings upload; needs the settings asset format. |
 | `UploadBakedTexture` | Tracked | Server-side bake upload; this client requests baking and waits for the simulator appearance confirmation instead of uploading textures. |

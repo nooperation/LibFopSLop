@@ -13,7 +13,28 @@ namespace LibFopSLop.Protocol
         {
             ArgumentNullException.ThrowIfNull(text);
             value = new LlsdXml.Undefined();
-            var reader = new Reader(text);
+            var start = 0;
+            var length = text.Length;
+            while (length > start && (char.IsWhiteSpace(text[length - 1]) == true || text[length - 1] == '\0'))
+            {
+                // Uploaded bodies are sometimes NUL padded; the viewer treats the buffer as text.
+                length--;
+            }
+
+            text = text[..length];
+            if (text.TrimStart().StartsWith("<?", StringComparison.Ordinal) == true)
+            {
+                // Skip the "<? llsd/notation ?>" header the viewer writes.
+                var end = text.IndexOf("?>", start, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    return false;
+                }
+
+                start = end + 2;
+            }
+
+            var reader = new Reader(text[start..]);
             var items = 0;
             if (reader.TryValue(0, ref items, out var parsed) == false)
             {
@@ -27,6 +48,129 @@ namespace LibFopSLop.Protocol
 
             value = parsed;
             return true;
+        }
+
+        /// <summary>The header line the viewer writes for notation payloads (llsdserialize.cpp:63-64, 253-254).</summary>
+        public const string Header = "<? llsd/notation ?>";
+
+        /// <summary>Writes the viewer's compact notation form, optionally with its header line.</summary>
+        public static string Write(LlsdXml.Value value, bool includeHeader = true)
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            var builder = new StringBuilder();
+            if (includeHeader == true)
+            {
+                builder.Append(Header).Append('\n');
+            }
+
+            WriteValue(builder, value, 0);
+            return builder.ToString();
+        }
+
+        private static void WriteValue(StringBuilder builder, LlsdXml.Value value, int depth)
+        {
+            if (depth > MaximumDepth)
+            {
+                throw new ArgumentException("LLSD values nested too deeply.", nameof(value));
+            }
+
+            switch (value)
+            {
+                case LlsdXml.Undefined:
+                    builder.Append('!');
+                    return;
+                case LlsdXml.Map map:
+                    builder.Append('{');
+                    var first = true;
+                    foreach (var entry in map.Entries)
+                    {
+                        if (first == false)
+                        {
+                            builder.Append(',');
+                        }
+
+                        first = false;
+                        builder.Append('\'');
+                        WriteEscaped(builder, entry.Key);
+                        builder.Append("':");
+                        WriteValue(builder, entry.Value, depth + 1);
+                    }
+
+                    builder.Append('}');
+                    return;
+                case LlsdXml.Array array:
+                    builder.Append('[');
+                    for (var index = 0; index < array.Items.Count; index++)
+                    {
+                        if (index > 0)
+                        {
+                            builder.Append(',');
+                        }
+
+                        WriteValue(builder, array.Items[index], depth + 1);
+                    }
+
+                    builder.Append(']');
+                    return;
+                case LlsdXml.Scalar<bool> boolean:
+                    builder.Append(boolean.Data == true ? "true" : "false");
+                    return;
+                case LlsdXml.Scalar<int> integer:
+                    builder.Append('i').Append(integer.Data.ToString(CultureInfo.InvariantCulture));
+                    return;
+                case LlsdXml.Scalar<uint> unsigned:
+                    builder.Append('i').Append(unsigned.Data.ToString(CultureInfo.InvariantCulture));
+                    return;
+                case LlsdXml.Scalar<double> real:
+                    builder.Append('r').Append(real.Data.ToString("R", CultureInfo.InvariantCulture));
+                    return;
+                case LlsdXml.Scalar<DateTimeOffset> date:
+                    builder.Append("d\"").Append(date.Data.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", CultureInfo.InvariantCulture)).Append('"');
+                    return;
+                case LlsdXml.Scalar<Guid> uuid:
+                    builder.Append('u').Append(uuid.Data.ToString("D", CultureInfo.InvariantCulture));
+                    return;
+                case LlsdXml.Scalar<string> text:
+                    builder.Append('\'');
+                    WriteEscaped(builder, text.Data);
+                    builder.Append('\'');
+                    return;
+                case LlsdXml.Scalar<Uri> uri:
+                    builder.Append("l\"");
+                    WriteEscaped(builder, uri.Data.ToString());
+                    builder.Append('"');
+                    return;
+                default:
+                    throw new ArgumentException($"Unsupported LLSD value type {value.GetType().Name}.", nameof(value));
+            }
+        }
+
+        private static void WriteEscaped(StringBuilder builder, string text)
+        {
+            foreach (var character in text)
+            {
+                switch (character)
+                {
+                    case '\\':
+                        builder.Append("\\\\");
+                        break;
+                    case '\'':
+                        builder.Append("\\'");
+                        break;
+                    case '\n':
+                        builder.Append("\\n");
+                        break;
+                    case '\t':
+                        builder.Append("\\t");
+                        break;
+                    case '\r':
+                        builder.Append("\\r");
+                        break;
+                    default:
+                        builder.Append(character);
+                        break;
+                }
+            }
         }
 
         private ref struct Reader(string text)
@@ -66,7 +210,7 @@ namespace LibFopSLop.Protocol
                 {
                     '{' => TryMap(depth, ref items, out value),
                     '[' => TryArray(depth, ref items, out value),
-                    '"' => TryQuoted(out var text) && SetScalar(text, out value),
+                    '"' or '\'' => TryQuoted(out var text) && SetScalar(text, out value),
                     'i' => TryInteger(out value),
                     'r' => TryReal(out value),
                     'u' => TryUuid(out value),
@@ -186,7 +330,7 @@ namespace LibFopSLop.Protocol
                     return false;
                 }
 
-                if (_text[_position] == '"')
+                if (_text[_position] is '"' or '\'')
                 {
                     return TryQuoted(out key);
                 }
@@ -209,17 +353,17 @@ namespace LibFopSLop.Protocol
             private bool TryQuoted(out string value)
             {
                 value = string.Empty;
-                if (AtEnd == true || _text[_position] != '"')
+                if (AtEnd == true || _text[_position] is not ('"' or '\''))
                 {
                     return false;
                 }
 
-                _position++;
+                var quote = _text[_position++];
                 var builder = new StringBuilder();
                 while (_position < _text.Length)
                 {
                     var current = _text[_position++];
-                    if (current == '"')
+                    if (current == quote)
                     {
                         value = builder.ToString();
                         return true;
@@ -301,7 +445,19 @@ namespace LibFopSLop.Protocol
             {
                 value = new LlsdXml.Undefined();
                 _position++;
-                return TryQuoted(out var text) == true && Guid.TryParse(text, out var id) == true && SetUuid(id, out value);
+                if (AtEnd == false && _text[_position] is '"' or '\'')
+                {
+                    return TryQuoted(out var text) == true && Guid.TryParse(text, out var id) == true && SetUuid(id, out value);
+                }
+
+                // The viewer writes u<uuid> without quotes (llsdserialize.cpp:1618-1620).
+                var start = _position;
+                while (_position < _text.Length && (char.IsAsciiHexDigit(_text[_position]) == true || _text[_position] == '-'))
+                {
+                    _position++;
+                }
+
+                return Guid.TryParse(_text.AsSpan(start, _position - start), out var parsed) == true && SetUuid(parsed, out value);
             }
 
             private bool SetUuid(Guid id, out LlsdXml.Value value)

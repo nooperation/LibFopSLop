@@ -43,7 +43,8 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal("/script-uploader", request.RequestUri.AbsolutePath);
-                Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType!.MediaType);
+                // The viewer posts uploader bodies through LLCore defaults, so the uploader receives llsd+xml.
+                Assert.Equal(LlsdXml.MediaType, request.Content!.Headers.ContentType!.MediaType);
                 Assert.Equal(source, await request.Content.ReadAsByteArrayAsync(ct));
                 var flag = compiled == true ? "true" : "false";
                 var errors = compiled == true ? "" : "<string>Syntax error</string>";

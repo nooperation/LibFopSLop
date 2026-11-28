@@ -38,6 +38,9 @@ if ((Test-Path -LiteralPath (Join-Path $ViewerRoot '.git')) -and (Get-Command gi
 }
 
 $implemented = @{
+    'ParcelInfoRequest' = 'Sends the viewer parcel-info request (agent, session, parcel UUID) reliably and unencoded and resolves the matching ParcelInfoReply; LIVE-VERIFIED: the current parcel resolved by name, sim, areas and dwell.'
+    'ParcelInfoReply' = 'Reads parcel id, owner, name, description, areas, flags, global position, sim name, snapshot, dwell, sale price and auction id into a typed record; LIVE-VERIFIED alongside the request.'
+    'MuteListRequest' = 'Sends the viewer MuteListRequest (agent, session, saved CRC; zero forces the file) so the simulator answers MuteListUpdate or UseCachedMuteList; LIVE-VERIFIED: a zero-CRC request produced the stored mute file, which downloaded and parsed through Xfer.'
     'OfferCallingCard' = 'Sends the offer wire form and reads the relayed 64-byte offer (agent, session, destination, transaction id) into a typed event; LIVE-VERIFIED: the peer received the offer with the matching transaction id.'
     'AcceptCallingCard' = 'Sends the viewer accept body (transaction id plus a variable folder block) and the peer inventory receives the calling card; LIVE-VERIFIED: the card appeared in the recipient Friends folder.'
     'DeclineCallingCard' = 'Sends the viewer decline body (transaction id only); the viewer also answers DoNotDisturb automatically, which this API leaves to the caller.'
@@ -61,6 +64,8 @@ $implemented = @{
     'AvatarPropertiesReply' = 'Reads the legacy profile text (Variable 2 about text, first-life text, born-on, URL, charter-member index or text, flags), filters the agent and publishes unsolicited replies.'
     'DirPlacesQuery' = 'Sends the viewer place query with the category byte, the always-empty region name and QueryStart paging, then correlates the reply by query id.'
     'DirPlacesReply' = 'Reads the variable QueryData id, place rows and status rows, pairs each row with its status by index and matches the pending query.'
+    'DirClassifiedQuery' = 'Sends the viewer classifieds query with the byte-packed PG/mature/adult flags, the category and QueryStart paging, then correlates the reply by query id.'
+    'DirClassifiedReply' = 'Reads the variable classified rows (id, name, U8 flags, creation/expiration dates, listing price) plus the status rows, pairs them by index and matches the pending query.'
     'DirFindQuery' = 'Sends the viewer directory query (Zerocoded when it shortens the datagram, QueryStart paging, DFQ flag masks) and correlates the reply by query id with a 20 s timeout.'
     'DirPeopleReply' = 'Reads the agent and query id plus variable person rows (name parts, group, online, reputation), matching the pending query and ignoring other agents.'
     'DirGroupsReply' = 'Reads the agent and query id plus variable group rows (name, members, search order), matching the pending query.'
@@ -69,6 +74,13 @@ $implemented = @{
     'EconomyData' = 'Reads the seventeen published economy values, caches them on the session and publishes an immutable event; the simulator sends it unprompted.'
     'TelehubInfo' = 'Reads the telehub object, its fallback transform and the spawn points, caches the hub and publishes it; a null object id clears the cached hub without an event.'
     'FeatureDisabled' = 'Reads the error text, agent and transaction and publishes a typed event only for this agent.'
+    'HealthMessage' = 'Reads the single F32 health percentage, caches it on the session and publishes SimHealthEvent; the simulator sends it on region entry.'
+    'UUIDNameRequest' = 'Sends the variable UUIDNameBlock id list the viewer name cache batches, up to 64 ids per message and without an agent header.'
+    'UUIDNameReply' = 'Reads the reply rows, applies the LLDefaultName normalization (empty last name becomes Resident) and fills the session name cache.'
+    'UUIDGroupNameRequest' = 'Sends the same UUIDNameBlock list for group ids.'
+    'UUIDGroupNameReply' = 'Reads the group name rows into the same cache and publishes them with the agent name events.'
+    'MeanCollisionAlert' = 'Reads the variable collision rows (victim, perpetrator, time, magnitude, type) and publishes them as CollisionAlertEvent.'
+    'ViewerFrozenMessage' = 'Reads the BOOL frozen state, caches it and publishes FrozenStateChangedEvent only when it changes.'
     'AgentPause' = 'Sends the viewer pause self-report with a shared increasing serial number to the active circuit and every open neighbour.'
     'AgentResume' = 'Sends the viewer resume self-report from the same counter; nothing replies, so only the return of object updates proves it.'
     'AgentFOV' = 'Sends the vertical field of view plus the circuit code and a zero generation counter, rejecting non-finite or out-of-range angles.'
@@ -273,7 +285,6 @@ $missingNotes = @{
     'AgentDropGroup' = 'Deprecated UDP form not handled; membership removal is handled through EventQueueGet.'
     'GroupMembersRequest' = 'Roster reads use the GroupMemberData capability instead of the legacy UDP request.'
     'GroupMembersReply' = 'Roster reads use the GroupMemberData capability instead of the legacy UDP reply.'
-    'MuteListRequest' = 'Not sent: the legacy mute-list request path is replaced by MuteListUpdate plus the xfer download, which this client now answers by downloading and parsing the offered file. Writes use UpdateMuteListEntry/RemoveMuteListEntry.'
     'GameControlInput' = 'The viewer sends GameControlData; mentions of GameControlInput in viewer UI comments are not packet sends.'
     'ObjectCategory' = 'No confirmed viewer path: LLSelectMgr::selectionSetObjectCategory has no caller in the current viewer, and a live probe left the category unchanged. ObjectProperties.Category stays read-only.'
     'SendPostcard' = 'The viewer uses the SendPostcard HTTP capability, not this LLUDP message.'
@@ -424,8 +435,6 @@ $legacyOutOfScope = @{
     'BuyObjectInventory' = 'No viewer caller in the current checkout.'
     'DirLandQuery' = 'Legacy land-for-sale query; the reply is UDPDeprecated, and a live mainland query was never answered.'
     'DirLandReply' = 'UDPDeprecated in the template and never observed live, so the land directory stays out of scope.'
-    'DirClassifiedQuery' = 'Legacy classified directory query; classifieds are served through the agent profile capabilities.'
-    'DirClassifiedReply' = 'Legacy classified directory reply; classifieds are served through the agent profile capabilities.'
     'TeleportRequest' = 'No viewer send path in the current checkout; the client uses TeleportLocationRequest.'
     'UserInfoRequest' = 'The viewer marks its own senders deprecated (llagent.cpp comments the pair as removable once the UserInfo capability propagates), so the capability path is authoritative and the UDP form stays out of scope.'
     'UserInfoReply' = 'Deprecated with the rest of the UDP UserInfo pair; the capability carries the answer.'
@@ -480,11 +489,8 @@ $capabilityClassified = @{
     'TextureStats' = @{ Status = 'Out of scope'; Note = 'Rendering analytics upload.' }
     'UntrustedSimulatorMessage' = @{ Status = 'Out of scope'; Note = 'Proxy for unsigned simulator messages; no headless equivalent.' }
     'UpdateExperience' = @{ Status = 'Out of scope'; Note = 'Experience authoring; read-only experience APIs are implemented.' }
-    'UpdateGestureAgentInventory' = @{ Status = 'Tracked'; Note = 'Gesture asset upload; needs the gesture asset format and gesture item creation.' }
-    'UpdateGestureTaskInventory' = @{ Status = 'Tracked'; Note = 'Task gesture upload; needs the gesture asset format.' }
-    'UpdateMaterialAgentInventory' = @{ Status = 'Tracked'; Note = 'Material asset upload; needs the GLTF material asset format and material item creation.' }
-    'UpdateMaterialTaskInventory' = @{ Status = 'Tracked'; Note = 'Task material upload; needs the material asset format.' }
-    'UpdateSettingsAgentInventory' = @{ Status = 'Tracked'; Note = 'Environment settings asset upload; needs the settings asset format.' }
+    'UpdateGestureTaskInventory' = @{ Status = 'Tracked'; Note = 'Task gesture upload; the gesture asset format and the agent upload are live-verified, the task variant still needs a world gesture item to target.' }
+    'UpdateMaterialTaskInventory' = @{ Status = 'Tracked'; Note = 'Task material upload; the material asset format and the agent upload are live-verified, the task variant still needs a world material item to target.' }
     'UpdateSettingsTaskInventory' = @{ Status = 'Tracked'; Note = 'Task settings upload; needs the settings asset format.' }
     'ViewerBenefits' = @{ Status = 'Out of scope'; Note = 'Granted but never fetched; upload prices come from the login benefits.' }
     'ViewerMetrics' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }

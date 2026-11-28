@@ -10,6 +10,9 @@ namespace LibFopSLop.Protocol.Http
 
         private readonly HttpClient _client;
 
+        /// <summary>Local UDP port announced to capabilities that bind uploads to the agent's circuit.</summary>
+        public int? UdpListenPort { get; set; }
+
         public GridHttp() : this(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -218,6 +221,10 @@ namespace LibFopSLop.Protocol.Http
             }
 
             request.Headers.UserAgent.ParseAdd("LibFopSLop/0.1.0");
+            if (UdpListenPort is { } listenPort)
+            {
+                request.Headers.TryAddWithoutValidation("X-SecondLife-UDP-Listen-Port", listenPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(_client.Timeout);

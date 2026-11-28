@@ -1,3 +1,4 @@
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
@@ -127,6 +128,125 @@ namespace LibFopSLop.Client
             return GetConnectedSession().SavePersonalNotecardAsync(itemId, asset, cancellationToken);
         }
 
+        /// <summary>Creates an empty personal gesture item in a folder; save its entries with <see cref="SaveGestureAsync"/>.</summary>
+        public Task<InventoryItem> CreateGestureAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return GetConnectedSession().CreatePersonalGestureAsync(folderId, name, description, cancellationToken);
+        }
+        /// <summary>Uploads raw gesture asset bytes to an owned personal gesture item (exact restore or external encoder).</summary>
+        public Task<Guid> SaveGestureAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(asset);
+            return GetConnectedSession().SavePersonalGestureAssetAsync(itemId, asset, cancellationToken);
+        }
+        /// <summary>Reads an owned personal gesture item's raw asset bytes, for format inspection or exact comparison.</summary>
+        public async Task<(Guid AssetId, byte[] Asset)> GetGestureAssetAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return await GetConnectedSession().GetPersonalGestureAssetAsync(itemId, cancellationToken);
+        }
+        /// <summary>Reads an owned personal gesture item's entries and asset id.</summary>
+        public async Task<(Guid AssetId, Protocol.GestureFile Gesture)> GetGestureAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return await GetConnectedSession().GetPersonalGestureAsync(itemId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Creates a personal environment settings item (asset type 56, inventory type 25). The simulator assigns the
+        /// default sky/water asset, so read it back before replacing it.
+        /// </summary>
+        public Task<InventoryItem> CreateSettingsAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return GetConnectedSession().CreatePersonalSettingsAsync(folderId, name, description, cancellationToken);
+        }
+
+        /// <summary>Uploads an environment settings map into an owned personal settings item through UpdateSettingsAgentInventory.</summary>
+        public Task<Guid> SaveSettingsAsync(Guid itemId, Protocol.LlsdXml.Value settings, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(settings);
+            return GetConnectedSession().SavePersonalSettingsAsync(itemId, settings, cancellationToken);
+        }
+
+        /// <summary>Uploads raw settings asset bytes (LLSD XML) for exact restores.</summary>
+        public Task<Guid> SaveSettingsAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(asset);
+            return GetConnectedSession().SavePersonalSettingsAssetAsync(itemId, asset, cancellationToken);
+        }
+
+        /// <summary>Reads an owned personal settings item and decodes its LLSD XML asset.</summary>
+        public Task<PersonalSettings> GetSettingsAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().GetPersonalSettingsAsync(itemId, cancellationToken);
+        }
+
+        /// <summary>Reads an owned personal settings item's raw asset bytes for exact comparison.</summary>
+        public async Task<(Guid AssetId, byte[] Asset)> GetSettingsAssetAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var read = await GetConnectedSession().GetPersonalSettingsAssetAsync(itemId, cancellationToken);
+            return (read.AssetId, read.Asset);
+        }
+        /// <summary>
+        /// Creates an empty personal material item (asset type 57, inventory type 26) in a folder. The viewer creates the
+        /// item first and uploads the material into it afterwards.
+        /// </summary>
+        public Task<InventoryItem> CreateMaterialAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return GetConnectedSession().CreatePersonalMaterialAsync(folderId, name, description, cancellationToken);
+        }
+
+        /// <summary>Uploads a material asset into an owned personal material item through UpdateMaterialAgentInventory.</summary>
+        public Task<Guid> SaveMaterialAsync(Guid itemId, MaterialAsset material, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(material);
+            return GetConnectedSession().SavePersonalMaterialAsync(itemId, material, cancellationToken);
+        }
+
+        /// <summary>Uploads raw material asset bytes (the binary LLSD wrapper) for exact restores.</summary>
+        public Task<Guid> SaveMaterialAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(asset);
+            return GetConnectedSession().SavePersonalMaterialAssetAsync(itemId, asset, cancellationToken);
+        }
+
+        /// <summary>Reads an owned personal material item and decodes its asset through the ViewerAsset capability.</summary>
+        public Task<PersonalMaterial> GetMaterialAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().GetPersonalMaterialAsync(itemId, cancellationToken);
+        }
+
+        /// <summary>Reads an owned personal material item's raw asset bytes for format inspection or exact comparison.</summary>
+        public async Task<(Guid AssetId, byte[] Asset)> GetMaterialAssetAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var read = await GetConnectedSession().GetPersonalMaterialAssetAsync(itemId, cancellationToken);
+            return (read.AssetId, read.Asset);
+        }
+        /// <summary>
+        /// Replaces an owned personal gesture item's entries through UpdateGestureAgentInventory and confirms the new asset
+        /// id by reading the item back. Save the previous entries first if the change should be reversible.
+        /// </summary>
+        public Task<Guid> SaveGestureAsync(Guid itemId, Protocol.GestureFile gesture, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(gesture);
+            return GetConnectedSession().SavePersonalGestureAsync(itemId, gesture, cancellationToken);
+        }
         /// <summary>Updates owned copyable modifiable personal LSL source. Compilation and actual source storage are reported separately.</summary>
         public Task<PersonalScriptCompilationResult> UploadScriptAsync(Guid itemId, string source, CancellationToken cancellationToken = default)
         {

@@ -66,6 +66,38 @@ namespace LibFopSLop.LiveTests.Features
             {
                 eventsCode = "LegacyDirectoryEventsNotAnswered";
             }
+            var classifiedsCode = "LegacyDirectoryClassifiedsNotAnswered";
+            var classifieds = 0;
+            string? classifiedName = null;
+            Guid? classifiedId = null;
+            try
+            {
+                var found = await owner.Directory.FindClassifiedsAsync("music", cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                classifieds = found.Count;
+                classifiedName = found.FirstOrDefault()?.Name;
+                classifiedId = found.FirstOrDefault()?.ClassifiedId;
+                classifiedsCode = found.Count == 0 ? "LegacyDirectoryClassifiedsEmpty" : "LegacyDirectoryClassifiedsAnswered";
+            }
+            catch (Exception error) when (error is ObjectException or TimeoutException)
+            {
+                classifiedsCode = "LegacyDirectoryClassifiedsNotAnswered";
+            }
+
+            var detailCode = "ClassifiedDetailUntested";
+            string? detailName = null;
+            if (classifiedId is { } id)
+            {
+                try
+                {
+                    var detail = await owner.Avatar.GetClassifiedAsync(id, token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                    detailName = detail.Name;
+                    detailCode = detail.ClassifiedId == id ? "ClassifiedDetailMatched" : "ClassifiedDetailMismatch";
+                }
+                catch (Exception error) when (error is ObjectException or TimeoutException or AvatarPropertiesException)
+                {
+                    detailCode = "ClassifiedDetailNotAnswered";
+                }
+            }
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "directory-search",
@@ -80,6 +112,11 @@ namespace LibFopSLop.LiveTests.Features
                 eventsCode,
                 eventsFound = events,
                 eventName,
+                classifiedsCode,
+                classifiedsFound = classifieds,
+                classifiedName,
+                detailCode,
+                detailName,
             }));
         }
     }

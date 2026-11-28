@@ -6,6 +6,7 @@ namespace LibFopSLop.Client
     public sealed record ParcelPropertiesReceivedEvent(SimParcelProperties Parcel) : ClientEvent;
 
     public sealed record ParcelDwellReceivedEvent(SimParcelDwell Dwell) : ClientEvent;
+    public sealed record ParcelInfoReceivedEvent(ParcelInfo Parcel) : ClientEvent;
 
     /// <summary>Read-only parcel information: rules, prims, media and access, plus the dwell counter.</summary>
     public sealed class ParcelClient
@@ -20,6 +21,12 @@ namespace LibFopSLop.Client
         /// <summary>Latest parcel the simulator reported, or null until one arrives.</summary>
         public SimParcelProperties? Current => _client.GetConnectedSession().CurrentParcel;
 
+        /// <summary>Requests a parcel by id with ParcelInfoRequest and waits for the matching ParcelInfoReply.</summary>
+        public Task<ParcelInfo> RequestParcelInfoAsync(Guid parcelId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(parcelId, Guid.Empty);
+            return _client.GetConnectedSession().RequestParcelInfoAsync(parcelId, cancellationToken);
+        }
         /// <summary>Requests the parcel containing a region-local point and waits for the matching reply.</summary>
         public Task<SimParcelProperties> GetParcelAtAsync(Vector3 regionLocalPosition, CancellationToken cancellationToken = default)
         {
@@ -80,6 +87,7 @@ namespace LibFopSLop.Client
         private const int SelectedParcelSequenceId = -10000;
         private TaskCompletionSource<SimParcelProperties>? _parcelRequest;
         private TaskCompletionSource<SimParcelDwell>? _parcelDwell;
+        private TaskCompletionSource<ParcelInfo>? _parcelInfo;
         private SimParcelProperties? _currentParcel;
 
         internal SimParcelProperties? CurrentParcel => Volatile.Read(ref _currentParcel);
@@ -159,6 +167,48 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Reads a parcel with ParcelInfoRequest/ParcelInfoReply, the current parcel lookup the viewer uses for the world
+        /// map, place info and script limits (ParcelProperties is UDPDeprecated). Resolves the parcel id with
+        /// <see cref="GetParcelIdAsync"/> when only a position is known.
+        /// </summary>
+        public async Task<ParcelInfo> RequestParcelInfoAsync(Guid parcelId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(parcelId, Guid.Empty);
+            var context = GetRegionContext();
+            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
+            var received = new TaskCompletionSource<ParcelInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_diagnosticsGate)
+            {
+                if (_parcelInfo is not null)
+                {
+                    throw new ParcelException("ParcelInfoRequestInProgress");
+                }
+
+                _parcelInfo = received;
+            }
+
+            try
+            {
+                var login = _login!;
+                await Objects.SendAsync(MessageId.ParcelInfoRequest,
+                    SimMessages.ParcelInfoRequest(login.Agent, login.Session, parcelId), stop.Token).ConfigureAwait(false);
+                return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
+            {
+                throw new ParcelException("ParcelInfoTimeout");
+            }
+            finally
+            {
+                lock (_diagnosticsGate)
+                {
+                    _parcelInfo = null;
+                }
+            }
+        }
         private void ObserveParcels(Packet packet)
         {
             switch (packet.Message)
@@ -172,6 +222,14 @@ namespace LibFopSLop.Client
                         {
                             _parcelRequest?.TrySetResult(parcel);
                         }
+                    }
+
+                    break;
+                case MessageId.ParcelInfoReply when SimMessages.TryReadParcelInfo(packet.Body, out var info):
+                    _events.TryWrite(new ParcelInfoReceivedEvent(info));
+                    lock (_diagnosticsGate)
+                    {
+                        _parcelInfo?.TrySetResult(info);
                     }
 
                     break;

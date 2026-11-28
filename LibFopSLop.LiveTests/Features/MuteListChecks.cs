@@ -29,7 +29,8 @@ namespace LibFopSLop.LiveTests.Features
             {
                 throw new LiveCheckException("MuteEntryNotRemoved");
             }
-            // The simulator only offers a stored mute file once the list changes on its side; fetch it when it does.
+            // The viewer asks for the stored file with MuteListRequest; a zero CRC forces the simulator to send it.
+            await owner.Chat.RequestServerMuteListAsync(0, token);
             var offer = await TryWaitAsync(updates, TimeSpan.FromSeconds(20), token);
             var storedMutes = -1;
             if (offer is not null)

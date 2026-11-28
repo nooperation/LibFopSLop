@@ -8,7 +8,7 @@ namespace LibFopSLop.Protocol
     /// followed by type-tagged values (llsdserialize.cpp:1688-1813). Booleans are '1'/'0'; integers and lengths are
     /// big-endian u32; reals and dates are big-endian f64.
     /// </summary>
-    public static class LlsdBinary
+    public static partial class LlsdBinary
     {
         private const int MaxDepth = 32;
 

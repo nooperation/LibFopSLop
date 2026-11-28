@@ -627,7 +627,7 @@ namespace LibFopSLop.Client
                 case MessageId.EstateCovenantReply when _ready == true && _closing == false:
                     ObserveEstateCovenant(packet);
                     break;
-                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirEventsReply when _ready == true && _closing == false:
+                case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirEventsReply or MessageId.DirClassifiedReply when _ready == true && _closing == false:
                     ObserveDirectoryReply(packet, login);
                     break;
                 case MessageId.OfferCallingCard when _ready == true && _closing == false:
@@ -641,6 +641,15 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.EconomyData or MessageId.TelehubInfo or MessageId.FeatureDisabled or MessageId.RegionIDAndHandleReply or MessageId.MapItemReply when _circuitConfirmed == true:
                     ObserveRegionExtras(packet, login);
+                    break;
+                case MessageId.UUIDNameReply when _circuitConfirmed == true:
+                    ObserveAgentNames(packet);
+                    break;
+                case MessageId.UUIDGroupNameReply when _circuitConfirmed == true:
+                    ObserveGroupNames(packet);
+                    break;
+                case MessageId.HealthMessage or MessageId.MeanCollisionAlert or MessageId.ViewerFrozenMessage when _circuitConfirmed == true:
+                    ObserveSimAlerts(packet);
                     break;
                 case MessageId.TeleportProgress or MessageId.ScriptTeleportRequest when _ready == true && _closing == false:
                     ObserveTeleportExtras(packet, login);
@@ -656,7 +665,7 @@ namespace LibFopSLop.Client
                     }
 
                     break;
-                case MessageId.ParcelProperties or MessageId.ParcelDwellReply when _circuitConfirmed == true:
+                case MessageId.ParcelProperties or MessageId.ParcelDwellReply or MessageId.ParcelInfoReply when _circuitConfirmed == true:
                     ObserveParcels(packet);
                     break;
                 case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _circuitConfirmed == true:

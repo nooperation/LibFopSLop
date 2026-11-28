@@ -34,5 +34,11 @@ namespace LibFopSLop.Client
 
         /// <summary>The region telehub, or null when the region has none or has not reported one.</summary>
         public RegionTelehub? Telehub => _client.GetConnectedSession().Telehub;
+
+        /// <summary>The last health percentage the simulator published (HealthMessage), or null before the first one.</summary>
+        public float? Health => _client.GetConnectedSession().Health;
+
+        /// <summary>True while the simulator reports the agent as frozen (ViewerFrozenMessage).</summary>
+        public bool IsFrozen => _client.GetConnectedSession().IsFrozen;
     }
 }

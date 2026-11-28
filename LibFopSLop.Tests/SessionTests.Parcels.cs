@@ -155,5 +155,94 @@ namespace LibFopSLop.Tests
             BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(36), dwell);
             return body;
         }
+
+        [Fact]
+        public async Task ParcelInfoRequestResolvesTheTypedCurrentParcelLookup()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var events = client.Subscribe<ParcelInfoReceivedEvent>();
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var parcelId = new Guid("aaaa5555-6666-7777-8888-9999aaaabbbb");
+                var requesting = client.Parcels.RequestParcelInfoAsync(parcelId, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.ParcelInfoRequest, token);
+                Assert.Equal(48, request.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(parcelId, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+
+                grid.Simulator.Send(MessageId.ParcelInfoReply, 106, ParcelInfoBody(parcelId));
+                var info = await requesting;
+                Assert.Equal(parcelId, info.ParcelId);
+                Assert.Equal(GridFixture.Session, info.OwnerId);
+                Assert.Equal("Sandbox Island", info.SimName);
+                Assert.Equal("Fixture parcel", info.Name);
+                Assert.Equal("Fixture description", info.Description);
+                Assert.Equal(1024, info.ActualArea);
+                Assert.Equal(512, info.BillableArea);
+                Assert.Equal((byte)3, info.Flags);
+                Assert.Equal(1000f, info.GlobalPosition.X, 0.01f);
+                Assert.Equal(2000f, info.GlobalPosition.Y, 0.01f);
+                Assert.Equal(25.5f, info.GlobalPosition.Z, 0.01f);
+                Assert.Equal(12.5f, info.Dwell, 0.01f);
+                Assert.Equal(5000, info.SalePrice);
+                Assert.Equal(7, info.AuctionId);
+                var observed = await ExpectEventAsync<ParcelInfoReceivedEvent>(reader, item => item.Parcel.ParcelId == parcelId);
+                Assert.Equal("Fixture parcel", observed.Parcel.Name);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] ParcelInfoBody(Guid parcelId)
+        {
+            var buffer = new List<byte>();
+            buffer.AddRange(GridFixture.Agent.ToByteArray(bigEndian: true));
+            buffer.AddRange(parcelId.ToByteArray(bigEndian: true));
+            buffer.AddRange(GridFixture.Session.ToByteArray(bigEndian: true));
+            AddString8ForParcelInfo(buffer, "Fixture parcel");
+            AddString8ForParcelInfo(buffer, "Fixture description");
+            AddInt32(buffer, 1024);
+            AddInt32(buffer, 512);
+            buffer.Add(3);
+            AddSingle(buffer, 1000f);
+            AddSingle(buffer, 2000f);
+            AddSingle(buffer, 25.5f);
+            AddString8ForParcelInfo(buffer, "Sandbox Island");
+            buffer.AddRange(new Guid("bbbb5555-6666-7777-8888-9999aaaabbbb").ToByteArray(bigEndian: true));
+            AddSingle(buffer, 12.5f);
+            AddInt32(buffer, 5000);
+            AddInt32(buffer, 7);
+            return buffer.ToArray();
+        }
+
+        private static void AddString8ForParcelInfo(List<byte> buffer, string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            buffer.Add((byte)(bytes.Length + 1));
+            buffer.AddRange(bytes);
+            buffer.Add(0);
+        }
+
+        private static void AddInt32(List<byte> buffer, int value)
+        {
+            var bytes = new byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
+            buffer.AddRange(bytes);
+        }
+
+        private static void AddSingle(List<byte> buffer, float value)
+        {
+            var bytes = new byte[sizeof(float)];
+            BinaryPrimitives.WriteSingleLittleEndian(bytes, value);
+            buffer.AddRange(bytes);
+        }
     }
 }

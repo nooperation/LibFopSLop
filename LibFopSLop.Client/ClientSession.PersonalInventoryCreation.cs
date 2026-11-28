@@ -8,13 +8,21 @@ namespace LibFopSLop.Client
     {
         public Task<InventoryItem> CreatePersonalScriptAsync(Guid folderId, string name, string description, CancellationToken token)
         {
-            const byte ScriptType = 10;
-            return CreatePersonalInventoryItemAsync(folderId, name, description, ScriptType, token);
+            const byte ScriptAssetType = 10;
+            const byte ScriptInventoryType = 10;
+            return CreatePersonalInventoryItemAsync(folderId, name, description, ScriptAssetType, ScriptInventoryType, token);
         }
 
-        private async Task<InventoryItem> CreatePersonalInventoryItemAsync(Guid folderId, string name, string description, byte type, CancellationToken token)
+        public Task<InventoryItem> CreatePersonalGestureAsync(Guid folderId, string name, string description, CancellationToken token)
         {
-            var operation = type == 10 ? "PersonalScript" : "Notecard";
+            const byte GestureAssetType = 21;
+            // The grid refuses a gesture asset in any other inventory type: AT_GESTURE is 21, IT_GESTURE is 20.
+            const byte GestureInventoryType = 20;
+            return CreatePersonalInventoryItemAsync(folderId, name, description, GestureAssetType, GestureInventoryType, token);
+        }
+        private async Task<InventoryItem> CreatePersonalInventoryItemAsync(Guid folderId, string name, string description, byte type, byte inventoryType, CancellationToken token)
+        {
+            var operation = type switch { 10 => "PersonalScript", 21 => "PersonalGesture", 56 => "PersonalSettings", 57 => "PersonalMaterial", _ => "Notecard" };
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var ct = stop.Token;
@@ -26,7 +34,7 @@ namespace LibFopSLop.Client
                 try
                 {
                     var login = _login!;
-                    var body = SimMessages.CreateInventoryItem(login.Agent, login.Session, callbackId, folderId, name, description, type, type);
+                    var body = SimMessages.CreateInventoryItem(login.Agent, login.Session, callbackId, folderId, name, description, type, inventoryType);
                     await QueueOutfitPacketAsync(new OutfitPacket(MessageId.CreateInventoryItem, body), ct).ConfigureAwait(false);
                     InventoryCopyReply created;
                     try
@@ -43,6 +51,17 @@ namespace LibFopSLop.Client
                     }
 
                     var item = await ReadBackInventoryParentAsync(created.ItemId, folderId, ct).ConfigureAwait(false);
+                    if (type is 21 or 56 or 57)
+                    {
+                        // A new gesture or material item has no asset until the editor saves one, so only the item is verified.
+                        if (item.Name != name || item.Description != description)
+                        {
+                            throw new InvalidOperationException(operation + "CreationReadbackMismatch");
+                        }
+
+                        return item;
+                    }
+
                     var details = type == 10
                         ? await ReadOwnedPersonalScriptAsync(item.Id, ct).ConfigureAwait(false)
                         : await ReadPersonalNotecardAsync(item.Id, false, ct).ConfigureAwait(false);

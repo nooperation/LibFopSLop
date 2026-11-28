@@ -119,5 +119,45 @@ namespace LibFopSLop.Tests
             name.CopyTo(body, 17);
             return body;
         }
-    }
+
+        [Fact]
+        public async Task MuteListRequestAsksForTheStoredFileWithTheSavedCrc()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Chat.RequestServerMuteListAsync(0x11223344, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                Assert.Equal(36, request.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(0x11223344u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
+
+                using var offers = client.Subscribe<MuteListUpdateAvailableEvent>();
+                await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var fileName = "mutes-" + Guid.NewGuid().ToString("N")[..8] + ".txt";
+                grid.Simulator.Send(MessageId.MuteListUpdate, 107, MuteListUpdateBody(fileName));
+                var offer = await ExpectEventAsync<MuteListUpdateAvailableEvent>(reader, item => item.FileName == fileName);
+                Assert.Equal(fileName, offer.FileName);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] MuteListUpdateBody(string fileName)
+        {
+            var nameBytes = Encoding.UTF8.GetBytes(fileName);
+            var body = new byte[16 + 1 + nameBytes.Length + 1];
+            GridFixture.Agent.ToByteArray(bigEndian: true).CopyTo(body, 0);
+            body[16] = (byte)(nameBytes.Length + 1);
+            nameBytes.CopyTo(body, 17);
+            body[^1] = 0;
+            return body;
+        }    }
 }

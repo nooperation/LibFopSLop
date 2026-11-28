@@ -15,12 +15,13 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        private const int GestureAssetType = 21;
         private readonly SemaphoreSlim _notecardGate = new(1, 1);
 
         public Task<InventoryItem> CreatePersonalNotecardAsync(Guid folderId, string name, string description, CancellationToken token)
         {
             const byte NotecardType = 7;
-            return CreatePersonalInventoryItemAsync(folderId, name, description, NotecardType, token);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, NotecardType, NotecardType, token);
         }
 
         public async Task<Guid> SavePersonalNotecardAsync(Guid itemId, byte[] asset, CancellationToken token)
@@ -55,6 +56,98 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Replaces an owned personal gesture item's asset through UpdateGestureAgentInventory and confirms the new asset id
+        /// by reading the item back. Callers can restore the previous entries by saving them again.
+        /// </summary>
+        public async Task<Guid> SavePersonalGestureAsync(Guid itemId, GestureFile gesture, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                var before = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
+                var asset = GestureCodec.Encode(gesture);
+                var assetId = await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
+                var after = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
+                if (after.AssetId != assetId)
+                {
+                    throw new InvalidOperationException("GestureSaveReadbackMismatch");
+                }
+
+                return assetId;
+            }
+            finally
+            {
+                _notecardGate.Release();
+            }
+        }
+
+        /// <summary>Reads an owned personal gesture item's raw asset bytes without decoding them.</summary>
+        public async Task<(Guid AssetId, byte[] Asset)> GetPersonalGestureAssetAsync(Guid itemId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                var details = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
+                var parameters = new SimInventoryAssetParameters(_login!.Agent, _login.Session, _login.Agent, Guid.Empty, details.Item.Id, details.AssetId!.Value, GestureAssetType);
+                var asset = await DownloadInventoryAssetAsync(parameters, GestureCodec.MaximumAssetBytes, "AbortGestureDownload", stop.Token).ConfigureAwait(false);
+                return (asset.AssetId, asset.Data.ToArray());
+            }
+            finally
+            {
+                _notecardGate.Release();
+            }
+        }
+
+        /// <summary>Uploads raw gesture asset bytes to an owned personal gesture item, for exact restores or external encoders.</summary>
+        public async Task<Guid> SavePersonalGestureAssetAsync(Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                _ = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
+                return await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _notecardGate.Release();
+            }
+        }
+        /// <summary>Reads an owned personal gesture item's asset and entries.</summary>
+        public async Task<(Guid AssetId, GestureFile Gesture)> GetPersonalGestureAsync(Guid itemId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                var details = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
+                var parameters = new SimInventoryAssetParameters(_login!.Agent, _login.Session, _login.Agent, Guid.Empty, details.Item.Id, details.AssetId!.Value, GestureAssetType);
+                var asset = await DownloadInventoryAssetAsync(parameters, GestureCodec.MaximumAssetBytes, "AbortGestureDownload", stop.Token).ConfigureAwait(false);
+                return (asset.AssetId, GestureCodec.Decode(asset.Data.Span));
+            }
+            finally
+            {
+                _notecardGate.Release();
+            }
+        }
+
+        private async Task<InventoryItemDetails> ReadOwnedGestureAsync(Guid itemId, CancellationToken token)
+        {
+            var details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, token).ConfigureAwait(false);
+            if (details.Item.AssetType != GestureAssetType || details.OwnerId != AgentId || details.AssetId is not { } assetId || assetId == Guid.Empty)
+            {
+                throw new InvalidOperationException("GestureItemNotWritable");
+            }
+
+            return details;
+        }
         public async Task<PersonalNotecard> GetPersonalNotecardAsync(Guid itemId, CancellationToken token)
         {
             var context = GetRegionContext();

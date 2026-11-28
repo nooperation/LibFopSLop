@@ -120,6 +120,8 @@ namespace LibFopSLop.Client
             var http = new GridHttp();
             // One unconnected socket for every simulator so neighbour and teleport destinations can reach the agent.
             var hub = new DatagramHub();
+            // The viewer announces the UDP listen port on every capability request so uploads bind to the agent.
+            http.UdpListenPort = hub.LocalEndPoint.Port;
             return new SessionServices(http.LoginAsync, http.GrantSeedAsync, hub.Open, TimeProvider.System,
                 http, enableDisplayNames, receiveSimulatorEvents, requested, hub);
         }

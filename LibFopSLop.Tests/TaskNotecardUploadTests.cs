@@ -30,7 +30,8 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal("/task-note-upload", request.RequestUri.AbsolutePath);
-                Assert.Equal("application/octet-stream", request.Content!.Headers.ContentType!.MediaType);
+                // The viewer posts uploader bodies through LLCore defaults, so the uploader receives llsd+xml.
+                Assert.Equal(LlsdXml.MediaType, request.Content!.Headers.ContentType!.MediaType);
                 Assert.Equal("note text"u8.ToArray(), await request.Content.ReadAsByteArrayAsync(ct));
                 return GridFixture.Ok("<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>" +
                     assetId.ToString("D") + "</uuid></map></llsd>");

@@ -141,6 +141,139 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task DirClassifiedQuerySendsPackedFlagsAndPairsRowsWithStatuses()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var searching = client.Directory.FindClassifiedsAsync("music", category: 7, includeMature: false,
+                    includeAdult: true, cancellationToken: token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.DirClassifiedQuery, token);
+                Assert.True((request.Flags & PacketFlags.Reliable) != 0);
+                var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
+                var textSize = request.Body[48];
+                Assert.Equal("music", System.Text.Encoding.UTF8.GetString(request.Body, 49, textSize - 1));
+                var offset = 49 + textSize;
+                Assert.Equal((byte)(ClassifiedFlags.QueryIncludePg | ClassifiedFlags.QueryIncludeAdult | ClassifiedFlags.Mature),
+                    request.Body[offset]);
+                Assert.Equal(7u, BitConverter.ToUInt32(request.Body, offset + 1));
+                Assert.Equal(0, BitConverter.ToInt32(request.Body, offset + 5));
+
+                grid.Simulator.Send(MessageId.DirClassifiedReply, 107, ClassifiedReplyBody(GridFixture.Agent, queryId,
+                    [("Live Music", 0x20, 1_700_000_000u, 1_700_086_400u, 50)], [0x8u]), PacketFlags.Reliable);
+                var classifieds = await searching;
+                Assert.Single(classifieds);
+                Assert.Equal("Live Music", classifieds[0].Name);
+                Assert.Equal(0x20, classifieds[0].ClassifiedFlags);
+                Assert.True(classifieds[0].IsAutoRenew);
+                Assert.False(classifieds[0].IsMature);
+                Assert.Equal(50, classifieds[0].PriceForListing);
+                Assert.Equal(0x8u, classifieds[0].Status);
+                Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000), classifieds[0].CreationDate);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+[Fact]
+        public async Task SimAlertMessagesUpdateHealthFrozenStateAndCollisions()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Null(client.Regions.Health);
+                Assert.False(client.Regions.IsFrozen);
+                using var health = client.Subscribe<SimHealthEvent>();
+                await using var healthReader = health.ReadAllAsync(token).GetAsyncEnumerator(token);
+                using var frozen = client.Subscribe<FrozenStateChangedEvent>();
+                await using var frozenReader = frozen.ReadAllAsync(token).GetAsyncEnumerator(token);
+                using var collisions = client.Subscribe<CollisionAlertEvent>();
+                await using var collisionReader = collisions.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                grid.Simulator.Send(MessageId.HealthMessage, 120, BitConverter.GetBytes(87.5f), PacketFlags.None);
+                var healthEvent = await ReadSubscribedAsync(healthReader);
+                Assert.Equal(87.5f, healthEvent.Health, 4);
+                Assert.Equal(87.5f, client.Regions.Health);
+
+                grid.Simulator.Send(MessageId.ViewerFrozenMessage, 121, [1], PacketFlags.None);
+                var frozenEvent = await ReadSubscribedAsync(frozenReader);
+                Assert.True(frozenEvent.Frozen);
+                Assert.True(client.Regions.IsFrozen);
+
+                var body = new System.Collections.Generic.List<byte> { 1 };
+                var victim = new Guid("11111111-2222-3333-4444-555555555555");
+                var perp = new Guid("66666666-7777-8888-9999-aaaaaaaaaaaa");
+                body.AddRange(victim.ToByteArray(bigEndian: true));
+                body.AddRange(perp.ToByteArray(bigEndian: true));
+                body.AddRange(BitConverter.GetBytes(1_700_000_123u));
+                body.AddRange(BitConverter.GetBytes(2.5f));
+                body.Add(3);
+                grid.Simulator.Send(MessageId.MeanCollisionAlert, 122, body.ToArray(), PacketFlags.None);
+                var collisionEvent = await ReadSubscribedAsync(collisionReader);
+                var row = Assert.Single(collisionEvent.Collisions);
+                Assert.Equal((victim, perp, 1_700_000_123u, 2.5f, (byte)3),
+                    (row.Victim, row.Perpetrator, row.Time, row.Magnitude, row.CollisionType));
+
+                // A repeated state must not publish a second frozen event.
+                grid.Simulator.Send(MessageId.ViewerFrozenMessage, 123, [1], PacketFlags.None);
+                grid.Simulator.Send(MessageId.HealthMessage, 124, BitConverter.GetBytes(50f), PacketFlags.None);
+                await ReadSubscribedAsync(healthReader);
+                Assert.Equal(50f, client.Regions.Health);
+                Assert.True(client.Regions.IsFrozen);
+
+                grid.Simulator.Send(MessageId.ViewerFrozenMessage, 125, [0], PacketFlags.None);
+                Assert.False((await ReadSubscribedAsync(frozenReader)).Frozen);
+                Assert.False(client.Regions.IsFrozen);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static async Task<T> ReadSubscribedAsync<T>(System.Collections.Generic.IAsyncEnumerator<T> reader)
+        {
+            Assert.True(await reader.MoveNextAsync());
+            return reader.Current;
+        }
+
+        private static byte[] ClassifiedReplyBody(Guid agent, Guid queryId,
+            (string Name, byte Flags, uint CreationDate, uint ExpirationDate, int Price)[] rows, uint[] statuses)
+        {
+            var classifiedId = new Guid("9a9a9a9a-1111-2222-3333-444444444444");
+            var body = new System.Collections.Generic.List<byte>();
+            body.AddRange(agent.ToByteArray(bigEndian: true));
+            body.AddRange(queryId.ToByteArray(bigEndian: true));
+            body.Add(checked((byte)rows.Length));
+            foreach (var row in rows)
+            {
+                body.AddRange(classifiedId.ToByteArray(bigEndian: true));
+                AddString8(body, row.Name);
+                body.Add(row.Flags);
+                body.AddRange(BitConverter.GetBytes(row.CreationDate));
+                body.AddRange(BitConverter.GetBytes(row.ExpirationDate));
+                body.AddRange(BitConverter.GetBytes(row.Price));
+            }
+
+            body.Add(checked((byte)statuses.Length));
+            foreach (var status in statuses)
+            {
+                body.AddRange(BitConverter.GetBytes(status));
+            }
+
+            return body.ToArray();
+        }
         private static byte[] EventsReplyBody(Guid agent, Guid queryId,
             (string Name, uint EventId, string Date, uint UnixTime, uint EventFlags)[] rows, uint[] statuses)
         {

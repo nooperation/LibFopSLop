@@ -11,22 +11,28 @@ namespace LibFopSLop.LiveTests.Features
 
             default
             {
+                state_entry()
+                {
+                    // Ask at start instead of on touch so the request does not depend on touch delivery to the script.
+                    llRequestPermissions(llGetOwner(), PERMISSION_CONTROL_CAMERA | PERMISSION_TRACK_CAMERA);
+                }
+
                 touch_start(integer count)
                 {
-                    if (armed == 0)
-                    {
-                        llRequestPermissions(llDetectedKey(0), PERMISSION_CONTROL_CAMERA);
-                    }
-                    else
+                    if (armed != 0)
                     {
                         llClearCameraParams();
                         armed = 0;
+                    }
+                    else
+                    {
+                        llRequestPermissions(llDetectedKey(0), PERMISSION_CONTROL_CAMERA | PERMISSION_TRACK_CAMERA);
                     }
                 }
 
                 run_time_permissions(integer permissions)
                 {
-                    if (permissions & PERMISSION_CONTROL_CAMERA)
+                    if ((permissions & PERMISSION_CONTROL_CAMERA) != 0)
                     {
                         llSetCameraParams([CAMERA_ACTIVE, 1, CAMERA_DISTANCE, 3.0, CAMERA_BEHINDNESS_ANGLE, 0.0]);
                         armed = 1;
@@ -56,17 +62,16 @@ namespace LibFopSLop.LiveTests.Features
                     throw new LiveCheckException("CameraSourceCompileUnconfirmed");
                 }
 
+                using var questions = owner.Subscribe<ScriptPermissionRequestEvent>();
+                using var properties = owner.Subscribe<CameraFollowPropertiesEvent>();
+                using var cleared = owner.Subscribe<CameraFollowClearedEvent>();
+
                 var inserted = await owner.Objects.InsertScriptAsync(objectId, personal.Id, running: true, token);
                 if (inserted.State.Running != true)
                 {
                     throw new LiveCheckException("CameraSourceNotRunning");
                 }
 
-                using var questions = owner.Subscribe<ScriptPermissionRequestEvent>();
-                using var properties = owner.Subscribe<CameraFollowPropertiesEvent>();
-                using var cleared = owner.Subscribe<CameraFollowClearedEvent>();
-
-                await owner.Objects.RequestTouchAsync(objectId, token);
                 var request = await ReadAsync(questions, item => item.Request.ObjectId == objectId, TimeSpan.FromSeconds(30), token)
                     ?? throw new LiveCheckException("CameraPermissionNotRequested");
                 if ((request.Request.Requested & ScriptPermissions.ControlCamera) == 0)

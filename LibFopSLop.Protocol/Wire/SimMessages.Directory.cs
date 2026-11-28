@@ -36,6 +36,60 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
+    /// <summary>One DirClassifiedReply row; <see cref="ClassifiedFlags"/> uses the viewer's U8 classified flags.</summary>
+    public sealed record SimDirClassified(Guid ClassifiedId, string Name, byte ClassifiedFlags, uint CreationDate,
+        uint ExpirationDate, int PriceForListing, uint Status)
+    {
+        public override string ToString()
+        {
+            return nameof(SimDirClassified);
+        }
+    }
+
+    /// <summary>Classified flag bytes shared with the viewer's llclassifiedflags.h.</summary>
+    public static class ClassifiedFlags
+    {
+        public const byte None = 1 << 0;
+        public const byte Mature = 1 << 1;
+        public const byte UpdateTime = 1 << 4;
+        public const byte AutoRenew = 1 << 5;
+        public const byte QueryIncludePg = 1 << 2;
+        public const byte QueryIncludeMature = 1 << 3;
+        public const byte QueryIncludeAdult = 1 << 6;
+        public const byte QueryIncludeNewViewer = QueryIncludePg | QueryIncludeMature | QueryIncludeAdult;
+
+        /// <summary>Mirrors <c>pack_classified_flags_request</c>: the mature bit doubles as a PG-only filter.</summary>
+        public static byte PackQuery(bool includePg, bool includeMature, bool includeAdult, bool autoRenew)
+        {
+            byte value = 0;
+            if (includePg == true)
+            {
+                value |= QueryIncludePg;
+            }
+
+            if (includeMature == true)
+            {
+                value |= QueryIncludeMature;
+            }
+
+            if (includePg == true && includeMature == false)
+            {
+                value |= Mature;
+            }
+
+            if (includeAdult == true)
+            {
+                value |= QueryIncludeAdult;
+            }
+
+            if (autoRenew == true)
+            {
+                value |= AutoRenew;
+            }
+
+            return value;
+        }
+    }
     /// <summary>DirFindQuery flags shared with the viewer's llqueryflags.h.</summary>
     public static class DirFindFlags
     {
@@ -58,6 +112,95 @@ namespace LibFopSLop.Protocol.Wire
 
     public static partial class SimMessages
     {
+        /// <summary>
+        /// DirClassifiedQuery: the viewer's classifieds search (Zerocoded, Low 39). QueryFlags is one byte packed by
+        /// <see cref="ClassifiedFlags.PackQuery"/>; Category is a U32 where zero means any category.
+        /// </summary>
+        internal static byte[] DirClassifiedQuery(Guid agent, Guid session, Guid queryId, string queryText, byte queryFlags,
+            uint category, int queryStart)
+        {
+            ArgumentNullException.ThrowIfNull(queryText);
+            var textSize = StringPayloadSize(queryText);
+            if (textSize > byte.MaxValue)
+            {
+                throw new ArgumentException("The classified query text must fit in one byte length prefix.", nameof(queryText));
+            }
+
+            var body = AgentBody(agent, session, GuidSize + 1 + textSize + sizeof(byte) + sizeof(uint) + sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(queryId);
+            writer.String8(queryText);
+            writer.UInt8(queryFlags);
+            writer.UInt32(category);
+            writer.Int32(queryStart);
+            return body;
+        }
+
+        /// <summary>DirClassifiedReply: QueryReplies and StatusData are variable blocks; rows pair with statuses by index.</summary>
+        internal static bool TryReadDirClassifiedReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
+            out IReadOnlyList<SimDirClassified> classifieds, out IReadOnlyList<uint> statuses)
+        {
+            agentId = default;
+            queryId = default;
+            classifieds = Array.Empty<SimDirClassified>();
+            statuses = Array.Empty<uint>();
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var readAgent) == false || reader.TryGuid(out var readQuery) == false
+                || reader.TryBlockCount(out var replyCount) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimDirClassified[replyCount];
+            for (var index = 0; index < replyCount; index++)
+            {
+                if (reader.TryGuid(out var classifiedId) == false
+                    || reader.TryString8(out var name) == false
+                    || reader.TryUInt8(out var flags) == false
+                    || reader.TryUInt32(out var creationDate) == false
+                    || reader.TryUInt32(out var expirationDate) == false
+                    || reader.TryInt32(out var priceForListing) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = new SimDirClassified(classifiedId, name, flags, creationDate, expirationDate, priceForListing, 0);
+            }
+
+            if (reader.TryBlockCount(out var statusCount) == false)
+            {
+                return false;
+            }
+
+            var readStatuses = new uint[statusCount];
+            for (var index = 0; index < statusCount; index++)
+            {
+                if (reader.TryUInt32(out var status) == false)
+                {
+                    return false;
+                }
+
+                readStatuses[index] = status;
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            var paired = new SimDirClassified[rows.Length];
+            for (var index = 0; index < rows.Length; index++)
+            {
+                paired[index] = rows[index] with { Status = index < readStatuses.Length ? readStatuses[index] : 0 };
+            }
+
+            agentId = readAgent;
+            queryId = readQuery;
+            statuses = Array.AsReadOnly(readStatuses);
+            classifieds = Array.AsReadOnly(paired);
+            return true;
+        }
+
         /// <summary>
         /// DirFindQuery: the viewer's directory query (Zerocoded, Low 31). QueryStart supports paging; QueryFlags uses the
         /// <see cref="DirFindFlags"/> masks.

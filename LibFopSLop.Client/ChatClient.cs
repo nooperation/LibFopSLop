@@ -74,6 +74,14 @@ namespace LibFopSLop.Client
         public IReadOnlyList<ObjectMuteEntry> ServerMutes => GetConnectedSession().ServerMutes;
 
         /// <summary>Downloads the stored mute list file the simulator advertised and parses it.</summary>
+        /// <summary>
+        /// Requests the stored mute list from the simulator. A zero CRC forces the file; the resulting
+        /// MuteListUpdate (or a cache-preferred answer) then feeds <see cref="DownloadServerMutesAsync"/>.
+        /// </summary>
+        public Task RequestServerMuteListAsync(uint muteCrc = 0, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RequestServerMuteListAsync(muteCrc, cancellationToken);
+        }
         public Task<IReadOnlyList<ObjectMuteEntry>> DownloadServerMutesAsync(string fileName, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);

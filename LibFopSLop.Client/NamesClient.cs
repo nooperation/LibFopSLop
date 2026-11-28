@@ -30,7 +30,52 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetResidentNameAsync(agentId, cancellationToken);
         }
 
-        /// <summary>Waits for a valid event queue batch and looks up the connected account's current name.</summary>
+/// <summary>
+        /// Resolves an agent id to its legacy first/last name through UUIDNameRequest, the cache the viewer uses for
+        /// every name it does not already have. Cached results return without a round trip.
+        /// </summary>
+        public async Task<CachedAgentName> ResolveAgentNameAsync(Guid agentId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            var names = await GetConnectedSession().ResolveAgentNamesAsync([agentId], cancellationToken).ConfigureAwait(false);
+            return names[0];
+        }
+
+        /// <summary>Resolves several agent names in one or more viewer-sized UUIDNameRequest batches.</summary>
+        public Task<IReadOnlyList<CachedAgentName>> ResolveAgentNamesAsync(IReadOnlyList<Guid> agentIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(agentIds);
+            return GetConnectedSession().ResolveAgentNamesAsync(agentIds, cancellationToken);
+        }
+
+        /// <summary>Resolves a group id to its name through UUIDGroupNameRequest.</summary>
+        public async Task<CachedGroupName> ResolveGroupNameAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            var names = await GetConnectedSession().ResolveGroupNamesAsync([groupId], cancellationToken).ConfigureAwait(false);
+            return names[0];
+        }
+
+/// <summary>Resolves several group names in one or more viewer-sized UUIDGroupNameRequest batches.</summary>
+        public Task<IReadOnlyList<CachedGroupName>> ResolveGroupNamesAsync(IReadOnlyList<Guid> groupIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(groupIds);
+            return GetConnectedSession().ResolveGroupNamesAsync(groupIds, cancellationToken);
+        }
+
+        /// <summary>The cached agent name, or null when this session never resolved that id.</summary>
+        public CachedAgentName? FindCachedAgentName(Guid agentId)
+        {
+            return GetConnectedSession().FindAgentName(agentId);
+        }
+
+        /// <summary>The cached group name, or null when this session never resolved that id.</summary>
+        public CachedGroupName? FindCachedGroupName(Guid groupId)
+        {
+            return GetConnectedSession().FindGroupName(groupId);
+        }
+
+        /// <summary>Waits for a valid event queue batch and looks up the connected account''s current name.</summary>
         public Task<DisplayNameSessionInfo> GetOwnAsync(CancellationToken cancellationToken = default)
         {
             return DisplayNameSession().GetOwnDisplayNameAsync(cancellationToken);

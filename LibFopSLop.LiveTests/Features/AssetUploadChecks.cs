@@ -10,7 +10,7 @@ namespace LibFopSLop.LiveTests.Features
         private const string Jpeg2000Fixture = "/0//UQAvAAAAAAAgAAAAIAAAAAAAAAAAAAABAAAAAQAAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAAAAEABgICAAD/XAApIn8gfuB+4H6gdvB28HbAbwBvAG7gZ1BnUGdoUAVQBVBHV9NX01di/2QAEQABTGF2YzYxLjE5LjEwMP+QAAoAAAAAADIAAf+Tz/wADAXof8P5AwWEv8P5AgB0AAAAAAAAAAAAAAAAAAAAAAAA/9k=";
         private const int MaximumAcceptedCost = 100;
 
-        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, CancellationToken token)
+        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, CancellationToken token, bool sound = false)
         {
             var benefits = owner.Uploads.Benefits;
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -24,7 +24,7 @@ namespace LibFopSLop.LiveTests.Features
                 attachmentLimit = benefits?.AttachmentLimit,
             }));
 
-            var expectedCost = benefits?.TextureUploadCost ?? 0;
+            var expectedCost = (sound ? benefits?.SoundUploadCost : benefits?.TextureUploadCost) ?? 0;
             if (expectedCost > MaximumAcceptedCost)
             {
                 throw new LiveCheckException("AssetUploadCostAboveConsentLimit");
@@ -37,15 +37,38 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             var nonce = Guid.NewGuid().ToString("N")[..8];
-            var name = $"LibFopSLop upload {nonce}";
-            var description = $"live texture upload {nonce}";
-            var uploaded = await owner.Uploads.UploadTextureAsync(Convert.FromBase64String(Jpeg2000Fixture), name, description, null, token);
+            UploadedAsset uploaded;
+            string name;
+            string description;
+            if (sound == true)
+            {
+                // A real Ogg Vorbis file is required: the grid rejects synthetic payloads. The path comes from an environment
+                // variable so no binary fixture is committed.
+                var fixture = Environment.GetEnvironmentVariable("LIBFOPSLOP_SOUND_FIXTURE");
+                if (string.IsNullOrWhiteSpace(fixture) == true || File.Exists(fixture) == false)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "asset-upload", code = "SoundFixtureMissing" }));
+                    return;
+                }
+
+                var bytes = await File.ReadAllBytesAsync(fixture, token);
+                name = $"LibFopSLop sound {nonce}";
+                description = $"live sound upload {nonce}";
+                uploaded = await owner.Uploads.UploadSoundAsync(bytes, name, description, null, token);
+            }
+            else
+            {
+                name = $"LibFopSLop upload {nonce}";
+                description = $"live texture upload {nonce}";
+                uploaded = await owner.Uploads.UploadTextureAsync(Convert.FromBase64String(Jpeg2000Fixture), name, description, null, token);
+            }
+
             if (uploaded.Item.Item.Name != name || uploaded.Item.Item.Description != description)
             {
                 throw new LiveCheckException("AssetUploadItemMetadataMismatch");
             }
 
-            if (uploaded.Item.AssetId != uploaded.AssetId || uploaded.Item.Item.AssetType != 0)
+            if (uploaded.Item.AssetId != uploaded.AssetId || uploaded.Item.Item.AssetType != (sound ? 1 : 0))
             {
                 throw new LiveCheckException("AssetUploadItemAssetMismatch");
             }
@@ -81,7 +104,7 @@ namespace LibFopSLop.LiveTests.Features
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "asset-upload",
-                code = "TextureUploadConfirmedAndRemoved",
+                code = sound ? "SoundUploadConfirmedAndRemoved" : "TextureUploadConfirmedAndRemoved",
                 itemId = uploaded.ItemId,
                 assetId = uploaded.AssetId,
                 uploadPrice = uploaded.UploadPrice,

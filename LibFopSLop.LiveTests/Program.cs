@@ -70,6 +70,8 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "region-diagnostics"] or ["--bots", "2", "--feature", "region-diagnostics"] => (2, "region-diagnostics"),
                 ["--feature", "mute-list"] or ["--bots", "2", "--feature", "mute-list"] => (2, "mute-list"),
         ["--feature", "region-extras"] or ["--bots", "2", "--feature", "region-extras"] => (2, "region-extras"),
+        ["--feature", "sim-alerts"] or ["--bots", "2", "--feature", "sim-alerts"] => (2, "sim-alerts"),
+        ["--feature", "name-cache"] or ["--bots", "2", "--feature", "name-cache"] => (2, "name-cache"),
         ["--feature", "avatar-legacy-profile"] or ["--bots", "2", "--feature", "avatar-legacy-profile"] => (2, "avatar-legacy-profile"),
         ["--feature", "directory-search"] or ["--bots", "2", "--feature", "directory-search"] => (2, "directory-search"),
         ["--feature", "money-gift"] or ["--bots", "2", "--feature", "money-gift"] => (2, "money-gift"),
@@ -81,16 +83,24 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "agent-profile"] or ["--bots", "2", "--feature", "agent-profile"] => (2, "agent-profile"),
                 ["--feature", "region-reads"] or ["--bots", "2", "--feature", "region-reads"] => (2, "region-reads"),
                 ["--feature", "task-notecard-save"] or ["--bots", "2", "--feature", "task-notecard-save"] => (2, "task-notecard-save"),
+                ["--feature", "gesture-save"] or ["--bots", "2", "--feature", "gesture-save"] => (2, "gesture-save"),
+        ["--feature", "material-save"] or ["--bots", "2", "--feature", "material-save"] => (2, "material-save"),
+        ["--feature", "settings-save"] or ["--bots", "2", "--feature", "settings-save"] => (2, "settings-save"),
+        ["--feature", "material-inspect"] or ["--bots", "2", "--feature", "material-inspect"] => (2, "material-inspect"),
+                ["--feature", "gesture-inspect"] or ["--bots", "2", "--feature", "gesture-inspect"] => (2, "gesture-inspect"),
                 ["--feature", "agent-settings"] or ["--bots", "2", "--feature", "agent-settings"] => (2, "agent-settings"),
                 ["--feature", "experiences"] or ["--bots", "2", "--feature", "experiences"] => (2, "experiences"),
                 ["--feature", "group-invite-offline"] or ["--bots", "2", "--feature", "group-invite-offline"] => (2, "group-invite-offline"),
                 ["--feature", "offline-friendship"] or ["--bots", "2", "--feature", "offline-friendship"] => (2, "offline-friendship"),
+                ["--feature", "offline-friendship-live"] or ["--bots", "2", "--feature", "offline-friendship-live"] => (2, "offline-friendship-live"),
         ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
         ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
         ["--feature", "object-buy"] or ["--bots", "2", "--feature", "object-buy"] => (2, "object-buy"),
                 ["--feature", "parcel-read"] or ["--bots", "2", "--feature", "parcel-read"] => (2, "parcel-read"),
+                ["--feature", "parcel-info"] or ["--bots", "2", "--feature", "parcel-info"] => (2, "parcel-info"),
                 ["--feature", "offline-messages"] or ["--bots", "2", "--feature", "offline-messages"] => (2, "offline-messages"),
                 ["--feature", "asset-upload"] or ["--bots", "2", "--feature", "asset-upload"] => (2, "asset-upload"),
+                ["--feature", "asset-upload-sound"] or ["--bots", "2", "--feature", "asset-upload-sound"] => (2, "asset-upload-sound"),
                 ["--feature", "profile-picks-classifieds"] or ["--bots", "2", "--feature", "profile-picks-classifieds"] => (2, "profile-picks-classifieds"),
                 ["--feature", "environment-eep"] or ["--bots", "2", "--feature", "environment-eep"] => (2, "environment-eep"),
                 ["--feature", "group-account"] or ["--bots", "2", "--feature", "group-account"] => (2, "group-account"),
@@ -131,7 +141,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|agent-settings|experiences|group-invite-offline|offline-friendship|capability-audit|capability-extras|mute-list|parcel-read|offline-messages|asset-upload|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -219,6 +229,7 @@ namespace LibFopSLop.LiveTests
             var activeBot = 1;
             var passed = false;
             LogoutOutcome[] outcomes;
+            var earlyLogouts = new LogoutOutcome?[clients.Length];
 
             try
             {
@@ -305,7 +316,10 @@ namespace LibFopSLop.LiveTests
                 {
                     await OfflineMessageChecks.RunAsync(clients[0], clients[1], token);
                 }
-                else if (feature == "parcel-read")
+                else if (feature == "parcel-info")
+                {
+                    await ParcelInfoChecks.RunAsync(clients[0], token);
+                }                else if (feature == "parcel-read")
                 {
                     await ParcelReadChecks.RunAsync(clients[0], clients[1], token);
                 }
@@ -317,7 +331,10 @@ namespace LibFopSLop.LiveTests
             {
                 await CapabilityAuditChecks.RunAsync(clients[0], clients[1], token);
             }
-                else if (feature == "offline-friendship")
+                else if (feature == "offline-friendship-live")
+                {
+                    earlyLogouts[1] = await OfflineFriendshipLiveChecks.RunAsync(clients[0], clients[1], profiles[1], token);
+                }                else if (feature == "offline-friendship")
                 {
                     await OfflineFriendshipChecks.RunAsync(clients[0], clients[1], token);
                 }                else if (feature == "group-invite-offline")
@@ -329,6 +346,12 @@ namespace LibFopSLop.LiveTests
                 }                else if (feature == "agent-settings")
                 {
                     await AgentSettingsChecks.RunAsync(clients[0], token);
+                }                else if (feature == "gesture-inspect")
+                {
+                    await GestureInspectChecks.RunAsync(clients[0], clients[1], token);
+                }                else if (feature == "gesture-save")
+                {
+                    await GestureSaveChecks.RunAsync(clients[0], token);
                 }                else if (feature == "task-notecard-save")
                 {
                     await TaskNotecardSaveChecks.RunAsync(clients[0], token);
@@ -357,6 +380,26 @@ namespace LibFopSLop.LiveTests
             else if (feature == "money-gift")
             {
                 await MoneyGiftChecks.RunAsync(clients[0], clients[1], token);
+            }
+            else if (feature == "settings-save")
+            {
+                await SettingsSaveChecks.RunAsync(clients[0], token);
+            }
+            else if (feature == "material-inspect")
+            {
+                await MaterialInspectChecks.RunAsync(clients[0], token);
+            }
+            else if (feature == "material-save")
+            {
+                await MaterialSaveChecks.RunAsync(clients[0], token);
+            }
+            else if (feature == "name-cache")
+            {
+                await NameCacheChecks.RunAsync(clients[0], clients[1], token);
+            }
+            else if (feature == "sim-alerts")
+            {
+                await SimAlertChecks.RunAsync(clients[0], clients[1], token);
             }
             else if (feature == "directory-search")
             {
@@ -409,7 +452,10 @@ namespace LibFopSLop.LiveTests
                 {
                     await AvatarPropertiesChecks.RunAsync(clients[0], clients[1], token);
                 }
-                else if (feature == "asset-upload")
+                else if (feature == "asset-upload-sound")
+                {
+                    await AssetUploadChecks.RunAsync(clients[0], clients[1], token, sound: true);
+                }                else if (feature == "asset-upload")
                 {
                     await AssetUploadChecks.RunAsync(clients[0], clients[1], token);
                 }
@@ -522,7 +568,7 @@ namespace LibFopSLop.LiveTests
             }
             finally
             {
-                outcomes = await Task.WhenAll(clients.Select((client, index) => CloseAsync(client, observers[index], index + 1)));
+                outcomes = await Task.WhenAll(clients.Select((client, index) => CloseAsync(client, observers[index], index + 1, earlyLogouts[index])));
             }
 
             var succeeded = passed && outcomes.All(outcome => outcome == LogoutOutcome.PeerConfirmed);
@@ -632,12 +678,12 @@ namespace LibFopSLop.LiveTests
             };
         }
 
-        private static async Task<LogoutOutcome> CloseAsync(SecondLifeClient client, Task observer, int bot)
+        private static async Task<LogoutOutcome> CloseAsync(SecondLifeClient client, Task observer, int bot, LogoutOutcome? early = null)
         {
             LogoutOutcome outcome;
             try
             {
-                outcome = await client.DisconnectAsync();
+                outcome = early ?? await client.DisconnectAsync();
             }
             finally
             {

@@ -69,6 +69,14 @@ namespace LibFopSLop.Client
             return entry;
         }
 
+        /// <summary>
+        /// Asks the simulator for the stored mute list. The viewer sends MuteListRequest with its saved CRC; a zero CRC
+        /// forces the file, and the simulator answers with MuteListUpdate (or UseCachedMuteList when the CRC matches).
+        /// </summary>
+        public async Task RequestServerMuteListAsync(uint muteCrc, CancellationToken token)
+        {
+            await Objects.SendAsync(MessageId.MuteListRequest, SimMessages.MuteListRequest(_login!.Agent, _login.Session, muteCrc), token).ConfigureAwait(false);
+        }
         public async Task RemoveMuteAsync(Guid id, string name, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);

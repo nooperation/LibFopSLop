@@ -90,22 +90,46 @@ namespace LibFopSLop.Client
             var assetType = Field(map, "type") switch
             {
                 LlsdXml.Scalar<int> number => number.Data,
+                LlsdXml.Scalar<string> { Data: "texture" } => 0,
+                LlsdXml.Scalar<string> { Data: "sound" } => 1,
+                LlsdXml.Scalar<string> { Data: "callcard" } => 2,
+                LlsdXml.Scalar<string> { Data: "landmark" } => 3,
                 LlsdXml.Scalar<string> { Data: "clothing" } => Clothing,
                 LlsdXml.Scalar<string> { Data: "object" } => Object,
                 LlsdXml.Scalar<string> { Data: "notecard" } => 7,
                 LlsdXml.Scalar<string> { Data: "lsltext" } => 10,
                 LlsdXml.Scalar<string> { Data: "lslbyte" } => 11,
                 LlsdXml.Scalar<string> { Data: "bodypart" } => BodyPart,
+                LlsdXml.Scalar<string> { Data: "snapshot" } => 15,
+                LlsdXml.Scalar<string> { Data: "animatn" } => 20,
                 LlsdXml.Scalar<string> { Data: "gesture" } => Gesture,
+                LlsdXml.Scalar<string> { Data: "settings" } => 56,
+                LlsdXml.Scalar<string> { Data: "material" } => 57,
+                LlsdXml.Scalar<string> { Data: "gltf" } => 58,
+                LlsdXml.Scalar<string> { Data: "glbin" } => 59,
                 _ => (int?)null,
             };
             var flags = unchecked((int?)Bits(map, "flags"));
 
+            // AIS names the inventory type; the numeric fallback only covers servers that send an integer.
             var inventoryType = Field(map, "inv_type") switch
             {
+                LlsdXml.Scalar<string> { Data: "texture" } => 0,
+                LlsdXml.Scalar<string> { Data: "sound" } => 1,
+                LlsdXml.Scalar<string> { Data: "callcard" } => 2,
+                LlsdXml.Scalar<string> { Data: "landmark" } => 3,
                 LlsdXml.Scalar<string> { Data: "object" } => Object,
-                LlsdXml.Scalar<string> { Data: "script" } => 10,
                 LlsdXml.Scalar<string> { Data: "notecard" } => 7,
+                LlsdXml.Scalar<string> { Data: "script" } => 10,
+                LlsdXml.Scalar<string> { Data: "snapshot" } => 15,
+                LlsdXml.Scalar<string> { Data: "attach" } => 17,
+                LlsdXml.Scalar<string> { Data: "wearable" } => 18,
+                LlsdXml.Scalar<string> { Data: "animation" } => 19,
+                LlsdXml.Scalar<string> { Data: "gesture" } => 20,
+                LlsdXml.Scalar<string> { Data: "settings" } => 25,
+                LlsdXml.Scalar<string> { Data: "material" } => 26,
+                LlsdXml.Scalar<string> { Data: "gltf" } => 27,
+                LlsdXml.Scalar<string> { Data: "glbin" } => 28,
                 _ => Number(map, "inv_type"),
             };
             return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags);

@@ -273,8 +273,32 @@ The viewer still registers the legacy UDP inventory notifications even though AI
 - `client.Directory.FindPeopleAsync(query, start, onlineOnly)` and `FindGroupsAsync(query, start)` send the viewer's `DirFindQuery` (Zerocoded when compression helps, `QueryStart` for paging, the `DirFindFlags` masks the viewer uses) and correlate `DirPeopleReply`/`DirGroupsReply` by query id. `DirectoryPerson` exposes `DisplayName`; group rows carry member count and search order.
 - `client.Directory.FindPlacesAsync(query, start, category)` sends `DirPlacesQuery` (category byte, the always-empty region name the viewer sends, `QueryStart` paging, dwell sort) and pairs the variable `DirPlacesReply` rows with their status rows by index. `DirectoryPlace` carries parcel id, name, for-sale/auction flags, dwell and status.
 - `client.Directory.FindEventsAsync(query, start)` sends `DirFindQuery` with the event flag and reads `DirEventsReply`: owner, name, event id, date text, unix time, flags and the paired status. The viewer prefixes its text with a category id and a pipe, so pass that form through when mirroring the legacy floater.
+- `client.Directory.FindClassifiedsAsync(query, start, category, includeMature, includeAdult)` sends `DirClassifiedQuery` with the viewer's byte-packed PG/mature/adult flags and reads `DirClassifiedReply`: id, name, U8 classified flags (`IsMature`, `IsAutoRenew`), creation/expiration times, listing price and the paired status. A mature-only query sets the mature bit, matching `pack_classified_flags_request`. Use `client.Avatar.GetClassifiedAsync(id)` for the full detail of a row.
 - A missing reply is reported as `ObjectException("DirectoryQueryTimeout")` after 20 seconds, which is deliberately distinct from an empty result list.
 - Live: `--feature directory-search` **passed** for people, groups and places. Searching the observer's own username returned exactly that resident (`LegacyDirectoryFoundObserver`), `FindGroupsAsync("Bad Coders")` returned 20 rows and `FindPlacesAsync("Sandbox")` returned 21 places (first: `UniHispanaCrea Community Gateway`) while `FindEventsAsync("0|music")` was answered with 1 status-only row (`LegacyDirectoryEventsAnswered`); both logouts were peer-confirmed. The legacy datasource is therefore still answering on this grid, unlike `ParcelProperties`.
+### Environment settings
+
+- `client.Inventory.CreateSettingsAsync(folderId, name, description)`, `SaveSettingsAsync(itemId, settings)`, `SaveSettingsAssetAsync(itemId, bytes)`, `GetSettingsAsync(itemId)` and `GetSettingsAssetAsync(itemId)` follow the viewer's environment editor: create a settings item (asset type 56, inventory type 25), read the default sky/water asset the simulator assigns, then upload a replacement through `UpdateSettingsAgentInventory`. The upload is free and never retried after an ambiguous failure.
+- Settings assets are **LLSD notation** (`<? llsd/notation ?>` plus `{'key':value}` text), not XML or binary; `SettingsCodec` encodes and validates them and `SettingsCodec.ReadType` returns `sky`, `water` or `daycycle`. `SettingsCodec.WithString` returns a copy with one value replaced. `LlsdNotation` now reads and writes the viewer's notation form (single-quoted strings, `i`/`r` prefixes, bare `u<uuid>`).
+- Live: `--feature settings-save` **passed**: the default sky asset (1726 bytes) parsed, a renamed copy uploaded and read back, the original bytes restored byte-identically, and the item trashed.
+
+### Materials
+
+- `client.Inventory.CreateMaterialAsync(folderId, name, description)`, `SaveMaterialAsync(itemId, material)`, `SaveMaterialAssetAsync(itemId, bytes)`, `GetMaterialAsync(itemId)` and `GetMaterialAssetAsync(itemId)` follow the viewer's material editor: create an empty material item (asset type 57, inventory type 26), upload the asset through `UpdateMaterialAgentInventory`, and confirm the new asset id by reading the item back. The upload is free and never retried after an ambiguous failure.
+- `MaterialCodec` encodes the viewer's binary LLSD wrapper (`version` "1.0"/"1.1", `type` "GLTF 2.0", `data` = the tinygltf scene JSON) and `MaterialAsset` carries it. `MaterialCodec.BuildStandardMaterialJson` builds a solid-colour standard material. The grid rejects default-valued glTF members with `Internal error from verifier.`, so emit only non-default values the way tinygltf does (no `doubleSided: false`, no `generator`). Assets download through the authorized transfer, not `ViewerAsset`, because the sandbox region does not grant that capability.
+- Live: `--feature material-save` **passed**: the item was created with types 57/26, the material uploaded and read back with version `1.1`, glTF `2.0` and byte-identical re-upload, and the item was trashed. `--feature material-inspect` lists existing material items in the account.
+
+### Legacy name cache
+
+- `client.Names.ResolveAgentNameAsync(id)`, `ResolveAgentNamesAsync(ids)`, `ResolveGroupNameAsync(id)` and `ResolveGroupNamesAsync(ids)` use the viewer's UDP name cache (`UUIDNameRequest`/`UUIDGroupNameRequest`), not the `GetDisplayNames` capability. Replies are cached per session (`FindCachedAgentName`/`FindCachedGroupName`) and batched 64 ids per message, which is the viewer's own block limit. An empty last name is normalized to `Resident` exactly like `LLCacheName`, so a legacy single-name account resolves as `name Resident`.
+- A missing reply raises `RegionException("NameResolutionTimeout")` after 20 seconds. `AgentNamesResolvedEvent` and `GroupNamesResolvedEvent` publish every reply batch.
+- Live: `--feature name-cache` **passed**: the observer resolved to `nopbot Resident` and three sampled directory group ids resolved to the same names the group search returned (`NameCacheMatchedDirectory`).
+
+### Simulator alerts and status
+
+- `HealthMessage` is read into `client.Regions.Health` (the simulator sends it on region entry) and published as `SimHealthEvent`. `ViewerFrozenMessage` sets `client.Regions.IsFrozen` and publishes `FrozenStateChangedEvent` only when the state changes. `MeanCollisionAlert` publishes `CollisionAlertEvent` with the victim, perpetrator, time, magnitude and type of each bump.
+- Live: `--feature sim-alerts` observed `HealthMessage` value 100 on region entry (`HealthObservedAtLogin`); no collision or freeze arrived, which needs physical contact or an estate action.
+
 ### Legacy avatar profile
 
 - `client.Avatar.GetLegacyProfileAsync(agentId)` sends the viewer's `AvatarPropertiesRequest` and reads `AvatarPropertiesReply`: profile image, first-life image, partner, about text (the reply's Variable 2 field), first-life text, born-on string, profile URL, charter-member index or text, and flags. The modern AgentProfile capability remains the richer source; this is the legacy panel the viewer requests over UDP.
@@ -371,7 +395,7 @@ Fees come from the login reply's `account_level_benefits` (`client.Uploads.Benef
 
 The client does not encode or resize assets: supply JPEG2000 texture bytes (a raw codestream worked on the live grid) and already-converted sound or animation files, and size them yourself. GLTF/mesh, snapshot/feed uploads, material uploads, and script uploads use different paths and are not part of this API.
 
-A paid texture upload is live-confirmed: `--bots 2 --feature asset-upload` in the live project uploads one 10 L$ texture, checks the balance moved by exactly the reported `upload_price`, verifies the created item, and removes it. Each run costs the grid fee, so run it sparingly.
+A paid texture upload is live-confirmed: `--bots 2 --feature asset-upload` in the live project uploads one 10 L$ texture, checks the balance moved by exactly the reported `upload_price`, verifies the created item, and removes it. Sound uploads use the same flow and are live-confirmed too, but the grid validates the audio bytes: point `LIBFOPSLOP_SOUND_FIXTURE` at a real Ogg Vorbis file and run `--feature asset-upload-sound` (one 10 L$ sound per run, no binary fixture is committed). Each run costs the grid fee, so run them sparingly.
 
 On login, the client waits for its own avatar object, fetches the existing COF, and requests server-side baking for the actual fetched version when the region supports it. `OutfitInitializationEvent` reports `BakeAccepted` separately from `SimulatorConfirmed`, which requires a self-appearance packet with the matching version. Chat and movement do not wait for this. An empty outfit is not modified or baked; initializing a brand-new account and legacy baking are not supported.
 
@@ -421,9 +445,13 @@ The check matches unique text at the recipient, exercises typing and teleport of
 
 ### Parcels, uploads and script metadata
 
-`client.Parcels.GetParcelIdAsync(position, token)` resolves the parcel you stand on through `RemoteParcelRequest`, `GetLandResourcesAsync(parcelId, token)` returns the script-resource summary/details URLs, and `GetDocumentAsync(url, token)` fetches one of those absolute HTTPS documents. `client.Uploads.GetMeshUploadPermissionAsync(token)` reads the mesh upload permission flag, and `client.Scripts.GetDefinitionsAsync(token)` reads the `ScriptDefinitions` documents the viewer prefers (gzip-compressed binary LLSD, returned as a file-name to bytes map), and `GetLslSyntaxAsync(token)` reads the legacy `LSLSyntax` keyword document with its schema version.
+`client.Parcels.GetParcelIdAsync(position, token)` resolves the parcel you stand on through `RemoteParcelRequest`, `RequestParcelInfoAsync(parcelId, token)` reads its details through the current `ParcelInfoRequest`/`ParcelInfoReply` pair (name, owner, areas, flags, global position, sim, dwell, sale price, auction), `GetLandResourcesAsync(parcelId, token)` returns the script-resource summary/details URLs, and `GetDocumentAsync(url, token)` fetches one of those absolute HTTPS documents. `client.Uploads.GetMeshUploadPermissionAsync(token)` reads the mesh upload permission flag, and `client.Scripts.GetDefinitionsAsync(token)`/`GetLslSyntaxAsync(token)` read the script-metadata documents.
 
-`client.Objects.SaveNotecardAsync(objectId, itemId, text, token)` replaces an owned task notecard's text through `UpdateNotecardTaskInventory` and confirms the new asset id by reading the task inventory again. `client.Agent.SetLanguageAsync`, `SetMaturityPreferenceAsync` and `SetHomeLocationAsync` write the account language, maximum maturity and home location; maturity returns the server's echoed value and home returns the server's success flag. The sandbox region currently answers `success:"false"` for home placement.
+`client.Chat.RequestServerMuteListAsync(crc, token)` asks the simulator for the stored mute list (a zero CRC forces the file); the resulting `MuteListUpdateAvailableEvent` feeds `DownloadServerMutesAsync`.
+
+`client.Objects.SaveNotecardAsync(objectId, itemId, text, token)` replaces an owned task notecard's text through `UpdateNotecardTaskInventory` and confirms the new asset id by reading the task inventory again. `client.Inventory.CreateGestureAsync`/`SaveGestureAsync`/`GetGestureAsync`/`SaveGestureAssetAsync` follow the viewer's gesture workflow: create the item first with asset type 21 and inventory type 20, then save the asset into that item through `UpdateGestureAgentInventory`. The asset is the newline-separated `LLMultiGesture` text form (version, key, mask, trigger, replace text, step count, then animation/sound/chat/wait steps). The uploader refuses items the agent may not modify and any other inventory type, so always save into an item this API created. Creating, saving, reading back and trashing a gesture is live-confirmed.
+
+Uploads take the bytes the viewer would post, not the source files: images are converted to JPEG2000, sounds to Ogg Vorbis (WAV PCM 16-bit 44.1 kHz is the viewer's input), animations to the viewer animation asset, and mesh/material sources are `.dae`/`.gltf`/`.glb` converted by the viewer. `client.Agent.SetLanguageAsync`, `SetMaturityPreferenceAsync` and `SetHomeLocationAsync` write the account language, maximum maturity and home location; maturity returns the server's echoed value and home returns the server's success flag. The sandbox region currently answers `success:"false"` for home placement.
 
 Paid uploads are never retried after the uploader request: the grid can charge the fee even when the upload fails, so `UploadsClient` retries only free uploads.
 
@@ -452,7 +480,13 @@ It offers, accepts, waits for the presence push, then terminates, leaving the pa
 
 `client.Avatar.GetAgentProfileAsync(agentId, token)` reads the modern resident profile through the `AgentProfile` capability (images, partner, about texts, member-since, customer type, notes, flags, groups and picks). The older UDP `GetProfileAsync` remains for the legacy reply path the viewer still uses for legacy callers. The capability does not report presence for non-friends.
 
-`client.Friends.AcceptOfflineOfferAsync(fromAgentId, ownName, token)` and `DeclineOfflineOfferAsync(fromAgentId, token)` answer an offer that arrived offline through the friendship capabilities; the name passed is your own resident name, which the viewer sends as `agent_name`. Online offers keep using the UDP message: the live grid rejects the capability form for an online offer with `success:false`, which is why the two paths stay separate.
+`client.Friends.AcceptOfflineOfferAsync(fromAgentId, ownName, token)` and `DeclineOfflineOfferAsync(fromAgentId, token)` answer an offer that arrived offline through the friendship capabilities; the name passed is your own resident name, which the viewer sends as `agent_name`. Online offers keep using the UDP message: the live grid rejects the capability form for an online offer with `success:false`. Offline offers arrive through `Chat.FetchOfflineMessagesAsync` with a null transaction id, so they are matched by sender and answered through the capability.
+
+```powershell
+dotnet run --project LibFopSLop.LiveTests -- --bots 2 --feature offline-friendship-live
+```
+
+The check logs the peer out, offers while it is offline, reconnects it, accepts through the capability, waits for presence, and terminates the friendship again.
 
 ### Group invitations
 
