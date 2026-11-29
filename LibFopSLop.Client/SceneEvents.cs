@@ -75,16 +75,12 @@ namespace LibFopSLop.Client
         private void ObserveFull(ulong region, uint sequence, SimSceneObject entry)
         {
             var key = (region, entry.LocalId);
-            if (entry.Id == Guid.Empty || entry.LocalId == 0 || (_killed.TryGetValue(key, out var killed) && IsNewer(sequence, killed) == false))
+            if (entry.Id == Guid.Empty || entry.LocalId == 0)
             {
                 return;
             }
 
             _entities.TryGetValue(key, out var previous);
-            if (previous is not null && IsNewer(sequence, previous.Sequence) == false)
-            {
-                return;
-            }
 
             if (previous is not null && previous.Entity.Id != entry.Id)
             {
@@ -158,16 +154,6 @@ namespace LibFopSLop.Client
                     && self.Entity.Id == getSelfAgent() && self.Entity.Id != Guid.Empty)
                 {
                     // LLViewerObjectList::killObject ignores the agent's own avatar row.
-                    continue;
-                }
-
-                if (_entities.TryGetValue(key, out var prior) && IsNewer(packet.Sequence, prior.Sequence) == false)
-                {
-                    continue;
-                }
-
-                if (_killed.TryGetValue(key, out var previousKill) && IsNewer(packet.Sequence, previousKill) == false)
-                {
                     continue;
                 }
 

@@ -58,12 +58,31 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.SoundTrigger when SimMessages.TryReadSoundTrigger(packet.Body, out var trigger):
+                    // The viewer drops sounds from a muted owner, object or object parent (llviewermessage.cpp:3790-3805).
+                    if (IsMuted(trigger.OwnerId, null, ObjectMuteFlags.MuteObjectSounds) == true
+                        || IsMuted(trigger.ObjectId) == true
+                        || (trigger.ParentId != Guid.Empty && IsMuted(trigger.ParentId) == true))
+                    {
+                        break;
+                    }
+
                     _events.TryWrite(new SoundTriggeredEvent(trigger));
                     break;
                 case MessageId.AttachedSound when SimMessages.TryReadAttachedSound(packet.Body, out var attached):
+                    if (IsMuted(attached.ObjectId) == true
+                        || IsMuted(attached.OwnerId, null, ObjectMuteFlags.MuteObjectSounds) == true)
+                    {
+                        break;
+                    }
+
                     _events.TryWrite(new AttachedSoundEvent(attached));
                     break;
                 case MessageId.AttachedSoundGainChange when SimMessages.TryReadAttachedSoundGainChange(packet.Body, out var change):
+                    if (IsMuted(change.ObjectId) == true)
+                    {
+                        break;
+                    }
+
                     _events.TryWrite(new AttachedSoundGainChangedEvent(change));
                     break;
                 case MessageId.PreloadSound when SimMessages.TryReadPreloadSound(packet.Body, MaximumPreloadedSounds, out var rows):

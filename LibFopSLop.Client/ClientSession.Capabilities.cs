@@ -350,10 +350,16 @@ namespace LibFopSLop.Client
 
             foreach (var message in input.Batch.Messages)
             {
+                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_EQ") == "1")
+                {
+                    Console.Error.WriteLine($"[eq] {message.Name}");
+                }
+
                 ObserveInventoryCopyEvent(message);
                 ObserveObjectScriptState(message);
                 ObserveObjectPhysics(message, input.Context);
                 HandleConversationEvent(message);
+                HandleLlsdEvent(message, input.Context);
                 if (_services.EnableDisplayNames || message.Name == "DisplayNameUpdate")
                 {
                     HandleDisplayNameMessage(message);

@@ -97,16 +97,14 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var localIds = Enumerable.Range(100, 65).Select(index => (uint)index).ToArray();
+                var localIds = Enumerable.Range(100, 255).Select(index => (uint)index).ToArray();
                 grid.Simulator.Send(MessageId.ObjectUpdateCached, 104, CachedUpdate(localIds), PacketFlags.None);
                 var first = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                Assert.Equal((byte)64, first.Body[32]);
+                Assert.Equal((byte)255, first.Body[32]);
                 Assert.Equal(100u, BinaryPrimitives.ReadUInt32LittleEndian(first.Body.AsSpan(34)));
-                var last = 33 + 63 * 5;
-                Assert.Equal(163u, BinaryPrimitives.ReadUInt32LittleEndian(first.Body.AsSpan(last + 1)));
-                var second = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                Assert.Equal((byte)1, second.Body[32]);
-                Assert.Equal(164u, BinaryPrimitives.ReadUInt32LittleEndian(second.Body.AsSpan(34)));
+                var last = 33 + 254 * 5;
+                Assert.Equal(354u, BinaryPrimitives.ReadUInt32LittleEndian(first.Body.AsSpan(last + 1)));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.RequestMultipleObjects, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {

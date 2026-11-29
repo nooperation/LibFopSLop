@@ -1059,11 +1059,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _events.TryWrite(new LandStatReportReceivedEvent(report));
-            lock (_diagnosticsGate)
-            {
-                _landStatRequest?.TrySetResult(report);
-            }
+            ObserveLandStatLlsd(report);
         }
 
         private void ObservePlacesReply(Packet packet)
@@ -1073,10 +1069,101 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            ObservePlacesLlsd(reply);
+        }
+
+        /// <summary>Applies a LandStatReply from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveLandStatLlsd(SimLandStatReport report)
+        {
+            _events.TryWrite(new LandStatReportReceivedEvent(report));
+            lock (_diagnosticsGate)
+            {
+                _landStatRequest?.TrySetResult(report);
+            }
+        }
+
+        /// <summary>Applies a PlacesReply from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObservePlacesLlsd(SimPlacesReply reply)
+        {
             _events.TryWrite(new PlacesReplyReceivedEvent(reply.QueryId, reply.TransactionId, reply.Rows));
             if (_placesQueries.TryGetValue(reply.QueryId, out var pending) == true)
             {
                 pending.TrySetResult(reply.Rows);
+            }
+        }
+
+        /// <summary>Applies ParcelProperties from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveParcelPropertiesLlsd(SimParcelProperties parcel, ulong regionHandle)
+        {
+            // LLViewerParcelMgr::processParcelProperties drops PARCEL_RESULT_NO_DATA before touching any parcel.
+            if (parcel.RequestResult == -1)
+            {
+                lock (_diagnosticsGate)
+                {
+                    if (parcel.SequenceId == SelectedParcelSequenceId
+                        && (_parcelRequestRegion == 0 || regionHandle == 0 || regionHandle == _parcelRequestRegion))
+                    {
+                        _parcelRequest?.TrySetException(new ParcelException("ParcelNoData"));
+                    }
+                }
+
+                return;
+            }
+
+            if (parcel.SequenceId == HoveredParcelSequenceId)
+            {
+                _events.TryWrite(new ParcelHoveredEvent(parcel));
+                return;
+            }
+
+            if (parcel.SequenceId is CollisionNotInGroupParcelSequenceId or CollisionBannedParcelSequenceId
+                or CollisionNotOnListParcelSequenceId)
+            {
+                _events.TryWrite(new ParcelCollisionReceivedEvent(parcel));
+                return;
+            }
+
+            if (parcel.SequenceId == SelectedParcelSequenceId)
+            {
+                Volatile.Write(ref _selectedParcel, parcel);
+                _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel));
+                lock (_diagnosticsGate)
+                {
+                    if (_parcelRequestRegion == 0 || regionHandle == 0 || regionHandle == _parcelRequestRegion)
+                    {
+                        _parcelRequest?.TrySetResult(parcel);
+                    }
+                }
+
+                // The viewer follows a successful selection with the full access-list set and parcel dwell.
+                TriggerSelectedParcelReads(regionHandle, parcel.LocalId);
+                return;
+            }
+
+            // Agent parcel sequence ids increment on every parcel transit; stale replies are dropped.
+            if (parcel.SequenceId == 0 || parcel.SequenceId > _agentParcelSequenceId)
+            {
+                _agentParcelSequenceId = parcel.SequenceId;
+                var activeRegion = _login?.RegionHandle ?? 0;
+                if (regionHandle == 0 || regionHandle == activeRegion)
+                {
+                    Volatile.Write(ref _currentParcel, parcel);
+                }
+                _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel));
+            }
+        }
+
+        /// <summary>Applies ParcelObjectOwnersReply rows from either transport.</summary>
+        internal void ObserveParcelObjectOwnersLlsd(IReadOnlyList<SimParcelObjectOwner> ownerRows)
+        {
+            var owners = ownerRows.Where(row => row.OwnerId != Guid.Empty)
+                .Select(row => new ParcelObjectOwner(row.OwnerId, row.IsGroupOwned, row.Count, row.Online))
+                .ToArray();
+            lock (_diagnosticsGate)
+            {
+                var localId = _parcelObjectOwners?.LocalId ?? 0;
+                _events.TryWrite(new ParcelObjectOwnersReceivedEvent(localId, Array.AsReadOnly(owners)));
+                _parcelObjectOwners?.Completion.TrySetResult(Array.AsReadOnly(owners));
             }
         }
 
@@ -1085,59 +1172,7 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.ParcelProperties when SimMessages.TryReadParcelProperties(packet.Body, out var parcel):
-                    // LLViewerParcelMgr::processParcelProperties drops PARCEL_RESULT_NO_DATA before touching any parcel.
-                    if (parcel.RequestResult == -1)
-                    {
-                        lock (_diagnosticsGate)
-                        {
-                            if (parcel.SequenceId == SelectedParcelSequenceId
-                                && (_parcelRequestRegion == 0 || regionHandle == 0 || regionHandle == _parcelRequestRegion))
-                            {
-                                _parcelRequest?.TrySetException(new ParcelException("ParcelNoData"));
-                            }
-                        }
-
-                        break;
-                    }
-                    if (parcel.SequenceId == HoveredParcelSequenceId)
-                    {
-                        _events.TryWrite(new ParcelHoveredEvent(parcel));
-                        break;
-                    }
-                    if (parcel.SequenceId is CollisionNotInGroupParcelSequenceId or CollisionBannedParcelSequenceId
-                        or CollisionNotOnListParcelSequenceId)
-                    {
-                        _events.TryWrite(new ParcelCollisionReceivedEvent(parcel));
-                        break;
-                    }
-                    if (parcel.SequenceId == SelectedParcelSequenceId)
-                    {
-                        Volatile.Write(ref _selectedParcel, parcel);
-                        _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel));
-                        lock (_diagnosticsGate)
-                        {
-                            if (_parcelRequestRegion == 0 || regionHandle == 0 || regionHandle == _parcelRequestRegion)
-                            {
-                                _parcelRequest?.TrySetResult(parcel);
-                            }
-                        }
-
-                        // The viewer follows a successful selection with the full access-list set and parcel dwell.
-                        TriggerSelectedParcelReads(regionHandle, parcel.LocalId);
-                        break;
-                    }
-                    // Agent parcel sequence ids increment on every parcel transit; stale replies are dropped.
-                    if (parcel.SequenceId == 0 || parcel.SequenceId > _agentParcelSequenceId)
-                    {
-                        _agentParcelSequenceId = parcel.SequenceId;
-                        var activeRegion = _login?.RegionHandle ?? 0;
-                        if (regionHandle == 0 || regionHandle == activeRegion)
-                        {
-                            Volatile.Write(ref _currentParcel, parcel);
-                        }
-                        _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel));
-                    }
-
+                    ObserveParcelPropertiesLlsd(parcel, regionHandle);
                     break;
                 case MessageId.ParcelInfoReply when SimMessages.TryReadParcelInfo(packet.Body, out var info):
                     _events.TryWrite(new ParcelInfoReceivedEvent(info));
@@ -1194,16 +1229,7 @@ namespace LibFopSLop.Client
 
                     break;
                 case MessageId.ParcelObjectOwnersReply when SimMessages.TryReadParcelObjectOwnersReply(packet.Body, out var ownerRows):
-                    var owners = ownerRows.Where(row => row.OwnerId != Guid.Empty)
-                        .Select(row => new ParcelObjectOwner(row.OwnerId, row.IsGroupOwned, row.Count, row.Online))
-                        .ToArray();
-                    lock (_diagnosticsGate)
-                    {
-                        var localId = _parcelObjectOwners?.LocalId ?? 0;
-                        _events.TryWrite(new ParcelObjectOwnersReceivedEvent(localId, Array.AsReadOnly(owners)));
-                        _parcelObjectOwners?.Completion.TrySetResult(Array.AsReadOnly(owners));
-                    }
-
+                    ObserveParcelObjectOwnersLlsd(ownerRows);
                     break;
                 case MessageId.ParcelMediaCommandMessage when SimMessages.TryReadParcelMediaCommand(packet.Body, out var command):
                     var commandParcel = Volatile.Read(ref _currentParcel);

@@ -12,6 +12,7 @@ namespace LibFopSLop.Client
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Buddy> _buddies = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _pendingBuddyStatus = new();
         private Guid _trackedFriend;
+        private TimeSpan _nextFriendFind;
         internal IReadOnlyList<Guid> RecentPeople => _recentPeople.Keys.ToArray();
         internal IReadOnlyList<Buddy> Buddies => _buddies.Values.ToArray();
         internal Guid TrackedFriend => _trackedFriend;
@@ -229,6 +230,20 @@ namespace LibFopSLop.Client
             return QueueGroupPacketAsync(MessageId.GrantUserRights, SimMessages.GrantUserRights(login.Agent, login.Session, other, rights), token);
         }
 
+        /// <summary>
+        /// The viewer re-sends FindAgent every 29.7 seconds while tracking a friend (llcallingcard.cpp:79,873-875).
+        /// </summary>
+        private void TickFriendTracking(TimeSpan now)
+        {
+            if (_trackedFriend == Guid.Empty || now < _nextFriendFind || _login is not { } login)
+            {
+                return;
+            }
+
+            _ = _circuit.Send(MessageId.FindAgent, SimMessages.FindAgent(login.Agent, _trackedFriend), true, false, now);
+            _nextFriendFind = now + TimeSpan.FromSeconds(29.7);
+        }
+
         public async Task TrackFriendAsync(Guid avatar, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(avatar, Guid.Empty);
@@ -236,6 +251,7 @@ namespace LibFopSLop.Client
             var login = _login!;
             _trackedFriend = avatar;
             await QueueGroupPacketAsync(MessageId.FindAgent, SimMessages.FindAgent(login.Agent, avatar), token).ConfigureAwait(false);
+            _nextFriendFind = Now + TimeSpan.FromSeconds(29.7);
             await QueueGroupPacketAsync(MessageId.TrackAgent, SimMessages.TrackAgent(login.Agent, login.Session, avatar), token).ConfigureAwait(false);
         }
 
@@ -243,6 +259,7 @@ namespace LibFopSLop.Client
         {
             var login = _login!;
             _trackedFriend = Guid.Empty;
+            _nextFriendFind = TimeSpan.Zero;
             await QueueGroupPacketAsync(MessageId.TrackAgent, SimMessages.TrackAgent(login.Agent, login.Session, Guid.Empty), token)
                 .ConfigureAwait(false);
         }

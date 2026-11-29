@@ -20,13 +20,37 @@ namespace LibFopSLop.LiveTests.Features
             var ownerLegacy = await owner.Names.ResolveAgentNameAsync(owner.Avatar.Id, token);
             var ownerDisplay = await owner.Names.GetAsync(owner.Avatar.Id, token);
             using var observerChat = observer.Subscribe<NearbyChatEvent>();
-            await using var observerReader = observerChat.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var observerReader = observerChat.ReadAllAsync(token).GetAsyncEnumerator(token);
             using var ownerChat = owner.Subscribe<NearbyChatEvent>();
-            await using var ownerReader = ownerChat.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var ownerReader = ownerChat.ReadAllAsync(token).GetAsyncEnumerator(token);
 
             var shout = "LibFopSLop shout " + nonce;
             await owner.Chat.SendNearbyAsync(shout, NearbyChatKind.Shout, token);
             var received = await TryReadAsync(observerReader, shout, TimeSpan.FromSeconds(20), token);
+
+            // The viewer starts ANIM_AGENT_SHOUT with the nearby shout; the simulator signals it to the peer.
+            var shoutAnimation = Guid.Parse("6bd01860-4ebd-127a-bb3d-d1427e8e0c42");
+            var animationCode = "AnimationNotObserved";
+            using (var animationDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var state = observer.Animations.GetObserved(owner.Avatar.Id);
+                        if (state is not null && state.Animations.Any(item => item.Id == shoutAnimation))
+                        {
+                            animationCode = "ShoutAnimationObserved";
+                            break;
+                        }
+
+                        await Task.Delay(200, animationDeadline.Token);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
             var ownerHearsObserver = "notSent";
             if (received is not null)
             {
@@ -60,6 +84,7 @@ namespace LibFopSLop.LiveTests.Features
                 position = received is null ? null : new { received.Position.X, received.Position.Y, received.Position.Z },
                 ownerPosition = new { ownerLocation.Position.X, ownerLocation.Position.Y, ownerLocation.Position.Z },
                 ownerHearsObserver,
+                animation = animationCode,
                 observerPosition = new { observerPosition.X, observerPosition.Y, observerPosition.Z },
                 separation = (observerPosition - ownerLocation.Position).Length(),
             }));

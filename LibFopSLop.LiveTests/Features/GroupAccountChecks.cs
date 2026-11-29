@@ -31,7 +31,14 @@ namespace LibFopSLop.LiveTests.Features
                 transactionRows = transactions.Rows.Count,
                 intervalDays = summary.IntervalDays,
                 currentInterval = summary.CurrentInterval,
+                groupPowers = group.GroupPowers,
             }));
+
+            // AgentGroupDataUpdate GroupPowers arrives as LLSD binary; a zero here is a decode failure.
+            if (group.GroupPowers == 0)
+            {
+                throw new LiveCheckException("GroupMembershipPowersNotDecoded");
+            }
 
             if (summary.GroupId != group.GroupId || summary.IntervalDays != 7 || summary.CurrentInterval != 0)
             {

@@ -41,7 +41,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(otherRoot, new Guid(undo.Body.AsSpan(65, 16), bigEndian: true));
                 var undoEvent = await ExpectEventAsync<ObjectHistoryRequestedEvent>(requestedReader, _ => true);
                 Assert.False(undoEvent.Redo);
-                Assert.Equal(new[] { root, child, otherRoot }, undoEvent.ObjectIds);
+                Assert.Equal(new[] { root, otherRoot }, undoEvent.ObjectIds);
 
                 await client.Objects.UndoAsync([root, child, otherRoot], editLinkedParts: true, cancellationToken: token);
                 var childrenFirst = await grid.Simulator.ExpectAsync(MessageId.Undo, token);

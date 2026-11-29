@@ -9,6 +9,7 @@ namespace LibFopSLop.Client
         private readonly SemaphoreSlim _moneyQueries = new(1, 1);
         private readonly Queue<Guid> _recentMoneyTransactions = new();
         private MoneyBalance? _moneyBalance;
+        private int _moneyBalanceGeneration;
 
         internal MoneyBalance? GetObservedMoneyBalance()
         {
@@ -112,11 +113,15 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            // Packet sequences are circuit-scoped; a region change restarts them, so only filter duplicates
+            // within the current circuit while keeping the last observed balance.
             var previous = GetObservedMoneyBalance();
-            if (previous is not null && unchecked((int)(packet.Sequence - previous.PacketSequence)) <= 0)
+            if (previous is not null && _moneyBalanceGeneration == _regionCircuitGeneration
+                && unchecked((int)(packet.Sequence - previous.PacketSequence)) <= 0)
             {
                 return;
             }
+            _moneyBalanceGeneration = _regionCircuitGeneration;
             MoneyTransaction? transaction = null;
             if (reply.Transaction is { } details)
             {

@@ -18,6 +18,12 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            ObserveCoarseLocationsLlsd(locations);
+        }
+
+        /// <summary>Applies CoarseLocationUpdate from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveCoarseLocationsLlsd(CoarseLocations locations)
+        {
             Volatile.Write(ref _coarseLocations, locations);
             _events.TryWrite(new CoarseLocationsUpdatedEvent(locations));
         }

@@ -40,13 +40,11 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.EnableSimulator:
-                    if (SimMessages.TryReadEnableSimulator(packet.Body, out var simulator) == false)
+                    if (SimMessages.TryReadEnableSimulator(packet.Body, out var simulator) == true)
                     {
-                        return;
+                        ObserveEnableSimulatorLlsd(simulator);
                     }
 
-                    _events.TryWrite(new NeighborRegionAnnouncedEvent(simulator.RegionHandle, simulator.EndPoint));
-                    _ = OpenNeighborAsync(simulator);
                     break;
                 case MessageId.DisableSimulator:
                     if (SimMessages.TryReadDisableSimulator(packet.Body, out var acknowledged) == false || acknowledged == false)
@@ -60,6 +58,13 @@ namespace LibFopSLop.Client
                     Fail("SimulatorDisabled");
                     break;
             }
+        }
+
+        /// <summary>Applies EnableSimulator from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveEnableSimulatorLlsd(SimulatorEndpoint simulator)
+        {
+            _events.TryWrite(new NeighborRegionAnnouncedEvent(simulator.RegionHandle, simulator.EndPoint));
+            _ = OpenNeighborAsync(simulator);
         }
 
         private async Task OpenNeighborAsync(SimulatorEndpoint simulator)

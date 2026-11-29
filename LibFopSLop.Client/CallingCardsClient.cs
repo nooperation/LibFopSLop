@@ -12,6 +12,9 @@ namespace LibFopSLop.Client
     public ulong SourceRegionHandle { get; init; }
 }
 
+    /// <summary>The other resident accepted or declined our calling-card offer, relayed by the simulator.</summary>
+    public sealed record CallingCardResponseEvent(Guid TransactionId, bool Accepted) : ClientEvent;
+
     /// <summary>Calling card offers between residents (OfferCallingCard/AcceptCallingCard/DeclineCallingCard).</summary>
     public sealed class CallingCardsClient
     {

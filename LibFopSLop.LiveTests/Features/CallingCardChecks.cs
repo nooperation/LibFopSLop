@@ -52,7 +52,33 @@ namespace LibFopSLop.LiveTests.Features
                 folder = folder.Name,
             }));
 
+            using var responses = offerer.Subscribe<CallingCardResponseEvent>();
             await recipient.CallingCards.AcceptAsync(transactionId, token);
+            var responseCode = "AcceptResponseNotReceived";
+            using (var responseDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+            {
+                try
+                {
+                    await foreach (var response in responses.ReadAllAsync(responseDeadline.Token))
+                    {
+                        if (response.TransactionId == transactionId)
+                        {
+                            responseCode = response.Accepted ? "AcceptResponseObserved" : "UnexpectedDeclineResponse";
+                            break;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "calling-card",
+                code = responseCode,
+                transactionId,
+            }));
 
             // The accepted card must appear in the recipient's calling-card folder; nothing else may change.
             Guid? cardId = null;

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Text;
 using LibFopSLop.Protocol;
@@ -354,6 +355,12 @@ namespace LibFopSLop.Client
             if (request.Conference && groupSession != Guid.Empty)
             {
                 conversation = groupSession;
+            }
+
+            if (request.Conference == false && groupSession == Guid.Empty)
+            {
+                // LLIMModel::sendMessage auto-removes an agent mute for every heard IM dialog type.
+                AutoRemoveMuteOnIm(target, login);
             }
 
             var name = Encoding.UTF8.GetByteCount(_accountName) < byte.MaxValue ? _accountName : string.Empty;
@@ -784,6 +791,8 @@ namespace LibFopSLop.Client
                 LlsdXml.Scalar<int> value => unchecked((uint)value.Data),
                 LlsdXml.Scalar<string> value when ulong.TryParse(value.Data, out var parsed) => parsed,
                 LlsdXml.Scalar<string> value when ulong.TryParse(value.Data.AsSpan().TrimStart("0x"), System.Globalization.NumberStyles.HexNumber, null, out var hex) => hex,
+                // ll_U64_from_sd reads eight network-order bytes (llsdutil.cpp:93-109).
+                LlsdXml.Scalar<ReadOnlyMemory<byte>> { Data.Length: >= 8 } value => BinaryPrimitives.ReadUInt64BigEndian(value.Data.Span[..8]),
                 _ => 0,
             };
         }

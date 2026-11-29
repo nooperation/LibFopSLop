@@ -77,8 +77,8 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Accepts a teleport lure. The template keeps TeleportFlags for compatibility, but the viewer documents it as derived
-        /// simulator-side and sends 0 unless the agent is godlike.
+        /// Accepts a teleport lure. The template's TeleportFlags field is legacy and simulator-derived, so the public
+        /// API defaults ordinary lure acceptance to <c>TeleportFlags.ViaLure</c> (llagent.cpp:4396-4404).
         /// </summary>
         public Task<RegionEnteredEvent> TeleportToLureAsync(Guid lureId, uint teleportFlags, CancellationToken token)
         {
@@ -253,30 +253,39 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.TeleportFailed:
                     _teleportMoving = false;
-                    var handle = Volatile.Read(ref _pendingTeleportHandle);
-                    if (Volatile.Read(ref _teleportPending) != 0
-                        && SimMessages.TryReadTeleportFailure(packet.Body, out var failure) == true
-                        && failure.AgentId == login.Agent)
+                    if (SimMessages.TryReadTeleportFailure(packet.Body, out var failure) == true)
                     {
-                        _events.TryWrite(new RemoteTeleportCancelledEvent(handle, "TeleportFailed"));
-                        var alert = failure.Alerts.FirstOrDefault(item => item.Message.Length > 0);
-                        var regionName = alert is null ? null : TeleportAlertRegionName(alert.ExtraParameters);
-                        var detail = failure.Reason;
-                        if (regionName is not null)
-                        {
-                            detail = detail.Replace("[REGION_NAME]", regionName, StringComparison.Ordinal);
-                        }
-
-                        Volatile.Read(ref _pendingTeleportCompletion)?.TrySetException(
-                            new RemoteTeleportException("RemoteTeleportFailed", detail)
-                            {
-                                AlertId = alert?.Message,
-                                RegionName = regionName,
-                            });
+                        ObserveTeleportFailureLlsd(failure, login);
                     }
 
                     break;
             }
+        }
+
+        /// <summary>Applies TeleportFailed from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveTeleportFailureLlsd(SimTeleportFailure failure, LoginData login)
+        {
+            var handle = Volatile.Read(ref _pendingTeleportHandle);
+            if (Volatile.Read(ref _teleportPending) == 0 || failure.AgentId != login.Agent)
+            {
+                return;
+            }
+
+            _events.TryWrite(new RemoteTeleportCancelledEvent(handle, "TeleportFailed"));
+            var alert = failure.Alerts.FirstOrDefault(item => item.Message.Length > 0);
+            var regionName = alert is null ? null : TeleportAlertRegionName(alert.ExtraParameters);
+            var detail = failure.Reason;
+            if (regionName is not null)
+            {
+                detail = detail.Replace("[REGION_NAME]", regionName, StringComparison.Ordinal);
+            }
+
+            Volatile.Read(ref _pendingTeleportCompletion)?.TrySetException(
+                new RemoteTeleportException("RemoteTeleportFailed", detail)
+                {
+                    AlertId = alert?.Message,
+                    RegionName = regionName,
+                });
         }
 
         private static string? TeleportAlertRegionName(string extraParameters)

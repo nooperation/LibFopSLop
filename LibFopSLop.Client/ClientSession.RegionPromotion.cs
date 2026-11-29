@@ -54,6 +54,7 @@ namespace LibFopSLop.Client
 
                 _events.TryWrite(new RegionTransitionStartedEvent(kind, simulator.RegionHandle, simulator.EndPoint, position, lookAt));
                 _ready = false;
+                _regionReadyDeadline = Now + s_startupTimeout;
                 _closing = false;
 
                 // The old region's capability scope, event queue and neighbour links end here; the new region
@@ -123,6 +124,7 @@ namespace LibFopSLop.Client
         /// </summary>
         private void ResetRegionScopedSessionState()
         {
+            Interlocked.Increment(ref _regionCircuitGeneration);
             _chatInFlight.Clear();
             _pingsInFlight.Clear();
             _objectPackets.Clear();
@@ -158,14 +160,11 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.CrossedRegion:
-                    if (SimMessages.TryReadCrossedRegion(packet.Body, out var crossed) == false
-                        || crossed.AgentId != login.Agent
-                        || crossed.SessionId != login.Session)
+                    if (SimMessages.TryReadCrossedRegion(packet.Body, out var crossed) == true)
                     {
-                        return;
+                        ObserveCrossedRegionLlsd(crossed, login);
                     }
 
-                    _ = PromoteRegionAsync("CrossedRegion", crossed.Simulator, crossed.SeedCapability, crossed.Position, crossed.LookAt);
                     break;
                 case MessageId.TeleportStart:
                     ObserveRemoteTeleport(packet, login);
@@ -174,15 +173,36 @@ namespace LibFopSLop.Client
                     _teleportMoving = false;
                     break;
                 case MessageId.TeleportFinish:
-                    if (SimMessages.TryReadTeleportFinish(packet.Body, out var finish) == false || finish.AgentId != login.Agent)
+                    if (SimMessages.TryReadTeleportFinish(packet.Body, out var finish) == true)
                     {
-                        return;
+                        ObserveTeleportFinishLlsd(finish, login);
                     }
 
-                    _teleportMoving = false;
-                    _ = PromoteRegionAsync("TeleportFinish", finish.Simulator, finish.SeedCapability, _avatarPosition ?? Vector3.Zero, Vector3.Zero);
                     break;
             }
+        }
+
+        /// <summary>Applies TeleportFinish from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveTeleportFinishLlsd(SimTeleportFinish finish, LoginData login)
+        {
+            if (finish.AgentId != login.Agent)
+            {
+                return;
+            }
+
+            _teleportMoving = false;
+            _ = PromoteRegionAsync("TeleportFinish", finish.Simulator, finish.SeedCapability, _avatarPosition ?? Vector3.Zero, Vector3.Zero);
+        }
+
+        /// <summary>Applies CrossedRegion from either the UDP form or its EventQueueGet LLSD form.</summary>
+        internal void ObserveCrossedRegionLlsd(SimCrossedRegion crossed, LoginData login)
+        {
+            if (crossed.AgentId != login.Agent || crossed.SessionId != login.Session)
+            {
+                return;
+            }
+
+            _ = PromoteRegionAsync("CrossedRegion", crossed.Simulator, crossed.SeedCapability, crossed.Position, crossed.LookAt);
         }
     }
 }

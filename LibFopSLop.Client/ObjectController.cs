@@ -17,7 +17,7 @@ namespace LibFopSLop.Client
         private const byte MaterialTypeMask = 0x0F;
         private const byte MaterialFlagsMask = 0xF0;
         private const int MaximumCachedRequests = 4096;
-        private const int MaximumCachedRequestBatch = 64;
+        private const int MaximumCachedRequestBatch = 255;
         private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(20);
         private static readonly Dictionary<PrimitiveKind, SimPrimitiveShape> s_shapes = new()
         {
@@ -45,7 +45,6 @@ namespace LibFopSLop.Client
         private readonly Dictionary<Guid, WorldObjectSnapshot> _objects = [];
         // Local ids are unique only within one simulator, exactly as the viewer's per-region object list treats them.
         private readonly Dictionary<(ulong Region, uint LocalId), Guid> _localIds = [];
-        private readonly Dictionary<(ulong Region, uint LocalId), uint> _sequences = [];
         private readonly Dictionary<(ulong Region, uint LocalId), uint> _terseSequences = [];
         private readonly Dictionary<Guid, TaskCompletionSource<WorldObjectSnapshot>> _states = [];
         private readonly Dictionary<Guid, TaskCompletionSource<ObjectProperties>> _reads = [];
@@ -70,7 +69,6 @@ namespace LibFopSLop.Client
                 // LLUDP packet sequences and local IDs restart per circuit; stale tables would reject or
                 // misapply the new region's first updates.
                 _localIds.Clear();
-                _sequences.Clear();
                 _terseSequences.Clear();
                 _propertySequences.Clear();
                 _cachedRequests.Clear();
@@ -447,11 +445,15 @@ namespace LibFopSLop.Client
                 }
 
                 var kind = redo == true ? MessageId.Redo : MessageId.Undo;
+                var submitted = new List<Guid>(states.Length);
                 foreach (var region in states.GroupBy(state => state.RegionHandle))
                 {
+                    // Without Edit Linked Parts the viewer has the linkset root selected; map any child id to
+                    // its root instead of silently dropping it.
+                    var relevant = editLinkedParts == true ? region.ToArray() : region.Select(RootOf).DistinctBy(state => state.Id).ToArray();
                     var ordered = (editLinkedParts == true
-                            ? region.Where(state => state.ParentLocalId != 0).Concat(region.Where(state => state.ParentLocalId == 0))
-                            : region.Where(state => state.ParentLocalId == 0))
+                            ? relevant.Where(state => state.ParentLocalId != 0).Concat(relevant.Where(state => state.ParentLocalId == 0))
+                            : relevant)
                         .Select(state => state.Id)
                         .ToArray();
                     foreach (var batch in ordered.Chunk(254))
@@ -460,9 +462,11 @@ namespace LibFopSLop.Client
                         await sendToRegion(region.Key, kind, SimMessages.ObjectHistory(agent.Agent, agent.Session, groupId, batch),
                             true, linked.Token).ConfigureAwait(false);
                     }
+
+                    submitted.AddRange(ordered);
                 }
 
-                publish(new ObjectHistoryRequestedEvent(redo, Array.AsReadOnly(states.Select(state => state.Id).ToArray())));
+                publish(new ObjectHistoryRequestedEvent(redo, Array.AsReadOnly(submitted.ToArray())));
             }
             finally
             {
@@ -2275,7 +2279,7 @@ namespace LibFopSLop.Client
 
                     foreach (var row in objects)
                     {
-                        if (row.IsAvatar == true || row.Id == Guid.Empty || AcceptSequence(region, row.LocalId, packet.Sequence) == false)
+                        if (row.IsAvatar == true || row.Id == Guid.Empty)
                         {
                             continue;
                         }
@@ -2354,7 +2358,6 @@ namespace LibFopSLop.Client
                         var key = (region, row.Id);
                         if (row.IsAvatar == true
                             || _localIds.TryGetValue(key, out var id) == false
-                            || (_sequences.TryGetValue(key, out var lastFull) == true && unchecked((int)(packet.Sequence - lastFull)) <= 0)
                             || (_terseSequences.TryGetValue(key, out var lastTerse) == true && unchecked((int)(packet.Sequence - lastTerse)) <= 0))
                         {
                             continue;
@@ -2484,22 +2487,21 @@ namespace LibFopSLop.Client
             }
         }
 
-        private bool AcceptSequence(ulong region, uint localId, uint sequence)
+        private WorldObjectSnapshot RootOf(WorldObjectSnapshot state)
         {
-            var key = (region, localId);
-            if (_sequences.TryGetValue(key, out var last) == true && unchecked((int)(sequence - last)) <= 0)
+            var current = state;
+            for (var depth = 0; depth < 32 && current.ParentLocalId != 0; depth++)
             {
-                return false;
+                if (_localIds.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parentId) == false
+                    || _objects.TryGetValue(parentId, out var parent) == false)
+                {
+                    break;
+                }
+
+                current = parent;
             }
 
-            if (_sequences.Count >= 32768 && _sequences.ContainsKey(key) == false)
-            {
-                publish(new ObjectOperationUnconfirmedEvent("Observe", null, "ObjectObservationCapacityExceeded"));
-                return false;
-            }
-
-            _sequences[key] = sequence;
-            return true;
+            return current;
         }
 
         private bool NearCreationRay(Vector3 position)

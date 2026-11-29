@@ -308,7 +308,7 @@ namespace LibFopSLop.Tests
                     <key>GroupData</key><array><map>
                     <key>GroupID</key><uuid>{group:D}</uuid>
                     <key>GroupInsigniaID</key><uuid>{insignia:D}</uuid>
-                    <key>GroupPowers</key><string>0x8000000000000002</string>
+                    <key>GroupPowers</key><binary>gAAAAAAAAAI=</binary>
                     <key>AcceptNotices</key><boolean>true</boolean>
                     <key>Contribution</key><integer>42</integer>
                     <key>GroupName</key><string>Fixture Group</string></map></array>

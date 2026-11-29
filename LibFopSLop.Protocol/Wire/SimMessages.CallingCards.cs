@@ -42,6 +42,19 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
+        /// <summary>Reads a relayed AcceptCallingCard/DeclineCallingCard reply's transaction id.</summary>
+        internal static bool TryReadCallingCardResponse(ReadOnlySpan<byte> body, out Guid transactionId)
+        {
+            transactionId = Guid.Empty;
+            if (body.Length < AgentDataSize + GuidSize)
+            {
+                return false;
+            }
+
+            transactionId = ReadGuid(body[AgentDataSize..]);
+            return true;
+        }
+
         /// <summary>AcceptCallingCard: the transaction id plus a variable folder block with the calling-card folder.</summary>
         internal static byte[] AcceptCallingCard(Guid agent, Guid session, Guid transactionId, Guid folderId)
         {

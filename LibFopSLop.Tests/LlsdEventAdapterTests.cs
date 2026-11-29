@@ -1,0 +1,124 @@
+using LibFopSLop.Client;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Wire;
+using System.Numerics;
+
+namespace LibFopSLop.Tests
+{
+    public sealed class LlsdEventAdapterTests
+    {
+        [Fact]
+        public void ParcelPropertiesLlsdReadsTemplateBlocksAndEqExtras()
+        {
+            var body = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map><key>ParcelData</key><array><map>
+                <key>RequestResult</key><integer>0</integer><key>SequenceID</key><integer>7</integer>
+                <key>LocalID</key><integer>42</integer><key>OwnerID</key><uuid>11111111-2222-3333-4444-555555555555</uuid>
+                <key>ParcelFlags</key><integer>9</integer><key>Name</key><string>Fixture parcel</string>
+                <key>Desc</key><string>Description</string><key>MusicURL</key><string>https://music.invalid/</string>
+                <key>MediaURL</key><string>https://media.invalid/</string>
+                <key>AABBMin</key><array><real>1</real><real>2</real><real>3</real></array>
+                <key>AABBMax</key><array><real>4</real><real>5</real><real>6</real></array>
+                <key>Bitmap</key><binary>AQIDBA==</binary><key>Area</key><integer>512</integer>
+                <key>ParcelPrimBonus</key><real>1.5</real><key>SeeAVs</key><boolean>true</boolean>
+                <key>AnyAVSounds</key><boolean>false</boolean><key>GroupAVSounds</key><boolean>true</boolean>
+                </map></array>
+                <key>RegionAllowAccessBlock</key><array><map><key>RegionAllowAccessOverride</key><boolean>true</boolean></map></array>
+                <key>ParcelEnvironmentBlock</key><array><map><key>ParcelEnvironmentVersion</key><integer>3</integer>
+                <key>RegionAllowEnvironmentOverride</key><boolean>true</boolean></map></array>
+                <key>MediaData</key><array><map><key>MediaDesc</key><string>EQ media</string>
+                <key>MediaType</key><string>text/html</string><key>MediaLoop</key><integer>1</integer></map></array>
+                </map></llsd>
+                """));
+
+            Assert.True(SimMessages.TryReadParcelPropertiesLlsd(body, out var parcel));
+            Assert.Equal(7, parcel.SequenceId);
+            Assert.Equal(42, parcel.LocalId);
+            Assert.Equal(Guid.Parse("11111111-2222-3333-4444-555555555555"), parcel.OwnerId);
+            Assert.Equal(9u, parcel.ParcelFlags);
+            Assert.Equal("Fixture parcel", parcel.Name);
+            Assert.Equal("https://media.invalid/", parcel.MediaUrl);
+            Assert.Equal(new Vector3(1, 2, 3), parcel.AabbMin);
+            Assert.Equal(new Vector3(4, 5, 6), parcel.AabbMax);
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, parcel.Bitmap);
+            Assert.Equal(512, parcel.Area);
+            Assert.Equal(1.5f, parcel.PrimBonus);
+            Assert.True(parcel.AllowAccessOverride);
+            Assert.Equal(3, parcel.ParcelEnvironmentVersion);
+            Assert.True(parcel.RegionAllowEnvironmentOverride);
+            Assert.Equal("EQ media", parcel.MediaDescription);
+            Assert.Equal("text/html", parcel.MediaType);
+            Assert.Equal(1, parcel.MediaLoop);
+        }
+
+        [Fact]
+        public void LandStatAndPlacesLlsdReadTemplateRows()
+        {
+            var land = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map><key>RequestData</key><array><map>
+                <key>ReportType</key><integer>1</integer><key>RequestFlags</key><integer>2</integer>
+                <key>TotalObjectCount</key><integer>3</integer></map></array>
+                <key>ReportData</key><array><map>
+                <key>TaskLocalID</key><integer>10</integer>
+                <key>TaskID</key><uuid>11111111-2222-3333-4444-555555555555</uuid>
+                <key>LocationX</key><real>1</real><key>LocationY</key><real>2</real><key>LocationZ</key><real>3</real>
+                <key>Score</key><real>0.5</real><key>TaskName</key><string>Object</string>
+                <key>OwnerName</key><string>Owner</string></map></array></map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadLandStatReplyLlsd(land, out var report));
+            Assert.Equal((1u, 2u, 3u), (report.ReportType, report.RequestFlags, report.TotalObjectCount));
+            var row = Assert.Single(report.Rows);
+            Assert.Equal((10u, 0.5f, "Object", "Owner"), (row.TaskLocalId, row.Score, row.TaskName, row.OwnerName));
+
+            var places = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map>
+                <key>AgentData</key><array><map><key>AgentID</key><uuid>aaaaaaaa-1111-2222-3333-444444444444</uuid>
+                <key>QueryID</key><uuid>bbbbbbbb-1111-2222-3333-444444444444</uuid></map></array>
+                <key>TransactionData</key><array><map><key>TransactionID</key><uuid>cccccccc-1111-2222-3333-444444444444</uuid></map></array>
+                <key>QueryData</key><array><map>
+                <key>OwnerID</key><uuid>dddddddd-1111-2222-3333-444444444444</uuid>
+                <key>Name</key><string>Place</string><key>Desc</key><string>Description</string>
+                <key>ActualArea</key><integer>1024</integer><key>BillableArea</key><integer>1024</integer>
+                <key>Flags</key><integer>1</integer><key>GlobalX</key><real>1000</real>
+                <key>GlobalY</key><real>2000</real><key>GlobalZ</key><real>30</real>
+                <key>SimName</key><string>Sandbox</string>
+                <key>SnapshotID</key><uuid>eeeeeeee-1111-2222-3333-444444444444</uuid>
+                <key>Dwell</key><real>4.5</real><key>Price</key><integer>10</integer></map></array></map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadPlacesReplyLlsd(places, out var reply));
+            Assert.Equal(Guid.Parse("bbbbbbbb-1111-2222-3333-444444444444"), reply.QueryId);
+            var place = Assert.Single(reply.Rows);
+            Assert.Equal(("Place", "Sandbox", 4.5f), (place.Name, place.SimName, place.Dwell));
+        }
+
+        [Fact]
+        public void TeleportFinishCrossedRegionAndEnableSimulatorLlsdReadEndpoints()
+        {
+            var finish = LlsdXml.Read(System.Xml.Linq.XDocument.Parse($"""
+                <llsd><map><key>Info</key><array><map>
+                <key>AgentID</key><uuid>{GridFixture.Agent:D}</uuid><key>LocationID</key><integer>1</integer>
+                <key>SimIP</key><binary>fwAAAQ==</binary><key>SimPort</key><integer>9000</integer>
+                <key>RegionHandle</key><binary>AQAAAAAAAAA=</binary>
+                <key>SeedCapability</key><string>https://example.invalid/seed</string>
+                <key>SimAccess</key><integer>2</integer><key>TeleportFlags</key><integer>16</integer>
+                </map></array></map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadTeleportFinishLlsd(finish, out var teleport));
+            Assert.Equal(GridFixture.Agent, teleport.AgentId);
+            Assert.Equal(2, teleport.SimAccess);
+            Assert.Equal(16u, teleport.TeleportFlags);
+            Assert.Equal(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("127.0.0.1"), 9000), teleport.Simulator.EndPoint);
+            Assert.Equal(0x0100000000000000UL, teleport.Simulator.RegionHandle);
+
+            var enable = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map><key>SimulatorInfo</key><array><map>
+                <key>Handle</key><binary>AQAAAAAAAAA=</binary>
+                <key>IP</key><binary>fwAAAQ==</binary><key>Port</key><integer>9001</integer>
+                </map></array></map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadEnableSimulatorLlsd(enable, out var simulator));
+            Assert.Equal(9001, simulator.EndPoint.Port);
+            Assert.Equal(0x0100000000000000UL, simulator.RegionHandle);
+        }
+    }
+}

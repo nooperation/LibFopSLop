@@ -71,10 +71,36 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("UnmutedChatNotDelivered");
             }
 
+            // The viewer auto-removes an agent mute when an IM is sent to that agent (llimview.cpp:2090-2107).
+            using var autoRemoved = owner.Subscribe<MuteListAutoRemovedEvent>();
+            await owner.Chat.AddServerMuteAsync(observer.Avatar.Id, label, ObjectMuteType.Agent, 0, token);
+            await owner.Chat.SendDirectAsync(observer.Avatar.Id, "LibFopSLop mute auto-remove " + nonce, token);
+            var autoRemoveCode = "AutoRemoveNotObserved";
+            using (var autoDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+            {
+                try
+                {
+                    await foreach (var removed in autoRemoved.ReadAllAsync(autoDeadline.Token))
+                    {
+                        if (removed.AgentId == observer.Avatar.Id)
+                        {
+                            autoRemoveCode = owner.Chat.ServerMutes.Any(mute => mute.Id == observer.Avatar.Id)
+                                ? "AutoRemoveEventButMuteStillListed"
+                                : "ImAutoRemovedMute";
+                            break;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "mute-chat",
                 code = "MutedChatSuppressedAndUnmutedChatDelivered",
+                autoRemove = autoRemoveCode,
                 mutedName = label,
                 mutedTextHeard = false,
                 unmutedTextHeard = true,

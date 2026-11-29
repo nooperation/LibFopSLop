@@ -72,6 +72,9 @@ namespace LibFopSLop.Client
         private long _mismatchedMovementReplies;
         private long _invalidLogoutReplies;
         private bool _ready;
+        private bool _everReady;
+        private int _regionCircuitGeneration;
+        private TimeSpan _regionReadyDeadline;
         private bool _closing;
         private bool _logoutReply;
         private LogoutOutcome? _outcome;
@@ -723,6 +726,13 @@ namespace LibFopSLop.Client
                 case MessageId.OfferCallingCard when _ready == true && _closing == false:
                     ObserveCallingCardOffer(packet, login.RegionHandle);
                     break;
+                case MessageId.AcceptCallingCard or MessageId.DeclineCallingCard when _ready == true && _closing == false:
+                    if (SimMessages.TryReadCallingCardResponse(packet.Body, out var cardTransaction) == true)
+                    {
+                        _events.TryWrite(new CallingCardResponseEvent(cardTransaction, packet.Message == MessageId.AcceptCallingCard));
+                    }
+
+                    break;
                 case MessageId.AvatarGroupsReply when _ready == true && _closing == false:
                     ObserveAvatarGroups(packet, login);
                     break;
@@ -937,6 +947,7 @@ namespace LibFopSLop.Client
             }
 
             _ready = true;
+            _everReady = true;
             Publish(ConnectionStage.RegionEntered);
             _events.TryWrite(new RegionEnteredEvent(_regionName, login.RegionHandle) { Flags = _regionFlags });
             if (_avatarPosition is { } position)
@@ -1018,6 +1029,11 @@ namespace LibFopSLop.Client
             _startupChat.Enqueue(update);
         }
 
+        private static readonly Guid TalkAnimation = new("5c682a95-6da4-a463-0bf6-0f5b7be129d1");
+        private static readonly Guid WhisperAnimation = new("7693f268-06c7-ea71-fa21-2b30d6533f8f");
+        private static readonly Guid ShoutAnimation = new("6bd01860-4ebd-127a-bb3d-d1427e8e0c42");
+        private static readonly Guid TypingAnimation = new("c541c47f-e0c0-058b-ad1a-d6ae3a4584d9");
+
         private void HandleChat(SendChat request)
         {
             if (request.Token.IsCancellationRequested)
@@ -1036,6 +1052,30 @@ namespace LibFopSLop.Client
             {
                 request.Completion.TrySetException(new InvalidOperationException("Too many chat messages are awaiting simulator ACKs."));
                 return;
+            }
+
+            Guid animation = Guid.Empty;
+            var animate = true;
+            if (request.Target == Guid.Empty && request.Conference == false && request.Channel == 0)
+            {
+                animation = request.Kind switch
+                {
+                    NearbyChatKind.Normal => TalkAnimation,
+                    NearbyChatKind.Whisper => WhisperAnimation,
+                    NearbyChatKind.Shout => ShoutAnimation,
+                    (NearbyChatKind)4 => TypingAnimation,
+                    (NearbyChatKind)5 => TypingAnimation,
+                    _ => Guid.Empty,
+                };
+                animate = request.Kind != (NearbyChatKind)5;
+            }
+
+            if (animation != Guid.Empty)
+            {
+                // The nearby-chat UI starts the talk/whisper/shout or typing animation before sending the row
+                // (llfloaterimnearbychat.cpp:813-832, llagent.cpp:2167-2206).
+                _objectPackets.Add(_circuit.Send(MessageId.AgentAnimation,
+                    SimMessages.SetAnimation(login.Agent, login.Session, animation, animate), true, false, Now));
             }
 
             var sequence = request.Target == Guid.Empty
@@ -1057,13 +1097,20 @@ namespace LibFopSLop.Client
             _scriptDialogs.Expire();
             TickDisplayNames(now);
             TickOutfit(now);
+            TickFriendTracking(now);
             if (_closing && now >= _logoutDeadline)
             {
                 _outcome = _logoutReply ? LogoutOutcome.PeerConfirmed : LogoutOutcome.TimedOut;
                 return;
             }
 
-            if (!_closing && !_ready && now >= s_startupTimeout)
+            if (!_closing && !_ready && _everReady == true && now >= _regionReadyDeadline)
+            {
+                Fail("RegionPromotionTimeout");
+                return;
+            }
+
+            if (!_closing && !_ready && _everReady == false && now >= s_startupTimeout)
             {
                 var code = (_circuitConfirmed, _movement, _handshakeConfirmed) switch
                 {
@@ -1312,7 +1359,8 @@ namespace LibFopSLop.Client
             }
             catch (Exception error) when (IsTransportError(error))
             {
-                if (!token.IsCancellationRequested)
+                // A promotion disposes the previous transport; its receive loop ending is expected.
+                if (!token.IsCancellationRequested && ReferenceEquals(transport, Volatile.Read(ref _transport)))
                 {
                     _inbox.Writer.TryWrite(new NetworkFailed("CircuitReceiveFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
                 }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -26,6 +27,9 @@ namespace LibFopSLop.Client
     public sealed record ObjectMuteEntry(Guid Id, string Name, ObjectMuteType Type, uint Flags);
 
     public sealed record MuteListEntryUpdatedEvent(ObjectMuteEntry Entry) : ClientEvent;
+
+    /// <summary>The viewer auto-removed a mute because this agent was IM'd, paid, or given an item.</summary>
+    public sealed record MuteListAutoRemovedEvent(Guid AgentId, string Reason) : ClientEvent;
 
     public sealed record MuteListEntryRemovedEvent(Guid Id) : ClientEvent;
 
@@ -210,6 +214,32 @@ namespace LibFopSLop.Client
                 .ToArray();
             CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryRemovedEvent(Guid.Empty));
+        }
+
+        /// <summary>
+        /// The viewer removes an agent-id mute when an IM of the heard dialog types is sent to that agent
+        /// (llimview.cpp:2090-2107). This is the synchronous actor-path form.
+        /// </summary>
+        internal void AutoRemoveMuteOnIm(Guid agentId, LoginData login)
+        {
+            if (agentId == Guid.Empty)
+            {
+                return;
+            }
+
+            var server = _serverMutes.FirstOrDefault(mute => mute.Id == agentId && mute.Type != ObjectMuteType.ByName);
+            _appliedMutes.TryRemove(agentId, out var applied);
+            if (server is null && applied is null)
+            {
+                return;
+            }
+
+            _serverMutes = _serverMutes.Where(mute => mute.Id != agentId).ToArray();
+            var name = server?.Name ?? applied?.Name ?? string.Empty;
+            _ = _circuit.Send(MessageId.RemoveMuteListEntry,
+                SimMessages.RemoveMuteListEntry(login.Agent, login.Session, agentId, name), true, false, Now);
+            CacheCurrentMutes();
+            _events.TryWrite(new MuteListAutoRemovedEvent(agentId, "IM"));
         }
 
         public async Task RemoveMuteAsync(Guid id, string name, CancellationToken token)

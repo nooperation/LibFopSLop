@@ -18,6 +18,8 @@ namespace LibFopSLop.Tests
                 using var offers = client.Subscribe<CallingCardOfferedEvent>();
                 await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
 
+                using var responses = client.Subscribe<CallingCardResponseEvent>();
+                await using var responseReader = responses.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var source = new Guid("aaaa5555-bbbb-6666-cccc-7777dddd8888");
                 var transactionId = new Guid("1234abcd-1234-abcd-1234-abcd1234abcd");
                 grid.Simulator.Send(MessageId.OfferCallingCard, 106, OfferBody(source, transactionId), PacketFlags.Reliable);
@@ -44,11 +46,33 @@ namespace LibFopSLop.Tests
                 var sent = await grid.Simulator.ExpectAsync(MessageId.OfferCallingCard, token);
                 Assert.Equal(recipient, new Guid(sent.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal(transactionId, new Guid(sent.Body.AsSpan(48, 16), bigEndian: true));
+
+                grid.Simulator.Send(MessageId.AcceptCallingCard, 107, ResponseBody(transactionId, folderId), PacketFlags.Reliable);
+                var accepted = await ExpectEventAsync<CallingCardResponseEvent>(responseReader, item => item.TransactionId == transactionId);
+                Assert.True(accepted.Accepted);
+                grid.Simulator.Send(MessageId.DeclineCallingCard, 108, ResponseBody(transactionId, null), PacketFlags.Reliable);
+                var declined = await ExpectEventAsync<CallingCardResponseEvent>(responseReader, item => item.TransactionId == transactionId && item.Accepted == false);
+                Assert.False(declined.Accepted);
             }
             finally
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+
+        private static byte[] ResponseBody(Guid transactionId, Guid? folderId)
+        {
+            var body = new byte[folderId is null ? 48 : 65];
+            GridFixture.Agent.ToByteArray(bigEndian: true).CopyTo(body, 0);
+            GridFixture.Session.ToByteArray(bigEndian: true).CopyTo(body, 16);
+            transactionId.ToByteArray(bigEndian: true).CopyTo(body, 32);
+            if (folderId is { } folder)
+            {
+                body[48] = 1;
+                folder.ToByteArray(bigEndian: true).CopyTo(body, 49);
+            }
+
+            return body;
         }
 
         private static byte[] OfferBody(Guid sourceId, Guid transactionId)
