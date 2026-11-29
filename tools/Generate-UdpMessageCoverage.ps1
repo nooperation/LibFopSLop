@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $false)]
     [string] $ViewerRoot = 'D:\libs\viewer',
 
@@ -339,26 +339,112 @@ $partial = @{
 # missing/blocked, rendered with <br> so the table cell shows a list. Add an entry only after
 # tracing the viewer path and the corresponding library path; unlisted reviewed messages show
 # AUDIT PENDING and become TODOs. The JSON file is the merge target for the per-message audit.
+#
+# Each JSON entry is either a plain note string (legacy form) or an object:
+#   { Status: Full|Partial|NotImplemented|OutOfScopeGod|OutOfScope|Dead, Note, LiveTest, LiveFeature, LiveNote }
+# Status overrides the code-presence status from the maps above; LiveTest records whether a live check proves the behavior.
 $deficiencyNotes = @{}
 $capabilityDeficiencyNotes = @{}
-if ((Test-Path -LiteralPath $DeficiencyPath -PathType Leaf) -eq $true)
+$eventQueueNotes = @{}
+$statusOverrides = @{}
+$capabilityStatusOverrides = @{}
+$eventQueueStatusOverrides = @{}
+$liveTests = @{}
+$capabilityLiveTests = @{}
+$eventQueueLiveTests = @{}
+$liveBaseline = @{}
+$liveBaselineDate = ''
+$crossCutting = @()
+
+function Import-AuditMap($source, $notes, $statuses, $live)
 {
-    $deficiencyData = Get-Content -LiteralPath $DeficiencyPath -Raw | ConvertFrom-Json
-    if ($null -ne $deficiencyData.Messages)
+    if ($null -eq $source)
     {
-        foreach ($property in $deficiencyData.Messages.PSObject.Properties)
-        {
-            $deficiencyNotes[$property.Name] = [string] $property.Value
-        }
+        return
     }
 
-    if ($null -ne $deficiencyData.Capabilities)
+    foreach ($property in $source.PSObject.Properties)
     {
-        foreach ($property in $deficiencyData.Capabilities.PSObject.Properties)
+        if ($property.Value -is [string])
         {
-            $capabilityDeficiencyNotes[$property.Name] = [string] $property.Value
+            $notes[$property.Name] = $property.Value
+            continue
+        }
+
+        $notes[$property.Name] = [string] $property.Value.Note
+        if ([string]::IsNullOrWhiteSpace([string] $property.Value.Status) -eq $false)
+        {
+            $statuses[$property.Name] = [string] $property.Value.Status
+        }
+
+        if ([string]::IsNullOrWhiteSpace([string] $property.Value.LiveTest) -eq $false)
+        {
+            $live[$property.Name] = [pscustomobject] @{
+                Status = [string] $property.Value.LiveTest
+                Feature = [string] $property.Value.LiveFeature
+                Note = [string] $property.Value.LiveNote
+            }
         }
     }
+}
+
+if ((Test-Path -LiteralPath $DeficiencyPath -PathType Leaf) -eq $true)
+{
+    $deficiencyData = Get-Content -LiteralPath $DeficiencyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Import-AuditMap $deficiencyData.Messages $deficiencyNotes $statusOverrides $liveTests
+    if ($deficiencyData.PSObject.Properties.Name -contains 'Capabilities')
+    {
+        Import-AuditMap $deficiencyData.Capabilities $capabilityDeficiencyNotes $capabilityStatusOverrides $capabilityLiveTests
+    }
+
+    if ($deficiencyData.PSObject.Properties.Name -contains 'EventQueue')
+    {
+        Import-AuditMap $deficiencyData.EventQueue $eventQueueNotes $eventQueueStatusOverrides $eventQueueLiveTests
+    }
+
+    if ($deficiencyData.PSObject.Properties.Name -contains 'CrossCutting')
+    {
+        $crossCutting = @($deficiencyData.CrossCutting)
+    }
+
+    if ($deficiencyData.PSObject.Properties.Name -contains 'LiveBaseline')
+    {
+        $liveBaselineDate = [string] $deficiencyData.LiveBaseline.Date
+        foreach ($property in $deficiencyData.LiveBaseline.Features.PSObject.Properties)
+        {
+            $liveBaseline[$property.Name] = $property.Value
+        }
+    }
+}
+
+$auditStatusNames = @{
+    'Full' = 'Implemented'
+    'Partial' = 'Partial'
+    'NotImplemented' = 'Not implemented'
+    'OutOfScopeGod' = 'Out of scope'
+    'OutOfScope' = 'Out of scope'
+    'Dead' = 'Out of scope'
+}
+
+function Resolve-AuditStatus([string] $auditStatus, [string] $note, [string] $fallback)
+{
+    if ([string]::IsNullOrWhiteSpace($auditStatus) -eq $true)
+    {
+        return $fallback
+    }
+
+    if ($auditStatusNames.ContainsKey($auditStatus) -eq $false)
+    {
+        throw "Unknown audit status '$auditStatus'."
+    }
+
+    $resolved = $auditStatusNames[$auditStatus]
+    if ($resolved -eq 'Implemented' -and $note -ne 'Fully implemented.')
+    {
+        return 'Partial'
+    }
+
+    return $resolved
 }
 
 $missingNotes = @{
@@ -664,7 +750,26 @@ $rows = foreach ($message in $messages)
         }
     }
 
-    if ($section -eq 'Viewer')
+    $audited = $false
+    if ($section -ne 'OutOfScope' -and $statusOverrides.ContainsKey($message.Name))
+    {
+        $audited = $true
+        $notes = $deficiencyNotes[$message.Name]
+        $status = Resolve-AuditStatus $statusOverrides[$message.Name] $notes $status
+    }
+    elseif ($section -ne 'Viewer' -and $section -ne 'OutOfScope' -and $deficiencyNotes.ContainsKey($message.Name))
+    {
+        $audited = $true
+        $notes = $deficiencyNotes[$message.Name]
+        if ($notes -eq 'Fully implemented.') { $status = 'Implemented' }
+        elseif ($notes.StartsWith('Out of scope', [System.StringComparison]::OrdinalIgnoreCase)) { $status = 'Out of scope' }
+        elseif ($status -eq 'Implemented') { $status = 'Partial' }
+    }
+
+    if ($audited)
+    {
+    }
+    elseif ($section -eq 'Viewer')
     {
         if ($status -eq 'Implemented' -or $status -eq 'Partial')
         {
@@ -703,7 +808,7 @@ $rows = foreach ($message in $messages)
     }
     elseif ($section -eq 'Deprecated' -and [string]::IsNullOrWhiteSpace($notes))
     {
-        $notes = 'No current LLUDP requirement: the template deprecates or UDP-blacklists this message.'
+        $notes = 'No LLUDP requirement: the template deprecates or UDP-blacklists this message and the audit found no EventQueueGet delivery the headless client needs.'
     }
     elseif ($section -eq 'Unverified' -and [string]::IsNullOrWhiteSpace($notes))
     {
@@ -716,7 +821,15 @@ $rows = foreach ($message in $messages)
     }
 
     $actionable = $true
-    if ($section -eq 'OutOfScope' -or $section -eq 'Deprecated')
+    if ($status -eq 'Out of scope')
+    {
+        $actionable = $false
+    }
+    elseif ($audited)
+    {
+        $actionable = $notes -ne 'Fully implemented.'
+    }
+    elseif ($section -eq 'OutOfScope' -or $section -eq 'Deprecated')
     {
         $actionable = $false
     }
@@ -733,6 +846,13 @@ $rows = foreach ($message in $messages)
         $actionable = $false
     }
 
+    $live = $null
+    if ($liveTests.ContainsKey($message.Name)) { $live = $liveTests[$message.Name] }
+    if ($audited -eq $false -and $section -ne 'Viewer' -and $status -eq 'Not implemented')
+    {
+        $status = 'Out of scope'
+    }
+
     [pscustomobject] @{
         Name = $message.Name
         Frequency = $message.Frequency
@@ -743,6 +863,7 @@ $rows = foreach ($message in $messages)
         Status = $status
         Notes = $notes
         Actionable = $actionable
+        Live = $live
     }
 }
 
@@ -753,6 +874,7 @@ $outOfScopeRows = @($rows | Where-Object Section -eq 'OutOfScope')
 $implementedCount = @($viewerRows | Where-Object Status -eq 'Implemented').Count
 $partialCount = @($viewerRows | Where-Object Status -eq 'Partial').Count
 $missingCount = @($viewerRows | Where-Object Status -eq 'Not implemented').Count
+$viewerOutOfScopeCount = @($viewerRows | Where-Object Status -eq 'Out of scope').Count
 $icons = @{
     'Implemented' = [string][char]0x2705
     'Partial' = [char]::ConvertFromUtf32(0x1F7E1)
@@ -779,6 +901,24 @@ $capabilitySource = (Get-ChildItem -Path $capabilitySourceRoots -Recurse -File |
     ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n"
 $capabilityRows = foreach ($name in $capabilityNames)
 {
+    $capabilityLive = $null
+    if ($capabilityLiveTests.ContainsKey($name)) { $capabilityLive = $capabilityLiveTests[$name] }
+
+    # An audited status wins over everything else: the per-capability audit traced the viewer and library paths.
+    if ($capabilityStatusOverrides.ContainsKey($name))
+    {
+        $note = $capabilityDeficiencyNotes[$name]
+        $fallback = if ($capabilityClassified.ContainsKey($name)) { $capabilityClassified[$name].Status } else { 'Implemented' }
+        $resolved = Resolve-AuditStatus $capabilityStatusOverrides[$name] $note $fallback
+        if ($resolved -eq 'Not implemented' -and $capabilityClassified.ContainsKey($name) -eq $false -and $capabilitySource.Contains('"' + $name + '"'))
+        {
+            $resolved = 'Partial'
+        }
+
+        [pscustomobject] @{ Name = $name; Status = $resolved; Note = $note; Live = $capabilityLive }
+        continue
+    }
+
     # An explicit classification wins over a mere name reference in code: seed-list-only,
     # estate/god-only and rendering-only capabilities must not appear implemented.
     if ($capabilityClassified.ContainsKey($name))
@@ -789,7 +929,7 @@ $capabilityRows = foreach ($name in $capabilityNames)
             $note = $capabilityDeficiencyNotes[$name]
         }
 
-        [pscustomobject] @{ Name = $name; Status = $capabilityClassified[$name].Status; Note = $note }
+        [pscustomobject] @{ Name = $name; Status = $capabilityClassified[$name].Status; Note = $note; Live = $capabilityLive }
         continue
     }
 
@@ -807,7 +947,7 @@ $capabilityRows = foreach ($name in $capabilityNames)
             }
         }
 
-        [pscustomobject] @{ Name = $name; Status = $capabilityStatus; Note = $note }
+        [pscustomobject] @{ Name = $name; Status = $capabilityStatus; Note = $note; Live = $capabilityLive }
         continue
     }
 
@@ -815,13 +955,72 @@ $capabilityRows = foreach ($name in $capabilityNames)
 }
 $capabilityImplementedCount = @($capabilityRows | Where-Object Status -eq 'Implemented').Count
 $capabilityPartialCount = @($capabilityRows | Where-Object Status -eq 'Partial').Count
+$capabilityMissingCount = @($capabilityRows | Where-Object Status -eq 'Not implemented').Count
 $capabilityOutOfScopeCount = @($capabilityRows | Where-Object Status -eq 'Out of scope').Count
 $capabilityTrackedCount = @($capabilityRows | Where-Object Status -eq 'Tracked').Count
 $capabilityIcons = @{
     'Implemented' = $icons['Implemented']
     'Partial' = $icons['Partial']
+    'Not implemented' = $icons['Not implemented']
     'Tracked' = $icons['Tracked']
     'Out of scope' = $icons['Out of scope']
+}
+
+$templateNames = [System.Collections.Generic.HashSet[string]]::new([string[]] @($messages | ForEach-Object Name))
+$eventQueueNames = [System.Collections.Generic.SortedSet[string]]::new()
+foreach ($name in $viewerHttp) { if ($templateNames.Contains($name) -eq $false) { [void] $eventQueueNames.Add($name) } }
+foreach ($name in $eventQueueNotes.Keys) { [void] $eventQueueNames.Add($name) }
+$eventQueueRows = foreach ($name in $eventQueueNames)
+{
+    $note = 'AUDIT PENDING: EventQueueGet event not yet re-examined against the viewer.'
+    $eqStatus = 'Not implemented'
+    if ($eventQueueNotes.ContainsKey($name))
+    {
+        $note = $eventQueueNotes[$name]
+        $eqStatus = Resolve-AuditStatus $eventQueueStatusOverrides[$name] $note $(if ($note -eq 'Fully implemented.') { 'Implemented' } else { 'Partial' })
+    }
+
+    $eqLive = $null
+    if ($eventQueueLiveTests.ContainsKey($name)) { $eqLive = $eventQueueLiveTests[$name] }
+    $evidence = if ($viewerHttp.Contains($name)) { 'HTTP handler' } else { 'Audit' }
+    [pscustomobject] @{ Name = $name; Status = $eqStatus; Note = $note; Live = $eqLive; Evidence = $evidence }
+}
+$eventQueueRows = @($eventQueueRows)
+
+$liveIcons = @{
+    'Verified' = [string][char]0x2705
+    'Weak' = [char]::ConvertFromUtf32(0x1F7E1)
+    'Missing' = [string][char]0x274C
+    'Manual' = [char]::ConvertFromUtf32(0x1F4E7)
+    'Blocked' = [char]::ConvertFromUtf32(0x1F512)
+    'NotApplicable' = '-'
+}
+
+function Format-Live($live)
+{
+    if ($null -eq $live)
+    {
+        return 'Unassessed'
+    }
+
+    if ($live.Status -eq 'NotApplicable')
+    {
+        return 'n/a'
+    }
+
+    $text = "$($liveIcons[$live.Status]) $($live.Status)"
+    if ([string]::IsNullOrWhiteSpace($live.Feature) -eq $false)
+    {
+        $features = ($live.Feature -split '[,; ]+' | Where-Object { $_ } | ForEach-Object {
+            $feature = $_
+            $baseline = ''
+            if ($liveBaseline.ContainsKey($feature)) { $baseline = " ($($liveBaseline[$feature].Result))" }
+            "``$feature``$baseline"
+        }) -join ', '
+        $text += " $features"
+    }
+
+    return $text
 }
 $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('# LLUDP message coverage')
@@ -835,19 +1034,30 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('- This is a source inventory, not a runtime capture. Send and handler sites can be conditional, and the scan does not resolve all dynamic dispatch or build flags. No confirmed viewer path is not proof that no client or server ever uses the message.')
 [void] $builder.AppendLine("- $($icons['Implemented']) **Implemented**: message-specific behavior exists for the supported headless feature. $($icons['Partial']) **Partial**: selected fields, directions, dialogs, or side effects. $($icons['Not implemented']) **Not implemented**: no message-specific behavior.")
 [void] $builder.AppendLine('- **Notes are deficiency-only.** `Fully implemented.` means the viewer path and the corresponding library path were traced and no missing behavior is known. Any other note lists what is missing, blocked, or not yet audited; `AUDIT PENDING` is not a completeness claim.')
+[void] $builder.AppendLine('- **Transport matters.** A handler that only consumes the LLUDP packet form of a message the server delivers over `EventQueueGet` never fires on the live grid; such rows are Partial or Not implemented even if the packet codec is correct. God-only features (god level > 0) are Out of scope; estate-manager, parcel-owner, L$ and e-mail features are in scope but may be Blocked or Manual for live testing.')
+[void] $builder.AppendLine("- **Live test** column: $($liveIcons['Verified']) Verified = a live feature asserts a server-observable result; $($liveIcons['Weak']) Weak = exercised but only send/ack or partial assertions; $($liveIcons['Missing']) Missing = no live check; $($liveIcons['Manual']) Manual = needs a human to confirm (for example e-mail delivery); $($liveIcons['Blocked']) Blocked = needs a fixture the test accounts lack; n/a = out of scope or dead. The feature name is followed by its result in the latest live baseline.")
 [void] $builder.AppendLine('- **Zero-coding is template-driven:** `ReliableCircuit` compresses only messages in `MessageEncoding`, generated from the viewer template `Zerocoded` column; caller preferences cannot force compression of an Unencoded message.')
-[void] $builder.AppendLine('- HTTP login, capabilities, AISv3, and event-queue messages are not LLUDP template packets and are tracked in `protocol-notes.md`, not this table.')
+[void] $builder.AppendLine('- HTTP login and AISv3 traffic are tracked in `protocol-notes.md`. Seed capabilities and EventQueueGet-only events have their own matrices below.')
 [void] $builder.AppendLine('- Rendering-only viewer behavior is intentionally outside the headless client''s scope. Appearance and object packets are marked only for the non-rendering state that LibFopSLop consumes.')
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Snapshot')
 [void] $builder.AppendLine()
 [void] $builder.AppendLine(('- Viewer checkout revision: `{0}`' -f $viewerRevision))
 [void] $builder.AppendLine("- Template messages: **$($rows.Count)**")
-[void] $builder.AppendLine("- [Viewer coverage](#viewer-coverage-matrix): **$($viewerRows.Count)** ($implementedCount implemented, $partialCount partial, $missingCount not implemented)")
+[void] $builder.AppendLine("- [Viewer coverage](#viewer-coverage-matrix): **$($viewerRows.Count)** ($implementedCount implemented, $partialCount partial, $missingCount not implemented, $viewerOutOfScopeCount out of scope)")
 [void] $builder.AppendLine("- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **$($deprecatedRows.Count)**")
 [void] $builder.AppendLine("- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **$($unverifiedRows.Count)**")
 [void] $builder.AppendLine("- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **$($outOfScopeRows.Count)**")
-[void] $builder.AppendLine("- [Capability coverage](#capability-coverage-matrix): **$($capabilityRows.Count)** seed names ($capabilityImplementedCount implemented, $capabilityPartialCount partial, $capabilityTrackedCount tracked, $capabilityOutOfScopeCount out of scope)")
+[void] $builder.AppendLine("- [Capability coverage](#capability-coverage-matrix): **$($capabilityRows.Count)** seed names ($capabilityImplementedCount implemented, $capabilityPartialCount partial, $capabilityMissingCount not implemented, $capabilityTrackedCount tracked, $capabilityOutOfScopeCount out of scope)")
+[void] $builder.AppendLine("- [EventQueueGet events](#eventqueueget-event-matrix): **$($eventQueueRows.Count)** ($(@($eventQueueRows | Where-Object Status -eq 'Implemented').Count) implemented, $(@($eventQueueRows | Where-Object Status -eq 'Partial').Count) partial, $(@($eventQueueRows | Where-Object Status -eq 'Not implemented').Count) not implemented, $(@($eventQueueRows | Where-Object Status -eq 'Out of scope').Count) out of scope)")
+$allLive = @($rows | ForEach-Object Live) + @($capabilityRows | ForEach-Object Live) + @($eventQueueRows | ForEach-Object Live) | Where-Object { $null -ne $_ }
+$liveSummary = ('Verified', 'Weak', 'Missing', 'Manual', 'Blocked') | ForEach-Object { $state = $_; "$(@($allLive | Where-Object Status -eq $state).Count) $($state.ToLowerInvariant())" }
+[void] $builder.AppendLine("- Live-test assessment (all matrices): $($liveSummary -join ', ')")
+if ($liveBaseline.Count -gt 0)
+{
+    $baselinePassed = @($liveBaseline.Values | Where-Object Result -eq 'Passed').Count
+    [void] $builder.AppendLine("- [Live feature baseline](#live-feature-baseline) ($liveBaselineDate): **$baselinePassed / $($liveBaseline.Count)** features passed")
+}
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Regeneration')
 [void] $builder.AppendLine()
@@ -867,20 +1077,21 @@ function Add-CoverageMatrix($title, $description, $sectionRows, [switch] $showLi
     [void] $builder.AppendLine()
     if ($showLifecycle)
     {
-        [void] $builder.AppendLine('| Message | Frequency | Wire ID | Lifecycle | Viewer evidence | Status | Notes |')
-        [void] $builder.AppendLine('|---|---|---|---|---|---|---|')
+        [void] $builder.AppendLine('| Message | Frequency | Wire ID | Lifecycle | Viewer evidence | Status | Live test | Notes |')
+        [void] $builder.AppendLine('|---|---|---|---|---|---|---|---|')
     }
     else
     {
-        [void] $builder.AppendLine('| Message | Frequency | Wire ID | Viewer evidence | Status | Notes |')
-        [void] $builder.AppendLine('|---|---|---|---|---|---|')
+        [void] $builder.AppendLine('| Message | Frequency | Wire ID | Viewer evidence | Status | Live test | Notes |')
+        [void] $builder.AppendLine('|---|---|---|---|---|---|---|')
     }
 
     foreach ($row in $sectionRows)
     {
         $lifecycle = if ($showLifecycle) { " $($row.Lifecycle) |" } else { '' }
         $status = "$($icons[$row.Status]) $($row.Status)"
-        [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Frequency) | ``$($row.WireId)`` |$lifecycle $($row.Evidence) | $status | $($row.Notes) |")
+        $liveText = if ($null -eq $row.Live -and $row.Status -eq 'Out of scope') { 'n/a' } else { Format-Live $row.Live }
+        [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Frequency) | ``$($row.WireId)`` |$lifecycle $($row.Evidence) | $status | $liveText | $($row.Notes) |")
     }
 
     [void] $builder.AppendLine()
@@ -899,15 +1110,45 @@ $capabilityIntro = 'HTTP capabilities from the viewer seed list (`LibFopSLop.Pro
     $icons['Out of scope'] + ' **Out of scope** is deliberately unimplemented; all carry the reason from `protocol-notes.md`. Notes are deficiency-only: `AUDIT PENDING` is not a completeness claim.'
 [void] $builder.AppendLine($capabilityIntro)
 [void] $builder.AppendLine()
-[void] $builder.AppendLine('| Capability | Status | Notes |')
-[void] $builder.AppendLine('|---|---|---|')
+[void] $builder.AppendLine('| Capability | Status | Live test | Notes |')
+[void] $builder.AppendLine('|---|---|---|---|')
 foreach ($row in ($capabilityRows | Sort-Object Status, Name))
 {
     $status = "$($capabilityIcons[$row.Status]) $($row.Status)"
-    [void] $builder.AppendLine("| ``$($row.Name)`` | $status | $($row.Note) |")
+    $liveText = if ($null -eq $row.Live -and $row.Status -eq 'Out of scope') { 'n/a' } else { Format-Live $row.Live }
+    [void] $builder.AppendLine("| ``$($row.Name)`` | $status | $liveText | $($row.Note) |")
 }
 
 [void] $builder.AppendLine()
+[void] $builder.AppendLine('## EventQueueGet event matrix')
+[void] $builder.AppendLine()
+[void] $builder.AppendLine('Events delivered over the `EventQueueGet` capability: the viewer''s `"/message/<Name>"` LLHTTPRegistration nodes that have no template entry, plus the EventQueue form of template messages whose EQ handling differs from the packet path (those rows track only the EQ adapter; the packet row above tracks the message logic). The viewer runs the same template handler for both transports (`indra/newview/lleventpoll.cpp` -> `LLMessageSystem::dispatch` -> `LLMessageHandlerBridge`), so a template message the server sends only over EQ is effectively unimplemented until `DispatchEventBatch` routes it.')
+[void] $builder.AppendLine()
+[void] $builder.AppendLine('| Event | Viewer evidence | Status | Live test | Notes |')
+[void] $builder.AppendLine('|---|---|---|---|---|')
+foreach ($row in $eventQueueRows)
+{
+    $status = "$($capabilityIcons[$row.Status]) $($row.Status)"
+    [void] $builder.AppendLine("| ``$($row.Name)`` | $($row.Evidence) | $status | $(Format-Live $row.Live) | $($row.Note) |")
+}
+
+[void] $builder.AppendLine()
+if ($liveBaseline.Count -gt 0)
+{
+    [void] $builder.AppendLine('## Live feature baseline')
+    [void] $builder.AppendLine()
+    [void] $builder.AppendLine("Result of running every registered ``LibFopSLop.LiveTests`` feature with ``--bots 2`` on $liveBaselineDate (``money-gift`` and ``object-buy`` skipped because they spend L$). ``Passed`` means the feature's own assertions passed; see the Live test columns for whether those assertions actually prove server-side behavior.")
+    [void] $builder.AppendLine()
+    [void] $builder.AppendLine('| Feature | Result | Failure codes | Seconds |')
+    [void] $builder.AppendLine('|---|---|---|---|')
+    foreach ($feature in ($liveBaseline.Keys | Sort-Object))
+    {
+        $entry = $liveBaseline[$feature]
+        [void] $builder.AppendLine("| ``$feature`` | $($entry.Result) | $($entry.Failures) | $($entry.Seconds) |")
+    }
+
+    [void] $builder.AppendLine()
+}
 
 $outputDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($OutputPath))
 [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
@@ -917,14 +1158,33 @@ $todoRows = @($rows | Where-Object { $_.Actionable -eq $true -and $_.Notes -ne '
     Sort-Object Section, Name)
 $todoCapabilities = @($capabilityRows | Where-Object { $_.Status -ne 'Out of scope' -and $_.Note -ne 'Fully implemented.' } |
     Sort-Object Status, Name)
+$todoEvents = @($eventQueueRows | Where-Object { $_.Status -ne 'Out of scope' -and $_.Note -ne 'Fully implemented.' })
+$liveTodo = @(
+    foreach ($row in $rows) { if ($null -ne $row.Live -and $row.Status -ne 'Out of scope' -and $row.Live.Status -in 'Weak', 'Missing', 'Manual', 'Blocked') { [pscustomobject] @{ Kind = 'Message'; Name = $row.Name; Live = $row.Live } } }
+    foreach ($row in $capabilityRows) { if ($null -ne $row.Live -and $row.Status -ne 'Out of scope' -and $row.Live.Status -in 'Weak', 'Missing', 'Manual', 'Blocked') { [pscustomobject] @{ Kind = 'Capability'; Name = $row.Name; Live = $row.Live } } }
+    foreach ($row in $eventQueueRows) { if ($null -ne $row.Live -and $row.Status -ne 'Out of scope' -and $row.Live.Status -in 'Weak', 'Missing', 'Manual', 'Blocked') { [pscustomobject] @{ Kind = 'EventQueue'; Name = $row.Name; Live = $row.Live } } }
+)
 $todoBuilder = [System.Text.StringBuilder]::new()
 [void] $todoBuilder.AppendLine('# Coverage TODOs')
 [void] $todoBuilder.AppendLine()
-[void] $todoBuilder.AppendLine("Generated from ``docs/udp-message-coverage.md`` at viewer revision ``$viewerRevision``. A checked item means the note in the coverage matrix is ``Fully implemented.``; out-of-scope entries are excluded. Every unchecked item is a verified deficiency or an audit-pending item.")
+[void] $todoBuilder.AppendLine("Generated by ``tools/Generate-UdpMessageCoverage.ps1`` from ``docs/coverage-deficiencies.json`` at viewer revision ``$viewerRevision``; do not edit by hand. Every unchecked item is a deficiency verified against the viewer source, or an audit-pending item. ``Fully implemented.`` and out-of-scope (god-only, rendering-only, dead) entries are excluded. Work the Cross-cutting section first: several message rows depend on it.")
 [void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine("- Cross-cutting TODOs: **$(@($crossCutting).Count)**")
 [void] $todoBuilder.AppendLine("- Message TODOs: **$($todoRows.Count)**")
 [void] $todoBuilder.AppendLine("- Capability TODOs: **$($todoCapabilities.Count)**")
-[void] $todoBuilder.AppendLine("- Blocked/out-of-scope messages excluded: **$(@($rows | Where-Object Actionable -eq $false).Count)**")
+[void] $todoBuilder.AppendLine("- EventQueueGet event TODOs: **$($todoEvents.Count)**")
+[void] $todoBuilder.AppendLine("- Live-test TODOs: **$($liveTodo.Count)** ($(@($liveTodo | Where-Object { $_.Live.Status -eq 'Missing' }).Count) missing, $(@($liveTodo | Where-Object { $_.Live.Status -eq 'Weak' }).Count) weak, $(@($liveTodo | Where-Object { $_.Live.Status -eq 'Manual' }).Count) manual, $(@($liveTodo | Where-Object { $_.Live.Status -eq 'Blocked' }).Count) blocked)")
+[void] $todoBuilder.AppendLine("- Non-actionable messages excluded: **$(@($rows | Where-Object Actionable -eq $false).Count)**")
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('## Cross-cutting')
+[void] $todoBuilder.AppendLine()
+foreach ($item in $crossCutting)
+{
+    [void] $todoBuilder.AppendLine("- [ ] $item")
+}
+
+[void] $todoBuilder.AppendLine('- [x] Object-addressed messages now use the owning object region host, including neighbour circuits, for reads, edits, selection, drag, task-inventory and deletion; scene observation keys local ids, update/terse sequences, cached misses and scene-tracker entities/kills by (region, local id) so equal ids in two regions stay distinct (offline-verified). Object creation ray/region selection remains tracked under ObjectAdd.')
+[void] $todoBuilder.AppendLine('- [x] Downloaded server mutes now filter chat, IM, notices, invitations, offers and lures with the viewer text-chat flag semantics and legacy by-name matching; server-loaded and legacy entries can be removed (offline-verified).')
 [void] $todoBuilder.AppendLine()
 [void] $todoBuilder.AppendLine('## Messages')
 [void] $todoBuilder.AppendLine()
@@ -944,10 +1204,31 @@ foreach ($row in $todoCapabilities)
 }
 
 [void] $todoBuilder.AppendLine()
-[void] $todoBuilder.AppendLine('## Cross-cutting')
+[void] $todoBuilder.AppendLine('## EventQueueGet events')
 [void] $todoBuilder.AppendLine()
-[void] $todoBuilder.AppendLine('- [x] Object-addressed messages now use the owning object region host, including neighbour circuits, for reads, edits, selection, drag, task-inventory and deletion; scene observation keys local ids, update/terse sequences, cached misses and scene-tracker entities/kills by (region, local id) so equal ids in two regions stay distinct (offline-verified). Object creation ray/region selection remains tracked under ObjectAdd.')
-[void] $todoBuilder.AppendLine('- [x] Downloaded server mutes now filter chat, IM, notices, invitations, offers and lures with the viewer text-chat flag semantics and legacy by-name matching; server-loaded and legacy entries can be removed (offline-verified).')
+foreach ($row in $todoEvents)
+{
+    $note = $row.Note.Replace('<br>', '; ')
+    [void] $todoBuilder.AppendLine("- [ ] ``$($row.Name)`` ($($row.Status)) - $note")
+}
+
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('## Live tests')
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('Each live check must assert a server-observable outcome (peer bot observes it, readback through another request, or reply content), not just a send or an ACK. Register new checks as `--feature <name>` in `LibFopSLop.LiveTests\Program.cs`. `Manual` items need the user to confirm the result out of band before the row can be marked verified; `Blocked` items need the named fixture first.')
+foreach ($state in 'Missing', 'Weak', 'Manual', 'Blocked')
+{
+    $items = @($liveTodo | Where-Object { $_.Live.Status -eq $state } | Sort-Object Kind, Name)
+    if ($items.Count -eq 0) { continue }
+    [void] $todoBuilder.AppendLine()
+    [void] $todoBuilder.AppendLine("### $state")
+    [void] $todoBuilder.AppendLine()
+    foreach ($item in $items)
+    {
+        $feature = if ([string]::IsNullOrWhiteSpace($item.Live.Feature)) { '' } else { " [``$($item.Live.Feature)``]" }
+        [void] $todoBuilder.AppendLine("- [ ] ``$($item.Name)`` ($($item.Kind))$feature - $($item.Live.Note)")
+    }
+}
 
 $todoDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($TodoPath))
 [System.IO.Directory]::CreateDirectory($todoDirectory) | Out-Null
