@@ -12,7 +12,7 @@ namespace LibFopSLop.Client
         private static readonly TimeSpan s_startupTimeout = TimeSpan.FromSeconds(55);
         private static readonly TimeSpan s_logoutTimeout = TimeSpan.FromSeconds(6);
         private static readonly TimeSpan s_pingInterval = TimeSpan.FromSeconds(5);
-        private static readonly TimeSpan s_idleTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan s_idleTimeout = TimeSpan.FromSeconds(100);
         private const int ChatLimit = 32;
         private const int StartupChatLimit = 32;
 
@@ -81,6 +81,7 @@ namespace LibFopSLop.Client
         private int _promoting;
         private int _disconnectQueued;
         private int _queuedChat;
+        private int _typing;
 
         public ClientSession(
             SessionServices services,
@@ -137,6 +138,23 @@ namespace LibFopSLop.Client
             return _motion.QueueMotionAsync(command, controls, duration, enabled, token);
         }
 
+        internal Task SetAgentStateAsync(byte state, byte flags, CancellationToken token)
+        {
+            return _motion.SetRenderStateAsync(state, flags, token);
+        }
+
+        /// <summary>Re-sends AgentThrottle with caller-supplied per-channel rates in Kbps.</summary>
+        public Task SetThrottleAsync(IReadOnlyList<float> ratesKbps, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(ratesKbps);
+            if (_login is not { } login)
+            {
+                throw new InvalidOperationException("Throttle requires a connected session.");
+            }
+
+            return QueueObjectPacketAsync(MessageId.AgentThrottle, SimMessages.Throttle(login.CircuitCode, login.Agent, login.Session, ratesKbps), token);
+        }
+
         public void RequestDisconnect()
         {
             if (Interlocked.Exchange(ref _disconnectQueued, 1) == 0)
@@ -145,7 +163,23 @@ namespace LibFopSLop.Client
             }
         }
 
-        public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, CancellationToken cancellationToken)
+        /// <summary>Sends the viewer's empty typing-state row, suppressing a repeat of the current state.</summary>
+        public async Task SendTypingAsync(bool typing, CancellationToken cancellationToken)
+        {
+            var desired = typing == true ? 1 : 0;
+            if (Interlocked.Exchange(ref _typing, desired) == desired)
+            {
+                return;
+            }
+
+            await SendChatAsync(string.Empty, (NearbyChatKind)(typing == true ? 4 : 5), Guid.Empty, false, 0, cancellationToken).ConfigureAwait(false);
+            if (_ready == true && _closing == false)
+            {
+                _motion.SetRenderState(typing == true ? (byte)2 : (byte)0);
+            }
+        }
+
+        public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, int channel, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _queuedChat) > ChatLimit)
             {
@@ -153,7 +187,7 @@ namespace LibFopSLop.Client
                 throw new InvalidOperationException("The chat queue is full.");
             }
 
-            var request = new SendChat(text, kind, target, conference, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            var request = new SendChat(text, kind, target, conference, channel, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
             if (!_inbox.Writer.TryWrite(request))
             {
                 Interlocked.Decrement(ref _queuedChat);
@@ -323,6 +357,7 @@ namespace LibFopSLop.Client
                 case NeighborPacket neighbor when _closing == false && _login is { } neighborLogin:
                     ObserveRegionChange(neighbor.Packet, neighborLogin);
                     ObserveRemoteTeleport(neighbor.Packet, neighborLogin);
+                    HandleNeighborPayload(neighbor.Packet, neighbor.RegionHandle, neighborLogin);
                     break;
                 case Incoming incoming:
                     try
@@ -575,13 +610,19 @@ namespace LibFopSLop.Client
                     {
                         _invalidMovementReplies++;
                     }
-                    else if (movement.Agent != login.Agent || movement.Session != login.Session || movement.RegionHandle != login.RegionHandle)
+                    else if (movement.RegionHandle != login.RegionHandle)
+                    {
+                        // The viewer force-disconnects when AgentMovementComplete names an unknown region.
+                        Fail("MovementRegionUnknown");
+                    }
+                    else if (movement.Agent != login.Agent || movement.Session != login.Session)
                     {
                         _mismatchedMovementReplies++;
                     }
                     else
                     {
                         _movement = movement;
+                        _avatarPosition = movement.Position;
                         Publish(ConnectionStage.MovementConfirmed);
                     }
 
@@ -651,7 +692,7 @@ namespace LibFopSLop.Client
                     ObserveDirectoryReply(packet, login);
                     break;
                 case MessageId.OfferCallingCard when _ready == true && _closing == false:
-                    ObserveCallingCardOffer(packet);
+                    ObserveCallingCardOffer(packet, login.RegionHandle);
                     break;
                 case MessageId.AvatarGroupsReply when _ready == true && _closing == false:
                     ObserveAvatarGroups(packet, login);
@@ -693,6 +734,11 @@ namespace LibFopSLop.Client
                 case MessageId.AvatarSitResponse when _ready == true && _closing == false:
                     if (SimMessages.TryReadSitResponse(packet.Body, out var sit) == true)
                     {
+                        if (_movement is { } sitMovement)
+                        {
+                            _motion.ClearFlying(login, sitMovement);
+                        }
+
                         _events.TryWrite(new AvatarSitResponseEvent(sit.ObjectId, sit.AutoPilot, sit.Position, sit.Rotation, sit.CameraEye, sit.CameraAt, sit.ForceMouselook));
                     }
 
@@ -736,10 +782,10 @@ namespace LibFopSLop.Client
                 case MessageId.SendXferPacket or MessageId.AbortXfer when _ready == true && _closing == false:
                     ObserveXfer(packet);
                     break;
-                case MessageId.EnableSimulator or MessageId.DisableSimulator when _ready == true && _closing == false:
+                case MessageId.EnableSimulator or MessageId.DisableSimulator when _login is not null && _closing == false:
                     ObserveRegionTransition(packet);
                     break;
-                case MessageId.CrossedRegion or MessageId.TeleportFinish or MessageId.TeleportStart when _ready == true && _closing == false:
+                case MessageId.CrossedRegion or MessageId.TeleportFinish or MessageId.TeleportStart or MessageId.TeleportCancel when _ready == true && _closing == false:
                     ObserveRegionChange(packet, login);
                     break;
                 case MessageId.ObjectProperties when _ready == true && _closing == false:
@@ -750,6 +796,14 @@ namespace LibFopSLop.Client
                     {
                         _events.TryWrite(new SimulatorAlertEvent(alert.Message, alert.Modal, alert.AgentOnly,
                             Array.AsReadOnly(alert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters)).ToArray())));
+                    }
+
+                    break;
+                case MessageId.KickUser when _closing == false:
+                    if (SimMessages.TryReadKickUser(packet.Body, out var kick) == true)
+                    {
+                        _events.TryWrite(new SimulatorKickEvent(kick.Reason));
+                        Fail("KickedBySimulator");
                     }
 
                     break;
@@ -772,7 +826,7 @@ namespace LibFopSLop.Client
                     ObserveFriendshipPacket(packet);
                     break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
-                    PublishInstantMessage(packet.Body, login.Agent);
+                    PublishInstantMessage(packet.Body, login.Agent, login.RegionHandle);
                     break;
                 case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.LeaveGroupReply when _ready && !_closing:
                     HandleGroupPacket(packet, login.Agent);
@@ -813,6 +867,9 @@ namespace LibFopSLop.Client
             }
 
             _motion.InitializeAvatar(login, movement);
+            // The viewer requests its full group/agent data and current balance once region entry completes.
+            _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
+            _circuit.Send(MessageId.MoneyBalanceRequest, SimMessages.RequestMoneyBalance(login.Agent, login.Session), true, true, Now);
             DrainOutput();
             if (_outcome is not null)
             {
@@ -830,7 +887,7 @@ namespace LibFopSLop.Client
             InitializeOutfit();
             while (_startupChat.TryDequeue(out var chat))
             {
-                if (_isChatMuted(chat.SourceId) == false && _isChatMuted(chat.OwnerId) == false)
+                if (IsMuted(chat.SourceId) == false && IsMuted(chat.OwnerId) == false)
                 {
                     _events.TryWrite(chat);
                 }
@@ -841,13 +898,19 @@ namespace LibFopSLop.Client
 
         private void PublishChat(byte[] body)
         {
-            if (!SimMessages.TryReadChat(body, out var chat) || chat.Audible == (byte)ChatAudibility.NotAudible || chat.ChatType is 4 or 5)
+            if (!SimMessages.TryReadChat(body, out var chat) || chat.Audible != (byte)ChatAudibility.Fully)
             {
                 return;
             }
 
-            if (_isChatMuted(chat.SourceId) == true || _isChatMuted(chat.OwnerId) == true)
+            if (IsMuted(chat.SourceId) == true || IsMuted(chat.OwnerId) == true)
             {
+                return;
+            }
+
+            if (chat.ChatType is 4 or 5)
+            {
+                _events.TryWrite(new NearbyChatTypingEvent(chat.SourceId, chat.ChatType == 4));
                 return;
             }
 
@@ -895,7 +958,7 @@ namespace LibFopSLop.Client
             }
 
             var sequence = request.Target == Guid.Empty
-                ? _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text, (byte)request.Kind), true, true, Now)
+                ? _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text, (byte)request.Kind, request.Channel), true, true, Now)
                 : SendInstantMessage(request, login);
             if (sequence is null)
             {
@@ -1222,7 +1285,7 @@ namespace LibFopSLop.Client
         private sealed record UnroutedDatagram(byte[] Datagram, System.Net.IPEndPoint Source) : Input;
         private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
-        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, CancellationToken Token, TaskCompletionSource Completion) : Input;
+        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel, CancellationToken Token, TaskCompletionSource Completion) : Input;
         private sealed record ChangeMotion(
             MotionCommand Command,
             MovementControls Controls,
@@ -1235,6 +1298,8 @@ namespace LibFopSLop.Client
             public System.Numerics.Quaternion TargetRotation { get; init; }
             public uint SeatLocalId { get; init; }
             public CancellationToken ApproachOwner { get; init; }
+            public byte State { get; init; }
+            public byte Flags { get; init; }
         }
         private sealed record OutputFlushed : Input;
         private sealed record Output(byte[]? Datagram);

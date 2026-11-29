@@ -29,6 +29,63 @@ namespace LibFopSLop.Protocol.Http
             throw InvalidCapability(status);
         }
 
+        /// <summary>Reads several display names, splitting ids into requests whose query stays under 4096 characters.</summary>
+        public async Task<IReadOnlyList<AvatarDisplayName>> GetDisplayNamesAsync(RegionCapabilities grants, IReadOnlyList<Guid> agents, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(agents);
+            var ids = agents.Distinct().ToArray();
+            if (ids.Length == 0 || ids.Contains(Guid.Empty))
+            {
+                throw new ArgumentException("At least one non-empty agent id is required.", nameof(agents));
+            }
+
+            var endpoint = grants.Find("GetDisplayNames") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            var baseQuery = new UriBuilder(endpoint).Query.TrimStart('?');
+            var batches = new List<List<Guid>>();
+            var current = new List<Guid>();
+            var length = baseQuery.Length;
+            foreach (var id in ids)
+            {
+                var addition = (current.Count == 0 ? 0 : 1) + 4 + 36;
+                if (current.Count > 0 && length + addition > 4096)
+                {
+                    batches.Add(current);
+                    current = [];
+                    length = baseQuery.Length;
+                }
+
+                current.Add(id);
+                length += addition;
+            }
+
+            if (current.Count > 0)
+            {
+                batches.Add(current);
+            }
+
+            var names = new List<AvatarDisplayName>(ids.Length);
+            foreach (var batch in batches)
+            {
+                var uri = new UriBuilder(endpoint);
+                var query = string.Join("&", batch.Select(id => "ids=" + id.ToString("D")));
+                uri.Query = baseQuery.Length == 0 ? query : baseQuery + "&" + query;
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
+                var (document, status) = await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+                if (ReadCapability(document!, status) is LlsdXml.Map map && Field(map, "agents") is LlsdXml.Array rows)
+                {
+                    foreach (var item in rows.Items)
+                    {
+                        if (item is LlsdXml.Map row && AgentId(row, "id") is { } id && ReadName(row, id) is { } name)
+                        {
+                            names.Add(name);
+                        }
+                    }
+                }
+            }
+
+            return names;
+        }
+
         public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct)
         {
             var endpoint = grants.Find("SetDisplayName") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
@@ -69,6 +126,11 @@ namespace LibFopSLop.Protocol.Http
         {
             var username = Text(row, "username") ?? Text(row, "sl_id");
             var displayName = Text(row, "display_name");
+            if (string.IsNullOrWhiteSpace(displayName) == true)
+            {
+                displayName = username;
+            }
+
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(displayName))
             {
                 return null;

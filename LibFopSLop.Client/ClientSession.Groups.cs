@@ -13,6 +13,11 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, Guid> _groupChats = new();
         private readonly ConcurrentDictionary<Guid, GroupRead> _groupReads = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupLeaves = new();
+        private readonly ConcurrentDictionary<Guid, GroupMembershipEvent> _groupMemberships = new();
+        private volatile ActiveGroupEvent? _activeGroup;
+
+        internal ActiveGroupEvent? ActiveGroup => _activeGroup;
+        internal IReadOnlyList<GroupMembershipEvent> GroupMemberships => _groupMemberships.Values.ToArray();
 
         public bool IsGroupChatOpen(Guid group)
         {
@@ -313,6 +318,19 @@ namespace LibFopSLop.Client
                     if (success)
                     {
                         _groupChats.TryRemove(group, out _);
+                        _groupMemberships.TryRemove(group, out _);
+                        if (_activeGroup?.GroupId == group)
+                        {
+                            _activeGroup = null;
+                            _events.TryWrite(new ActiveGroupEvent(Guid.Empty));
+                        }
+
+                        _events.TryWrite(new GroupMembershipEndedEvent(group));
+                        if (_login is { } login && _ready == true && _closing == false)
+                        {
+                            // The viewer refreshes all group/agent data after leaving a group.
+                            _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
+                        }
                     }
 
                     if (_groupLeaves.TryGetValue(group, out var leave))
@@ -326,9 +344,16 @@ namespace LibFopSLop.Client
 
             if (packet.Message == MessageId.AgentDataUpdate)
             {
-                if (SimMessages.TryReadActiveGroup(packet.Body, agent, out var group))
+                if (SimMessages.TryReadActiveGroupDetails(packet.Body, agent, out var group))
                 {
-                    _events.TryWrite(new ActiveGroupEvent(group));
+                    var update = new ActiveGroupEvent(group.GroupId)
+                    {
+                        GroupTitle = group.GroupTitle,
+                        GroupPowers = group.GroupPowers,
+                        GroupName = group.GroupName,
+                    };
+                    _activeGroup = group.GroupId == Guid.Empty ? null : update;
+                    _events.TryWrite(update);
                 }
 
                 return;
@@ -395,13 +420,34 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            foreach (var row in groups.Items.OfType<LlsdXml.Map>())
+            var newGroups = body.Entries.GetValueOrDefault("NewGroupData") as LlsdXml.Array;
+            for (var index = 0; index < groups.Items.Count; index++)
             {
-                var group = ConversationId(row, "GroupID");
-                if (group != Guid.Empty)
+                if (groups.Items[index] is not LlsdXml.Map row)
                 {
-                    _events.TryWrite(new GroupMembershipEvent(group, ConversationText(row, "GroupName") ?? string.Empty));
+                    continue;
                 }
+
+                var group = ConversationId(row, "GroupID");
+                if (group == Guid.Empty)
+                {
+                    continue;
+                }
+
+                bool? listInProfile = newGroups is not null && index < newGroups.Items.Count
+                    && newGroups.Items[index] is LlsdXml.Map newGroup
+                    ? ConversationBool(newGroup, "ListInProfile")
+                    : null;
+                var membership = new GroupMembershipEvent(group, ConversationText(row, "GroupName") ?? string.Empty)
+                {
+                    InsigniaId = ConversationId(row, "GroupInsigniaID"),
+                    GroupPowers = ConversationUInt64(row, "GroupPowers"),
+                    AcceptNotices = ConversationBool(row, "AcceptNotices") == true,
+                    Contribution = ConversationInt(row, "Contribution"),
+                    ListInProfile = listInProfile,
+                };
+                _groupMemberships[group] = membership;
+                _events.TryWrite(membership);
             }
         }
 
@@ -445,13 +491,30 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            if (_groupMemberships.TryRemove(group, out _) == false)
+            {
+                // The viewer ignores a drop for a group that is not in its membership list.
+                return;
+            }
+
             if (_groupStarts.TryRemove(group, out var start))
             {
                 start.TrySetException(new GroupException("GroupMembershipEnded"));
             }
 
             _groupChats.TryRemove(group, out _);
+            if (_activeGroup?.GroupId == group)
+            {
+                _activeGroup = null;
+                _events.TryWrite(new ActiveGroupEvent(Guid.Empty));
+            }
+
             _events.TryWrite(new GroupMembershipEndedEvent(group));
+            if (_login is { } login && _ready == true && _closing == false)
+            {
+                // The viewer refreshes all group/agent data after an AgentDropGroup event.
+                _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
+            }
         }
 
         private sealed record GroupCommand(MessageId Kind, byte[] Body, CancellationToken Token, TaskCompletionSource Sent) : Input;

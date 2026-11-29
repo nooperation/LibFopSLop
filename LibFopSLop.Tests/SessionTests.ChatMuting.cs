@@ -58,7 +58,59 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] NearbyObjectChat(Guid owner, Guid objectId, string text)
+        [Fact]
+        public async Task TypingIndicatorsArePublishedAndMutedSourcesAreDropped()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var typing = client.Subscribe<NearbyChatTypingEvent>();
+            using var nearby = client.Subscribe<NearbyChatEvent>();
+            await using var reader = typing.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var nearbyReader = nearby.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var source = Guid.Parse("55555555-5555-5555-5555-555555555555");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 104,
+                    NearbyObjectChat(source, source, "barely", audible: (byte)ChatAudibility.Barely));
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 105, NearbyObjectChat(source, source, "fully", audible: (byte)ChatAudibility.Fully));
+                Assert.Equal("fully", (await ExpectEventAsync<NearbyChatEvent>(nearbyReader, _ => true)).Text);
+
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 106, NearbyObjectChat(source, source, string.Empty, chatType: 4));
+                var started = await ExpectEventAsync<NearbyChatTypingEvent>(reader, _ => true);
+                Assert.True(started.Typing);
+                Assert.Equal(source, started.SourceId);
+
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 107, NearbyObjectChat(source, source, string.Empty, chatType: 5));
+                var stopped = await ExpectEventAsync<NearbyChatTypingEvent>(reader, _ => true);
+                Assert.False(stopped.Typing);
+
+                client.Chat.Mute(source);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 108, NearbyObjectChat(source, source, string.Empty, chatType: 4));
+                grid.Simulator.Send(MessageId.StartPingCheck, 109, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                client.Chat.Unmute(source);
+
+                await client.Chat.SendTypingAsync(true, token);
+                var typingRow = await grid.Simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                Assert.Equal(0, typingRow.Body[32]);
+                Assert.Equal(4, typingRow.Body[34]);
+                grid.Simulator.Ack(110, typingRow.Sequence);
+                await client.Chat.SendTypingAsync(false, token);
+                var stoppedRow = await grid.Simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                Assert.Equal(5, stoppedRow.Body[34]);
+                grid.Simulator.Ack(111, stoppedRow.Sequence);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] NearbyObjectChat(Guid owner, Guid objectId, string text, byte chatType = (byte)NearbyChatKind.Normal,
+            byte audible = (byte)ChatAudibility.Fully)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -68,8 +120,8 @@ namespace LibFopSLop.Tests
             writer.Write(objectId.ToByteArray(bigEndian: true));
             writer.Write(owner.ToByteArray(bigEndian: true));
             writer.Write((byte)ChatSource.Object);
-            writer.Write((byte)NearbyChatKind.Normal);
-            writer.Write((byte)ChatAudibility.Fully);
+            writer.Write(chatType);
+            writer.Write(audible);
             writer.Write(new byte[12]);
             var message = Encoding.UTF8.GetBytes(text + "\0");
             writer.Write(checked((ushort)message.Length));

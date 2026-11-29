@@ -5,6 +5,10 @@ namespace LibFopSLop.Protocol.Wire
     public static partial class SimMessages
     {
         public const int XferMaximumPayload = 60_000;
+
+        /// <summary>LL_XFER_LARGE_PAYLOAD; the viewer rejects inbound packets larger than this plus four bytes.</summary>
+        public const int XferLargePayload = 7680;
+
         private const uint XferLastPacketFlag = 0x8000_0000;
         private const uint XferPacketNumberMask = 0x0FFF_FFFF;
 
@@ -40,6 +44,24 @@ namespace LibFopSLop.Protocol.Wire
             BinaryPrimitives.WriteUInt64LittleEndian(body, id);
             BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(sizeof(ulong)), result);
             return body;
+        }
+
+        /// <summary>Reads AbortXfer XferID { ID, Result }.</summary>
+        internal static bool TryReadAbortXfer(ReadOnlySpan<byte> body, out ulong id, out int result)
+        {
+            id = 0;
+            result = 0;
+            var reader = new FieldReader(body);
+            if (reader.TryUInt64(out var readId) == false
+                || reader.TryInt32(out var readResult) == false
+                || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            id = readId;
+            result = readResult;
+            return true;
         }
 
         /// <summary>Reads one SendXferPacket row: the xfer id, encoded packet number and payload bytes.</summary>

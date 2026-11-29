@@ -42,13 +42,28 @@ namespace LibFopSLop.Client
 
         internal void Reset()
         {
-            _objects.Clear();
+            lock (_gate)
+            {
+                _objects.Clear();
+                // LLUDP packet sequences and local IDs restart per circuit; stale tables would reject or
+                // misapply the new region's first updates.
+                _localIds.Clear();
+                _sequences.Clear();
+                _terseSequences.Clear();
+                _propertySequences.Clear();
+                _cachedRequests.Clear();
+                _textureEntries.Clear();
+                _mediaUrls.Clear();
+            }
+
             foreach (var state in _states.Values)
             {
                 state.TrySetException(new ObjectException("RegionChanged"));
             }
 
             _states.Clear();
+            _reads.Clear();
+            _deletes.Clear();
         }
         public IReadOnlyList<WorldObjectSnapshot> GetObserved()
         {
@@ -56,6 +71,35 @@ namespace LibFopSLop.Client
             {
                 return _objects.Values.ToArray();
             }
+        }
+
+        internal bool TryGetRegionHandle(Guid id, out ulong regionHandle)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(id, out var found))
+                {
+                    regionHandle = found.RegionHandle;
+                    return true;
+                }
+            }
+
+            regionHandle = 0;
+            return false;
+        }
+
+        internal bool TryGetObjectByLocalId(uint localId, out WorldObjectSnapshot found)
+        {
+            lock (_gate)
+            {
+                if (_localIds.TryGetValue(localId, out var id) == true && _objects.TryGetValue(id, out found!))
+                {
+                    return true;
+                }
+            }
+
+            found = null!;
+            return false;
         }
 
         public async Task<WorldObjectSnapshot> CreateAsync(ObjectCreation creation, CancellationToken cancellationToken)
@@ -1162,6 +1206,20 @@ namespace LibFopSLop.Client
             }
         }
 
+        internal bool TryGetObserved(Guid id, out WorldObjectSnapshot found)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(id, out found!) == true)
+                {
+                    return true;
+                }
+            }
+
+            found = null!;
+            return false;
+        }
+
         public void Observe(Packet packet, ulong region)
         {
             lock (_gate)
@@ -1322,10 +1380,9 @@ namespace LibFopSLop.Client
                     foreach (var localId in ids)
                     {
                         _cachedRequests.Remove(localId);
-                        if ((_terseSequences.TryGetValue(localId, out var lastTerse) == false || unchecked((int)(packet.Sequence - lastTerse)) > 0)
-                            && AcceptSequence(localId, packet.Sequence) == true
-                            && _localIds.TryGetValue(localId, out var id) == true)
+                        if (_localIds.TryGetValue(localId, out var id) == true)
                         {
+                            // The viewer applies every KillObject; a newer update never resurrects a killed row.
                             Remove(id, confirmedRemoval: true);
                         }
                     }

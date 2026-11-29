@@ -65,7 +65,7 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal("?experience_id=" + Allowed.ToString("D"), request.RequestUri.Query);
-                return GridFixture.Ok("<llsd><map><key>admin</key><boolean>1</boolean></map></llsd>");
+                return GridFixture.Ok("<llsd><map><key>status</key><boolean>1</boolean></map></llsd>");
             }));
 
             var lists = await http.GetAllowedExperiencesAsync(grants, token);

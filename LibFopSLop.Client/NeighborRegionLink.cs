@@ -36,6 +36,7 @@ namespace LibFopSLop.Client
         private readonly Guid _session;
         private readonly Action<ClientEvent> _publish;
         private readonly Action<Packet> _forward;
+        private readonly Action<ulong, string> _closed;
         private readonly uint _useCircuit;
         private Task? _receive;
         private Task? _send;
@@ -45,7 +46,8 @@ namespace LibFopSLop.Client
         private int _disposed;
 
         private NeighborRegionLink(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle, uint circuitCode,
-            Guid agent, Guid session, TimeProvider time, long started, CancellationToken token, Action<ClientEvent> publish, Action<Packet> forward)
+            Guid agent, Guid session, TimeProvider time, long started, CancellationToken token, Action<ClientEvent> publish,
+            Action<Packet> forward, Action<ulong, string> closed)
         {
             _transport = transport;
             EndPoint = endPoint;
@@ -56,6 +58,7 @@ namespace LibFopSLop.Client
             _started = started;
             _publish = publish;
             _forward = forward;
+            _closed = closed;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(circuitCode, agent, session), true, false, Now);
         }
@@ -69,9 +72,10 @@ namespace LibFopSLop.Client
         private TimeSpan Now => _time.GetElapsedTime(_started);
 
         internal static NeighborRegionLink Start(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle,
-            uint circuitCode, Guid agent, Guid session, TimeProvider time, long started, CancellationToken token, Action<ClientEvent> publish, Action<Packet> forward)
+            uint circuitCode, Guid agent, Guid session, TimeProvider time, long started, CancellationToken token,
+            Action<ClientEvent> publish, Action<Packet> forward, Action<ulong, string> closed)
         {
-            var link = new NeighborRegionLink(transport, endPoint, regionHandle, circuitCode, agent, session, time, started, token, publish, forward);
+            var link = new NeighborRegionLink(transport, endPoint, regionHandle, circuitCode, agent, session, time, started, token, publish, forward, closed);
             link.Drain();
             link._receive = Task.Run(link.ReceiveAsync);
             link._send = Task.Run(link.SendAsync);
@@ -111,7 +115,7 @@ namespace LibFopSLop.Client
             }
             catch (Exception error) when (error is IOException or ObjectDisposedException)
             {
-                _publish(new NeighborRegionClosedEvent(RegionHandle, "NeighborTransportFailed"));
+                _closed(RegionHandle, "NeighborTransportFailed");
             }
         }
 
@@ -119,10 +123,7 @@ namespace LibFopSLop.Client
         {
             switch (packet.Message)
             {
-                case MessageId.StartPingCheck when packet.Body.Length == 5:
-                    var pingId = packet.Body[0];
-                    Enqueue(MessageId.CompletePingCheck, [pingId], false, false);
-                    break;
+                // StartPingCheck is answered by ReliableCircuit itself; the link must not send a second reply.
                 case MessageId.RegionHandshake when HandshakeReceived == false:
                     if (SimMessages.TryReadHandshake(packet.Body, out _, out var name, out var flags) == false)
                     {
@@ -148,9 +149,16 @@ namespace LibFopSLop.Client
                     // Region transitions are addressed to the agent, not to this circuit; the session decides.
                     _forward(packet);
                     break;
+                case MessageId.DisableSimulator when packet.Body.Length == 0:
+                    _closed(RegionHandle, "NeighborDisabledBySimulator");
+                    break;
                 case MessageId.CloseCircuit when packet.Body.Length == 0:
-                    _publish(new NeighborRegionClosedEvent(RegionHandle, "NeighborClosedBySimulator"));
-                    _ = DisposeAsync();
+                    _closed(RegionHandle, "NeighborClosedBySimulator");
+                    break;
+                default:
+                    // The viewer keeps a full region object per neighbour. Forward the remaining traffic so the
+                    // session can apply child-region object updates and script/IM events with the right region.
+                    _forward(packet);
                     break;
             }
         }
@@ -170,7 +178,7 @@ namespace LibFopSLop.Client
             }
             catch (Exception error) when (error is IOException or ObjectDisposedException)
             {
-                _publish(new NeighborRegionClosedEvent(RegionHandle, "NeighborSendFailed"));
+                _closed(RegionHandle, "NeighborSendFailed");
             }
         }
 

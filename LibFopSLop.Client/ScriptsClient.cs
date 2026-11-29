@@ -89,6 +89,17 @@ namespace LibFopSLop.Client
         public IReadOnlyList<ScriptPermissionRequest> PendingPermissions => _client.GetConnectedSession().PendingScriptPermissions;
         public IReadOnlyList<ScriptDialogRequest> PendingDialogs => _client.GetConnectedSession().PendingScriptDialogs;
 
+        /// <summary>True while any script holds or passes on a control, matching LLAgent::anyControlGrabbed.</summary>
+        public bool AnyControlGrabbed => _client.GetConnectedSession().AnyControlGrabbed;
+
+        /// <summary>True when a script holds this control without passing it to the agent, matching LLAgent::isControlGrabbed.</summary>
+        public bool IsControlGrabbed(int controlIndex)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(controlIndex);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(controlIndex, 32);
+            return _client.GetConnectedSession().IsControlGrabbed(controlIndex);
+        }
+
         /// <summary>Queues revocation of this avatar's animation permissions on one object's scripts. Does not stop active animations or prove script readback.</summary>
         public Task RequestPermissionRevocationAsync(
             Guid objectId,
@@ -96,12 +107,29 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ValidateRevocablePermissions(permissions);
+            return _client.GetConnectedSession().RequestScriptPermissionRevocationAsync(objectId, permissions, cancellationToken);
+        }
+
+        /// <summary>
+        /// Queues revocation of this avatar's animation permissions on every script in the current region,
+        /// matching the viewer's region-id target. Does not stop active animations or prove script readback.
+        /// </summary>
+        public Task RequestRegionPermissionRevocationAsync(
+            ScriptPermissions permissions = ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations,
+            CancellationToken cancellationToken = default)
+        {
+            ValidateRevocablePermissions(permissions);
+            return _client.GetConnectedSession().RequestRegionScriptPermissionRevocationAsync(permissions, cancellationToken);
+        }
+
+        private static void ValidateRevocablePermissions(ScriptPermissions permissions)
+        {
             const ScriptPermissions Revocable = ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations;
             if (permissions == ScriptPermissions.None || (permissions & ~Revocable) != ScriptPermissions.None)
             {
                 throw new ArgumentOutOfRangeException(nameof(permissions), "The server supports revocation only for animation and animation-override permissions.");
             }
-            return _client.GetConnectedSession().RequestScriptPermissionRevocationAsync(objectId, permissions, cancellationToken);
         }
 
         /// <summary>Replies using the original button index and exact server label. Completion means reply queued, not script-observed chat.</summary>
@@ -141,7 +169,7 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, null, dismiss: true, cancellationToken);
         }
 
-        /// <summary>Explicitly grants a requested subset, or denies with None. Completion means reliable reply queued, not script-confirmed consent. Experience grants are unsupported.</summary>
+        /// <summary>Explicitly grants a requested subset, or denies with None. Completion means reliable reply queued, not script-confirmed consent.</summary>
         public Task AnswerPermissionsAsync(Guid requestId, ScriptPermissions permissions, CancellationToken cancellationToken = default)
         {
             if (requestId == Guid.Empty)

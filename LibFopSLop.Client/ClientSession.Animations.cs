@@ -6,9 +6,21 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private const int AnimationAvatarCapacity = 4096;
+        private static readonly Guid s_standUpAnimation = new("3da1d753-028a-5446-24f3-9c9b856d9422");
         private readonly Dictionary<Guid, uint> _avatarAnimationPackets = [];
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AvatarAnimationState> _avatarAnimationStates = new();
         private AvatarAnimationState? _selfAnimationState;
         private bool _animationLimitReported;
+
+        internal AvatarAnimationState? GetObservedAnimationState(Guid avatarId)
+        {
+            return _avatarAnimationStates.TryGetValue(avatarId, out var state) ? state : null;
+        }
+
+        internal IReadOnlyList<AvatarAnimationState> GetObservedAnimationStates()
+        {
+            return _avatarAnimationStates.Values.ToArray();
+        }
 
         private void ObserveAvatarAnimations(Packet packet, LoginData login)
         {
@@ -38,6 +50,7 @@ namespace LibFopSLop.Client
             var signals = animations.Select((animation, index) => new AvatarAnimationSignal(animation.Id, animation.Sequence,
                 index < sources.Length && sources[index] != Guid.Empty ? sources[index] : null)).ToArray();
             var state = new AvatarAnimationState(avatarId, packet.Sequence, Array.AsReadOnly(signals));
+            _avatarAnimationStates[avatarId] = state;
             if (avatarId == login.Agent)
             {
                 Volatile.Write(ref _selfAnimationState, state);
@@ -49,6 +62,11 @@ namespace LibFopSLop.Client
             }
 
             ObserveAttachmentAnimationSources(animations, sources);
+            if (_movement is { } movement && animations.Any(animation => animation.Id == s_standUpAnimation) == true)
+            {
+                _motion.ClearFlying(login, movement);
+            }
+
             _motion.ObserveJumpAnimations(animations);
         }
     }

@@ -30,6 +30,7 @@ namespace LibFopSLop.Client
 
         private ulong _pendingTeleportHandle;
         private int _teleportPending;
+        private volatile bool _teleportMoving;
         private TaskCompletionSource<RegionEnteredEvent>? _pendingTeleportCompletion;
 
         /// <summary>
@@ -204,11 +205,13 @@ namespace LibFopSLop.Client
                 case MessageId.TeleportStart:
                     if (SimMessages.TryReadTeleportStart(packet.Body, out var flags) == true)
                     {
+                        _teleportMoving = true;
                         _events.TryWrite(new RemoteTeleportStartedEvent(flags));
                     }
 
                     break;
                 case MessageId.TeleportFailed:
+                    _teleportMoving = false;
                     var handle = Volatile.Read(ref _pendingTeleportHandle);
                     if (Volatile.Read(ref _teleportPending) != 0
                         && SimMessages.TryReadTeleportFailure(packet.Body, out var failure) == true

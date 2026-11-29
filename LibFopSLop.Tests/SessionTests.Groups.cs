@@ -240,6 +240,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal("hello", text.Text);
 
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(3, $"""
+                    <map><key>message</key><string>AgentGroupDataUpdate</string><key>body</key><map>
+                    <key>AgentData</key><array><map><key>AgentID</key><uuid>{GridFixture.Agent:D}</uuid></map></array>
+                    <key>GroupData</key><array><map><key>GroupID</key><uuid>{group:D}</uuid>
+                    <key>GroupName</key><string>Fixture Group</string></map></array></map></map>
                     <map><key>message</key><string>AgentDropGroup</string><key>body</key><map>
                     <key>AgentData</key><array><map><key>AgentID</key><uuid>{GridFixture.Agent:D}</uuid><key>GroupID</key><uuid>{group:D}</uuid></map></array>
                     </map></map>
@@ -253,6 +257,104 @@ namespace LibFopSLop.Tests
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+        [Fact]
+        public async Task AgentDataUpdateSurfacesActiveGroupTitlePowersAndName()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var active = client.Subscribe<ActiveGroupEvent>();
+            await using var reader = active.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var group = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.AgentDataUpdate, 104, ActiveGroupBody(group, "Fixture Group", "Officer", 0x8000000000000002UL));
+                var update = await ExpectEventAsync<ActiveGroupEvent>(reader, _ => true);
+                Assert.Equal(group, update.GroupId);
+                Assert.Equal("Fixture Group", update.GroupName);
+                Assert.Equal("Officer", update.GroupTitle);
+                Assert.Equal(0x8000000000000002UL, update.GroupPowers);
+                Assert.Equal(update, client.Groups.ActiveGroup);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task AgentGroupDataUpdateSurfacesMembershipDetails()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var memberships = client.Subscribe<GroupMembershipEvent>();
+            await using var reader = memberships.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var group = Guid.NewGuid();
+            var insignia = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var poll = await grid.Polls.Reader.ReadAsync(token);
+                poll.Batch.SetResult(Batch(1, $"""
+                    <map><key>message</key><string>AgentGroupDataUpdate</string><key>body</key><map>
+                    <key>AgentData</key><array><map><key>AgentID</key><uuid>{GridFixture.Agent:D}</uuid></map></array>
+                    <key>GroupData</key><array><map>
+                    <key>GroupID</key><uuid>{group:D}</uuid>
+                    <key>GroupInsigniaID</key><uuid>{insignia:D}</uuid>
+                    <key>GroupPowers</key><string>0x8000000000000002</string>
+                    <key>AcceptNotices</key><boolean>true</boolean>
+                    <key>Contribution</key><integer>42</integer>
+                    <key>GroupName</key><string>Fixture Group</string></map></array>
+                    <key>NewGroupData</key><array><map><key>ListInProfile</key><boolean>true</boolean></map></array>
+                    </map></map>
+                    """));
+                var membership = await ExpectEventAsync<GroupMembershipEvent>(reader, _ => true);
+                Assert.Equal(group, membership.GroupId);
+                Assert.Equal("Fixture Group", membership.Name);
+                Assert.Equal(insignia, membership.InsigniaId);
+                Assert.Equal(0x8000000000000002UL, membership.GroupPowers);
+                Assert.True(membership.AcceptNotices);
+                Assert.Equal(42, membership.Contribution);
+                Assert.True(membership.ListInProfile);
+                Assert.Equal(membership, Assert.Single(client.Groups.Memberships));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] ActiveGroupBody(Guid group, string groupName, string groupTitle, ulong powers)
+        {
+            var firstName = "Fixture\0"u8.ToArray();
+            var lastName = "Resident\0"u8.ToArray();
+            var title = System.Text.Encoding.UTF8.GetBytes(groupTitle + '\0');
+            var name = System.Text.Encoding.UTF8.GetBytes(groupName + '\0');
+            var body = new byte[16 + 1 + firstName.Length + 1 + lastName.Length + 1 + title.Length + 16 + 8 + 1 + name.Length];
+            var offset = 0;
+            GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
+            offset += 16;
+            body[offset++] = checked((byte)firstName.Length);
+            firstName.CopyTo(body, offset);
+            offset += firstName.Length;
+            body[offset++] = checked((byte)lastName.Length);
+            lastName.CopyTo(body, offset);
+            offset += lastName.Length;
+            body[offset++] = checked((byte)title.Length);
+            title.CopyTo(body, offset);
+            offset += title.Length;
+            group.TryWriteBytes(body.AsSpan(offset), bigEndian: true, out _);
+            offset += 16;
+            BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(offset), powers);
+            offset += 8;
+            body[offset++] = checked((byte)name.Length);
+            name.CopyTo(body, offset);
+            return body;
         }
     }
 }

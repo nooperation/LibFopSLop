@@ -78,6 +78,24 @@ namespace LibFopSLop.Client
             return QueueMotionAsync(MotionCommand.Run, running, cancellationToken);
         }
 
+        /// <summary>Re-sends AgentThrottle with the viewer's fixed channel order (Resend, Land, Wind, Cloud, Task, Texture, Asset) in Kbps.</summary>
+        public Task SetThrottleAsync(IReadOnlyList<float> ratesKbps, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(ratesKbps);
+            return GetConnectedSession().SetThrottleAsync(ratesKbps, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets the AgentUpdate State byte (0 walking, 1 mouselook, 2 typing) and Flags (1 hide title,
+        /// 2 client autopilot), then sends one update immediately.
+        /// </summary>
+        public Task SetAgentStateAsync(byte state, byte flags = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(state, (byte)2);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(flags, (byte)3);
+            return GetConnectedSession().SetAgentStateAsync(state, flags, cancellationToken);
+        }
+
         public Task SetFlyingAsync(bool flying, CancellationToken cancellationToken = default)
         {
             return QueueMotionAsync(MotionCommand.Fly, flying, cancellationToken);

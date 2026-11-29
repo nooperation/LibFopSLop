@@ -114,8 +114,9 @@ namespace LibFopSLop.Protocol.Http
                 throw InvalidCapability(response.Status);
             }
 
-            if (Field(map, "llsd-lsl-syntax-version") is not LlsdXml.Scalar<int> version)
+            if (Field(map, "llsd-lsl-syntax-version") is not LlsdXml.Scalar<int> { Data: 2 } version)
             {
+                // LLViewerSyntaxID accepts only schema version 2.
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
             }
 

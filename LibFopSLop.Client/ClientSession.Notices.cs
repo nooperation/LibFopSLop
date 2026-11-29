@@ -22,6 +22,10 @@ namespace LibFopSLop.Client
             {
                 return;
             }
+            if (IsMuted(request.ObjectId) == true || IsMuted(request.OwnerId) == true)
+            {
+                return;
+            }
 
             _events.TryWrite(new LoadUrlRequestedEvent(request.ObjectName, request.ObjectId, request.OwnerId,
                 request.OwnerIsGroup, request.Message, request.Url));

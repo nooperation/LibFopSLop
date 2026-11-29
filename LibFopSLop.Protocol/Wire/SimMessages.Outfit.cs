@@ -8,19 +8,65 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] GestureState(Guid agent, Guid session, Guid item, Guid? asset)
         {
-            const int fixedFields = sizeof(uint) + BlockCountSize + GuidSize + sizeof(uint);
-            var assetBytes = asset.HasValue ? GuidSize : 0;
-            var body = AgentBody(agent, session, fixedFields + assetBytes);
-            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            writer.UInt32(0); // AgentData.Flags
-            writer.BlockCount(1); // Data
-            writer.Guid(item);
-            if (asset is { } assetId)
+            return GestureStateBatches(agent, session, [(item, asset)])[0];
+        }
+
+        /// <summary>
+        /// Builds ActivateGestures/DeactivateGestures packets with multiple Data rows, starting a new packet
+        /// once the viewer's 1200-byte send total is exceeded. Activate rows need an asset id; deactivate do not.
+        /// </summary>
+        internal static IReadOnlyList<byte[]> GestureStateBatches(Guid agent, Guid session, IReadOnlyList<(Guid Item, Guid? Asset)> gestures)
+        {
+            ArgumentNullException.ThrowIfNull(gestures);
+            if (gestures.Count == 0)
             {
-                writer.Guid(assetId); // ActivateGestures only.
+                return Array.Empty<byte[]>();
             }
 
-            writer.UInt32(0); // Data.GestureFlags
+            const int BaseSize = AgentDataSize + sizeof(uint) + BlockCountSize;
+            const int MaximumSendTotal = 1200;
+            var packets = new List<byte[]>();
+            var rows = new List<(Guid Item, Guid? Asset)>();
+            var sendTotal = BaseSize;
+            foreach (var gesture in gestures)
+            {
+                rows.Add(gesture);
+                sendTotal += GuidSize + (gesture.Asset.HasValue ? GuidSize : 0) + sizeof(uint);
+                if (sendTotal > MaximumSendTotal)
+                {
+                    packets.Add(BuildGestureState(agent, session, rows));
+                    rows.Clear();
+                    sendTotal = BaseSize;
+                }
+            }
+
+            if (rows.Count > 0 || packets.Count == 0)
+            {
+                packets.Add(BuildGestureState(agent, session, rows));
+            }
+
+            return packets;
+        }
+
+        private static byte[] BuildGestureState(Guid agent, Guid session, IReadOnlyList<(Guid Item, Guid? Asset)> gestures)
+        {
+            var assetBytes = gestures.Sum(gesture => gesture.Asset.HasValue ? GuidSize : 0);
+            var rowBytes = gestures.Count * (GuidSize + sizeof(uint)) + assetBytes;
+            var body = AgentBody(agent, session, sizeof(uint) + BlockCountSize + rowBytes);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt32(0); // AgentData.Flags
+            writer.BlockCount(checked((byte)gestures.Count)); // Data
+            foreach (var gesture in gestures)
+            {
+                writer.Guid(gesture.Item);
+                if (gesture.Asset is { } assetId)
+                {
+                    writer.Guid(assetId); // ActivateGestures only.
+                }
+
+                writer.UInt32(0); // Data.GestureFlags
+            }
+
             return body;
         }
 
@@ -35,26 +81,61 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] AttachInventoryObject(Guid agent, Guid session, Guid compound, InventoryAttachment item)
         {
-            var name = AttachmentText(item.Name);
-            var description = AttachmentText(item.Description);
+            return AttachInventoryObjects(agent, session, compound, [item])[0];
+        }
+
+        /// <summary>
+        /// Builds RezMultipleAttachmentsFromInv packets with four ObjectData rows each, matching the viewer.
+        /// HeaderData.TotalObjects is the whole compound count in every packet, not the packet's row count.
+        /// </summary>
+        internal static IReadOnlyList<byte[]> AttachInventoryObjects(Guid agent, Guid session, Guid compound,
+            IReadOnlyList<InventoryAttachment> items)
+        {
+            ArgumentNullException.ThrowIfNull(items);
+            if (items.Count == 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(items));
+            }
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(items.Count, byte.MaxValue);
+            const int ObjectsPerPacket = 4;
+            var packets = new List<byte[]>((items.Count + ObjectsPerPacket - 1) / ObjectsPerPacket);
+            for (var start = 0; start < items.Count; start += ObjectsPerPacket)
+            {
+                packets.Add(BuildAttachments(agent, session, compound, checked((byte)items.Count),
+                    items.Skip(start).Take(ObjectsPerPacket).ToArray()));
+            }
+
+            return packets;
+        }
+
+        private static byte[] BuildAttachments(Guid agent, Guid session, Guid compound, byte totalObjects,
+            IReadOnlyList<InventoryAttachment> items)
+        {
             const int headerSize = GuidSize + 2 * sizeof(byte);
             const int objectRowSize = 2 * GuidSize + sizeof(byte) + 4 * sizeof(uint) + 2 * (sizeof(byte) + 1);
-            const byte objectCount = 1;
-            var body = AgentBody(agent, session, headerSize + BlockCountSize + objectRowSize + name.Length + description.Length);
+            var names = items.Select(item => AttachmentText(item.Name)).ToArray();
+            var descriptions = items.Select(item => AttachmentText(item.Description)).ToArray();
+            var body = AgentBody(agent, session, headerSize + BlockCountSize + items.Count * objectRowSize
+                + names.Sum(name => name.Length) + descriptions.Sum(description => description.Length));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(compound);
-            writer.UInt8(objectCount); // HeaderData.TotalObjects across the compound message.
+            writer.UInt8(totalObjects); // HeaderData.TotalObjects across the compound message.
             writer.Bool(false); // FirstDetachAll
-            writer.BlockCount(objectCount); // ObjectData rows in this packet.
-            writer.Guid(item.ItemId);
-            writer.Guid(item.OwnerId);
-            writer.UInt8(AddAtDefaultAttachmentPoint);
-            writer.UInt32(unchecked((uint)item.Flags));
-            writer.UInt32(unchecked((uint)item.GroupMask));
-            writer.UInt32(unchecked((uint)item.EveryoneMask));
-            writer.UInt32(unchecked((uint)item.NextOwnerMask));
-            writer.TerminatedUtf8String8(name);
-            writer.TerminatedUtf8String8(description);
+            writer.BlockCount(checked((byte)items.Count)); // ObjectData rows in this packet.
+            for (var index = 0; index < items.Count; index++)
+            {
+                var item = items[index];
+                writer.Guid(item.ItemId);
+                writer.Guid(item.OwnerId);
+                writer.UInt8(AddAtDefaultAttachmentPoint);
+                writer.UInt32(unchecked((uint)item.Flags));
+                writer.UInt32(unchecked((uint)item.GroupMask));
+                writer.UInt32(unchecked((uint)item.EveryoneMask));
+                writer.UInt32(unchecked((uint)item.NextOwnerMask));
+                writer.TerminatedUtf8String8(names[index]);
+                writer.TerminatedUtf8String8(descriptions[index]);
+            }
+
             return body;
         }
 

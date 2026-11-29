@@ -17,6 +17,13 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().GetExperienceAsync(experienceId, cancellationToken);
         }
 
+        /// <summary>Reads up to 81 experiences per request, matching the viewer's batched public_id query.</summary>
+        public Task<IReadOnlyList<Protocol.Http.ExperienceRow>> GetManyAsync(IReadOnlyList<Guid> experienceIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(experienceIds);
+            return _client.GetConnectedSession().GetExperiencesAsync(experienceIds, cancellationToken);
+        }
+
         /// <summary>Reads the allowed, blocked and owned experience lists (GetExperiences).</summary>
         public Task<Protocol.Http.GridHttp.ExperienceIdLists> GetAllowedAsync(CancellationToken cancellationToken = default)
         {

@@ -33,7 +33,7 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptDialogDiagnosticEvent("MalformedScriptDialog"));
                 return;
             }
-            if (_isChatMuted(dialog.ObjectId) == true || dialog.OwnerIds.Any(_isChatMuted) == true)
+            if (IsMuted(dialog.ObjectId) == true || dialog.OwnerIds.Any(IsMuted) == true)
             {
                 return;
             }
@@ -78,7 +78,7 @@ namespace LibFopSLop.Client
                 answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogRequestUnavailable"));
                 return;
             }
-            if (_isChatMuted(request.ObjectId) == true || request.OwnerIds.Any(_isChatMuted) == true)
+            if (IsMuted(request.ObjectId) == true || request.OwnerIds.Any(IsMuted) == true)
             {
                 _scriptDialogs.Close(request.Id, "Muted");
                 answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogMuted"));
@@ -114,8 +114,16 @@ namespace LibFopSLop.Client
                 return;
             }
             var body = SimMessages.ReplyScriptDialog(_login!.Agent, _login.Session, request.ObjectId, request.Channel, index, label);
-            var sequence = _circuit.Send(MessageId.ScriptDialogReply, body, true, true, Now);
-            _objectPackets.Add(sequence);
+            try
+            {
+                SendObjectPacketFromActor(request.ObjectId, MessageId.ScriptDialogReply, body);
+            }
+            catch (ObjectException error)
+            {
+                answer.Completion.TrySetException(new ScriptDialogException(error.Code));
+                return;
+            }
+
             _scriptDialogs.Close(request.Id, "ReplyQueued");
             answer.Completion.TrySetResult();
         }

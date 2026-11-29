@@ -10,6 +10,9 @@ namespace LibFopSLop.Client
 
     public sealed record CameraFollowClearedEvent(Guid SourceId) : ClientEvent;
 
+    /// <summary>The viewer's active follow-camera source changed; null means no scripted camera remains.</summary>
+    public sealed record CameraFollowActiveEvent(Guid? SourceId) : ClientEvent;
+
     /// <summary>The simulator's camera collision plane (xyz normal plus distance in w).</summary>
     public sealed record CameraConstraintEvent(Vector4 Plane) : ClientEvent;
 
@@ -54,8 +57,11 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
-        /// <summary>Latest follow-camera parameters per source object.</summary>
+        /// <summary>Latest merged follow-camera parameters per source object.</summary>
         public IReadOnlyList<(Guid SourceId, IReadOnlyList<CameraProperty> Properties)> FollowedObjects => _client.GetConnectedSession().FollowCameraSources;
+
+        /// <summary>The source whose Active row is on top of the viewer's follow-camera stack, or null.</summary>
+        public Guid? ActiveSource => _client.GetConnectedSession().ActiveCameraSource;
 
         /// <summary>Latest script-driven camera collision plane, or null before one arrives.</summary>
         public Vector4? ConstraintPlane => _client.GetConnectedSession().CameraConstraintPlane;
@@ -64,12 +70,30 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, IReadOnlyList<CameraProperty>> _followCameras = new();
+        private readonly Lock _cameraGate = new();
+        private readonly List<Guid> _activeCameraSources = [];
         private Vector4? _cameraConstraintPlane;
 
         internal IReadOnlyList<(Guid SourceId, IReadOnlyList<CameraProperty> Properties)> FollowCameraSources =>
             _followCameras.Select(entry => (entry.Key, entry.Value)).ToArray();
 
+        internal Guid? ActiveCameraSource
+        {
+            get
+            {
+                lock (_cameraGate)
+                {
+                    return _activeCameraSources.Count == 0 ? null : _activeCameraSources[^1];
+                }
+            }
+        }
+
         internal Vector4? CameraConstraintPlane => _cameraConstraintPlane;
+
+        private static bool IsFollowCameraPropertyType(int type)
+        {
+            return type is >= CameraPropertyType.Pitch and <= CameraPropertyType.FocusLocked;
+        }
 
         private void ObserveCameraProperties(Packet packet)
         {
@@ -81,9 +105,7 @@ namespace LibFopSLop.Client
                         return;
                     }
 
-                    var rows = properties.Select(row => new CameraProperty(row.Type, row.Value)).ToArray();
-                    _followCameras[sourceId] = rows;
-                    _events.TryWrite(new CameraFollowPropertiesEvent(sourceId, Array.AsReadOnly(rows)));
+                    ObserveFollowCameraProperties(sourceId, properties);
                     break;
                 case MessageId.ClearFollowCamProperties:
                     if (SimMessages.TryReadClearFollowCamProperties(packet.Body, out var cleared) == false)
@@ -92,7 +114,13 @@ namespace LibFopSLop.Client
                     }
 
                     _followCameras.TryRemove(cleared, out _);
+                    var activeAfterClear = RemoveActiveCameraSource(cleared);
                     _events.TryWrite(new CameraFollowClearedEvent(cleared));
+                    if (activeAfterClear is null)
+                    {
+                        _events.TryWrite(new CameraFollowActiveEvent(null));
+                    }
+
                     break;
                 case MessageId.CameraConstraint:
                     if (SimMessages.TryReadCameraConstraint(packet.Body, out var plane) == false)
@@ -103,6 +131,111 @@ namespace LibFopSLop.Client
                     _cameraConstraintPlane = plane;
                     _events.TryWrite(new CameraConstraintEvent(plane));
                     break;
+            }
+        }
+
+        private void ObserveFollowCameraProperties(Guid sourceId, IReadOnlyList<SimCameraProperty> properties)
+        {
+            var known = properties.Where(row => IsFollowCameraPropertyType(row.Type)).ToArray();
+            if (known.Length == 0)
+            {
+                return;
+            }
+
+            var rows = _followCameras.TryGetValue(sourceId, out var existing) == true
+                ? existing.ToList()
+                : [];
+            var changed = false;
+            var touchedPosition = false;
+            var touchedFocus = false;
+            var touchedFocusOffset = false;
+            foreach (var row in known)
+            {
+                var index = rows.FindIndex(item => item.Type == row.Type);
+                if (index >= 0)
+                {
+                    rows[index] = new CameraProperty(row.Type, row.Value);
+                }
+                else
+                {
+                    rows.Add(new CameraProperty(row.Type, row.Value));
+                }
+
+                changed = true;
+                switch (row.Type)
+                {
+                    case CameraPropertyType.PositionX or CameraPropertyType.PositionY or CameraPropertyType.PositionZ:
+                        touchedPosition = true;
+                        break;
+                    case CameraPropertyType.FocusX or CameraPropertyType.FocusY or CameraPropertyType.FocusZ:
+                        touchedFocus = true;
+                        break;
+                    case CameraPropertyType.FocusOffsetX or CameraPropertyType.FocusOffsetY or CameraPropertyType.FocusOffsetZ:
+                        touchedFocusOffset = true;
+                        break;
+                    case CameraPropertyType.Active:
+                        SetCameraActive(sourceId, row.Value != 0);
+                        break;
+                }
+            }
+
+            // The viewer assembles each vector from the components present and leaves the rest zero.
+            AddMissingVectorComponents(rows, touchedPosition, CameraPropertyType.PositionX);
+            AddMissingVectorComponents(rows, touchedFocus, CameraPropertyType.FocusX);
+            AddMissingVectorComponents(rows, touchedFocusOffset, CameraPropertyType.FocusOffsetX);
+
+            if (changed == false)
+            {
+                return;
+            }
+
+            var merged = Array.AsReadOnly(rows.ToArray());
+            _followCameras[sourceId] = merged;
+            _events.TryWrite(new CameraFollowPropertiesEvent(sourceId, merged));
+        }
+
+        private static void AddMissingVectorComponents(List<CameraProperty> rows, bool touched, int firstType)
+        {
+            if (touched == false)
+            {
+                return;
+            }
+
+            for (var type = firstType; type < firstType + 3; type++)
+            {
+                if (rows.Any(item => item.Type == type) == false)
+                {
+                    rows.Add(new CameraProperty(type, 0));
+                }
+            }
+        }
+
+        private void SetCameraActive(Guid sourceId, bool active)
+        {
+            Guid? previous;
+            lock (_cameraGate)
+            {
+                previous = _activeCameraSources.Count == 0 ? null : _activeCameraSources[^1];
+                _activeCameraSources.Remove(sourceId);
+                if (active == true)
+                {
+                    _activeCameraSources.Add(sourceId);
+                }
+            }
+
+            var current = ActiveCameraSource;
+            if (current != previous)
+            {
+                _events.TryWrite(new CameraFollowActiveEvent(current));
+            }
+        }
+
+        private Guid? RemoveActiveCameraSource(Guid sourceId)
+        {
+            lock (_cameraGate)
+            {
+                _activeCameraSources.Remove(sourceId);
+                return _activeCameraSources.Count == 0 ? null : _activeCameraSources[^1];
             }
         }
     }

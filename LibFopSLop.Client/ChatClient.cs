@@ -189,15 +189,33 @@ namespace LibFopSLop.Client
 
         public Task SendNearbyAsync(string text, NearbyChatKind kind, CancellationToken cancellationToken = default)
         {
+            return SendNearbyAsync(text, kind, channel: 0, cancellationToken);
+        }
+
+        /// <summary>Queues reliable nearby chat on a non-negative chat channel, matching the viewer's ChatFromViewer channel field.</summary>
+        public Task SendNearbyAsync(string text, NearbyChatKind kind, int channel, CancellationToken cancellationToken = default)
+        {
             if (kind is not (NearbyChatKind.Normal or NearbyChatKind.Whisper or NearbyChatKind.Shout))
             {
                 throw new ArgumentOutOfRangeException(nameof(kind));
             }
+            ArgumentOutOfRangeException.ThrowIfNegative(channel);
 
-            return QueueChat(text, kind, Guid.Empty, false, cancellationToken);
+            return QueueChat(text, kind, Guid.Empty, false, channel, cancellationToken);
+        }
+
+        /// <summary>Sends the viewer's empty CHAT_TYPE_START/STOP row, suppressing a repeated state.</summary>
+        public Task SendTypingAsync(bool typing, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SendTypingAsync(typing, cancellationToken);
         }
 
         internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, CancellationToken cancellationToken)
+        {
+            return QueueChat(text, kind, target, conference, channel: 0, cancellationToken);
+        }
+
+        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, int channel, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(text);
             if (text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxChatBytes)
@@ -206,7 +224,7 @@ namespace LibFopSLop.Client
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            return _client.GetActiveSession().SendChatAsync(text, kind, target, conference, cancellationToken);
+            return _client.GetActiveSession().SendChatAsync(text, kind, target, conference, channel, cancellationToken);
         }
     }
 }

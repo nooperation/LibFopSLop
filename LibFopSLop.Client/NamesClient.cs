@@ -30,6 +30,13 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetResidentNameAsync(agentId, cancellationToken);
         }
 
+        /// <summary>Reads several display names, batching ids under the viewer's 4096-character URL limit.</summary>
+        public Task<IReadOnlyList<AvatarDisplayName>> GetManyAsync(IReadOnlyList<Guid> agentIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(agentIds);
+            return GetConnectedSession().GetResidentNamesAsync(agentIds, cancellationToken);
+        }
+
 /// <summary>
         /// Resolves an agent id to its legacy first/last name through UUIDNameRequest, the cache the viewer uses for
         /// every name it does not already have. Cached results return without a round trip.

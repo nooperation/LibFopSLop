@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
 using LibFopSLop.Protocol.Wire;
 
@@ -46,7 +47,10 @@ namespace LibFopSLop.Client
                         return;
                     }
 
-                    CloseAllNeighbors("NeighborDisabled");
+                    // DisableSimulator is sender-scoped. A message from the active simulator disables that
+                    // region, not its neighbours; neighbour links close themselves through CloseNeighbor.
+                    // The viewer force-disconnects the agent when its current region is disabled.
+                    Fail("SimulatorDisabled");
                     break;
             }
         }
@@ -58,9 +62,15 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (_neighbors.ContainsKey(simulator.RegionHandle) == true)
+            if (_neighbors.TryGetValue(simulator.RegionHandle, out var existing) == true)
             {
-                return;
+                if (existing.EndPoint.Equals(simulator.EndPoint) == true)
+                {
+                    return;
+                }
+
+                // The viewer replaces a region whose announced host changed.
+                CloseNeighbor(simulator.RegionHandle, "NeighborEndpointChanged");
             }
 
             if (_neighbors.Count >= MaximumNeighborLinks)
@@ -80,16 +90,79 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var link = NeighborRegionLink.Start(transport, simulator.EndPoint, simulator.RegionHandle, login.CircuitCode,
+            var regionHandle = simulator.RegionHandle;
+            var link = NeighborRegionLink.Start(transport, simulator.EndPoint, regionHandle, login.CircuitCode,
                 login.Agent, login.Session, _services.Time, _started, _stopToken, update => _events.TryWrite(update),
-                packet => _inbox.Writer.TryWrite(new NeighborPacket(packet)));
+                packet => _inbox.Writer.TryWrite(new NeighborPacket(regionHandle, packet)), CloseNeighbor);
             if (_neighbors.TryAdd(simulator.RegionHandle, link) == false)
             {
                 await link.DisposeAsync().ConfigureAwait(false);
             }
         }
 
-        private sealed record NeighborPacket(Packet Packet) : Input;
+        private sealed record NeighborPacket(ulong RegionHandle, Packet Packet) : Input;
+
+        /// <summary>Applies the neighbour traffic the viewer would process for its child-region objects and scripts.</summary>
+        private void HandleNeighborPayload(Packet packet, ulong regionHandle, LoginData login)
+        {
+            switch (packet.Message)
+            {
+                case MessageId.EnableSimulator:
+                    ObserveRegionTransition(packet);
+                    break;
+                case MessageId.ObjectUpdate or MessageId.ObjectUpdateCompressed or MessageId.ObjectUpdateCached or MessageId.ImprovedTerseObjectUpdate:
+                    Objects.Observe(packet, regionHandle);
+                    _scene.Observe(packet, regionHandle);
+                    break;
+                case MessageId.KillObject:
+                    Objects.Observe(packet, regionHandle);
+                    _scene.Observe(packet, regionHandle);
+                    break;
+                case MessageId.ObjectProperties:
+                    Objects.Observe(packet, regionHandle);
+                    break;
+                case MessageId.ObjectPropertiesFamily:
+                    ObserveObjectPropertiesFamily(packet);
+                    break;
+                case MessageId.AvatarAnimation when _ready == true && _closing == false:
+                    ObserveAvatarAnimations(packet, login);
+                    break;
+                case MessageId.ImprovedInstantMessage when _ready == true && _closing == false:
+                    PublishInstantMessage(packet.Body, login.Agent, regionHandle);
+                    break;
+                case MessageId.OfferCallingCard when _ready == true && _closing == false:
+                    ObserveCallingCardOffer(packet, regionHandle);
+                    break;
+                case MessageId.ScriptDialog when _ready == true && _closing == false:
+                    ObserveScriptDialog(packet);
+                    break;
+                case MessageId.ScriptQuestion when _ready == true && _closing == false:
+                    ObserveScriptQuestion(packet);
+                    break;
+                case MessageId.ScriptControlChange when _ready == true && _closing == false:
+                    ObserveScriptControlChanges(packet);
+                    break;
+                case MessageId.PayPriceReply when _ready == true && _closing == false:
+                    ObservePayPrice(packet);
+                    break;
+                case MessageId.ChatFromSimulator when _receiveNearbyChat == true && _ready == true:
+                    PublishChat(packet.Body);
+                    break;
+                case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound
+                    when _ready == true && _closing == false:
+                    ObserveSounds(packet);
+                    break;
+                case MessageId.LoadURL when _ready == true && _closing == false:
+                    ObserveLoadUrl(packet);
+                    break;
+                case MessageId.TeleportProgress or MessageId.ScriptTeleportRequest when _ready == true && _closing == false:
+                    ObserveTeleportExtras(packet, login);
+                    break;
+                case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _ready == true && _closing == false:
+                    ObserveMuteListNotifications(packet);
+                    break;
+            }
+        }
 
         /// <summary>
         /// A datagram from an endpoint with no open route. Teleports and region crossings start this way, so the

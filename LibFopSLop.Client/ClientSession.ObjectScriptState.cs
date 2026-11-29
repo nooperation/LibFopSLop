@@ -39,7 +39,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                await QueueObjectPacketAsync(MessageId.GetScriptRunning, SimMessages.GetScriptRunning(objectId, itemId), linked.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.GetScriptRunning, SimMessages.GetScriptRunning(objectId, itemId), linked.Token).ConfigureAwait(false);
                 return await pending.Task.WaitAsync(TimeSpan.FromSeconds(20), _services.Time, linked.Token).ConfigureAwait(false);
             }
             catch (TimeoutException)

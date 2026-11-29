@@ -104,10 +104,11 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.KillObject, 105, [1, 43, 0, 0, 0]);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, original, ObjectFlags.OwnedByYou, scale));
                 var merged = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Scale == scale);
-                Assert.Equal(position, merged.Object.Position);
-                Assert.Equal(moved.Object.Rotation, merged.Object.Rotation);
-                Assert.Equal(moved.Object.Velocity, merged.Object.Velocity);
-                Assert.Equal(moved.Object.Acceleration, merged.Object.Acceleration);
+                // KillObject removed the old row; the later full update creates a fresh object with its own transform.
+                Assert.Equal(original, merged.Object.Position);
+                Assert.Equal(Quaternion.Identity, merged.Object.Rotation);
+                Assert.Null(merged.Object.Velocity);
+                Assert.Null(merged.Object.Acceleration);
                 Assert.Equal(ObjectFlags.OwnedByYou, merged.Object.Flags);
                 grid.Simulator.Send(MessageId.KillObject, 108, [1, 43, 0, 0, 0]);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Removed);

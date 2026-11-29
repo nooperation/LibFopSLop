@@ -1,0 +1,566 @@
+{
+  "audit": "directory-profile",
+  "description": "Source-to-source parity audit of the legacy directory, avatar pick/classified, legacy profile, event, generic-message and agent-data-update LLUDP messages.",
+  "viewerRevision": "8d33f671515dbc14cc15b10038c5afe21be0a99d",
+  "viewerRoot": "D:/libs/viewer",
+  "libraryRoot": "C:/Users/Nop/source/repos/LibFopSLop",
+  "generated": "2026-11-28",
+  "scope": "LLUDP send construction, registered handlers and applied state only. Rendering and UI-only effects are excluded. A template entry or prehash name alone is not evidence of viewer use.",
+  "summary": {
+    "messages": 32,
+    "fullyImplemented": 17,
+    "deficient": 15,
+    "viewerHasNoSenderOrHandler": 2,
+    "viewerRegistersButDoesNotApply": 2,
+    "deficientNames": [
+      "DirFindQuery",
+      "DirPlacesQuery",
+      "DirPlacesReply",
+      "DirPeopleReply",
+      "DirGroupsReply",
+      "DirEventsReply",
+      "DirClassifiedQuery",
+      "DirClassifiedReply",
+      "ClassifiedInfoUpdate",
+      "ClassifiedDelete",
+      "AvatarPickerRequest",
+      "AvatarPickerReply",
+      "PlacesQuery",
+      "GenericMessage",
+      "AgentDataUpdate"
+    ]
+  },
+  "messages": [
+    {
+      "name": "DirFindQuery",
+      "messageId": "0xFFFF001F",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llpaneldirbrowser.cpp:1079-1097 LLPanelDirBrowser::sendDirFindQuery builds AgentData AgentID/SessionID and QueryData QueryID/QueryText/QueryFlags/QueryStart and sends reliably",
+        "newview/llpaneldirpeople.cpp:134-142, newview/llpaneldirgroups.cpp:149-181 and newview/llpaneldirevents.cpp:152-184 set each panel's flags and query text"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/DirectoryClient.cs:44-71 FindPeopleAsync/FindEventsAsync/FindGroupsAsync choose flags",
+        "LibFopSLop.Client/DirectoryClient.cs:226-232 SendDirectoryQueryAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:94-111 DirFindFlags and :208-224 DirFindQuery"
+      ],
+      "value": "Missing:<br>- Event searches use `DirFindFlags.Events` (0x8) rather than the viewer's `DFQ_DATE_EVENTS` (0x20), and the convenience API takes no date/category and does not build the viewer's `<date>|<category>|<text>` query text (`llpaneldirevents.cpp:152,169-184` vs `DirectoryClient.cs:56-60` and `SimMessages.Directory.cs:98`).<br>- Group searches always add `DFQ_NAME_SORT` and all three `DFQ_INC_*` bits, while the viewer's default scope is `DFQ_GROUPS|DFQ_FILTER_MATURE` with no NameSort and its alternate scope is settings/access gated (`llpaneldirgroups.cpp:149-181` vs `DirectoryClient.cs:68`; `DirFindFlags` at `SimMessages.Directory.cs:94-111` has no `DFQ_FILTER_MATURE`).<br>- People searches add all three `DFQ_INC_*` bits, while the viewer sends only `DFQ_PEOPLE` (`llpaneldirpeople.cpp:134-142` vs `DirectoryClient.cs:47`).",
+      "notes": "The wire codec for the body is correct; the deficiencies are the flag values and the event query-text contract."
+    },
+    {
+      "name": "DirPlacesQuery",
+      "messageId": "0xFFFF0021",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llpaneldirplaces.cpp:110-128 builds flags from ShowPGSims/ShowMatureSims/ShowAdultSims and account access",
+        "newview/llpaneldirplaces.cpp:155-183 queryCore writes AgentData AgentID/SessionID and QueryData QueryID/QueryText/QueryFlags/Category S8/SimName/QueryStart"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/DirectoryClient.cs:105-115 FindPlacesAsync hardcodes flags",
+        "LibFopSLop.Client/DirectoryClient.cs:158-176 QueryDirectoryPlacesAsync sends with an empty SimName",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:271-293 DirPlacesQuery"
+      ],
+      "value": "Missing:<br>- `FindPlacesAsync` hardcodes `DFQ_INC_PG|DFQ_INC_MATURE|DFQ_DWELL_SORT` and has no flags parameter, so it always includes mature places (the viewer's default is PG-only) and can never add `DFQ_INC_ADULT` when the account/settings allow it (`llpaneldirplaces.cpp:110-128,155-183` vs `DirectoryClient.cs:109-115`).",
+      "notes": "The body layout and the empty SimName match the viewer; only the flag selection is not expressible."
+    },
+    {
+      "name": "DirPlacesReply",
+      "messageId": "0xFFFF0023",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3101 registers LLPanelDirBrowser::processDirPlacesReply",
+        "newview/llpaneldirbrowser.cpp:470-548 reads AgentData AgentID, QueryData QueryID, StatusData[0] and the QueryReplies rows"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:650 dispatches DirPlacesReply",
+        "LibFopSLop.Client/DirectoryClient.cs:250-268 ObserveDirectoryReply",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:360-435 TryReadDirPlacesReply"
+      ],
+      "value": "Missing:<br>- Status-only replies are lost: the viewer reads `StatusData[0]` and raises `SearchWordBanned` before using any rows (`llpaneldirbrowser.cpp:480-488`), but `DirectoryClient` discards the parsed status list (`out _` at `DirectoryClient.cs:264`) and `SimMessages.Directory.cs:425-435` only carries a status when a matching reply row exists, so a zero-row banned-word/empty answer is indistinguishable from success with no matches.<br>- The viewer skips rows whose `ParcelID` is null (`llpaneldirbrowser.cpp:524`); the parser returns them with `Guid.Empty` (`SimMessages.Directory.cs:389-401`).",
+      "notes": "Fields and block layout match the template; the gaps are status propagation and the viewer's null-id filter."
+    },
+    {
+      "name": "DirPeopleReply",
+      "messageId": "0xFFFF0024",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3102 registers LLPanelDirBrowser::processDirPeopleReply",
+        "newview/llpaneldirbrowser.cpp:390-469 reads QueryID and QueryReplies AgentID/FirstName/LastName and skips null agent ids"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:650 dispatches DirPeopleReply",
+        "LibFopSLop.Client/DirectoryClient.cs:254-261 ObserveDirectoryReply",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:226-265 TryReadDirPeopleReply"
+      ],
+      "value": "Missing:<br>- The viewer skips rows whose `AgentID` is null (`llpaneldirbrowser.cpp:432`); the parser returns every row, including `Guid.Empty` identities (`SimMessages.Directory.cs:240-253`), and `DirectoryClient.cs:49` maps them into results.",
+      "notes": "The viewer ignores Online/Group/Reputation; the library exposes them, which is additional data rather than a gap."
+    },
+    {
+      "name": "DirGroupsReply",
+      "messageId": "0xFFFF0026",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3104 registers LLPanelDirBrowser::processDirGroupsReply",
+        "newview/llpaneldirbrowser.cpp:676-756 reads QueryID and QueryReplies GroupID/GroupName/Members/SearchOrder and skips null group ids"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:650 dispatches DirGroupsReply",
+        "LibFopSLop.Client/DirectoryClient.cs:291-298 ObserveDirectoryReply",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:438-475 TryReadDirGroupsReply"
+      ],
+      "value": "Missing:<br>- The viewer skips rows whose `GroupID` is null (`llpaneldirbrowser.cpp:717`); the parser returns them (`SimMessages.Directory.cs:452-463`) and `DirectoryClient.cs:70` maps them into results.",
+      "notes": "All template fields are read."
+    },
+    {
+      "name": "DirEventsReply",
+      "messageId": "0xFFFF0025",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3103 registers LLPanelDirBrowser::processDirEventsReply",
+        "newview/llpaneldirbrowser.cpp:555-674 reads AgentID, QueryID, StatusData[0], and QueryReplies OwnerID/Name/EventID/Date/UnixTime/EventFlags"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:650 dispatches DirEventsReply",
+        "LibFopSLop.Client/DirectoryClient.cs:272-279 ObserveDirectoryReply",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:298-359 TryReadDirEventsReply"
+      ],
+      "value": "Missing:<br>- Status-only replies are lost: the viewer checks `StatusData[0]` for `STATUS_SEARCH_EVENTS_BANNEDWORD` even with no rows (`llpaneldirbrowser.cpp:564-577`), while `DirectoryClient` discards the status list (`out _` at `DirectoryClient.cs:273`) and status is only attached to a returned row (`SimMessages.Directory.cs:349-353`).<br>- The viewer skips rows whose `OwnerID` is null (`llpaneldirbrowser.cpp:612`); the parser returns them (`SimMessages.Directory.cs:315-325`).",
+      "notes": "The reply parser itself follows the template, including the paired StatusData block."
+    },
+    {
+      "name": "DirClassifiedQuery",
+      "messageId": "0xFFFF0027",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llpaneldirclassified.cpp:73-108 performQuery packs U32 query flags with pack_classified_flags_request and calls addU32Fast(QueryFlags)",
+        "scripts/messages/message_template.msg:812-822 DirClassifiedQuery declares QueryFlags U32 and Category U32"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/DirectoryClient.cs:94-103 FindClassifiedsAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:119-137 DirClassifiedQuery writes UInt8 flags at line 133 and sizes the body with sizeof(byte) at line 129"
+      ],
+      "value": "Missing:<br>- `QueryFlags` is written as U8 (`SimMessages.Directory.cs:129,133`) but the viewer and template send U32 (`llpaneldirclassified.cpp:96-104`; `scripts/messages/message_template.msg:812-822`), so the flags consume the first three bytes of `Category` on the wire.<br>- `FindClassifiedsAsync` defaults `includeMature` and `includeAdult` to true and applies no `canAccessMature`/`canAccessAdult` gate (`DirectoryClient.cs:94-99`), while the viewer defaults to PG-only and gates mature/adult on account access (`llpaneldirclassified.cpp:76-98`).",
+      "notes": "The packed flag bit values match pack_classified_flags_request; the field width is the wire-breaking defect."
+    },
+    {
+      "name": "DirClassifiedReply",
+      "messageId": "0xFFFF0029",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3105 registers LLPanelDirBrowser::processDirClassifiedReply",
+        "newview/llpaneldirbrowser.cpp:758-834 checks AgentID, QueryID, StatusData[0] and reads QueryReplies ClassifiedID/Name/CreationDate/ExpirationDate/PriceForListing"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:650 dispatches DirClassifiedReply",
+        "LibFopSLop.Client/DirectoryClient.cs:281-289 ObserveDirectoryReply",
+        "LibFopSLop.Protocol/Wire/SimMessages.Directory.cs:140-202 TryReadDirClassifiedReply"
+      ],
+      "value": "Missing:<br>- The viewer checks `StatusData[0]` for a banned word (`llpaneldirbrowser.cpp:774-786`), but `DirectoryClient` discards the status list (`out _` at `DirectoryClient.cs:282`) and status is only attached to a returned row (`SimMessages.Directory.cs:191-200`), so zero-row status replies are lost.<br>- The viewer ignores rows with a null `ClassifiedID` (`llpaneldirbrowser.cpp:819`); the parser returns them (`SimMessages.Directory.cs:157-167`).",
+      "notes": "The parser correctly reads the U8 ClassifiedFlags field that the viewer itself does not consume."
+    },
+    {
+      "name": "AvatarClassifiedReply",
+      "messageId": "0xFFFF002A",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3062 registers LLAvatarPropertiesProcessor::processAvatarClassifiedsReply",
+        "newview/llavatarpropertiesprocessor.cpp:426-450 reads AgentData AgentID/TargetID and Data ClassifiedID/Name, removes the pending request and notifies observers"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:721 dispatches AvatarClassifiedReply",
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:122-140 and :217-227 resolve the target waiter or publish AvatarClassifiedsReceivedEvent",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:72-106 TryReadAvatarClassifiedReply"
+      ],
+      "value": "Fully implemented.",
+      "notes": "Wire fields, target matching and applied state match; the library also publishes an event for unsolicited targets, which the viewer delivers to observers keyed by target."
+    },
+    {
+      "name": "ClassifiedInfoRequest",
+      "messageId": "0xFFFF002B",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:680-693 sendClassifiedInfoRequest writes AgentData AgentID/SessionID and Data ClassifiedID and sends reliably",
+        "newview/llpanelclassified.cpp:184 sends the request when the classified panel opens"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:161-180 SendClassifiedInfoRequestAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:33-39 ClassifiedInfoRequest"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The library suppresses a concurrent duplicate request with an error instead of silently resending; the wire body and reliable send match."
+    },
+    {
+      "name": "ClassifiedInfoReply",
+      "messageId": "0xFFFF002C",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3113 registers LLAvatarPropertiesProcessor::processClassifiedInfoReply",
+        "newview/llavatarpropertiesprocessor.cpp:451-476 reads all Data fields including PosGlobal, ParcelName, ClassifiedFlags and PriceForListing and notifies observers"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:721 dispatches ClassifiedInfoReply",
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:240-254 resolves or publishes AvatarClassifiedReceivedEvent",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:140-173 TryReadClassifiedInfoReply"
+      ],
+      "value": "Fully implemented.",
+      "notes": "All template fields are read in template order and returned to the caller."
+    },
+    {
+      "name": "ClassifiedInfoUpdate",
+      "messageId": "0xFFFF002D",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:641-669 sendClassifiedInfoUpdate writes AgentData AgentID/SessionID and Data ClassifiedID/Category/Name/Desc/ParcelID/ParentEstate=0/SnapshotID/PosGlobal/ClassifiedFlags/PriceForListing",
+        "newview/llpanelprofileclassifieds.cpp:1325 sendUpdate generates a new classified id for creation or edits the existing one"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs:107-162 has no MessageId for 0xFFFF002D",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:1-186 has no update codec",
+        "LibFopSLop.Client/AvatarClient.cs:134-154 exposes classified reads only"
+      ],
+      "value": "Missing:<br>- The entire send direction is absent: the viewer builds `ClassifiedInfoUpdate` with `Data` ClassifiedID, Category, Name, Desc, ParcelID, ParentEstate=0, SnapshotID, PosGlobal, ClassifiedFlags and PriceForListing (`llavatarpropertiesprocessor.cpp:641-669`, called from `llpanelprofileclassifieds.cpp:1325`), but the library has no `MessageId.ClassifiedInfoUpdate` (0xFFFF002D) in `Packet.cs:107-162`, no codec in `SimMessages.AvatarProperties.cs:1-186`, and no create/edit API in `AvatarClient.cs:134-154`.",
+      "notes": "This removes classified creation and editing from the headless surface, not just a field."
+    },
+    {
+      "name": "ClassifiedDelete",
+      "messageId": "0xFFFF002E",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:590-604 sendClassifiedDelete writes AgentData AgentID/SessionID and Data ClassifiedID",
+        "newview/llpanelprofileclassifieds.cpp:362 deletes the tab and sends the delete after confirmation"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs:107-162 has no MessageId for 0xFFFF002E",
+        "LibFopSLop.Client/AvatarClient.cs:134-168 has no classified delete API"
+      ],
+      "value": "Missing:<br>- The entire send direction is absent: the viewer sends `ClassifiedDelete` with AgentData AgentID/SessionID and Data ClassifiedID (`llavatarpropertiesprocessor.cpp:590-604`, called from `llpanelprofileclassifieds.cpp:362`), but the library has no `MessageId.ClassifiedDelete` (0xFFFF002E) in `Packet.cs:107-162`, no codec, and no delete API in `AvatarClient.cs:134-168`.",
+      "notes": "There is no substitute path; the classified API is read-only."
+    },
+    {
+      "name": "PickInfoRequest",
+      "messageId": "0xFFFF0105 (GenericMessage method pickinforequest)",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:671-678 sendPickInfoRequest sends GenericMessage method pickinforequest with creator id then pick id"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:142-159 SendPickInfoRequestAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:6-31 GenericMessage"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The library sends both identifiers in the viewer's order through GenericMessage and matches the reply by pick id."
+    },
+    {
+      "name": "PickInfoReply",
+      "messageId": "0xFFFF00B8",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3112 registers LLAvatarPropertiesProcessor::processPickInfoReply",
+        "newview/llavatarpropertiesprocessor.cpp:495-523 reads AgentID, PickID, CreatorID, TopPick, ParcelID, Name, Desc, SnapshotID, User, OriginalName, SimName, PosGlobal, SortOrder and Enabled and notifies observers"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:721 dispatches PickInfoReply",
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:228-239 resolves the pick waiter or publishes AvatarPickReceivedEvent",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:108-138 TryReadPickInfoReply"
+      ],
+      "value": "Fully implemented.",
+      "notes": "All template fields are read and surfaced, including TopPick and CreatorId."
+    },
+    {
+      "name": "PickInfoUpdate",
+      "messageId": "0xFFFF00B9",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:606-639 sendPickInfoUpdate writes PickID, CreatorID, TopPick=false, ParcelID, Name, Desc, SnapshotID, PosGlobal, SortOrder=0 and Enabled",
+        "newview/llpanelprofilepicks.cpp:990 builds the draft from the pick panel and calls sendPickInfoUpdate"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:66-102 SaveAvatarPickAsync sends and confirms by pickinforequest readback",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:41-62 PickInfoUpdate"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The library leaves ParcelID empty and SortOrder 0 like the viewer's documented simulator-filled/null path; CreatorID is the logged-in agent, matching the only viewer caller. The extra readback retry is stricter than the viewer."
+    },
+    {
+      "name": "PickDelete",
+      "messageId": "0xFFFF00BA",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:575-588 sendPickDelete writes AgentData AgentID/SessionID and Data PickID",
+        "newview/llpanelprofilepicks.cpp:289 confirms the delete and calls sendPickDelete"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.AvatarProperties.cs:105-120 DeleteAvatarPickAsync sends and confirms the pick is no longer readable",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:64-70 PickDelete"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The viewer's local pick-count decrement is UI bookkeeping; the server request/confirmation path is covered."
+    },
+    {
+      "name": "AvatarPropertiesRequest",
+      "messageId": "0xFFFF00A9",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llavatarpropertiesprocessor.cpp:154-168 sendAvatarPropertiesRequestMessage writes AgentData AgentID/SessionID/AvatarID and sends reliably",
+        "newview/llavatariconctrl.cpp:248 and newview/llfloaterpreference.cpp:786 are current legacy-profile callers; the modern profile path uses the AgentProfile capability at newview/llavatarpropertiesprocessor.cpp:113-149"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarLegacy.cs:42-47 AvatarPropertiesRequest",
+        "LibFopSLop.Client/ClientSession.AvatarLegacy.cs:32-63 GetLegacyAvatarProfileAsync",
+        "LibFopSLop.Client/ClientSession.ResidentProfile.cs:7-13 implements the modern AgentProfile capability read"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The library supports both the current capability profile path and the legacy UDP request the viewer still uses for the legacy panel and avatar-icon cache."
+    },
+    {
+      "name": "AvatarPropertiesReply",
+      "messageId": "0xFFFF00AB",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3057 registers LLAvatarPropertiesProcessor::processAvatarLegacyPropertiesReply",
+        "newview/llavatarpropertiesprocessor.cpp:379-411 reads AgentID/AvatarID, ImageID, FLImageID, PartnerID, AboutText, FLAboutText, BornOn, ProfileURL, CharterMember (1-byte index or string) and Flags, then notifies observers"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:655-656 dispatches AvatarPropertiesReply",
+        "LibFopSLop.Client/ClientSession.AvatarLegacy.cs:109-126 resolves the waiter or publishes LegacyAvatarProfileEvent",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarLegacy.cs:85-128 TryReadLegacyAvatarProfile"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The charter-member single-byte index versus string branch is reproduced. The viewer's BornOn string-to-date conversion is local presentation and the library keeps the wire string."
+    },
+    {
+      "name": "AvatarGroupsReply",
+      "messageId": "0xFFFF00AD",
+      "direction": "handler",
+      "viewerUse": "registered-log-only",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3059 registers LLAvatarPropertiesProcessor::processAvatarGroupsReply",
+        "newview/llavatarpropertiesprocessor.cpp:525-537 only reads AgentID/AvatarID and writes LL_DEBUGS; it never calls notifyObservers or stores groups"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:653 dispatches AvatarGroupsReply",
+        "LibFopSLop.Client/ClientSession.AvatarLegacy.cs:69-107 GetLegacyAvatarGroupsAsync and ObserveAvatarGroups",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarLegacy.cs:49-83 TryReadAvatarGroupsReply"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The viewer registers the message but only logs it, so it has no applied state to mirror. The library additionally parses and publishes the groups; this is additive, not a parity deficiency."
+    },
+    {
+      "name": "AvatarInterestsReply",
+      "messageId": "0xFFFF00AC",
+      "direction": "handler",
+      "viewerUse": "registered-no-op",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3058 registers LLAvatarPropertiesProcessor::processAvatarInterestsReply",
+        "newview/llavatarpropertiesprocessor.cpp:414-427 is an intentionally empty handler whose comment says the interests panel is gone"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs:107-162 omits 0xFFFF00AC",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarLegacy.cs:1-130 has no interests parser"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The viewer registers a no-op to suppress unknown-message warnings; the library ignores the message. Neither side applies state, so there is no missing behavior."
+    },
+    {
+      "name": "AvatarNotesUpdate",
+      "messageId": "0xFFFF00B1",
+      "direction": "none",
+      "viewerUse": "none",
+      "viewerEvidence": [
+        "scripts/messages/message_template.msg:4044-4060 defines it, but there is no send construction or handler in indra/newview",
+        "newview/llpanelprofile.cpp:2314-2318 writes notes through saveAgentUserInfoCoro, and newview/llavatarpropertiesprocessor.cpp:480-483 documents AvatarNotesReply as deprecated for AgentProfile"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs has no 0xFFFF00B1",
+        "LibFopSLop.Client/ClientSession.ResidentProfileEdit.cs:61,125-140 writes notes through the AgentProfile capability PUT, matching the viewer's current path"
+      ],
+      "value": "Fully implemented.",
+      "notes": "No current viewer caller exists; the modern behavior is the AgentProfile capability, which both sides implement. Adding the obsolete UDP message would not add parity."
+    },
+    {
+      "name": "AvatarInterestsUpdate",
+      "messageId": "0xFFFF00AF",
+      "direction": "none",
+      "viewerUse": "none",
+      "viewerEvidence": [
+        "scripts/messages/message_template.msg:4004-4022 defines it, but there is no send construction or handler in indra/newview and no current interests panel path"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs has no 0xFFFF00AF",
+        "No interests codec or API exists in LibFopSLop.Client or LibFopSLop.Protocol"
+      ],
+      "value": "Fully implemented.",
+      "notes": "No current viewer caller exists; there is no viewer state or wire behavior to reproduce."
+    },
+    {
+      "name": "AvatarPickerRequest",
+      "messageId": "0xFFFF001A",
+      "direction": "send",
+      "viewerUse": "send-fallback",
+      "viewerEvidence": [
+        "newview/llfloateravatarpicker.cpp:479-582 find() uses the AvatarPickerSearch capability when present and otherwise sends AvatarPickerRequest with AgentData AgentID/SessionID/QueryID and Data.Name",
+        "newview/llstartup.cpp:3099 registers the reply handler"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/NamesClient.cs:20-24 implements only the AvatarPickerSearch capability search",
+        "LibFopSLop.Protocol/Http/GridHttp.ResidentSearch.cs:14-19 capability request",
+        "LibFopSLop.Protocol/Wire/Packet.cs:107-113 omits 0xFFFF001A"
+      ],
+      "value": "Missing:<br>- The UDP fallback path is absent: when the region lacks `AvatarPickerSearch`, the viewer sends AgentData AgentID/SessionID/QueryID and Data.Name through `AvatarPickerRequest` (`llfloateravatarpicker.cpp:552-582`), while the library implements only the capability search (`NamesClient.cs:20-24`, `GridHttp.ResidentSearch.cs:14-19`) and has no `MessageId.AvatarPickerRequest` (0xFFFF001A) or codec (`Packet.cs:107-113`).",
+      "notes": "The capability path is usually granted on the live grid, so the impact is limited to regions without AvatarPickerSearch."
+    },
+    {
+      "name": "AvatarPickerReply",
+      "messageId": "0xFFFF001C",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3099 registers LLFloaterAvatarPicker::processAvatarPickerReply",
+        "newview/llfloateravatarpicker.cpp:669-740 applies AgentData AgentID/QueryID and Data AvatarID/FirstName/LastName to the picker"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs:107-113 omits 0xFFFF001C",
+        "LibFopSLop.Client/NamesClient.cs:20-24 covers only the capability search"
+      ],
+      "value": "Missing:<br>- No handler or codec exists for the reply: the viewer registers `AvatarPickerReply` (`llstartup.cpp:3099`) and applies AgentID/QueryID plus Data rows AvatarID/FirstName/LastName to the picker (`llfloateravatarpicker.cpp:669-740`), while the library has no `MessageId.AvatarPickerReply` (0xFFFF001C) in `Packet.cs:107-113`, no parser, and no event, so a fallback request could not be consumed even if added (`NamesClient.cs:20-24` covers only the capability path).",
+      "notes": "Pairs with AvatarPickerRequest; both are needed for the viewer's no-capability fallback."
+    },
+    {
+      "name": "PlacesQuery",
+      "messageId": "0xFFFF001D",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/llviewermessage.cpp:6436-6458 send_places_query writes AgentData AgentID/SessionID/QueryID, TransactionData.TransactionID and QueryData QueryText/QueryFlags/Category/SimName",
+        "newview/llstartup.cpp:2681 sends the owned-parcel query after login; newview/llfloaterlandholdings.cpp:122 and newview/llpanelgrouplandmoney.cpp:274 also call it",
+        "newview/llstartup.cpp:3096 registers process_places_reply; newview/llviewermessage.cpp:536-553 routes to the land-holdings or group-land consumer"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Protocol/Wire/Packet.cs:107-113 omits 0xFFFF001D and 0xFFFF001E",
+        "LibFopSLop.Client/DirectoryClient.cs:158-176 implements only DirPlacesQuery, not PlacesQuery",
+        "LibFopSLop.Client/ParcelClient.cs:24-28 exposes only ParcelInfoRequest/Reply"
+      ],
+      "value": "Missing:<br>- The send direction is absent: the viewer's `send_places_query` writes AgentData AgentID/SessionID/QueryID, TransactionData.TransactionID and QueryData QueryText/QueryFlags/Category/SimName (`llviewermessage.cpp:6436-6458`) and sends it at login and from the land panels (`llstartup.cpp:2681`, `llfloaterlandholdings.cpp:122`, `llpanelgrouplandmoney.cpp:274`), but the library has no `MessageId.PlacesQuery` (0xFFFF001D) in `Packet.cs:107-113` and only implements `DirPlacesQuery` (`DirectoryClient.cs:158-176`).<br>- The matching `PlacesReply` consumer is also absent: the viewer registers and applies it (`llstartup.cpp:3096`, `llviewermessage.cpp:536-553`, `llfloaterlandholdings.cpp:156-260`, `llpanelgrouplandmoney.cpp:839`), while the library has no 0xFFFF001E codec or event and only exposes unrelated `ParcelInfoRequest/Reply` (`ParcelClient.cs:24-28`).",
+      "notes": "The template marks PlacesReply UDPDeprecated, but the current viewer still sends PlacesQuery at login and applies the reply, so owned and group-owned parcel listing has no headless equivalent."
+    },
+    {
+      "name": "EventInfoRequest",
+      "messageId": "0xFFFF00B3",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/lleventnotifier.cpp:193-204 adds AgentData AgentID/SessionID and EventData EventID and sends reliably",
+        "newview/llpaneleventinfo.cpp:93-104 sends the same request when the event panel opens"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.Events.cs:23-55 GetEventInfoAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.Events.cs:17-23 EventInfoRequest"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The body, reliability and Unencoded setting match; the library adds a 20-second timeout and duplicate suppression."
+    },
+    {
+      "name": "EventInfoReply",
+      "messageId": "0xFFFF00B4",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3110 registers LLEventNotifier::processEventInfoReply",
+        "newview/lleventnotifier.cpp:207-212 unpacks LLEventInfo; newview/lleventnotifier.cpp:296-335 reads EventID/Creator/Name/Category/Desc/Date/DateUTC/Duration/Cover/Amount/SimName/GlobalPos/EventFlags",
+        "newview/llpaneleventinfo.cpp:106-160 applies the event record to the panel"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:671-672 dispatches EventInfoReply",
+        "LibFopSLop.Client/ClientSession.Events.cs:66-79 resolves or publishes EventInfoReceivedEvent",
+        "LibFopSLop.Protocol/Wire/SimMessages.Events.cs:32-60 TryReadEventInfoReply"
+      ],
+      "value": "Fully implemented.",
+      "notes": "The local 5-minute notification timer and panel updates are UI-only and out of scope; the wire record and agent validation match."
+    },
+    {
+      "name": "EventNotificationAddRequest",
+      "messageId": "0xFFFF00B5",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/lleventnotifier.cpp:284-295 serverPushRequest writes AgentData AgentID/SessionID and EventData EventID and sends reliably"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.Events.cs:58-64 SetEventNotificationAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.Events.cs:25-29 EventNotificationRequest"
+      ],
+      "value": "Fully implemented.",
+      "notes": "No server reply is expected; the library completes on send, matching the viewer."
+    },
+    {
+      "name": "EventNotificationRemoveRequest",
+      "messageId": "0xFFFF00B6",
+      "direction": "send",
+      "viewerUse": "send",
+      "viewerEvidence": [
+        "newview/lleventnotifier.cpp:284-295 serverPushRequest chooses the remove message with the same AgentData/EventData body"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.Events.cs:58-64 SetEventNotificationAsync",
+        "LibFopSLop.Protocol/Wire/SimMessages.Events.cs:25-29 EventNotificationRequest"
+      ],
+      "value": "Fully implemented.",
+      "notes": "No server reply is expected; the library completes on send, matching the viewer."
+    },
+    {
+      "name": "GenericMessage",
+      "messageId": "0xFFFF0105",
+      "direction": "send+handler",
+      "viewerUse": "send+handler",
+      "viewerEvidence": [
+        "newview/llviewergenericmessage.cpp:43-71 send_generic_message writes AgentData AgentID/SessionID/TransactionID, MethodData Method/Invoice and ParamList, with one null parameter when the list is empty",
+        "newview/llstartup.cpp:3129 registers process_generic_message; newview/llviewergenericmessage.cpp:74-95 validates AgentID and dispatches by method",
+        "State handlers include emptymutelist at newview/llmutelist.cpp:86-108,173 and BulkUpdateInventory at newview/llinventorymodel.cpp:117-319,3779"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:724-725 dispatches GenericMessage",
+        "LibFopSLop.Client/ClientSession.Environment.cs:63-80 applies only PushExpEnvironment",
+        "LibFopSLop.Protocol/Wire/SimMessages.GenericMessage.cs:6-38 TryReadGenericMessage",
+        "LibFopSLop.Protocol/Wire/SimMessages.AvatarProperties.cs:6-31 GenericMessage send codec"
+      ],
+      "value": "Missing:<br>- The UDP dispatcher applies only `PushExpEnvironment` (`ClientSession.Environment.cs:63-80`); the viewer's registered generic handlers also apply `emptymutelist` (clears the cached/server-empty mute state, `llmutelist.cpp:86-108,173`) and `BulkUpdateInventory` (applies inventory item/folder updates, `llinventorymodel.cpp:117-319,3779`), while the event-queue path handles a same-named method but the UDP GenericMessage path ignores both (`ClientSession.InventoryLifecycle.cs:121-146` is reached only from the event queue at `ClientSession.Capabilities.cs:344`).<br>- The viewer rejects a GenericMessage whose AgentData.AgentID is not the logged-in agent (`llviewergenericmessage.cpp:74-84`), but `TryReadGenericMessage` discards the first two GUIDs without checking (`SimMessages.GenericMessage.cs:10-17`).<br>- The viewer sender accepts a non-null invoice and emits one ParamList block containing a null parameter when the parameter list is empty (`llviewergenericmessage.cpp:43-71`); the library hardcodes `Guid.Empty` and writes zero ParamList blocks for an empty list (`SimMessages.AvatarProperties.cs:18-28`).",
+      "notes": "UI-only generic methods (ExperienceEvent log, URLFloater, classifiedclickthrough) are out of scope and were not counted. The send codec is otherwise byte-compatible for the methods the library uses."
+    },
+    {
+      "name": "AgentDataUpdate",
+      "messageId": "0xFFFF0183",
+      "direction": "handler",
+      "viewerUse": "handler",
+      "viewerEvidence": [
+        "newview/llstartup.cpp:3048 registers LLAgent::processAgentDataUpdate",
+        "newview/llagent.cpp:3780-3813 reads AgentID, GroupTitle, ActiveGroupID, GroupPowers and GroupName; it applies the title and powers/name when the active id is non-null and clears id/powers/name when it is null"
+      ],
+      "libraryEvidence": [
+        "LibFopSLop.Client/ClientSession.cs:777-778 dispatches AgentDataUpdate",
+        "LibFopSLop.Client/ClientSession.Groups.cs:327-334 publishes ActiveGroupEvent(group)",
+        "LibFopSLop.Protocol/Wire/SimMessages.Groups.cs:83-97 TryReadActiveGroup skips GroupTitle/GroupPowers/GroupName"
+      ],
+      "value": "Missing:<br>- The viewer applies GroupTitle and, when ActiveGroupID is non-null, GroupPowers and GroupName, clearing group id/powers/name when it is null (`llagent.cpp:3780-3813`); the library parses the same body but skips GroupTitle/GroupPowers/GroupName and publishes only `ActiveGroupEvent(GroupId)` (`SimMessages.Groups.cs:83-97`, `ClientSession.Groups.cs:327-334`), so the active group's title, powers and name are never exposed or cleared.",
+      "notes": "The AgentID validation and the ActiveGroupID clear transition are present; only the group detail readback is missing."
+    }
+  ]
+}

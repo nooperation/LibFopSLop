@@ -187,6 +187,81 @@ namespace LibFopSLop.Tests
             Assert.False(circuit.TryDequeue(out _));
         }
 
+        [Fact]
+        public void GestureBatchesKeepRowsWithinOnePacketUntilTheViewerMtuIsCrossed()
+        {
+            var gestures = Enumerable.Range(0, 40).Select(_ => (Guid.NewGuid(), (Guid?)Guid.NewGuid())).ToArray();
+            var packets = SimMessages.GestureStateBatches(GridFixture.Agent, GridFixture.Session, gestures);
+
+            Assert.Equal(2, packets.Count);
+            var firstCount = packets[0][36];
+            var secondCount = packets[1][36];
+            Assert.Equal(40, firstCount + secondCount);
+            Assert.True(firstCount >= 33);
+            Assert.Equal(37 + firstCount * 36, packets[0].Length);
+            Assert.Equal(gestures[0].Item1, new Guid(packets[0].AsSpan(37, 16), bigEndian: true));
+            Assert.Equal(gestures[^1].Item1, new Guid(packets[1].AsSpan(37 + (secondCount - 1) * 36, 16), bigEndian: true));
+        }
+
+        [Fact]
+        public void AttachmentBatchesShareOneCompoundAndKeepTheFullHeaderTotal()
+        {
+            var items = Enumerable.Range(0, 5).Select(index => new InventoryAttachment(Guid.NewGuid(), GridFixture.Agent, 0,
+                0, 0, 0, $"Name {index}", $"Description {index}")).ToArray();
+            var compound = Guid.NewGuid();
+            var packets = SimMessages.AttachInventoryObjects(GridFixture.Agent, GridFixture.Session, compound, items);
+
+            Assert.Equal(2, packets.Count);
+            foreach (var packet in packets)
+            {
+                Assert.Equal(compound, new Guid(packet.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(5, packet[48]);
+            }
+
+            Assert.Equal(4, packets[0][50]);
+            Assert.Equal(1, packets[1][50]);
+        }
+
+        [Fact]
+        public void AgentUpdateCarriesStateAndFlagsAtTheTemplateOffsets()
+        {
+            var body = SimMessages.Update(GridFixture.Agent, GridFixture.Session, System.Numerics.Vector3.Zero,
+                System.Numerics.Vector3.UnitY, controls: 0, state: 2, flags: 1);
+            Assert.Equal(2, body[56]);
+            Assert.Equal(1, body[113]);
+        }
+
+        [Fact]
+        public void StartPingCheckOldestUnackedClearsOldDuplicateSuppression()
+        {
+            var circuit = new ReliableCircuit();
+            var old = PacketCodec.Encode(MessageId.ChatFromViewer, 4, [1, 2, 3], PacketFlags.Reliable);
+            Assert.True(circuit.Receive(old, out _));
+            Assert.False(circuit.Receive(old, out _));
+            Assert.True(circuit.Receive(PacketCodec.Encode(MessageId.ChatFromViewer, 10, [4], PacketFlags.Reliable), out _));
+
+            var ping = new byte[5];
+            ping[0] = 1;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ping.AsSpan(1), 5);
+            Assert.True(circuit.Receive(PacketCodec.Encode(MessageId.StartPingCheck, 11, ping), out _));
+            Assert.True(circuit.Receive(old, out _));
+        }
+
+        [Fact]
+        public void CircuitUsesTheTemplateEncodingNotTheCallerPreference()
+        {
+            var circuit = new ReliableCircuit();
+            circuit.Send(MessageId.LogoutRequest, new byte[64], true, zeroCode: true, TimeSpan.Zero);
+            var unencoded = Dequeue(circuit);
+            Assert.True(PacketCodec.TryDecode(unencoded, out var logout));
+            Assert.Equal(PacketFlags.None, logout.Flags & PacketFlags.ZeroCoded);
+
+            circuit.Send(MessageId.AgentUpdate, new byte[64], true, zeroCode: false, TimeSpan.Zero);
+            var encoded = Dequeue(circuit);
+            Assert.True(PacketCodec.TryDecode(encoded, out var update));
+            Assert.Equal(PacketFlags.ZeroCoded, update.Flags & PacketFlags.ZeroCoded);
+        }
+
         private static byte[] Dequeue(ReliableCircuit circuit)
         {
             Assert.True(circuit.TryDequeue(out var datagram));

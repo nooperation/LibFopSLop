@@ -18,7 +18,7 @@ namespace LibFopSLop.Client
             {
                 await EnsureObjectScriptEditableAsync(objectId, itemId, ct).ConfigureAwait(false);
                 var login = _login!;
-                await QueueObjectPacketAsync(MessageId.ScriptReset, SimMessages.ScriptReset(login.Agent, login.Session, objectId, itemId), ct).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.ScriptReset, SimMessages.ScriptReset(login.Agent, login.Session, objectId, itemId), ct).ConfigureAwait(false);
                 _events.TryWrite(new ObjectScriptResetRequestedEvent(objectId, itemId));
                 return true;
             }, token);
@@ -33,7 +33,7 @@ namespace LibFopSLop.Client
 
             await EnsureObjectScriptEditableAsync(objectId, itemId, token).ConfigureAwait(false);
             var login = _login!;
-            await QueueObjectPacketAsync(MessageId.SetScriptRunning, SimMessages.SetScriptRunning(login.Agent, login.Session, objectId, itemId, running), token).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.SetScriptRunning, SimMessages.SetScriptRunning(login.Agent, login.Session, objectId, itemId, running), token).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             try

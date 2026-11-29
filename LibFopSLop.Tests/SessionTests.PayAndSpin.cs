@@ -98,9 +98,11 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var properties = client.Subscribe<CameraFollowPropertiesEvent>();
                 using var cleared = client.Subscribe<CameraFollowClearedEvent>();
+                using var active = client.Subscribe<CameraFollowActiveEvent>();
                 using var constraint = client.Subscribe<CameraConstraintEvent>();
                 await using var propertiesReader = properties.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var clearedReader = cleared.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var activeReader = active.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var constraintReader = constraint.ReadAllAsync(token).GetAsyncEnumerator(token);
 
                 grid.Simulator.Send(MessageId.SetFollowCamProperties, 105,
@@ -116,13 +118,34 @@ namespace LibFopSLop.Tests
                 Assert.Equal(17, CameraPropertyType.Focus);
                 Assert.Equal(1, CameraPropertyType.FocusOffset);
                 Assert.Single(client.Camera.FollowedObjects);
+                Assert.Equal(s_objectId, client.Camera.ActiveSource);
+                var activeUpdate = await ExpectEventAsync<CameraFollowActiveEvent>(activeReader, item => item.SourceId == s_objectId);
+                Assert.Equal(s_objectId, activeUpdate.SourceId);
 
-                grid.Simulator.Send(MessageId.CameraConstraint, 106, ConstraintBody(new Vector4(0, 1, 0, 2.5f)), PacketFlags.None);
+                // Partial updates merge into the source's existing rows; a touched vector gets zero components.
+                grid.Simulator.Send(MessageId.SetFollowCamProperties, 106,
+                    FollowCamBody(s_objectId, (7, 4.5f), (14, 1f), (15, 2f)), PacketFlags.Reliable);
+                var merged = await ExpectEventAsync<CameraFollowPropertiesEvent>(propertiesReader, item => item.SourceId == s_objectId);
+                Assert.Equal(5, merged.Properties.Count);
+                Assert.Equal(12, merged.Properties[0].Type);
+                Assert.Equal(4.5f, merged.Properties[1].Value);
+                Assert.Equal(1f, merged.Properties[2].Value);
+                Assert.Equal(2f, merged.Properties[3].Value);
+                Assert.Equal(CameraPropertyType.PositionZ, merged.Properties[4].Type);
+                Assert.Equal(0f, merged.Properties[4].Value);
+
+                grid.Simulator.Send(MessageId.CameraConstraint, 107, ConstraintBody(new Vector4(0, 1, 0, 2.5f)), PacketFlags.None);
                 var plane = await ExpectEventAsync<CameraConstraintEvent>(constraintReader, item => item.Plane.W == 2.5f);
                 Assert.Equal(new Vector4(0, 1, 0, 2.5f), plane.Plane);
                 Assert.Equal(new Vector4(0, 1, 0, 2.5f), client.Camera.ConstraintPlane!.Value);
 
-                grid.Simulator.Send(MessageId.ClearFollowCamProperties, 107, s_objectId.ToByteArray(bigEndian: true), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.SetFollowCamProperties, 108,
+                    FollowCamBody(s_objectId, (12, 0f)), PacketFlags.Reliable);
+                var inactive = await ExpectEventAsync<CameraFollowActiveEvent>(activeReader, item => item.SourceId is null);
+                Assert.Null(inactive.SourceId);
+                Assert.Null(client.Camera.ActiveSource);
+
+                grid.Simulator.Send(MessageId.ClearFollowCamProperties, 109, s_objectId.ToByteArray(bigEndian: true), PacketFlags.Reliable);
                 var clear = await ExpectEventAsync<CameraFollowClearedEvent>(clearedReader, item => item.SourceId == s_objectId);
                 Assert.Equal(s_objectId, clear.SourceId);
                 Assert.Empty(client.Camera.FollowedObjects);

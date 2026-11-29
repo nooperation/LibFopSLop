@@ -62,7 +62,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task ScriptPermissionReplacementRejectsStalePromptsAndExperienceGrants()
+        public async Task ScriptPermissionReplacementRejectsStalePromptsAndAllowsExperienceGrants()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -82,12 +82,11 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ScriptQuestion, 106, ScriptQuestionBody(objectId, itemId, ScriptPermissions.DebitMoney));
                 Assert.Equal("ScriptPermissionRequestUnavailable",
                     (await Assert.ThrowsAsync<ScriptPermissionException>(() => client.Scripts.AnswerPermissionsAsync(first.Id, ScriptPermissions.DebitMoney, token))).Code);
-                Assert.Equal("ScriptPermissionExperienceGrantUnsupported",
-                    (await Assert.ThrowsAsync<ScriptPermissionException>(() => client.Scripts.AnswerPermissionsAsync(second.Id, ScriptPermissions.TriggerAnimation, token))).Code);
                 Assert.Equal(second.Id, Assert.Single(client.Scripts.PendingPermissions).Id);
-                await client.Scripts.AnswerPermissionsAsync(second.Id, ScriptPermissions.None, token);
+                await client.Scripts.AnswerPermissionsAsync(second.Id, ScriptPermissions.TriggerAnimation, token);
                 var answer = await grid.Simulator.ExpectAsync(MessageId.ScriptAnswerYes, token);
-                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(answer.Body.AsSpan(64)));
+                Assert.Equal((uint)ScriptPermissions.TriggerAnimation, BinaryPrimitives.ReadUInt32LittleEndian(answer.Body.AsSpan(64)));
+                Assert.Empty(client.Scripts.PendingPermissions);
             }
             finally
             {
@@ -113,7 +112,9 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 for (var index = 0; index < 64; index++)
                 {
-                    grid.Simulator.Send(MessageId.ScriptQuestion, (uint)(105 + index), ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation));
+                    // A distinct owner per request avoids the viewer's per-owner 5-per-10-second throttle.
+                    grid.Simulator.Send(MessageId.ScriptQuestion, (uint)(105 + index),
+                        ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: $"Owner {index}"));
                     await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true);
                 }
                 grid.Simulator.Send(MessageId.ScriptQuestion, 169, ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation));
@@ -134,6 +135,75 @@ namespace LibFopSLop.Tests
                 Assert.Equal("ScriptPermissionRequestUnavailable",
                     (await Assert.ThrowsAsync<ScriptPermissionException>(() => client.Scripts.AnswerPermissionsAsync(expiredId, ScriptPermissions.TriggerAnimation, token))).Code);
                 Assert.Single(client.Scripts.PendingPermissions);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ScriptQuestionsFromMutedObjectsAreDropped()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var questions = client.Subscribe<ScriptPermissionRequestEvent>();
+            await using var reader = questions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var objectId = Guid.NewGuid();
+            var itemId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                client.Chat.Mute(objectId);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 105,
+                    ScriptQuestionBody(objectId, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+
+                grid.Simulator.Send(MessageId.StartPingCheck, 106, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Empty(client.Scripts.PendingPermissions);
+
+                client.Chat.Unmute(objectId);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 107,
+                    ScriptQuestionBody(objectId, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                var request = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
+                Assert.Equal(objectId, request.ObjectId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ScriptQuestionsAreThrottledPerOwner()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var questions = client.Subscribe<ScriptPermissionRequestEvent>();
+            using var diagnostics = client.Subscribe<ScriptPermissionDiagnosticEvent>();
+            await using var reader = questions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var diagnosticReader = diagnostics.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                for (var index = 0; index < 5; index++)
+                {
+                    grid.Simulator.Send(MessageId.ScriptQuestion, (uint)(105 + index),
+                        ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: "Throttled Owner"));
+                    await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true);
+                }
+
+                Assert.Equal(5, client.Scripts.PendingPermissions.Count);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 110,
+                    ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: "Throttled Owner"));
+                var diagnostic = await ExpectEventAsync<ScriptPermissionDiagnosticEvent>(diagnosticReader,
+                    item => item.Code == "ScriptPermissionThrottled");
+                Assert.Equal("ScriptPermissionThrottled", diagnostic.Code);
+                Assert.Equal(5, client.Scripts.PendingPermissions.Count);
             }
             finally
             {
@@ -199,13 +269,14 @@ namespace LibFopSLop.Tests
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Scripts.RequestPermissionRevocationAsync(Guid.NewGuid(), permissions, TestContext.Current.CancellationToken));
         }
 
-        private static byte[] ScriptQuestionBody(Guid objectId, Guid itemId, ScriptPermissions permissions, Guid experienceId = default)
+        private static byte[] ScriptQuestionBody(Guid objectId, Guid itemId, ScriptPermissions permissions, Guid experienceId = default,
+            string ownerName = "Untrusted owner label")
         {
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);
             writer.Write(objectId.ToByteArray(bigEndian: true));
             writer.Write(itemId.ToByteArray(bigEndian: true));
-            foreach (var text in new[] { "Fixture script object", "Untrusted owner label" })
+            foreach (var text in new[] { "Fixture script object", ownerName })
             {
                 var bytes = Encoding.UTF8.GetBytes(text);
                 writer.Write((byte)(bytes.Length + 1));

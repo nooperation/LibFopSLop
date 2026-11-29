@@ -71,7 +71,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static byte[] Chat(Guid agent, Guid session, string text, byte kind = 1)
+        public static byte[] Chat(Guid agent, Guid session, string text, byte kind = 1, int channel = 0)
         {
             ArgumentNullException.ThrowIfNull(text);
             if (text.Contains('\0'))
@@ -89,7 +89,8 @@ namespace LibFopSLop.Protocol.Wire
             var body = AgentBody(agent, session, sizeof(ushort) + fieldLength + sizeof(byte) + sizeof(int));
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(32), (ushort)fieldLength);
             Encoding.UTF8.GetBytes(text.AsSpan(), body.AsSpan(34, utf8Length));
-            body[34 + fieldLength] = kind; // Public channel is zero.
+            body[34 + fieldLength] = kind;
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(35 + fieldLength), channel);
             return body;
         }
 
@@ -101,13 +102,27 @@ namespace LibFopSLop.Protocol.Wire
         public static byte[] Throttle(uint code, Guid agent, Guid session)
         {
             // Viewer 50 Kbps preset in Resend, Land, Wind, Cloud, Task, Texture, Asset order.
-            ReadOnlySpan<float> rates = [5, 10, 3, 3, 10, 10, 9];
-            var body = AgentBody(agent, session, 9 + rates.Length * sizeof(float));
+            float[] rates = [5, 10, 3, 3, 10, 10, 9];
+            return Throttle(code, agent, session, rates);
+        }
+
+        /// <summary>Builds AgentThrottle from per-channel rates in Kbps, in the template's fixed channel order.</summary>
+        public static byte[] Throttle(uint code, Guid agent, Guid session, IReadOnlyList<float> ratesKbps)
+        {
+            ArgumentNullException.ThrowIfNull(ratesKbps);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(ratesKbps.Count, byte.MaxValue / sizeof(float));
+            var body = AgentBody(agent, session, 9 + ratesKbps.Count * sizeof(float));
             BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(32), code);
-            body[40] = (byte)(rates.Length * sizeof(float));
-            for (var i = 0; i < rates.Length; i++)
+            body[40] = checked((byte)(ratesKbps.Count * sizeof(float)));
+            for (var i = 0; i < ratesKbps.Count; i++)
             {
-                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(41 + i * sizeof(float)), rates[i] * 1024);
+                var value = ratesKbps[i];
+                if (float.IsFinite(value) == false || value < 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(ratesKbps));
+                }
+
+                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(41 + i * sizeof(float)), value * 1024);
             }
 
             return body;
@@ -118,7 +133,7 @@ namespace LibFopSLop.Protocol.Wire
             return Update(agent, session, position, lookAt, 0);
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls)
+        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0)
         {
             var forward = NormalizeOrDefault(lookAt, Vector3.UnitX);
             var left = NormalizeOrDefault(Vector3.Cross(Vector3.UnitZ, forward), Vector3.UnitY);
@@ -136,6 +151,8 @@ namespace LibFopSLop.Protocol.Wire
             WriteVector(body.AsSpan(93), up);
             BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(105), 64f);
             BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(109), controls);
+            body[56] = state;
+            body[113] = flags;
             return body;
         }
 

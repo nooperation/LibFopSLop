@@ -9,6 +9,33 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        private const int TotalControls = 32;
+        private readonly int[] _controlsTakenCount = new int[TotalControls];
+        private readonly int[] _controlsTakenPassedOnCount = new int[TotalControls];
+
+        internal bool AnyControlGrabbed
+        {
+            get
+            {
+                for (var index = 0; index < TotalControls; index++)
+                {
+                    if (Volatile.Read(ref _controlsTakenCount[index]) > 0 || Volatile.Read(ref _controlsTakenPassedOnCount[index]) > 0)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        internal bool IsControlGrabbed(int controlIndex)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(controlIndex);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(controlIndex, TotalControls);
+            return Volatile.Read(ref _controlsTakenCount[controlIndex]) > 0;
+        }
+
         internal async Task RequestScriptControlReleaseAsync(CancellationToken token)
         {
             var context = GetRegionContext();
@@ -26,6 +53,22 @@ namespace LibFopSLop.Client
                 return;
             }
             var rows = changes.Select(change => new ScriptControlChange(change.TakeControls, change.Controls, change.PassToAgent)).ToArray();
+            foreach (var change in rows)
+            {
+                var counts = change.PassToAgent == true ? _controlsTakenPassedOnCount : _controlsTakenCount;
+                var delta = change.TakeControls == true ? 1 : -1;
+                for (var index = 0; index < TotalControls; index++)
+                {
+                    if ((change.Controls & (1u << index)) == 0)
+                    {
+                        continue;
+                    }
+
+                    var next = Math.Max(0, counts[index] + delta);
+                    Volatile.Write(ref counts[index], next);
+                }
+            }
+
             _events.TryWrite(new ScriptControlsChangedEvent(packet.Sequence, Array.AsReadOnly(rows)));
         }
     }

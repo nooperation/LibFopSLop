@@ -73,6 +73,9 @@ namespace LibFopSLop.Client
     /// <summary>The simulator acknowledged these UDP sends, not their display to other viewers.</summary>
     public sealed record ChatAcknowledgedEvent(int Count) : ClientEvent;
 
+    /// <summary>A simulator typing indicator (CHAT_TYPE_START/STOP), not a chat utterance.</summary>
+    public sealed record NearbyChatTypingEvent(Guid SourceId, bool Typing) : ClientEvent;
+
     public sealed record NearbyChatEvent(
         string SenderName,
         Guid SourceId,

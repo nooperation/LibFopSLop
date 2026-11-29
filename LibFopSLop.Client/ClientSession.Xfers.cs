@@ -21,12 +21,16 @@ namespace LibFopSLop.Client
 
     public sealed class XferException : Exception
     {
-        public XferException(string code) : base(code)
+        public XferException(string code, int? result = null) : base(code)
         {
             Code = code;
+            Result = result;
         }
 
         public string Code { get; }
+
+        /// <summary>The simulator's AbortXfer result code when the transfer was aborted remotely.</summary>
+        public int? Result { get; }
     }
 
     internal sealed partial class ClientSession
@@ -90,6 +94,7 @@ namespace LibFopSLop.Client
             {
                 case MessageId.SendXferPacket:
                     if (SimMessages.TryReadSendXferPacket(packet.Body, out var id, out var encoded, out var data) == false
+                        || data.Length > SimMessages.XferLargePayload + sizeof(int)
                         || _xfers.TryGetValue(id, out var request) == false)
                     {
                         return;
@@ -98,6 +103,12 @@ namespace LibFopSLop.Client
                     OnXferPacket(request, encoded, data);
                     break;
                 case MessageId.AbortXfer:
+                    if (SimMessages.TryReadAbortXfer(packet.Body, out var abortedId, out var result) == true
+                        && _xfers.TryGetValue(abortedId, out var aborted) == true)
+                    {
+                        aborted.Completion.TrySetException(new XferException("XferAborted", result));
+                    }
+
                     break;
             }
         }

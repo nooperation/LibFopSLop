@@ -146,7 +146,7 @@ namespace LibFopSLop.Client
             return _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message), true, true, Now);
         }
 
-        private void PublishInstantMessage(byte[] body, Guid ownAgent)
+        private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle)
         {
             if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket) || message.Sender == Guid.Empty)
             {
@@ -155,7 +155,7 @@ namespace LibFopSLop.Client
 
             var objectMessage = message.Dialog is InstantDialog.ObjectMessage or InstantDialog.ObjectAlert;
             var textMessage = objectMessage || message.Dialog is InstantDialog.Direct or InstantDialog.SessionMessage or InstantDialog.TypingStart or InstantDialog.TypingStop;
-            if (textMessage == true && (_isChatMuted(message.Sender) == true || (objectMessage == true && _isChatMuted(message.Conversation) == true)))
+            if (textMessage == true && (IsMuted(message.Sender) == true || (objectMessage == true && IsMuted(message.Conversation) == true)))
             {
                 return;
             }
@@ -190,11 +190,11 @@ namespace LibFopSLop.Client
             }
             else if (message.Recipient == ownAgent)
             {
-                PublishResidentInstantMessage(message, bucket);
+                PublishResidentInstantMessage(message, bucket, regionHandle);
             }
         }
 
-        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket)
+        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket, ulong regionHandle)
         {
             switch (message.Dialog)
             {
@@ -208,7 +208,7 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new InventoryOfferResponseEvent(message.Sender, message.Conversation, message.Dialog == InstantDialog.InventoryAccepted));
                     break;
                 case InstantDialog.FriendshipOffered when message.FromGroup == false:
-                    PublishFriendshipOffer(message);
+                    PublishFriendshipOffer(message, regionHandle);
                     break;
                 case InstantDialog.FriendshipAccepted when message.FromGroup == false:
                     _events.TryWrite(new FriendshipAcceptedEvent(message.Sender, message.SenderName));
@@ -380,6 +380,40 @@ namespace LibFopSLop.Client
         private static string? ConversationText(LlsdXml.Map map, string key)
         {
             return (map.Entries.GetValueOrDefault(key) as LlsdXml.Scalar<string>)?.Data;
+        }
+
+        private static int ConversationInt(LlsdXml.Map map, string key)
+        {
+            return map.Entries.GetValueOrDefault(key) switch
+            {
+                LlsdXml.Scalar<int> value => value.Data,
+                LlsdXml.Scalar<string> value when int.TryParse(value.Data, out var parsed) => parsed,
+                _ => 0,
+            };
+        }
+
+        private static bool? ConversationBool(LlsdXml.Map map, string key)
+        {
+            return map.Entries.GetValueOrDefault(key) switch
+            {
+                LlsdXml.Scalar<bool> value => value.Data,
+                LlsdXml.Scalar<int> value => value.Data != 0,
+                LlsdXml.Scalar<string> value when bool.TryParse(value.Data, out var parsed) => parsed,
+                _ => null,
+            };
+        }
+
+        private static ulong ConversationUInt64(LlsdXml.Map map, string key)
+        {
+            return map.Entries.GetValueOrDefault(key) switch
+            {
+                LlsdXml.Scalar<ulong> value => value.Data,
+                LlsdXml.Scalar<long> value => unchecked((ulong)value.Data),
+                LlsdXml.Scalar<int> value => unchecked((uint)value.Data),
+                LlsdXml.Scalar<string> value when ulong.TryParse(value.Data, out var parsed) => parsed,
+                LlsdXml.Scalar<string> value when ulong.TryParse(value.Data.AsSpan().TrimStart("0x"), System.Globalization.NumberStyles.HexNumber, null, out var hex) => hex,
+                _ => 0,
+            };
         }
 
         private enum ConferenceState

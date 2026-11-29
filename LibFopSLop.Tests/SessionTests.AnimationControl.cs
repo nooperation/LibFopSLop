@@ -86,6 +86,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(GridFixture.Session, next.State.AvatarId);
                 Assert.Equal(9, Assert.Single(next.State.Animations).Sequence);
                 Assert.Same(own.State, client.Animations.GetObserved());
+                Assert.Same(next.State, client.Animations.GetObserved(GridFixture.Session));
+                Assert.Equal(2, client.Animations.GetObservedStates().Count);
             }
             finally
             {
@@ -114,6 +116,79 @@ namespace LibFopSLop.Tests
                 Assert.Equal(error.Code, failure.Code);
                 Assert.Equal(s_objectId, failure.AnimationId);
                 Assert.True(failure.Playing);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task StopAllStopsSignaledAnimationsResetsOverridesAndReassertsStand()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var states = client.Subscribe<AvatarAnimationStateEvent>();
+            await using var reader = states.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var animationId = s_objectId;
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.AvatarAnimation, 104, AnimationStateBody(GridFixture.Agent, animationId, true));
+                await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update => update.State.AvatarId == GridFixture.Agent);
+
+                await client.Animations.StopAllAsync(revokePermissions: false, token);
+
+                Packet stop;
+                do
+                {
+                    stop = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                } while (new Guid(stop.Body.AsSpan(33, 16), bigEndian: true) != animationId);
+
+                Assert.Equal(1, stop.Body[32]);
+                Assert.Equal(0, stop.Body[49]);
+                var reset = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Empty, new Guid(reset.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal(0, reset.Body[49]);
+                var stand = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(ClientSession.StandAnimation, new Guid(stand.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal(1, stand.Body[49]);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SelfStandUpAnimationClearsFlying()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var standUp = Guid.Parse("3da1d753-028a-5446-24f3-9c9b856d9422");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Movement.SetFlyingAsync(true, token);
+                Packet flying;
+                do
+                {
+                    flying = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                } while ((Controls(flying) & 0x2000u) == 0);
+
+                grid.Simulator.Send(MessageId.AvatarAnimation, 106, AnimationStateBody(GridFixture.Agent, standUp, true), PacketFlags.Reliable);
+                Packet grounded;
+                do
+                {
+                    grounded = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                } while ((Controls(grounded) & 0x2000u) != 0);
+
+                Assert.Equal(0u, Controls(grounded) & 0x2000u);
+                Assert.Contains(client.Animations.GetObserved()!.Animations, animation => animation.Id == standUp);
             }
             finally
             {

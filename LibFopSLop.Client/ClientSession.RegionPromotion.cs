@@ -104,7 +104,6 @@ namespace LibFopSLop.Client
 
                 // The seed is independent of the circuit handshake, matching the viewer's setSeedCapability call.
                 _ = Task.Run(() => GrantSeedAsync(next, _stopToken, kind));
-                _events.TryWrite(new AvatarPositionEvent(next.RegionHandle, position));
                 _ = lookAt;
                 await Task.CompletedTask.ConfigureAwait(false);
             }
@@ -134,14 +133,13 @@ namespace LibFopSLop.Client
             // AvatarAnimation and attachment tracking compare LLUDP packet sequences. A new circuit
             // restarts those sequences, so keeping the old region's values would discard new updates.
             _avatarAnimationPackets.Clear();
+            _avatarAnimationStates.Clear();
             _selfAnimationState = null;
             _animationLimitReported = false;
             _attachmentObjects.Clear();
             _attachmentAnimationSources.Clear();
             _attachmentAnimationSequences.Clear();
             _objectAnimations.Clear();
-            _followCameras.Clear();
-            _cameraConstraintPlane = null;
 
             var localTeleport = _pendingLocalTeleport;
             _pendingLocalTeleport = null;
@@ -168,12 +166,16 @@ namespace LibFopSLop.Client
                 case MessageId.TeleportStart:
                     ObserveRemoteTeleport(packet, login);
                     break;
+                case MessageId.TeleportCancel:
+                    _teleportMoving = false;
+                    break;
                 case MessageId.TeleportFinish:
                     if (SimMessages.TryReadTeleportFinish(packet.Body, out var finish) == false || finish.AgentId != login.Agent)
                     {
                         return;
                     }
 
+                    _teleportMoving = false;
                     _ = PromoteRegionAsync("TeleportFinish", finish.Simulator, finish.SeedCapability, _avatarPosition ?? Vector3.Zero, Vector3.Zero);
                     break;
             }

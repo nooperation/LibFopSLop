@@ -25,7 +25,7 @@ namespace LibFopSLop.Tests
                     "<key>mature</key><boolean>1</boolean></map>";
                 if (request.RequestUri!.AbsolutePath == "/find")
                 {
-                    Assert.Equal("?page=2&page_size=20&query=A%20B%20%26%20C", request.RequestUri.Query);
+                    Assert.Equal("?page=2&page_size=30&query=A%20B%20%26%20C", request.RequestUri.Query);
                     return Task.FromResult(GridFixture.Ok("<llsd><map><key>experience_keys</key><array>" + row + "</array></map></llsd>"));
                 }
 

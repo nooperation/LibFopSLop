@@ -14,6 +14,37 @@ namespace LibFopSLop.Client
             return QueueObjectPacketsAsync([new ObjectPacket(kind, body, true)], token);
         }
 
+        /// <summary>
+        /// Sends an object-addressed message to the simulator that owns the object, matching the viewer's
+        /// getRegionHost routing. Objects not yet observed fall back to the active circuit.
+        /// </summary>
+        private Task QueueObjectPacketToRegionAsync(Guid objectId, MessageId kind, byte[] body, CancellationToken token, bool reliable = true)
+        {
+            if (Objects.TryGetRegionHandle(objectId, out var regionHandle) == false
+                || _login is not { } login
+                || regionHandle == login.RegionHandle)
+            {
+                return QueueObjectPacketsAsync([new ObjectPacket(kind, body, reliable)], token);
+            }
+
+            if (_neighbors.TryGetValue(regionHandle, out var link) == false)
+            {
+                throw new ObjectException("ObjectRegionUnavailable", objectId);
+            }
+
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                link.Send(kind, body, reliable);
+            }
+            catch (InvalidOperationException)
+            {
+                throw new ObjectException("ObjectRegionSendFailed", objectId);
+            }
+
+            return Task.CompletedTask;
+        }
+
         private Task QueueObjectPacketsAsync(IReadOnlyList<ObjectPacket> packets, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -59,6 +90,57 @@ namespace LibFopSLop.Client
                 }
             }
             command.Completion.TrySetResult();
+        }
+
+        /// <summary>
+        /// Sends a relayed message on the circuit for an explicit region handle. Zero or the active handle
+        /// uses the normal actor queue; neighbour handles use their linked circuit.
+        /// </summary>
+        private Task QueuePacketToRegionAsync(ulong regionHandle, MessageId kind, byte[] body, bool reliable, CancellationToken token)
+        {
+            if (regionHandle == 0 || (_login is { } login && regionHandle == login.RegionHandle))
+            {
+                return QueueObjectPacketsAsync([new ObjectPacket(kind, body, reliable)], token);
+            }
+
+            if (_neighbors.TryGetValue(regionHandle, out var link) == false)
+            {
+                throw new ObjectException("RegionUnavailable");
+            }
+
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                link.Send(kind, body, reliable);
+            }
+            catch (InvalidOperationException)
+            {
+                throw new ObjectException("RegionSendFailed");
+            }
+
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Actor-only counterpart of <see cref="QueueObjectPacketToRegionAsync"/>: sends directly so an
+        /// in-flight actor command does not deadlock waiting on itself.
+        /// </summary>
+        private void SendObjectPacketFromActor(Guid objectId, MessageId kind, byte[] body)
+        {
+            if (Objects.TryGetRegionHandle(objectId, out var regionHandle) == true
+                && _login is { } login
+                && regionHandle != login.RegionHandle)
+            {
+                if (_neighbors.TryGetValue(regionHandle, out var link) == false)
+                {
+                    throw new ObjectException("ObjectRegionUnavailable", objectId);
+                }
+
+                link.Send(kind, body, true);
+                return;
+            }
+
+            _objectPackets.Add(_circuit.Send(kind, body, true, false, Now));
         }
 
         private sealed record ObjectPacket(MessageId Kind, byte[] Body, bool Reliable);

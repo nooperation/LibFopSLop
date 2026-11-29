@@ -302,12 +302,12 @@ namespace LibFopSLop.Tests
         private static byte[] ObjectFull(byte localId, Guid id, Vector3 position, ObjectFlags flags, Vector3? scale = null, Quaternion? rotation = null,
             ObjectMaterial material = ObjectMaterial.Wood, PrimitiveKind kind = PrimitiveKind.Cube, uint parentLocalId = 0, ObjectClickAction clickAction = ObjectClickAction.Touch,
             byte[]? textureEntry = null, string? mediaUrl = null, byte[]? shapeBytes = null, byte[]? extraParams = null,
-            string? text = null, byte[]? textColor = null)
+            string? text = null, byte[]? textColor = null, ulong regionHandle = GridFixture.RegionHandle)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
             var fixedBody = new byte[224];
-            BinaryPrimitives.WriteUInt64LittleEndian(fixedBody, GridFixture.RegionHandle);
+            BinaryPrimitives.WriteUInt64LittleEndian(fixedBody, regionHandle);
             fixedBody[10] = 1;
             fixedBody[11] = localId;
             id.TryWriteBytes(fixedBody.AsSpan(16), bigEndian: true, out _);

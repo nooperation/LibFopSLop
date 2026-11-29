@@ -86,6 +86,11 @@ namespace LibFopSLop.Client
             {
                 throw new RegionException("UserInfoUnavailable");
             }
+            if (map.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<bool> { Data: false }
+                || map.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<string> { Data: "false" })
+            {
+                throw new RegionException("UserInfoRejected");
+            }
 
             return new AccountUserInfo(
                 map.Entries.GetValueOrDefault("im_via_email") is LlsdXml.Scalar<bool> im && im.Data,

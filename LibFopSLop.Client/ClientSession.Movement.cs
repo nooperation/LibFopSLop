@@ -32,6 +32,8 @@ namespace LibFopSLop.Client
 
             private bool _running;
             private bool _runSent;
+            private byte _renderState;
+            private byte _agentFlags;
             private uint? _runSequence;
 
             public void InitializeAvatar(LoginData login, Movement movement)
@@ -51,6 +53,24 @@ namespace LibFopSLop.Client
             public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token)
             {
                 return QueueMotionRequest(new ChangeMotion(command, controls, duration, enabled, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+            }
+
+            public void SetRenderState(byte state, byte flags)
+            {
+                _renderState = state;
+                _agentFlags = flags;
+            }
+
+            public void SetRenderState(byte state)
+            {
+                _renderState = state;
+            }
+
+            public Task SetRenderStateAsync(byte state, byte flags, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.UpdateState, MovementControls.None, null, false, token,
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { State = state, Flags = flags };
+                return QueueMotionRequest(request);
             }
 
             private Task QueueMotionRequest(ChangeMotion request)
@@ -137,6 +157,12 @@ namespace LibFopSLop.Client
                         UpdateRunMode(login);
                         request.Completion.TrySetResult();
                         return;
+                    case MotionCommand.UpdateState:
+                        _renderState = request.State;
+                        _agentFlags = request.Flags;
+                        SendAgentUpdate(login, movement, false);
+                        request.Completion.TrySetResult();
+                        return;
                     case MotionCommand.Sit:
                         _flying = false;
                         ClearHeldControls();
@@ -218,6 +244,19 @@ namespace LibFopSLop.Client
                 _pitch = Math.Clamp(_pitch + angle * Axis(MovementControls.LookUp, MovementControls.LookDown), -1.5f, 1.5f);
             }
 
+            /// <summary>Viewer parity: every sit response clears flying, including unsolicited script approvals.</summary>
+            public void ClearFlying(LoginData login, Movement movement)
+            {
+                if (_flying == false)
+                {
+                    return;
+                }
+
+                _flying = false;
+                _repeatNeutral = true;
+                SendAgentUpdate(login, movement, false);
+            }
+
             public void PrepareLocalTeleport(LoginData login, Movement movement)
             {
                 CancelApproach();
@@ -244,6 +283,13 @@ namespace LibFopSLop.Client
 
             private void SendAgentUpdate(LoginData login, Movement movement, bool reliable, uint pulse = 0)
             {
+                // The viewer suppresses AgentUpdate while a teleport is MOVING; the next update after arrival
+                // re-asserts the real position and controls.
+                if (Volatile.Read(ref session._teleportPending) != 0 || session._teleportMoving == true)
+                {
+                    return;
+                }
+
                 var controls = (uint)_heldControls | pulse;
                 if ((_heldControls & (MovementControls.Forward | MovementControls.Backward)) != 0 && (_approach is null || _slowApproach == false))
                 {
@@ -273,7 +319,7 @@ namespace LibFopSLop.Client
                 }
 
                 var position = session._avatarPosition ?? movement.Position;
-                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, position, forward, controls), reliable, true, now);
+                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, position, forward, controls, _renderState, _agentFlags), reliable, true, now);
                 var active = _heldControls != MovementControls.None || _repeatNeutral;
                 _nextAgentUpdate = now + (active ? s_tickInterval : TimeSpan.FromSeconds(1));
             }

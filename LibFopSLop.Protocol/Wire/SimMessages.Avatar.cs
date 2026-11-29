@@ -31,14 +31,25 @@ namespace LibFopSLop.Protocol.Wire
 
         public static byte[] SetAnimation(Guid agent, Guid session, Guid animation, bool playing)
         {
-            const byte AnimationCount = 1;
+            return SetAnimations(agent, session, [(animation, playing)]);
+        }
+
+        /// <summary>Builds AgentAnimation with one AnimationList row per entry; use a null id and false for a state reset.</summary>
+        public static byte[] SetAnimations(Guid agent, Guid session, IReadOnlyList<(Guid Animation, bool Playing)> animations)
+        {
+            ArgumentNullException.ThrowIfNull(animations);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(animations.Count, byte.MaxValue);
             const byte PhysicalEventCount = 1;
             const byte EmptyTypeDataLength = 0;
-            var body = AgentBody(agent, session, 4 * sizeof(byte) + GuidSize);
+            var body = AgentBody(agent, session, 3 * sizeof(byte) + animations.Count * (GuidSize + sizeof(byte)));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            writer.BlockCount(AnimationCount);
-            writer.Guid(animation);
-            writer.Bool(playing);
+            writer.BlockCount(checked((byte)animations.Count));
+            foreach (var animation in animations)
+            {
+                writer.Guid(animation.Animation);
+                writer.Bool(animation.Playing);
+            }
+
             writer.BlockCount(PhysicalEventCount);
             writer.UInt8(EmptyTypeDataLength);
             return body;

@@ -51,11 +51,31 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<Guid, ObjectMuteEntry> _appliedMutes = new();
-        private IReadOnlyList<ObjectMuteEntry> _serverMutes = Array.Empty<ObjectMuteEntry>();
+        private volatile IReadOnlyList<ObjectMuteEntry> _serverMutes = Array.Empty<ObjectMuteEntry>();
+        private int _muteListRequested;
 
         internal IReadOnlyList<ObjectMuteEntry> ServerMutes => _serverMutes;
 
         internal IReadOnlyList<ObjectMuteEntry> AppliedMutes => _appliedMutes.Values.ToArray();
+
+        /// <summary>Matches LLMuteList::isMuted: any active local or server-loaded mute suppresses the source.</summary>
+        private bool IsMuted(Guid id)
+        {
+            if (_isChatMuted(id) == true || _appliedMutes.ContainsKey(id) == true)
+            {
+                return true;
+            }
+
+            foreach (var mute in _serverMutes)
+            {
+                if (mute.Id == id)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         public async Task<ObjectMuteEntry> ApplyMuteAsync(ObjectMuteEntry entry, CancellationToken token)
         {
@@ -65,6 +85,7 @@ namespace LibFopSLop.Client
                 SimMessages.UpdateMuteListEntry(_login!.Agent, _login.Session, entry.Id, entry.Name, (int)entry.Type, entry.Flags),
                 token).ConfigureAwait(false);
             _appliedMutes[entry.Id] = entry;
+            ReplaceServerMute(entry);
             _events.TryWrite(new MuteListEntryUpdatedEvent(entry));
             return entry;
         }
@@ -72,16 +93,32 @@ namespace LibFopSLop.Client
         /// <summary>
         /// Asks the simulator for the stored mute list. The viewer sends MuteListRequest with its saved CRC; a zero CRC
         /// forces the file, and the simulator answers with MuteListUpdate (or UseCachedMuteList when the CRC matches).
+        /// Like the viewer, only one request is made per session.
         /// </summary>
         public async Task RequestServerMuteListAsync(uint muteCrc, CancellationToken token)
         {
-            await Objects.SendAsync(MessageId.MuteListRequest, SimMessages.MuteListRequest(_login!.Agent, _login.Session, muteCrc), token).ConfigureAwait(false);
+            if (Interlocked.Exchange(ref _muteListRequested, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                await Objects.SendAsync(MessageId.MuteListRequest, SimMessages.MuteListRequest(_login!.Agent, _login.Session, muteCrc), token)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _muteListRequested, 0);
+                throw;
+            }
         }
         public async Task RemoveMuteAsync(Guid id, string name, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
             ArgumentNullException.ThrowIfNull(name);
-            if (_appliedMutes.TryGetValue(id, out var applied) == false)
+            var known = _appliedMutes.ContainsKey(id) || _serverMutes.Any(entry => entry.Id == id);
+            if (known == false)
             {
                 throw new MuteListException("MuteListEntryNotApplied");
             }
@@ -89,8 +126,18 @@ namespace LibFopSLop.Client
             await Objects.SendAsync(MessageId.RemoveMuteListEntry,
                 SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, id, name), token).ConfigureAwait(false);
             _appliedMutes.TryRemove(id, out _);
-            _ = applied;
+            _serverMutes = _serverMutes.Where(entry => entry.Id != id).ToArray();
             _events.TryWrite(new MuteListEntryRemovedEvent(id));
+        }
+
+        private void ReplaceServerMute(ObjectMuteEntry entry)
+        {
+            if (_serverMutes.Any(mute => mute.Id == entry.Id) == false)
+            {
+                return;
+            }
+
+            _serverMutes = _serverMutes.Select(mute => mute.Id == entry.Id ? entry : mute).ToArray();
         }
 
         private void ObserveMuteListNotifications(Packet packet)
@@ -98,14 +145,20 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 case MessageId.MuteListUpdate when SimMessages.TryReadMuteListUpdate(packet.Body, out var agentId, out var fileName):
-                    _events.TryWrite(new MuteListUpdateAvailableEvent(agentId, fileName));
-                    if (agentId == AgentId && string.IsNullOrWhiteSpace(fileName) == false)
+                    if (agentId != AgentId || string.IsNullOrWhiteSpace(fileName) == true)
                     {
-                        _ = DownloadMuteListAsync(fileName);
+                        return;
                     }
 
+                    _events.TryWrite(new MuteListUpdateAvailableEvent(agentId, fileName));
+                    _ = DownloadMuteListAsync(fileName);
                     break;
                 case MessageId.UseCachedMuteList when SimMessages.TryReadUseCachedMuteList(packet.Body, out var cachedAgentId):
+                    if (cachedAgentId != AgentId)
+                    {
+                        return;
+                    }
+
                     _events.TryWrite(new MuteListCachePreferredEvent(cachedAgentId));
                     break;
             }

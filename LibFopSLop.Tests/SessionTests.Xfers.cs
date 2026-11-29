@@ -51,6 +51,14 @@ namespace LibFopSLop.Tests
                 Assert.Equal(15u, entries[0].Flags);
                 Assert.Equal(ObjectMuteType.Object, entries[1].Type);
                 Assert.Equal(entries, client.Chat.ServerMutes);
+
+                using var chats = client.Subscribe<NearbyChatEvent>();
+                await using var chatReader = chats.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 300,
+                    NearbyObjectChat(entries[0].Id, Guid.NewGuid(), "muted"), PacketFlags.None);
+                var allowed = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 301, NearbyObjectChat(allowed, allowed, "allowed"), PacketFlags.None);
+                Assert.Equal("allowed", (await ExpectEventAsync<NearbyChatEvent>(chatReader, _ => true)).Text);
             }
             finally
             {
@@ -111,6 +119,78 @@ namespace LibFopSLop.Tests
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+
+        [Fact]
+        public async Task XferAbortFailsTheDownloadWithTheSimulatorResult()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var downloading = client.Chat.DownloadServerMutesAsync("revoked.txt", token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+
+                grid.Simulator.Send(MessageId.AbortXfer, 109, SimMessages.AbortXfer(id, 7), PacketFlags.Reliable);
+                var error = await Assert.ThrowsAsync<XferException>(() => downloading);
+                Assert.Equal("XferAborted", error.Code);
+                Assert.Equal(7, error.Result);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task XferIgnoresPacketsLargerThanTheViewerLimit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var downloading = client.Chat.DownloadServerMutesAsync("large.txt", token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+
+                var oversized = new byte[SimMessages.XferLargePayload + sizeof(int) + 1];
+                BinaryPrimitives.WriteInt32LittleEndian(oversized, oversized.Length - sizeof(int));
+                SendXferBody(grid, id, sequence: 200, packet: 0, last: true, oversized);
+
+                // The oversized packet is dropped without a confirmation; a ping still round-trips.
+                grid.Simulator.Send(MessageId.StartPingCheck, 110, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+
+                var payload = Encoding.UTF8.GetBytes("1 11111111-2222-3333-4444-555555555555 Name|1\n");
+                var valid = new byte[sizeof(int) + payload.Length];
+                BinaryPrimitives.WriteInt32LittleEndian(valid, payload.Length);
+                payload.CopyTo(valid, sizeof(int));
+                SendXferBody(grid, id, sequence: 201, packet: 0, last: true, valid);
+                await grid.Simulator.ExpectAsync(MessageId.ConfirmXferPacket, token);
+                var entries = await downloading;
+                Assert.Single(entries);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static void SendXferBody(NameGrid grid, ulong id, uint sequence, uint packet, bool last, byte[] data)
+        {
+            var body = new byte[sizeof(ulong) + sizeof(uint) + sizeof(ushort) + data.Length];
+            BinaryPrimitives.WriteUInt64LittleEndian(body, id);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(sizeof(ulong)), last ? packet | 0x8000_0000u : packet);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(sizeof(ulong) + sizeof(uint)), checked((ushort)data.Length));
+            data.CopyTo(body, sizeof(ulong) + sizeof(uint) + sizeof(ushort));
+            grid.Simulator.Send(MessageId.SendXferPacket, sequence, body, PacketFlags.Reliable);
         }
 
         [Fact]

@@ -28,6 +28,13 @@ namespace LibFopSLop.Tests
                 var taken = await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
                 Assert.Equal(105u, taken.PacketSequence);
                 Assert.Equal(new[] { new ScriptControlChange(true, 0x80000001, true), new ScriptControlChange(false, 2, false) }, taken.Changes);
+                Assert.True(client.Scripts.AnyControlGrabbed);
+                Assert.False(client.Scripts.IsControlGrabbed(0));
+
+                grid.Simulator.Send(MessageId.ScriptControlChange, 108, [1, 1, 4, 0, 0, 0, 0]);
+                var held = await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
+                Assert.Equal(new ScriptControlChange(true, 4, false), Assert.Single(held.Changes));
+                Assert.True(client.Scripts.IsControlGrabbed(2));
                 await client.Scripts.RequestControlReleaseAsync(token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.ForceScriptControlRelease, token);
                 Assert.True((request.Flags & PacketFlags.Reliable) != 0);

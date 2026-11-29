@@ -47,6 +47,19 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().GetObservedAnimations();
         }
 
+        /// <summary>The latest signaled state for one avatar, or null when none has arrived.</summary>
+        public AvatarAnimationState? GetObserved(Guid avatarId)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
+            return _client.GetConnectedSession().GetObservedAnimationState(avatarId);
+        }
+
+        /// <summary>Every avatar whose signaled animation state the simulator has reported, bounded to 4096 avatars.</summary>
+        public IReadOnlyList<AvatarAnimationState> GetObservedStates()
+        {
+            return _client.GetConnectedSession().GetObservedAnimationStates();
+        }
+
         public Task<AvatarAnimationState> StartAsync(Guid animationId, CancellationToken cancellationToken = default)
         {
             return SetPlayingAsync(animationId, true, cancellationToken);
@@ -62,6 +75,16 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(animationId, Guid.Empty);
             return _client.GetConnectedSession().SetAnimationPlayingAsync(animationId, playing, () => _client.Subscribe<AvatarAnimationStateEvent>(), cancellationToken);
+        }
+
+        /// <summary>
+        /// Stops every signaled self animation except ground-sit and do-not-disturb, clears animation overrides,
+        /// revokes region animation permissions when requested, and re-asserts the default stand pose.
+        /// Completion means the packets were queued, not that the simulator acknowledged each change.
+        /// </summary>
+        public Task StopAllAsync(bool revokePermissions = true, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().StopAllAnimationsAsync(revokePermissions, cancellationToken);
         }
     }
 }

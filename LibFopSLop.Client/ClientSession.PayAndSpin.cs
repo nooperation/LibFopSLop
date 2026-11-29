@@ -28,7 +28,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                await SendRawAsync(MessageId.RequestPayPrice, SimMessages.RequestPayPrice(objectId), true, false, token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.RequestPayPrice, SimMessages.RequestPayPrice(objectId), token).ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
@@ -70,9 +70,12 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
-            await Objects.SendAsync(MessageId.ObjectSpinStart,
-                SimMessages.ObjectSpinStart(login.Agent, login.Session, objectId), token).ConfigureAwait(false);
-            _events.TryWrite(new ObjectSpinStartedEvent(objectId, Quaternion.Identity));
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStart,
+                SimMessages.ObjectSpinStart(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
+            var baseline = Objects.TryGetObserved(objectId, out var observed) == true && observed.Rotation is { } rotation
+                ? rotation
+                : Quaternion.Identity;
+            _events.TryWrite(new ObjectSpinStartedEvent(objectId, baseline));
         }
 
         /// <summary>
@@ -84,16 +87,16 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
             var normalized = Quaternion.Normalize(rotation);
-            return Objects.SendAsync(MessageId.ObjectSpinUpdate,
-                SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, normalized), token);
+            return QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinUpdate,
+                SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, normalized), token, reliable: false);
         }
 
         public async Task StopSpinAsync(Guid objectId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
-            await Objects.SendAsync(MessageId.ObjectSpinStop,
-                SimMessages.ObjectSpinStop(login.Agent, login.Session, objectId), token).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStop,
+                SimMessages.ObjectSpinStop(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
             _events.TryWrite(new ObjectSpinStoppedEvent(objectId));
         }
 

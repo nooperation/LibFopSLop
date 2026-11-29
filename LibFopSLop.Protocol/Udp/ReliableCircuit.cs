@@ -39,6 +39,7 @@ namespace LibFopSLop.Protocol.Udp
         private readonly HashSet<uint> _queuedAcks = [];
 
         private uint _sequence;
+        private uint _highestReceived;
 
         public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now)
         {
@@ -54,7 +55,10 @@ namespace LibFopSLop.Protocol.Udp
 
             var sequence = NextSequence();
             var flags = reliable ? PacketFlags.Reliable : PacketFlags.None;
-            var datagram = PacketCodec.Encode(message, sequence, body, flags, zeroCode);
+
+            // The viewer only compresses messages whose template encoding is Zerocoded; the
+            // caller's preference must not override that table.
+            var datagram = PacketCodec.Encode(message, sequence, body, flags, MessageEncoding.UsesZeroCoding(message));
             PendingSend? pending = null;
             if (reliable)
             {
@@ -100,6 +104,11 @@ namespace LibFopSLop.Protocol.Udp
                 }
 
                 _receivedOrder.Enqueue(packet.Sequence);
+                if (unchecked((int)(packet.Sequence - _highestReceived)) > 0)
+                {
+                    _highestReceived = packet.Sequence;
+                }
+
                 if (_receivedOrder.Count > ReceiveHistorySize)
                 {
                     _received.Remove(_receivedOrder.Dequeue());
@@ -115,7 +124,23 @@ namespace LibFopSLop.Protocol.Udp
                     }
                     break;
                 case MessageId.StartPingCheck:
-                    if (_output.Count < OutputQueueSize)
+                    if (packet.Body.Length == 5)
+                    {
+                        // LLViewer clears duplicate suppression for sequences older than OldestUnacked.
+                        var oldest = BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(1));
+                        if (unchecked((int)(oldest - _highestReceived)) < 0)
+                        {
+                            _received.RemoveWhere(sequence => unchecked((int)(oldest - sequence)) > 0);
+                            var kept = _receivedOrder.Where(sequence => unchecked((int)(oldest - sequence)) <= 0).ToArray();
+                            _receivedOrder.Clear();
+                            foreach (var sequence in kept)
+                            {
+                                _receivedOrder.Enqueue(sequence);
+                            }
+                        }
+                    }
+
+                    if (_output.Count < OutputQueueSize && packet.Body.Length >= 1)
                     {
                         SendControl(MessageId.CompletePingCheck, packet.Body.AsSpan(0, 1));
                     }

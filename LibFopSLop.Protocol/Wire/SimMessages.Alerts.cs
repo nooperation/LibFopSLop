@@ -2,9 +2,28 @@ namespace LibFopSLop.Protocol.Wire
 {
     internal sealed record SimAlertInfo(string Name, string ExtraParameters);
     internal sealed record SimAlert(string Message, bool Modal, bool AgentOnly, IReadOnlyList<SimAlertInfo> Information);
+    internal sealed record SimKickUser(uint TargetIp, ushort TargetPort, Guid AgentId, Guid SessionId, string Reason);
 
     public static partial class SimMessages
     {
+        internal static bool TryReadKickUser(ReadOnlySpan<byte> body, out SimKickUser kick)
+        {
+            kick = null!;
+            var reader = new FieldReader(body);
+            if (reader.TryUInt32(out var targetIp) == false
+                || reader.TryUInt16(out var targetPort) == false
+                || reader.TryGuid(out var agentId) == false
+                || reader.TryGuid(out var sessionId) == false
+                || reader.TryString16(out var reason) == false
+                || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            kick = new SimKickUser(targetIp, targetPort, agentId, sessionId, reason);
+            return true;
+        }
+
         internal static bool TryReadAlert(Packet packet, Guid agent, out SimAlert alert)
         {
             alert = null!;

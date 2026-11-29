@@ -4,7 +4,10 @@ namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession
     {
+        private const int MaximumRecentMoneyTransactions = 30;
+        private const int MoneyTransactionPopSize = 12;
         private readonly SemaphoreSlim _moneyQueries = new(1, 1);
+        private readonly Queue<Guid> _recentMoneyTransactions = new();
         private MoneyBalance? _moneyBalance;
 
         internal MoneyBalance? GetObservedMoneyBalance()
@@ -130,7 +133,29 @@ namespace LibFopSLop.Client
                 reply.Description,
                 transaction);
             Volatile.Write(ref _moneyBalance, state);
-            _events.TryWrite(new MoneyBalanceUpdatedEvent(state));
+            var duplicateTransaction = false;
+            if (reply.TransactionId != Guid.Empty)
+            {
+                duplicateTransaction = _recentMoneyTransactions.Contains(reply.TransactionId);
+                if (duplicateTransaction == false)
+                {
+                    if (_recentMoneyTransactions.Count > MaximumRecentMoneyTransactions)
+                    {
+                        for (var index = 0; index < MoneyTransactionPopSize && _recentMoneyTransactions.Count > 0; index++)
+                        {
+                            _recentMoneyTransactions.Dequeue();
+                        }
+                    }
+
+                    _recentMoneyTransactions.Enqueue(reply.TransactionId);
+                }
+            }
+
+            // The viewer always updates the balance but suppresses a repeated transaction notification.
+            if (duplicateTransaction == false)
+            {
+                _events.TryWrite(new MoneyBalanceUpdatedEvent(state));
+            }
         }
 
         private sealed record MoneyBalanceQuery(CancellationToken Token, TaskCompletionSource<uint?> Completion) : Input;
@@ -208,9 +233,16 @@ namespace LibFopSLop.Client
             var match = PumpPurchaseReplyAsync(subscription, pumpStop.Token);
             try
             {
-                await SendRawAsync(MessageId.ObjectBuy,
-                    SimMessages.ObjectBuy(login.Agent, login.Session, Guid.Empty, categoryId,
-                        [(localId, (byte)saleType, salePrice)]), true, true, token).ConfigureAwait(false);
+                var body = SimMessages.ObjectBuy(login.Agent, login.Session, Guid.Empty, categoryId,
+                    [(localId, (byte)saleType, salePrice)]);
+                if (Objects.TryGetObjectByLocalId(localId, out var target) == true)
+                {
+                    await QueueObjectPacketToRegionAsync(target.Id, MessageId.ObjectBuy, body, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await SendRawAsync(MessageId.ObjectBuy, body, true, true, token).ConfigureAwait(false);
+                }
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
                 try

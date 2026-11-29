@@ -14,6 +14,9 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession();
         }
 
+        /// <summary>Residents this session accepted as friends, matching the viewer's recent-people list.</summary>
+        public IReadOnlyList<Guid> RecentPeople => GetConnectedSession().RecentPeople;
+
         public Task OfferAsync(Guid recipient, string text, CancellationToken cancellationToken = default)
         {
             ChatClient.ValidateResidentMessage(recipient, text, 1023);

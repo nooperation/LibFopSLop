@@ -3,7 +3,13 @@ param(
     [string] $ViewerRoot = 'D:\libs\viewer',
 
     [Parameter(Mandatory = $false)]
-    [string] $OutputPath = ''
+    [string] $OutputPath = '',
+
+    [Parameter(Mandatory = $false)]
+    [string] $TodoPath = '',
+
+    [Parameter(Mandatory = $false)]
+    [string] $DeficiencyPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -12,6 +18,16 @@ $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($OutputPath) -eq $true)
 {
     $OutputPath = Join-Path $PSScriptRoot '..\docs\udp-message-coverage.md'
+}
+
+if ([string]::IsNullOrWhiteSpace($TodoPath) -eq $true)
+{
+    $TodoPath = Join-Path $PSScriptRoot '..\docs\coverage-todos.md'
+}
+
+if ([string]::IsNullOrWhiteSpace($DeficiencyPath) -eq $true)
+{
+    $DeficiencyPath = Join-Path $PSScriptRoot '..\docs\coverage-deficiencies.json'
 }
 
 $templatePath = Join-Path $ViewerRoot 'scripts\messages\message_template.msg'
@@ -286,6 +302,32 @@ $partial = @{
     'RezMultipleAttachmentsFromInv' = 'Queues current-outfit attachment rezzing without attachment-point selection or object confirmation.'
 }
 
+# Deficiency-only notes. Values are either exactly 'Fully implemented.' or a list of what is
+# missing/blocked, rendered with <br> so the table cell shows a list. Add an entry only after
+# tracing the viewer path and the corresponding library path; unlisted reviewed messages show
+# AUDIT PENDING and become TODOs. The JSON file is the merge target for the per-message audit.
+$deficiencyNotes = @{}
+$capabilityDeficiencyNotes = @{}
+if ((Test-Path -LiteralPath $DeficiencyPath -PathType Leaf) -eq $true)
+{
+    $deficiencyData = Get-Content -LiteralPath $DeficiencyPath -Raw | ConvertFrom-Json
+    if ($null -ne $deficiencyData.Messages)
+    {
+        foreach ($property in $deficiencyData.Messages.PSObject.Properties)
+        {
+            $deficiencyNotes[$property.Name] = [string] $property.Value
+        }
+    }
+
+    if ($null -ne $deficiencyData.Capabilities)
+    {
+        foreach ($property in $deficiencyData.Capabilities.PSObject.Properties)
+        {
+            $capabilityDeficiencyNotes[$property.Name] = [string] $property.Value
+        }
+    }
+}
+
 $missingNotes = @{
     'ScriptRunningReply' = 'Deprecated UDP form not handled; typed running/compiler state replies are handled through EventQueueGet.'
     'AgentGroupDataUpdate' = 'Deprecated UDP form not handled; membership updates are handled through EventQueueGet.'
@@ -458,7 +500,7 @@ $capabilityClassified = @{
     'CreateInventoryCategory' = @{ Status = 'Out of scope'; Note = 'AIS v1 folder creation; the client uses InventoryAPIv3.' }
     'DirectDelivery' = @{ Status = 'Out of scope'; Note = 'Marketplace delivery.' }
     'DispatchRegionInfo' = @{ Status = 'Out of scope'; Note = 'Region combat/dispatch settings for estate owners.' }
-    'EnvironmentSettings' = @{ Status = 'Out of scope'; Note = 'Region environment editing; reads use ExtEnvironment.' }
+    'EnvironmentSettings' = @{ Status = 'Partial'; Note = 'Legacy environment fallback; detailed deficiency in coverage-deficiencies.json.' }
     'EstateAccess' = @{ Status = 'Out of scope'; Note = 'Estate access lists for estate owners.' }
     'ExperienceQuery' = @{ Status = 'Out of scope'; Note = 'Experience query used by the environment editor path, not by the read-only experience API.' }
     'FetchInventory2' = @{ Status = 'Out of scope'; Note = 'AIS v1 item fetch; the client uses InventoryAPIv3.' }
@@ -476,7 +518,7 @@ $capabilityClassified = @{
     'ModifyRegion' = @{ Status = 'Out of scope'; Note = 'God/estate region editing.' }
     'NavMeshGenerationStatus' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
     'ObjectNavMeshProperties' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
-    'ParcelPropertiesUpdate' = @{ Status = 'Out of scope'; Note = 'Parcel editing; needs owned land and estate rights.' }
+    'ParcelPropertiesUpdate' = @{ Status = 'Partial'; Note = 'Parcel edits; detailed deficiency in coverage-deficiencies.json.' }
     'ParcelVoiceInfoRequest' = @{ Status = 'Out of scope'; Note = 'Voice channel information; the client has no voice stack.' }
     'ProvisionVoiceAccountRequest' = @{ Status = 'Out of scope'; Note = 'Voice account provisioning.' }
     'RegionObjects' = @{ Status = 'Out of scope'; Note = 'Debug object enumeration for rendering capture.' }
@@ -585,9 +627,58 @@ $rows = foreach ($message in $messages)
         }
     }
 
+    if ($section -eq 'Viewer')
+    {
+        if ($status -eq 'Implemented' -or $status -eq 'Partial')
+        {
+            if ($deficiencyNotes.ContainsKey($message.Name))
+            {
+                $notes = $deficiencyNotes[$message.Name]
+                if ($notes -eq 'Fully implemented.')
+                {
+                    $status = 'Implemented'
+                }
+                elseif ($status -eq 'Implemented')
+                {
+                    $status = 'Partial'
+                }
+            }
+            else
+            {
+                $notes = 'AUDIT PENDING: viewer/library parity not yet re-examined.'
+            }
+        }
+        elseif ($status -eq 'Not implemented' -and [string]::IsNullOrWhiteSpace($notes))
+        {
+            $notes = 'NOT IMPLEMENTED: no message-specific library behavior; audit the viewer path and add the missing workflow.'
+        }
+    }
+    elseif ($section -eq 'Deprecated' -and [string]::IsNullOrWhiteSpace($notes))
+    {
+        $notes = 'No current LLUDP requirement: the template deprecates or UDP-blacklists this message.'
+    }
+    elseif ($section -eq 'Unverified' -and [string]::IsNullOrWhiteSpace($notes))
+    {
+        $notes = 'No current viewer LLUDP path found by the 2026-11-28 source scan; no headless action.'
+    }
+
     if ($evidence.Count -eq 0)
     {
         $evidence = @('None found')
+    }
+
+    $actionable = $true
+    if ($section -eq 'OutOfScope' -or $section -eq 'Deprecated')
+    {
+        $actionable = $false
+    }
+    elseif ($section -eq 'Unverified')
+    {
+        $actionable = $false
+    }
+    elseif ($notes -eq 'Fully implemented.')
+    {
+        $actionable = $false
     }
 
     [pscustomobject] @{
@@ -599,6 +690,7 @@ $rows = foreach ($message in $messages)
         Section = $section
         Status = $status
         Notes = $notes
+        Actionable = $actionable
     }
 }
 
@@ -635,25 +727,47 @@ $capabilitySource = (Get-ChildItem -Path $capabilitySourceRoots -Recurse -File |
     ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n"
 $capabilityRows = foreach ($name in $capabilityNames)
 {
-    $implementedCapability = $capabilitySource.Contains('"' + $name + '"')
-    if ($implementedCapability)
+    # An explicit classification wins over a mere name reference in code: seed-list-only,
+    # estate/god-only and rendering-only capabilities must not appear implemented.
+    if ($capabilityClassified.ContainsKey($name))
     {
-        [pscustomobject] @{ Name = $name; Status = 'Implemented'; Note = 'Referenced by client or protocol code; see protocol-notes.md for the live result.' }
+        $note = $capabilityClassified[$name].Note
+        if ($capabilityDeficiencyNotes.ContainsKey($name))
+        {
+            $note = $capabilityDeficiencyNotes[$name]
+        }
+
+        [pscustomobject] @{ Name = $name; Status = $capabilityClassified[$name].Status; Note = $note }
         continue
     }
 
-    if ($capabilityClassified.ContainsKey($name) -eq $false)
+    $implementedCapability = $capabilitySource.Contains('"' + $name + '"')
+    if ($implementedCapability)
     {
-        throw "Capability '$name' has no code and no classification entry."
+        $note = 'AUDIT PENDING: capability use not yet re-examined against the viewer.'
+        $capabilityStatus = 'Implemented'
+        if ($capabilityDeficiencyNotes.ContainsKey($name))
+        {
+            $note = $capabilityDeficiencyNotes[$name]
+            if ($note -ne 'Fully implemented.')
+            {
+                $capabilityStatus = 'Partial'
+            }
+        }
+
+        [pscustomobject] @{ Name = $name; Status = $capabilityStatus; Note = $note }
+        continue
     }
 
-    [pscustomobject] @{ Name = $name; Status = $capabilityClassified[$name].Status; Note = $capabilityClassified[$name].Note }
+    throw "Capability '$name' has no code and no classification entry."
 }
 $capabilityImplementedCount = @($capabilityRows | Where-Object Status -eq 'Implemented').Count
+$capabilityPartialCount = @($capabilityRows | Where-Object Status -eq 'Partial').Count
 $capabilityOutOfScopeCount = @($capabilityRows | Where-Object Status -eq 'Out of scope').Count
 $capabilityTrackedCount = @($capabilityRows | Where-Object Status -eq 'Tracked').Count
 $capabilityIcons = @{
     'Implemented' = $icons['Implemented']
+    'Partial' = $icons['Partial']
     'Tracked' = $icons['Tracked']
     'Out of scope' = $icons['Out of scope']
 }
@@ -667,7 +781,9 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine('- Each template message appears in exactly one matrix. Explicit template deprecation or UDP blacklisting takes precedence over viewer evidence.')
 [void] $builder.AppendLine('- **Viewer evidence** comes from production send construction or real handler registrations, including literal names and traced wrappers. The scan ignores comments, test directories, prehash declarations, and no-op registrations. HTTP registrations are listed separately from LLUDP evidence.')
 [void] $builder.AppendLine('- This is a source inventory, not a runtime capture. Send and handler sites can be conditional, and the scan does not resolve all dynamic dispatch or build flags. No confirmed viewer path is not proof that no client or server ever uses the message.')
-[void] $builder.AppendLine("- $($icons['Implemented']) **Implemented**: message-specific behavior for the supported headless feature. $($icons['Partial']) **Partial**: selected fields, directions, dialogs, or side effects. $($icons['Not implemented']) **Not implemented**: no message-specific behavior.")
+[void] $builder.AppendLine("- $($icons['Implemented']) **Implemented**: message-specific behavior exists for the supported headless feature. $($icons['Partial']) **Partial**: selected fields, directions, dialogs, or side effects. $($icons['Not implemented']) **Not implemented**: no message-specific behavior.")
+[void] $builder.AppendLine('- **Notes are deficiency-only.** `Fully implemented.` means the viewer path and the corresponding library path were traced and no missing behavior is known. Any other note lists what is missing, blocked, or not yet audited; `AUDIT PENDING` is not a completeness claim.')
+[void] $builder.AppendLine('- **Zero-coding is template-driven:** `ReliableCircuit` compresses only messages in `MessageEncoding`, generated from the viewer template `Zerocoded` column; caller preferences cannot force compression of an Unencoded message.')
 [void] $builder.AppendLine('- HTTP login, capabilities, AISv3, and event-queue messages are not LLUDP template packets and are tracked in `protocol-notes.md`, not this table.')
 [void] $builder.AppendLine('- Rendering-only viewer behavior is intentionally outside the headless client''s scope. Appearance and object packets are marked only for the non-rendering state that LibFopSLop consumes.')
 [void] $builder.AppendLine()
@@ -679,7 +795,7 @@ $builder = [System.Text.StringBuilder]::new()
 [void] $builder.AppendLine("- [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **$($deprecatedRows.Count)**")
 [void] $builder.AppendLine("- [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **$($unverifiedRows.Count)**")
 [void] $builder.AppendLine("- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **$($outOfScopeRows.Count)**")
-[void] $builder.AppendLine("- [Capability coverage](#capability-coverage-matrix): **$($capabilityRows.Count)** seed names ($capabilityImplementedCount implemented, $capabilityTrackedCount tracked, $capabilityOutOfScopeCount out of scope)")
+[void] $builder.AppendLine("- [Capability coverage](#capability-coverage-matrix): **$($capabilityRows.Count)** seed names ($capabilityImplementedCount implemented, $capabilityPartialCount partial, $capabilityTrackedCount tracked, $capabilityOutOfScopeCount out of scope)")
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('## Regeneration')
 [void] $builder.AppendLine()
@@ -725,9 +841,10 @@ Add-CoverageMatrix 'No confirmed viewer LLUDP path coverage matrix' 'No viewer L
 [void] $builder.AppendLine('## Capability coverage matrix')
 [void] $builder.AppendLine()
 $capabilityIntro = 'HTTP capabilities from the viewer seed list (`LibFopSLop.Protocol\Http\RegionCapabilities.cs`). ' +
-    $icons['Implemented'] + ' **Implemented** means client or protocol code references the name; the live grid granted 112 of the 118 seed names in the last audit. ' +
+    $icons['Implemented'] + ' **Implemented** has an audited `Fully implemented.` note; ' +
+    $icons['Partial'] + ' **Partial** has a verified deficiency; ' +
     $icons['Tracked'] + ' **Tracked** needs a workflow the client cannot reach yet, and ' +
-    $icons['Out of scope'] + ' **Out of scope** is deliberately unimplemented; both carry the reason from `protocol-notes.md`.'
+    $icons['Out of scope'] + ' **Out of scope** is deliberately unimplemented; all carry the reason from `protocol-notes.md`. Notes are deficiency-only: `AUDIT PENDING` is not a completeness claim.'
 [void] $builder.AppendLine($capabilityIntro)
 [void] $builder.AppendLine()
 [void] $builder.AppendLine('| Capability | Status | Notes |')
@@ -744,4 +861,45 @@ $outputDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullP
 [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
 [System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($OutputPath), $builder.ToString().TrimEnd() + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
+$todoRows = @($rows | Where-Object { $_.Actionable -eq $true -and $_.Notes -ne 'Fully implemented.' } |
+    Sort-Object Section, Name)
+$todoCapabilities = @($capabilityRows | Where-Object { $_.Status -ne 'Out of scope' -and $_.Note -ne 'Fully implemented.' } |
+    Sort-Object Status, Name)
+$todoBuilder = [System.Text.StringBuilder]::new()
+[void] $todoBuilder.AppendLine('# Coverage TODOs')
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine("Generated from ``docs/udp-message-coverage.md`` at viewer revision ``$viewerRevision``. A checked item means the note in the coverage matrix is ``Fully implemented.``; out-of-scope entries are excluded. Every unchecked item is a verified deficiency or an audit-pending item.")
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine("- Message TODOs: **$($todoRows.Count)**")
+[void] $todoBuilder.AppendLine("- Capability TODOs: **$($todoCapabilities.Count)**")
+[void] $todoBuilder.AppendLine("- Blocked/out-of-scope messages excluded: **$(@($rows | Where-Object Actionable -eq $false).Count)**")
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('## Messages')
+[void] $todoBuilder.AppendLine()
+foreach ($row in $todoRows)
+{
+    $note = $row.Notes.Replace('<br>', '; ')
+    [void] $todoBuilder.AppendLine("- [ ] ``$($row.Name)`` ($($row.Section), $($row.Status), ``$($row.WireId)``) - $note")
+}
+
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('## Capabilities')
+[void] $todoBuilder.AppendLine()
+foreach ($row in $todoCapabilities)
+{
+    $note = $row.Note.Replace('<br>', '; ')
+    [void] $todoBuilder.AppendLine("- [ ] ``$($row.Name)`` ($($row.Status)) - $note")
+}
+
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('## Cross-cutting')
+[void] $todoBuilder.AppendLine()
+[void] $todoBuilder.AppendLine('- [ ] Add target-region addressing for observed child/neighbour objects; many viewer sends use the object region host while the library uses the active circuit.')
+[void] $todoBuilder.AppendLine('- [ ] Apply downloaded server mute entries to the local chat/IM/object filters and support removing server-loaded entries, matching LLMuteList behavior.')
+
+$todoDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($TodoPath))
+[System.IO.Directory]::CreateDirectory($todoDirectory) | Out-Null
+[System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($TodoPath), $todoBuilder.ToString().TrimEnd() + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+
 Write-Output "Wrote $($rows.Count) messages to '$([System.IO.Path]::GetFullPath($OutputPath))'."
+Write-Output "Wrote $($todoRows.Count) message and $($todoCapabilities.Count) capability TODOs to '$([System.IO.Path]::GetFullPath($TodoPath))'."

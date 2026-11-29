@@ -6,6 +6,8 @@ namespace LibFopSLop.Protocol.Wire
 
     public sealed record SimGroupTitle(Guid RoleId, string Title, bool Selected);
 
+    public sealed record SimActiveGroup(Guid GroupId, string FirstName, string LastName, string GroupTitle, ulong GroupPowers, string GroupName);
+
     public static partial class SimMessages
     {
         public static byte[] GroupRequest(Guid agent, Guid session, Guid group, Guid? request = null)
@@ -83,16 +85,34 @@ namespace LibFopSLop.Protocol.Wire
         public static bool TryReadActiveGroup(ReadOnlySpan<byte> body, Guid agent, out Guid group)
         {
             group = Guid.Empty;
+            if (TryReadActiveGroupDetails(body, agent, out var details) == false)
+            {
+                return false;
+            }
+
+            group = details.GroupId;
+            return true;
+        }
+
+        public static bool TryReadActiveGroupDetails(ReadOnlySpan<byte> body, Guid agent, out SimActiveGroup group)
+        {
+            group = default;
             var reader = new FieldReader(body);
-            return reader.TryGuid(out var recipient)
-                && recipient == agent
-                && reader.TrySkipString8() // FirstName
-                && reader.TrySkipString8() // LastName
-                && reader.TrySkipString8() // GroupTitle
-                && reader.TryGuid(out group)
-                && reader.TryUInt64(out _) // GroupPowers
-                && reader.TrySkipString8() // GroupName
-                && reader.AtEnd;
+            if (reader.TryGuid(out var recipient) == false
+                || recipient != agent
+                || reader.TryString8(out var firstName) == false
+                || reader.TryString8(out var lastName) == false
+                || reader.TryString8(out var title) == false
+                || reader.TryGuid(out var groupId) == false
+                || reader.TryUInt64(out var powers) == false
+                || reader.TryString8(out var groupName) == false
+                || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            group = new SimActiveGroup(groupId, firstName, lastName, title, powers, groupName);
+            return true;
         }
 
         public static bool TryReadGroupRoles(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out int total, out SimGroupRole[] roles)
@@ -136,8 +156,8 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            titles = new SimGroupTitle[count];
-            for (var i = 0; i < titles.Length; i++)
+            var rows = new List<SimGroupTitle>(count);
+            for (var i = 0; i < count; i++)
             {
                 if (reader.TryString8(out var title) == false
                     || reader.TryGuid(out var role) == false
@@ -146,9 +166,13 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                titles[i] = new(role, title, selected);
+                if (title.Length > 0)
+                {
+                    rows.Add(new(role, title, selected));
+                }
             }
 
+            titles = rows.ToArray();
             return reader.AtEnd;
         }
 

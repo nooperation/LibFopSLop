@@ -4,11 +4,57 @@ namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession
     {
+        internal static readonly Guid StandAnimation = new("2408fe9e-df1d-1d7d-f4ff-1384fa7b350f");
+        private static readonly Guid s_doNotDisturbAnimation = new("efcf670c-2d18-8128-973a-034ebc806b67");
+        private static readonly Guid s_sitGroundConstrainedAnimation = new("1a2bd58e-87ff-0df8-0b4c-53e047b0bb6e");
         private readonly SemaphoreSlim _animationChanges = new(1, 1);
 
         public AvatarAnimationState? GetObservedAnimations()
         {
             return Volatile.Read(ref _selfAnimationState);
+        }
+
+        /// <summary>
+        /// Mirrors the viewer's "Stop Animating Me": stop every signaled animation except the ground-sit
+        /// and do-not-disturb poses, clear simulator animation overrides, optionally revoke animation
+        /// permissions for the whole region, then re-assert the default stand pose.
+        /// </summary>
+        internal async Task StopAllAnimationsAsync(bool revokePermissions, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _animationChanges.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                var login = _login!;
+                var stops = GetObservedAnimations()?.Animations
+                    .Where(animation => animation.Id != Guid.Empty
+                        && animation.Id != s_doNotDisturbAnimation
+                        && animation.Id != s_sitGroundConstrainedAnimation)
+                    .Select(animation => (animation.Id, Playing: false))
+                    .ToArray() ?? [];
+                if (stops.Length > 0)
+                {
+                    await QueueObjectPacketAsync(MessageId.AgentAnimation, SimMessages.SetAnimations(login.Agent, login.Session, stops), stop.Token)
+                        .ConfigureAwait(false);
+                }
+
+                await QueueObjectPacketAsync(MessageId.AgentAnimation,
+                    SimMessages.SetAnimations(login.Agent, login.Session, [(Guid.Empty, false)]), stop.Token).ConfigureAwait(false);
+                if (revokePermissions == true && _regionId != Guid.Empty)
+                {
+                    var permissions = (uint)(ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations);
+                    await QueueObjectPacketAsync(MessageId.RevokePermissions,
+                        SimMessages.RevokeScriptPermissions(login.Agent, login.Session, _regionId, permissions), stop.Token).ConfigureAwait(false);
+                }
+
+                await QueueObjectPacketAsync(MessageId.AgentAnimation,
+                    SimMessages.SetAnimations(login.Agent, login.Session, [(StandAnimation, true)]), stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _animationChanges.Release();
+            }
         }
 
         public async Task<AvatarAnimationState> SetAnimationPlayingAsync(Guid animationId, bool playing, Func<EventSubscription<AvatarAnimationStateEvent>> subscribe, CancellationToken token)

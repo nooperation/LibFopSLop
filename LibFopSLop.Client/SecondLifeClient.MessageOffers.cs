@@ -9,7 +9,11 @@ namespace LibFopSLop.Client
     /// <summary>Confirms this client's resident-offer decision through delivered-item parent readback, not a sender acknowledgement.</summary>
     public sealed record InventoryOfferHandledEvent(Guid TransactionId, Guid ItemId, bool Accepted, Guid ParentFolderId) : ClientEvent;
 
-    public sealed record FriendshipOfferEvent(Guid SenderId, string SenderName, Guid TransactionId, string Text) : ClientEvent;
+    public sealed record FriendshipOfferEvent(Guid SenderId, string SenderName, Guid TransactionId, string Text) : ClientEvent
+{
+    /// <summary>The simulator that relayed the offer; answer on this region's circuit.</summary>
+    public ulong SourceRegionHandle { get; init; }
+}
 
     public sealed record FriendshipAcceptedEvent(Guid SenderId, string SenderName) : ClientEvent;
 

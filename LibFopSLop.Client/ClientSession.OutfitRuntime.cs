@@ -20,16 +20,21 @@ namespace LibFopSLop.Client
             }
 
             var changes = new List<OutfitPacket>();
+            var removedGestures = new List<Guid>();
             foreach (var entry in removed)
             {
-                var change = entry.AssetType switch
+                if (entry.AssetType == InventoryAis.Gesture)
                 {
-                    InventoryAis.Gesture => new OutfitPacket(MessageId.DeactivateGestures, SimMessages.GestureState(login.Agent, login.Session, entry.TargetId, null)),
-                    _ => new OutfitPacket(MessageId.DetachAttachmentIntoInv, SimMessages.DetachInventoryAttachment(login.Agent, entry.TargetId), entry.TargetId),
-                };
-                changes.Add(change);
+                    removedGestures.Add(entry.TargetId);
+                    continue;
+                }
+
+                changes.Add(new OutfitPacket(MessageId.DetachAttachmentIntoInv,
+                    SimMessages.DetachInventoryAttachment(login.Agent, entry.TargetId), entry.TargetId));
             }
 
+            var addedGestures = new List<(Guid Item, Guid? Asset)>();
+            var addedAttachments = new List<InventoryAttachment>();
             foreach (var entry in added)
             {
                 var map = await FetchOutfitItemMapAsync(entry.TargetId, token).ConfigureAwait(false);
@@ -39,17 +44,42 @@ namespace LibFopSLop.Client
                 }
                 if (entry.AssetType == InventoryAis.Gesture)
                 {
-                    var asset = InventoryAis.Id(map, "asset_id");
-                    changes.Add(new OutfitPacket(MessageId.ActivateGestures, SimMessages.GestureState(login.Agent, login.Session, entry.TargetId, asset)));
+                    addedGestures.Add((entry.TargetId, InventoryAis.Id(map, "asset_id")));
                     continue;
                 }
 
                 var item = InventoryAis.ReadItem(map);
                 var permissions = InventoryAis.Map(InventoryAis.Field(map, "permissions"));
-                var attachment = new InventoryAttachment(item.Id, InventoryAis.Id(permissions, "owner_id"),
+                addedAttachments.Add(new InventoryAttachment(item.Id, InventoryAis.Id(permissions, "owner_id"),
                     item.Flags ?? throw InventoryAis.Invalid(), ReadAttachmentMask(permissions, "group_mask"), ReadAttachmentMask(permissions, "everyone_mask"),
-                    ReadAttachmentMask(permissions, "next_owner_mask"), item.Name, item.Description);
-                changes.Add(new OutfitPacket(MessageId.RezMultipleAttachmentsFromInv, SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment)));
+                    ReadAttachmentMask(permissions, "next_owner_mask"), item.Name, item.Description));
+            }
+
+            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session,
+                removedGestures.Select(item => (item, (Guid?)null)).ToArray()))
+            {
+                changes.Add(new OutfitPacket(MessageId.DeactivateGestures, body));
+            }
+
+            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session, addedGestures))
+            {
+                changes.Add(new OutfitPacket(MessageId.ActivateGestures, body));
+            }
+
+            // The viewer caps one attachment compound at 10 packets of 4 objects and silently drops the rest.
+            const int MaximumAttachmentsPerCompound = 40;
+            if (addedAttachments.Count > MaximumAttachmentsPerCompound)
+            {
+                addedAttachments.RemoveRange(MaximumAttachmentsPerCompound, addedAttachments.Count - MaximumAttachmentsPerCompound);
+            }
+
+            if (addedAttachments.Count > 0)
+            {
+                var compound = Guid.NewGuid();
+                foreach (var body in SimMessages.AttachInventoryObjects(login.Agent, login.Session, compound, addedAttachments))
+                {
+                    changes.Add(new OutfitPacket(MessageId.RezMultipleAttachmentsFromInv, body));
+                }
             }
 
             return changes;

@@ -21,7 +21,8 @@ namespace LibFopSLop.Client
             {
                 case MessageId.TeleportProgress:
                     if (SimMessages.TryReadTeleportProgress(packet.Body, out var progress) == true
-                        && progress.AgentId == login.Agent)
+                        && progress.AgentId == login.Agent
+                        && (_pendingLocalTeleport is not null || _teleportMoving == true || Volatile.Read(ref _teleportPending) != 0))
                     {
                         _events.TryWrite(new TeleportProgressEvent(progress.Flags, progress.Message));
                     }

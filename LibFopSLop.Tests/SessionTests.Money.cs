@@ -72,6 +72,43 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task EntryRequestsBalanceAndRepeatedTransactionsOnlyUpdateStateOnce()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updates = client.Subscribe<MoneyBalanceUpdatedEvent>();
+            await using var reader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var repeated = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var startup = await grid.Simulator.ExpectAsync(MessageId.MoneyBalanceRequest, token);
+                Assert.Equal(48, startup.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(startup.Body.AsSpan(0, 16), bigEndian: true));
+
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1000, MoneyReplyBody(GridFixture.Agent, repeated, 10));
+                Assert.Equal(10, (await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, _ => true)).Balance.Amount);
+
+                // A repeated transaction still refreshes the balance but is not surfaced as a second notification.
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1001, MoneyReplyBody(GridFixture.Agent, repeated, 11));
+                grid.Simulator.Send(MessageId.StartPingCheck, 1003, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Equal(11, client.Money.ObservedBalance!.Amount);
+
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1002, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 12));
+                var next = await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, _ => true);
+                Assert.Equal(12, next.Balance.Amount);
+                Assert.Equal(12, client.Money.ObservedBalance!.Amount);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public void MoneyReplyParserRetainsExtendedDetailsAndLegacyCompatibility()
         {
             var body = MoneyReplyBody(GridFixture.Agent, GridFixture.Session, 1234, transactionType: 5001);

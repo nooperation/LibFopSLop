@@ -8,6 +8,8 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, PendingInventoryOffer> _inventoryOffers = new();
         private readonly SemaphoreSlim _inventoryOfferResponses = new(1, 1);
         private readonly ConcurrentDictionary<Guid, FriendshipOfferEvent> _friendshipOffers = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _recentPeople = new();
+        internal IReadOnlyList<Guid> RecentPeople => _recentPeople.Keys.ToArray();
 
         public async Task<Guid> OfferInventoryItemAsync(Guid recipient, Guid itemId, CancellationToken token)
         {
@@ -89,14 +91,19 @@ namespace LibFopSLop.Client
         {
             token.ThrowIfCancellationRequested();
             Guid? folder = accept ? CallingCardFolder() : null;
-            if (_friendshipOffers.TryRemove(id, out _) == false)
+            if (_friendshipOffers.TryRemove(id, out var offer) == false)
             {
                 throw new InvalidOperationException("The online friendship offer is not pending.");
             }
 
             var login = _login!;
             var kind = accept ? MessageId.AcceptFriendship : MessageId.DeclineFriendship;
-            await QueueGroupPacketAsync(kind, SimMessages.FriendshipResponse(login.Agent, login.Session, id, folder), token).ConfigureAwait(false);
+            await QueuePacketToRegionAsync(offer.SourceRegionHandle, kind, SimMessages.FriendshipResponse(login.Agent, login.Session, id, folder), reliable: true, token: token)
+                .ConfigureAwait(false);
+            if (accept == true)
+            {
+                _recentPeople[offer.SenderId] = 0;
+            }
         }
 
         private Guid CallingCardFolder()
@@ -137,14 +144,14 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void PublishFriendshipOffer(SimInstantMessage message)
+        private void PublishFriendshipOffer(SimInstantMessage message, ulong regionHandle)
         {
             if (message.IsOffline || message.Conversation == Guid.Empty || _friendshipOffers.Count >= 128)
             {
                 return;
             }
 
-            var offer = new FriendshipOfferEvent(message.Sender, message.SenderName, message.Conversation, message.Text);
+            var offer = new FriendshipOfferEvent(message.Sender, message.SenderName, message.Conversation, message.Text) { SourceRegionHandle = regionHandle };
             if (_friendshipOffers.TryAdd(offer.TransactionId, offer))
             {
                 _events.TryWrite(offer);
@@ -166,6 +173,8 @@ namespace LibFopSLop.Client
             {
                 throw new RegionException("FriendshipOfferAcceptRejected");
             }
+
+            _recentPeople[fromAgentId] = 0;
         }
 
         /// <summary>Declines an offline friendship offer through the DeclineFriendship capability.</summary>

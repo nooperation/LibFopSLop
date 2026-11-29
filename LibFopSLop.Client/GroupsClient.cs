@@ -255,6 +255,12 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetGroupTitlesAsync(groupId, cancellationToken);
         }
 
+        /// <summary>The active group, title, powers and name last applied from AgentDataUpdate; null when none is active.</summary>
+        public ActiveGroupEvent? ActiveGroup => GetConnectedSession().ActiveGroup;
+
+        /// <summary>Rows last applied from the AgentGroupDataUpdate event queue; AgentDropGroup removes them.</summary>
+        public IReadOnlyList<GroupMembershipEvent> Memberships => GetConnectedSession().GroupMemberships;
+
         public Task RequestActiveAsync(CancellationToken cancellationToken = default)
         {
             return GetConnectedSession().QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, cancellationToken);

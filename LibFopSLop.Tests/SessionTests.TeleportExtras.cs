@@ -80,11 +80,17 @@ namespace LibFopSLop.Tests
                 await using var progressReader = progress.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var scriptReader = scripts.ReadAllAsync(token).GetAsyncEnumerator(token);
 
+                var teleporting = client.Teleport.ToLandmarkAsync(Guid.NewGuid(), token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLandmarkRequest, token);
+
                 grid.Simulator.Send(MessageId.TeleportProgress, 106, ProgressBody(GridFixture.Agent, 0x20, "contacting"), PacketFlags.Reliable);
                 var stage = await ExpectEventAsync<TeleportProgressEvent>(progressReader, item => item.Message == "contacting");
                 Assert.Equal(0x20u, stage.Flags);
 
                 grid.Simulator.Send(MessageId.TeleportProgress, 107, ProgressBody(Guid.NewGuid(), 0x40, "other"), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TeleportProgress, 110, ProgressBody(GridFixture.Agent, 0x80, "still-mine"), PacketFlags.Reliable);
+                var own = await ExpectEventAsync<TeleportProgressEvent>(progressReader, item => item.Message == "still-mine");
+                Assert.Equal(0x80u, own.Flags);
                 grid.Simulator.Send(MessageId.ScriptTeleportRequest, 108,
                     ScriptTeleportBody("object", "Sandbox Island", new Vector3(1, 2, 3), new Vector3(0, 0, 1), flags: null), PacketFlags.Reliable);
                 var offered = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Sandbox Island");
@@ -96,6 +102,9 @@ namespace LibFopSLop.Tests
                     ScriptTeleportBody("beacon", "Omidyar", Vector3.Zero, Vector3.UnitY, flags: 1u), PacketFlags.Reliable);
                 var beacon = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Omidyar");
                 Assert.Equal(1u, beacon.Flags);
+
+                grid.Simulator.Send(MessageId.TeleportFailed, 111, TeleportFailedBody(GridFixture.Agent, "done"), PacketFlags.Reliable);
+                await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
             }
             finally
             {

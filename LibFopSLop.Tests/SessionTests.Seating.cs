@@ -132,6 +132,38 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task UnsolicitedSitResponseClearsFlying()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Movement.SetFlyingAsync(true, token);
+                Packet flying;
+                do
+                {
+                    flying = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                } while ((Controls(flying) & 0x2000u) == 0);
+
+                grid.Simulator.Send(MessageId.AvatarSitResponse, 106, SitResponseBody(s_objectId), PacketFlags.Reliable);
+                Packet seated;
+                do
+                {
+                    seated = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                } while ((Controls(seated) & 0x2000u) != 0);
+
+                Assert.Equal(0u, Controls(seated) & 0x2000u);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public void SitResponseRejectsTruncationAndInvalidRotation()
         {
             var body = SitResponseBody(s_objectId);

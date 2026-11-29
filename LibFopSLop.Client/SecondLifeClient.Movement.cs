@@ -50,5 +50,6 @@ namespace LibFopSLop.Client
         Stand,
         Approach,
         ReleaseApproach,
+        UpdateState,
     }
 }

@@ -9,7 +9,7 @@ namespace LibFopSLop.Protocol.Http
     public sealed partial class GridHttp
     {
         /// <summary>The page size the viewer requests from the experience search (llexperiencecache.cpp:641).</summary>
-        public const int ExperienceSearchPageSize = 20;
+        public const int ExperienceSearchPageSize = 30;
 
         /// <summary>Reads one experience by id with GetExperienceInfo (llmessage/llexperiencecache.cpp:328-380).</summary>
         public async Task<ExperienceRow?> GetExperienceAsync(RegionCapabilities grants, Guid experienceId, CancellationToken token)
@@ -22,6 +22,26 @@ namespace LibFopSLop.Protocol.Http
             var resource = "id/?page_size=1&public_id=" + experienceId.ToString("D");
             var rows = await ReadExperienceRowsAsync(grants, "GetExperienceInfo", resource, token).ConfigureAwait(false);
             return rows.FirstOrDefault(row => row.PublicId == experienceId);
+        }
+
+        /// <summary>Reads up to 81 experiences per request, matching the viewer's batched public_id query.</summary>
+        public async Task<IReadOnlyList<ExperienceRow>> GetExperiencesAsync(RegionCapabilities grants, IReadOnlyList<Guid> experienceIds, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(experienceIds);
+            var ids = experienceIds.Distinct().ToArray();
+            if (ids.Length == 0 || ids.Contains(Guid.Empty))
+            {
+                throw new ArgumentException("At least one non-empty experience id is required.", nameof(experienceIds));
+            }
+
+            var rows = new List<ExperienceRow>(ids.Length);
+            foreach (var chunk in ids.Chunk(81))
+            {
+                var query = "id/?page_size=" + chunk.Length + "&" + string.Join("&", chunk.Select(id => "public_id=" + id.ToString("D")));
+                rows.AddRange(await ReadExperienceRowsAsync(grants, "GetExperienceInfo", query, token).ConfigureAwait(false));
+            }
+
+            return rows;
         }
 
         /// <summary>Search experiences by name with FindExperienceByName (llexperiencecache.cpp:635-663).</summary>
@@ -105,7 +125,7 @@ namespace LibFopSLop.Protocol.Http
         public async Task<bool> IsExperienceAdminAsync(RegionCapabilities grants, Guid experienceId, CancellationToken token)
         {
             var map = await ReadExperienceListMapAsync(grants, "IsExperienceAdmin", "?experience_id=" + experienceId.ToString("D"), token).ConfigureAwait(false);
-            return Field(map, "admin") switch
+            return Field(map, "status") switch
             {
                 LlsdXml.Scalar<bool> flag => flag.Data,
                 LlsdXml.Scalar<string> text => string.Equals(text.Data, "true", StringComparison.OrdinalIgnoreCase),

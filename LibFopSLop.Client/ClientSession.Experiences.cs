@@ -14,6 +14,16 @@ namespace LibFopSLop.Client
             return row;
         }
 
+        /// <summary>Reads multiple experiences through the batched GetExperienceInfo query.</summary>
+        public async Task<IReadOnlyList<ExperienceRow>> GetExperiencesAsync(IReadOnlyList<Guid> experienceIds, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var rows = await _services.CapabilitiesHttp!.GetExperiencesAsync(context.Grants, experienceIds, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return rows;
+        }
+
         /// <summary>Reads the allowed, blocked and owned experience lists.</summary>
         public async Task<Protocol.Http.GridHttp.ExperienceIdLists> GetAllowedExperiencesAsync(CancellationToken token)
         {

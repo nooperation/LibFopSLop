@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Numerics;
 using System.Text;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
@@ -80,10 +81,83 @@ namespace LibFopSLop.Tests
                 var confirmation = await ExpectEventAsync<NeighborRegionConfirmedEvent>(confirmedReader, item => item.RegionHandle == NeighborHandle);
                 Assert.Equal(NeighborHandle, confirmation.RegionHandle);
 
-                grid.Simulator.Send(MessageId.DisableSimulator, 109, [], PacketFlags.None);
+                grid.Neighbor.Send(MessageId.DisableSimulator, 109, [], PacketFlags.None);
                 var close = await ExpectEventAsync<NeighborRegionClosedEvent>(closedReader, item => item.RegionHandle == NeighborHandle);
-                Assert.Equal("NeighborDisabled", close.Code);
+                Assert.Equal("NeighborDisabledBySimulator", close.Code);
                 Assert.Empty(client.Regions.Neighbors);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighbourObjectUpdatesAreTrackedAndPayPriceRoutesToThatRegion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 108,
+                    ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                var update = await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
+                Assert.Equal(NeighborHandle, update.Object.RegionHandle);
+
+                var price = client.Objects.GetPayPriceAsync(s_objectId, token);
+                var request = await grid.Neighbor.ExpectAsync(MessageId.RequestPayPrice, token);
+                Assert.Equal(s_objectId, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                grid.Neighbor.Send(MessageId.PayPriceReply, 109, PayPriceBody(s_objectId, 25, [5, 10]), PacketFlags.Reliable);
+                var quoted = await price;
+                Assert.Equal(25, quoted.DefaultPayPrice);
+                Assert.Equal(new[] { 5, 10 }, quoted.PayButtons);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ActiveDisableSimulatorForceDisconnectsTheAgent()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var failures = client.Subscribe<ConnectionFailureEvent>();
+            using var logouts = client.Subscribe<LogoutEvent>();
+            await using var failureReader = failures.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var logoutReader = logouts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+
+                grid.Simulator.Send(MessageId.DisableSimulator, 110, [], PacketFlags.None);
+                var failure = await ExpectEventAsync<ConnectionFailureEvent>(failureReader, item => item.Code == "SimulatorDisabled");
+                Assert.Equal("SimulatorDisabled", failure.Code);
+                Assert.Single(client.Regions.Neighbors);
+
+                var request = await grid.Simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                grid.Simulator.Ack(111, request.Sequence);
+                grid.Simulator.Send(MessageId.LogoutReply, 112, LogoutBody());
+                var logout = await ExpectEventAsync<LogoutEvent>(logoutReader, _ => true);
+                Assert.Equal(LogoutOutcome.PeerConfirmed, logout.Outcome);
             }
             finally
             {

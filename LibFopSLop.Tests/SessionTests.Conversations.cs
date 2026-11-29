@@ -31,7 +31,7 @@ namespace LibFopSLop.Tests
                     await ExpectEventAsync<DoNotDisturbMessageEvent>(events, _ => true));
 
                 Send(107, 38, "Peer", "Friendship offer");
-                Assert.Equal(new FriendshipOfferEvent(sender, "Peer", id, "Friendship offer"),
+                Assert.Equal(new FriendshipOfferEvent(sender, "Peer", id, "Friendship offer") { SourceRegionHandle = GridFixture.RegionHandle },
                     await ExpectEventAsync<FriendshipOfferEvent>(events, _ => true));
                 await client.Friends.RespondToOfferAsync(id, false, token);
                 var response = await grid.Simulator.ExpectAsync((MessageId)0xFFFF012A, token);

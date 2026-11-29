@@ -110,6 +110,11 @@ namespace LibFopSLop.Tests
                 simulator.Ack(114, laterOutbound.Sequence);
                 Assert.Equal(1, (await ExpectEventAsync<ChatAcknowledgedEvent>(events, _ => true)).Count);
 
+                await client.Chat.SendNearbyAsync("Hi", NearbyChatKind.Normal, channel: 5, token);
+                var channelOutbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                Assert.Equal(Convert.FromHexString("03004869000105000000"), channelOutbound.Body[32..]);
+                simulator.Ack(115, channelOutbound.Sequence);
+
                 var logout = client.DisconnectAsync(token);
                 var request = await simulator.ExpectAsync(MessageId.LogoutRequest, token);
                 simulator.Ack(110, request.Sequence);
@@ -122,11 +127,11 @@ namespace LibFopSLop.Tests
                 var logoutAck = await simulator.ExpectAsync(MessageId.PacketAck, token);
                 Assert.Equal(Convert.FromHexString("0170000000"), logoutAck.Body);
                 var report = await ExpectEventAsync<LogoutEvent>(events, _ => true);
-                Assert.Equal(new CircuitObservations(18, true, true, true, false, true, 0, 0, 1, 0)
+                Assert.Equal(new CircuitObservations(19, true, true, true, false, true, 0, 0, 1, 0)
                 {
                     MalformedDatagrams = 1,
                     DuplicateDatagrams = 1,
-                    ExplicitAckDatagrams = 5,
+                    ExplicitAckDatagrams = 6,
                     PingDatagrams = 4,
                     OtherDatagrams = 3,
                 }, report.Circuit);
