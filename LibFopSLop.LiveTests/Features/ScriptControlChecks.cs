@@ -37,8 +37,8 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
                 """;
-            var compiled = await owner.Objects.UploadScriptAsync(objectId, itemId, source, running: true, cancellationToken: token);
-            if (compiled.Compiled != true || compiled.State.Running != true)
+            var (compiled, compiledState) = await ObjectScriptChecks.UploadAndObserveAsync(owner, objectId, itemId, source, true, token);
+            if (compiled.Compiled != true || compiledState.Running != true)
             {
                 throw new LiveCheckException("ScriptControlsCompilationUnconfirmed");
             }

@@ -13,9 +13,11 @@ namespace LibFopSLop.Client
         BakeRejected,
         VersionMismatch,
         BakeAccepted,
+        AlreadyCurrent,
         SimulatorConfirmed,
         SimulatorConfirmationTimedOut,
     }
 
-    public sealed record OutfitInitializationEvent(OutfitInitializationStage Stage, int? CofVersion = null, GridErrorCode? ErrorCode = null) : ClientEvent;
+    public sealed record OutfitInitializationEvent(OutfitInitializationStage Stage, int? CofVersion = null, GridErrorCode? ErrorCode = null,
+        string? Message = null) : ClientEvent;
 }

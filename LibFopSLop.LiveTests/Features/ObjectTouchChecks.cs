@@ -23,8 +23,8 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
                 """;
-            var compilation = await owner.Objects.UploadScriptAsync(objectId, script.Details.Item.Id, source, running: true, cancellationToken: token);
-            if (compilation.Compiled != true || compilation.State.Running != true)
+            var (compilation, compiledState) = await ObjectScriptChecks.UploadAndObserveAsync(owner, objectId, script.Details.Item.Id, source, true, token);
+            if (compilation.Compiled != true || compiledState.Running != true)
             {
                 throw new LiveCheckException("TouchScriptCompilationUnconfirmed");
             }

@@ -13,8 +13,8 @@ namespace LibFopSLop.LiveTests.Features
             var source = CounterSource(nonce);
             using var messages = owner.Subscribe<ObjectInstantMessageEvent>();
             using var edits = owner.Subscribe<ObjectInventoryItemMetadataChangedEvent>();
-            var compiled = await owner.Objects.UploadScriptAsync(objectId, itemId, source, running: true, cancellationToken: token);
-            if (compiled.Compiled != true || compiled.State.Running != true)
+            var (compiled, compiledState) = await ObjectScriptChecks.UploadAndObserveAsync(owner, objectId, itemId, source, true, token);
+            if (compiled.Compiled != true || compiledState.Running != true)
             {
                 throw new LiveCheckException("MetadataScriptCompilationUnconfirmed");
             }
@@ -50,7 +50,7 @@ namespace LibFopSLop.LiveTests.Features
             await VerifyTouchAsync(owner, observer, objectId, nonce, 3, nonce, messages, token);
             var downloaded = await owner.Objects.GetScriptSourceAsync(objectId, itemId, token);
             var state = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
-            if (downloaded.Source != source || downloaded.AssetId != originalSource.AssetId || state.Running != true || state.Mono != compiled.State.Mono)
+            if (downloaded.Source != source || downloaded.AssetId != originalSource.AssetId || state.Running != true || state.Mono != compiledState.Mono)
             {
                 throw new LiveCheckException("TaskMetadataSourceOrRuntimePreservationUnconfirmed");
             }

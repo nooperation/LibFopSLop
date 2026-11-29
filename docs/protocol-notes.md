@@ -913,3 +913,76 @@ With full-list discovery enabled, the live two-account chat regression exited 0:
 In smoke mode, `--diagnostic-json` emits `kind`, `code`, `stage`, and `elapsedMs`, plus an HTTP status or HTTP/socket error category when available. Circuit snapshots are bounded to counters and booleans: receipt of UDP traffic, ACK and movement milestones, and counts of rejected handshake/movement/logout messages. `httpStatus: null` means no status was captured, not that the service returned a particular status. On `ResponseEnded`, a populated status indicates that headers arrived but the body did not complete. The login request includes the XML declaration used by `indra/newview/llxmlrpctransaction.cpp`; this is a compatibility adjustment, not a confirmed explanation for the first live failure.
 
 If login succeeds but region entry fails, first record the last stage and sanitized code. At `LoginAccepted`, diagnose the seed POST status/response shape without recording its URL or body. At `SeedGranted`, check whether the circuit opener was transmitted/retried and whether its sequence was ACKed. After `CircuitEstablished`, check which of `RegionHandshakeReceived`, `RegionHandshakeAcknowledged`, and `MovementConfirmed` was absent; collect only message-kind counts/validation outcomes, never identifiers or raw traffic. If entry succeeds but chat fails, send one ordinary channel-zero line near a second viewer, and distinguish missing inbound chat, outbound ACK expiry, and an ACK with no display on the other viewer. These are different failure modes.
+
+## 2026-11-29 parity batch (viewer `8d33f67151`)
+
+Wire and capability behavior corrected against the current viewer sources. Live rows were run one at a time on
+Sandbox Island with both logouts peer-confirmed; cleanup is noted per row.
+
+- **ViewerAsset** (`llviewerassetstorage.cpp:669-674`, `llmeshrepository.cpp:1443`, `lltexturefetch.cpp:1284-1290`,
+  `llassettype.cpp:74-100`): the query now uses the viewer's `LLAssetType::lookup` names for every type (including
+  `mesh`, `gltf`, `glbin`, `lsltext`, `lslbyte`, `txtr_tga`, `snd_wav`, `img_tga`, `jpeg`) and the exact
+  `<cap>/?<type>_id=<uuid>` resource shape. The live grid does not grant ViewerAsset, so this is offline-verified.
+- **GetObjectCost / GetObjectPhysicsData** (`llviewerobjectlist.cpp:1096-1139,1222-1276`): per-id result rows now carry
+  the application `error.identifier`/`error.message`, mark ids missing from an answer as failed, and physics requests
+  batch at the viewer's 256-id limit. `--feature object-metrics` passed live.
+- **ObjectMedia / ObjectMediaNavigate** (`llmediadataclient.cpp:83-84,872-879,1030-1121`): `object_id` is an LLSD UUID,
+  503 retries four attempts at five-second intervals, error 8002 and non-503 transport failures are reported as a
+  bounce, and the client refuses objects observed in another region instead of sending to the active region.
+  `--feature object-media` passed live with `navigateOutcome: Accepted`.
+- **RequestTaskInventory** (`llviewerobject.cpp:3135-3182,3363-3389`): reads send `inventory_serial` when a snapshot is
+  cached, accept 304 as unchanged, refetch after the viewer's 5 s desync delay when a response is behind the expected
+  serial, and answer an unsolicited `ReplyTaskInventory` with a capability refetch plus `ObjectInventoryChangedEvent`.
+  `--feature object-inventory` live-confirmed the second read returned HTTP 304 (`ConditionalReadNotModified`).
+- **EventQueueGet** (`lleventpoll.cpp:76-78,277-352,380-451`): unexpected failures retry 15 times with a 1 + 3n second
+  backoff, 404 stops the poll, and an event without a `body` is dispatched with an undefined body instead of being
+  counted malformed. A main-region exhaustion stops the queue with `EventQueueFailed` rather than force-disconnecting;
+  that is a documented divergence for a headless client.
+- **ObjectAdd** (`lltoolplacer.cpp:250-400`, `llvolume.h:75-80,140-165,633-636`): all create-tool volume kinds are
+  packed (prism, pyramid, tetrahedron, cylinder/cone/sphere hemi, cone, tube, ring). Cut quanta are 0.00002 with the
+  end encoded as `50000 - cut`, and the viewer's S cut is the profile cut while T is the path cut. The create tool's
+  prism uses square profile, zero top scale and shear -0.5. `RegionsClient.HandleFromGlobal` computes the containing
+  region handle for a global ray endpoint. Live: all nine new kinds were created, read back by both bots and removed.
+- **ObjectGrab** (`lltoolgrab.cpp:216-269,380-423`): a linked child can be grabbed; the offset is the root-to-part
+  vector in the root's frame (negative part position), and the cursor is driven from the root center even when the pick
+  is a child. Confirmation composes the root transform with the part's parent-relative position. Live: a linked child
+  drag reached the requested world position for both bots.
+- **ObjectDetach** (`llselectmgr.cpp:5150-5153`, `llagentwearables.cpp:1414-1432`): only attachment roots are detached,
+  linked children resolve to their root, and several roots pack into one ObjectDetach per region.
+- **RezObject** (`lltooldraganddrop.cpp:1870-1990`): non-copyable and Trash items set RemoveItem, `SelectOnRez` mirrors
+  the viewer's edit-mode RezSelected flag (default false, detected by ray position when unset), and a task-inventory
+  source is available with FromTaskID and copy/transfer gating. Live: the personal RezSelected=false path passed with
+  both bots observing the created object.
+- **Batched object edits** (`llselectmgr.cpp` SEND_ONLY_ROOTS/SEND_INDIVIDUALS): ObjectGroup, ObjectOwner,
+  ObjectPermissions (including god-only Base/Owner rows with Override), ObjectSaleInfo, ObjectClickAction and
+  ObjectIncludeInSearch pack every root per region. The sale change also switches a default Buy/Touch click action as
+  `llpanelpermissions.cpp:1269-1297` does. Live: batched sale, click action and include-in-search for two roots were
+  read back by both bots, restored, and the second object removed.
+- **ObjectExtraParams** (`llprimitive.h:103-112,183-221,351-371`, `llprimitive.cpp:1837-1859,2273-2285`): ExtendedMesh
+  (flags, 4 bytes) and ReflectionProbe (ambiance, clip distance, flags; 9 bytes) are encoded, read and clearable. Live:
+  both parameters were set, read by both bots, cleared and restored.
+- **ObjectDelink physics pre-step** (`llselectmgr.cpp:5208-5225`): before ObjectDelink the client asks the capability for
+  each modifiable part's physics shape and converts NONE to CONVEX_HULL with an ExtraPhysics ObjectFlagUpdate, using the
+  viewer's cached zeroes when the capability omits material fields. Live: a linked child set to None was read back as
+  ConvexHull after unlink.
+- **Simulator physics material fields** (`llviewerobjectlist.cpp:1240-1276`, `llviewerobject.cpp:262-266`): a capability
+  answer without Density leaves the material fields unknown, and the viewer still sends its cached zeroes with the
+  shape. Confirmation now only compares fields the caller requested or the baseline already had.
+- **AgentRequestSit on a non-root seat** (`llviewermessage.cpp:4218-4257`): the sit response's SitObject may name the picked part or its linkset root; the approach target now composes the world transform through the ancestors, and the approach completes when the avatar is already parented to any seat local id in that linkset. Live: `--feature object-seating` sat on a linked child, both bots observed the parent, stood, and removed the child.
+- **Mute list cache and startup request** (`llstartup.cpp:1982`; `llmutelist.cpp:277-282,832-950,1067-1075`): the client now names its cache `<agent id>.cached_mute`, computes the MuteListRequest CRC from those bytes (missing file = 0), requests the stored list automatically at startup, writes downloaded and mutated lists back in the viewer's `type uuid name|flags` format, restores the cache on UseCachedMuteList, and retries the request once after a region change while unsatisfied. Live: `--feature mute-list` reported `startupMuteListLoaded: true` with 5 stored entries; the add/remove probes and both logouts succeeded.
+- **GetScriptRunning local validation** (`llpreviewscript.cpp:2329-2372`): the state query uses the cached task inventory when present (as the viewer's object inventory cache does), requires copy and modify on the item, and no longer forces a second capability read before sending. Live: `--feature object-scripts` passed.
+- **EstateCovenantReply automatic transfer** (`llviewermessage.cpp:6869-6882`): a covenant id in the reply starts the estate-source notecard transfer immediately, caches the decoded text by covenant id and publishes `EstateCovenantTextEvent`; explicit reads reuse the cache and a failed attempt publishes `EstateCovenantTextFailedEvent`. Live: `--feature region-extras` reported `covenantTextAutoCode: EstateCovenantTextAutoReceived` with 4588 characters.
+- **ChatSessionRequest verbs** (`llimview.cpp:430-580,634-700`; `llfloaterimsession.cpp:1220-1234`; `llspeakers.cpp:810-947,3213-3245`): start conference/start p2p voice carry `alt_params.voice_server_type`; invite, mute update, session update, fetch history and both decline verbs are implemented; accept-invitation publishes the reply speaker map; a 400 on start conference falls back to the legacy `IM_SESSION_CONFERENCE_START` IM with the invitee bucket, and p2p 400 reports SessionDoesNotExist. Live `--feature chat-conference`: the grid accepted start and invite, but this account pair's deterministic ad-hoc session already exists server-side, so no new ChatterBoxInvitation was sent; the observer cannot join, and fetch history without membership returned HTTP 403. The join/message/history scenario is LIVE-BLOCKED on a fresh account pair.
+
+## 2026-11-29 second audit batch
+
+- **ScriptDefinitions** (`llsyntaxid.cpp:99-180,257-345`): keyword fetching is now gated on `SimulatorFeatures.LSLSyntaxId`, prefers `ScriptDefinitions` over `LSLSyntax`, caches by syntax id with in-flight de-duplication, accepts XML/string entries as well as binary blobs, and treats a missing `files` map as "no update" instead of a failed fetch. Live: `--feature region-reads` resolved syntax id `af29bb2b-5b56-b15f-04ee-fa42372d11db` through 8 definitions files with `usesDefinitions=true`.
+- **Experiences** (`llfloaterregioninfo.cpp:3121-3143`; `llexperiencecache.cpp:678-848`; `llfloaterexperiences.cpp:241-386`): GroupExperiences reads `<cap>?<group id>`; RegionExperiences now reads and writes the estate document (`allowed`, `blocked`, `trusted`, `default`) instead of the wrong `experience_ids` field; preference PUT/DELETE apply the reply and return `Allow`/`Block`/`Forget`; AgentExperiences acquire posts the viewer's empty request and reports the owned list plus the `purchase` key. Live `--feature experiences`: region allowed=1, group list answered, preference applied `Allow` then `Forget` matching GET readback; acquire is offline-only because it may charge. `IsExperienceContributor` is out of scope: no viewer consumer beyond seed registration.
+- **Script uploads** (`llviewerassetupload.cpp:838-847,896-947`; `llpreviewscript.cpp:1978-2013,2600-2645,2675-2700`): both UpdateScript* paths accept the editor target (`lsl2`, `mono`, `luau`, `lsl-luau`), the task body carries the associated experience, stage-2 failures re-request a fresh uploader up to three rounds with a one-second pause, a missing `compiled` flag is a compile failure, and the call no longer waits for source or running-state readback. Live: `--feature object-script-upload` observed compile failure with stopped state, success with running/mono true, and execution by the second bot; `--feature personal-script-upload` observed compile success with exact source readback, compiler rejection with server-stored invalid source, and restore.
+- **Task special saves** (`llsettingsvo.cpp:271-292`): world settings upload now posts `task_id`/`item_id` to `UpdateSettingsAgentInventory`, the viewer's actual endpoint; gesture saves enforce the viewer's 1000-byte serialized limit. Task special saves no longer re-read task inventory after the upload; callers observe the new asset through their own read. Live: `--feature task-special-save` was attempted twice and both runs failed at login with HTTP 500 (grid-side), not at the feature.
+- **DisplayName conflict** (`llviewerdisplayname.cpp:110-157`): a queue `SetDisplayNameReply` with status 409 now flushes the stale name by re-requesting it and publishes `DisplayNameRefreshedEvent`; the reply `reason` is exposed on `DisplayNameChangeResult`, and the POST language is configurable (default `en`). Offline 409/200 reply tests pass; no live name change was attempted.
+- **Persistent chat** (`llchatservicehistorycore.cpp:1139-1270`): conversation lists now enforce the viewer's row count, type, canonical-id, v1-time-token and duplicate-participant rules; history pages enforce the exact conversation/limit/cursor echo, strictly descending v1 ids, participant membership, dialog set, text bounds and ISO timestamp shape. Live: the grid's list includes a self-participant direct row, which the viewer rejects wholesale, so `--feature persistent-chat` reports `ConversationListRejectedByViewerValidation` and then live-confirms the history page and sent message through the strict history validator.
+- **UpdateAvatarAppearance** (`llappearancemgr.cpp:3899-4014`): bakes are suppressed when the COF version is already received or a request is in flight, stale-version replies force an `avatartexturesrequest` GenericMessage and retry with the server's expected version up to five times at 2^n-1 seconds, an empty COF is no longer skipped, and server `error` text is retained. Live: `--feature self-appearance` passed with both agents reporting their own appearance.
+- **ExtEnvironment** (`llenvironment.cpp:2025-2270`; `llwlhandlers.cpp:75-145`): PUT and DELETE now support parcel and track addressing, apply the viewer's single-track/altitude rules, return success/message/settings, parse `day_hash`/`day_names`, default `is_default` true and missing day-cycle length/offset to -1, and expose the legacy EnvironmentSettings fallback with a region-identity check and typed fallback reasons. Offline codec/session tests cover the bodies and queries; writes are not live-tested because they change shared environment state.
+- **AIS routes** (`llaisapi.cpp:58,447-498,601-677,716-779`): folder fetches accept a depth capped at 50, named-child subset fetches send `?depth=N&children=`, and folder links use `category/{id}/links`; missing empty child maps are tolerated. Live `--feature region-reads` fetched depth 1 (1613 items), a two-child subset and the links route on a script folder.
+- **NewFileAgentInventory** (`llviewerassetupload.cpp:174-236,958-966`): paid uploads now queue a `MoneyBalanceRequest` so `ObservedBalance` refreshes as the viewer does; reply creation masks/flags are observable through the AIS readback returned in `UploadedAsset.Item`.

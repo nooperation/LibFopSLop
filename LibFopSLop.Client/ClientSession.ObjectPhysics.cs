@@ -12,6 +12,16 @@ namespace LibFopSLop.Client
             return await ReadObjectPhysicsAsync(objectId, token).ConfigureAwait(false);
         }
 
+        /// <summary>Reads physics flags for several objects, batched at the viewer's 256-id request limit.</summary>
+        public async Task<IReadOnlyList<ObjectPhysicsFetch>> GetObjectPhysicsResultsAsync(IReadOnlyList<Guid> objectIds, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var rows = await _services.CapabilitiesHttp!.GetObjectPhysicsResultsAsync(context.Grants, objectIds, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return rows;
+        }
+
         private async Task<ObjectPhysicsSnapshot> ReadObjectPhysicsAsync(Guid objectId, CancellationToken token)
         {
             var context = GetRegionContext();
@@ -52,15 +62,17 @@ namespace LibFopSLop.Client
                 Restitution = change.Restitution ?? baseline.Restitution,
                 GravityMultiplier = change.GravityMultiplier ?? baseline.GravityMultiplier,
             };
-            if (expected.Density is not { } density || expected.Friction is not { } friction || expected.Restitution is not { } restitution || expected.GravityMultiplier is not { } gravity)
-            {
-                throw new ObjectException("ObjectPhysicsMaterialFieldsUnavailable", objectId);
-            }
+            // The capability may omit material fields for a linked part; the viewer keeps its cached zeroes for those
+            // and still sends the full ExtraPhysics block (llviewerobject.cpp:262-266,7270-7278).
+            var density = change.Density ?? baseline.Density ?? 0;
+            var friction = change.Friction ?? baseline.Friction ?? 0;
+            var restitution = change.Restitution ?? baseline.Restitution ?? 0;
+            var gravity = change.GravityMultiplier ?? baseline.GravityMultiplier ?? 0;
             if (expected.ShapeType == ObjectPhysicsShapeType.None && state.ParentLocalId == 0)
             {
                 throw new ObjectException("WorldRootCannotUseNoneShape", objectId);
             }
-            if (expected == baseline)
+            if (IsUnchanged(change, baseline) == true)
             {
                 return baseline;
             }
@@ -79,7 +91,7 @@ namespace LibFopSLop.Client
                 while (true)
                 {
                     var actual = await ReadObjectPhysicsAsync(objectId, stop.Token).ConfigureAwait(false);
-                    if (PhysicsMatches(expected, actual) == true)
+                    if (PhysicsMatches(change, baseline, actual) == true)
                     {
                         var fresh = await Objects.GetStateAsync(objectId, stop.Token).ConfigureAwait(false);
                         const ObjectFlags PreservedFlags = ObjectFlags.Physics | ObjectFlags.Temporary | ObjectFlags.Phantom;
@@ -103,13 +115,40 @@ namespace LibFopSLop.Client
             return new ObjectPhysicsSnapshot(objectId, (ObjectPhysicsShapeType)data.ShapeType, data.Density, data.Friction, data.Restitution, data.GravityMultiplier);
         }
 
-        private static bool PhysicsMatches(ObjectPhysicsSnapshot expected, ObjectPhysicsSnapshot actual)
+        private static bool IsUnchanged(ObjectPhysicsChange change, ObjectPhysicsSnapshot baseline)
         {
-            return expected.ShapeType == actual.ShapeType
-                && PhysicsValueMatches(expected.Density, actual.Density) == true
-                && PhysicsValueMatches(expected.Friction, actual.Friction) == true
-                && PhysicsValueMatches(expected.Restitution, actual.Restitution) == true
-                && PhysicsValueMatches(expected.GravityMultiplier, actual.GravityMultiplier) == true;
+            return (change.ShapeType is null || change.ShapeType == baseline.ShapeType)
+                && (change.Density is null || (baseline.Density is { } density && PhysicsValueMatches(change.Density, density)))
+                && (change.Friction is null || (baseline.Friction is { } friction && PhysicsValueMatches(change.Friction, friction)))
+                && (change.Restitution is null || (baseline.Restitution is { } restitution && PhysicsValueMatches(change.Restitution, restitution)))
+                && (change.GravityMultiplier is null || (baseline.GravityMultiplier is { } gravity && PhysicsValueMatches(change.GravityMultiplier, gravity)));
+        }
+
+        /// <summary>
+        /// Compares only values the caller asked for or the baseline already had; a capability answer without material
+        /// fields proves the shape but cannot confirm material values.
+        /// </summary>
+        private static bool PhysicsMatches(ObjectPhysicsChange change, ObjectPhysicsSnapshot baseline, ObjectPhysicsSnapshot actual)
+        {
+            if ((change.ShapeType ?? baseline.ShapeType) != actual.ShapeType)
+            {
+                return false;
+            }
+
+            return MatchesMaterial(change.Density, baseline.Density, actual.Density)
+                && MatchesMaterial(change.Friction, baseline.Friction, actual.Friction)
+                && MatchesMaterial(change.Restitution, baseline.Restitution, actual.Restitution)
+                && MatchesMaterial(change.GravityMultiplier, baseline.GravityMultiplier, actual.GravityMultiplier);
+        }
+
+        private static bool MatchesMaterial(float? requested, float? baseline, float? actual)
+        {
+            if (requested is { } value)
+            {
+                return PhysicsValueMatches(value, actual);
+            }
+
+            return baseline is not { } known || PhysicsValueMatches(known, actual);
         }
 
         private static bool PhysicsValueMatches(float? expected, float? actual)

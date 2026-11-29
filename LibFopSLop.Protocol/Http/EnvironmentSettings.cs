@@ -19,6 +19,8 @@ namespace LibFopSLop.Protocol.Http
         public double DayOffset { get; init; }
         public Guid? DayAssetId { get; init; }
         public string? DayName { get; init; }
+        public int DayHash { get; init; }
+        public IReadOnlyList<string> DayNames { get; init; } = Array.Empty<string>();
         public int Flags { get; init; }
         public IReadOnlyList<double> TrackAltitudes { get; init; } = Array.Empty<double>();
         public IReadOnlyList<EnvironmentTrack> Tracks { get; init; } = Array.Empty<EnvironmentTrack>();
@@ -29,7 +31,7 @@ namespace LibFopSLop.Protocol.Http
             return nameof(EnvironmentSettings);
         }
 
-        internal static EnvironmentSettings Read(LlsdXml.Value value)
+        internal static EnvironmentSettings Read(LlsdXml.Value value, double currentDayLength = 0, double currentDayOffset = 0)
         {
             if (value is not LlsdXml.Map map)
             {
@@ -38,23 +40,52 @@ namespace LibFopSLop.Protocol.Http
 
             var dayCycle = map.Entries.GetValueOrDefault("day_cycle") as LlsdXml.Map;
             var (tracks, frameCount) = ReadTracks(dayCycle);
+            var isDefault = ReadBool(map, "is_default", defaultValue: true);
+
+            // Without a day cycle the viewer keeps the current region day length/offset; with one, an omitted field
+            // means -1 (llenvironment.cpp:2230-2270).
+            var dayLength = dayCycle is null
+                ? currentDayLength
+                : ReadReal(map, "day_length") ?? -1;
+            var dayOffset = dayCycle is null
+                ? currentDayOffset
+                : ReadReal(map, "day_offset") ?? -1;
+            var envVersion = ReadInt(map, "env_version") ?? (isDefault == true ? -1 : -2);
             return new EnvironmentSettings
             {
                 Name = ReadText(map, "name") ?? (dayCycle is null ? null : ReadText(dayCycle, "name")),
                 AssetId = ReadGuid(map, "asset_id") ?? (dayCycle is null ? null : ReadGuid(dayCycle, "asset_id")),
-                EnvironmentVersion = ReadInt(map, "env_version") ?? 0,
-                IsDefault = ReadBool(map, "is_default"),
+                EnvironmentVersion = envVersion,
+                IsDefault = isDefault,
                 RegionId = ReadGuid(map, "region_id"),
                 ParcelId = ReadInt(map, "parcel_id"),
-                DayLength = ReadReal(map, "day_length") ?? 0,
-                DayOffset = ReadReal(map, "day_offset") ?? 0,
+                DayLength = dayLength,
+                DayOffset = dayOffset,
                 DayAssetId = ReadGuid(map, "day_asset"),
                 DayName = ReadText(map, "day_name"),
+                DayHash = ReadInt(map, "day_hash") ?? 0,
+                DayNames = ReadDayNames(map, dayCycle),
                 Flags = ReadInt(map, "flags") ?? 0,
                 TrackAltitudes = ReadRealArray(map, "track_altitudes"),
                 Tracks = tracks,
                 FrameCount = frameCount,
             };
+        }
+
+        private static IReadOnlyList<string> ReadDayNames(LlsdXml.Map map, LlsdXml.Map? dayCycle)
+        {
+            if (map.Entries.GetValueOrDefault("day_names") is LlsdXml.Array names)
+            {
+                return Array.AsReadOnly(names.Items.OfType<LlsdXml.Scalar<string>>().Select(item => item.Data).ToArray());
+            }
+
+            if (map.Entries.GetValueOrDefault("day_names") is LlsdXml.Scalar<string> single)
+            {
+                return Array.AsReadOnly(new[] { single.Data });
+            }
+
+            var cycleName = dayCycle is null ? null : ReadText(dayCycle, "name");
+            return cycleName is null ? Array.Empty<string>() : Array.AsReadOnly(new[] { cycleName });
         }
 
         private static (IReadOnlyList<EnvironmentTrack> Tracks, int FrameCount) ReadTracks(LlsdXml.Map? dayCycle)
@@ -97,14 +128,14 @@ namespace LibFopSLop.Protocol.Http
             return (trackRecords.AsReadOnly(), frameCount);
         }
 
-        private static bool ReadBool(LlsdXml.Map map, string key)
+        private static bool ReadBool(LlsdXml.Map map, string key, bool defaultValue = false)
         {
             return map.Entries.GetValueOrDefault(key) switch
             {
                 LlsdXml.Scalar<bool> value => value.Data,
                 LlsdXml.Scalar<int> value => value.Data != 0,
                 LlsdXml.Scalar<uint> value => value.Data != 0,
-                _ => false,
+                _ => defaultValue,
             };
         }
 

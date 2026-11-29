@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 using LibFopSLop.Client;
 
@@ -46,6 +47,99 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             Console.WriteLine(JsonSerializer.Serialize(new { kind = "object-sale-info", code = "SaleTypesPricesAndReadbackConfirmedByBothBots", objectId }));
+            await VerifyBatchedEditsAsync(owner, observer, objectId, token);
+        }
+
+        /// <summary>One packed ObjectSaleInfo/ObjectClickAction/ObjectIncludeInSearch for two roots, read back by both bots.</summary>
+        private static async Task VerifyBatchedEditsAsync(SecondLifeClient owner, SecondLifeClient observer, Guid firstId, CancellationToken token)
+        {
+            var first = await owner.Objects.GetStateAsync(firstId, token);
+            if (first.Position is not { } position || first.ClickAction is not { } originalClick)
+            {
+                throw new LiveCheckException("BatchEditBaselineUnavailable");
+            }
+
+            Guid? secondId = null;
+            try
+            {
+                var near = position + new Vector3(1, 0, 0);
+                var second = await owner.Objects.CreateAsync(new ObjectCreation(near - new Vector3(0, 0, 10))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = near + new Vector3(0, 0, 2),
+                }, token);
+                secondId = second.Id;
+                Guid[] ids = [firstId, second.Id];
+
+                var sale = new ObjectSale(ObjectSaleType.Copy, 15);
+                var saleReadback = await owner.Objects.SetSaleInfosAsync(ids, sale, token);
+                if (saleReadback.Count != 2 || saleReadback.Any(row => row.SaleType != (byte)sale.Type || row.SalePrice != sale.Price))
+                {
+                    throw new LiveCheckException("BatchSaleOwnerReadbackMismatch");
+                }
+
+                foreach (var id in ids)
+                {
+                    var peer = await observer.Objects.GetPropertiesAsync(id, token);
+                    if (peer.SaleType != (byte)sale.Type || peer.SalePrice != sale.Price)
+                    {
+                        throw new LiveCheckException("BatchSaleObserverReadbackMismatch");
+                    }
+                }
+
+                var clickReadback = await owner.Objects.SetClickActionsAsync(ids, ObjectClickAction.Sit, token);
+                if (clickReadback.Count != 2 || clickReadback.Any(row => row.ClickAction != ObjectClickAction.Sit))
+                {
+                    throw new LiveCheckException("BatchClickOwnerReadbackMismatch");
+                }
+
+                foreach (var id in ids)
+                {
+                    var peer = await observer.Objects.GetStateAsync(id, token);
+                    if (peer.ClickAction != ObjectClickAction.Sit)
+                    {
+                        throw new LiveCheckException("BatchClickObserverReadbackMismatch");
+                    }
+                }
+
+                var searchReadback = await owner.Objects.SetIncludeInSearchAsync(ids, true, token);
+                if (searchReadback.Count != 2 || searchReadback.Any(row => (row.Flags & ObjectFlags.IncludeInSearch) == 0))
+                {
+                    throw new LiveCheckException("BatchSearchOwnerReadbackMismatch");
+                }
+
+                foreach (var id in ids)
+                {
+                    var peer = await observer.Objects.GetStateAsync(id, token);
+                    if ((peer.Flags & ObjectFlags.IncludeInSearch) == 0)
+                    {
+                        throw new LiveCheckException("BatchSearchObserverReadbackMismatch");
+                    }
+                }
+
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "object-sale-info",
+                    code = "BatchedSaleClickAndSearchConfirmedByBothBots",
+                    objects = ids,
+                    salePrice = sale.Price,
+                    clickAction = ObjectClickAction.Sit.ToString(),
+                }));
+
+                await owner.Objects.SetSaleInfosAsync(ids, new ObjectSale(ObjectSaleType.NotForSale, 0), token);
+                await owner.Objects.SetClickActionsAsync(ids, originalClick, token);
+                await owner.Objects.SetIncludeInSearchAsync(ids, false, token);
+                Console.WriteLine(JsonSerializer.Serialize(new { kind = "object-sale-info", code = "BatchedEditsRestored", objects = ids }));
+            }
+            finally
+            {
+                if (secondId is { } id)
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    await owner.Objects.DeleteAsync(id, cleanup.Token);
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "object-sale-info", code = "BatchTestObjectRemoved", objectId = id }));
+                }
+            }
         }
     }
 }

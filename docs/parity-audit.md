@@ -1,13 +1,13 @@
 # Parity audit ledger
 
-Last updated: 2026-11-28.
+Last updated: 2026-11-29.
 
 Target: observable behavior equivalent to the official Second Life viewer for in-scope headless
 features — wire format, request sequencing, state changes, events, errors and cleanup. Rendering,
 visual playback and UI are not in scope, but protocol behavior that affects a headless client is.
 
 Reference checkout: `D:\libs\viewer`, revision
-`8d33f671515dbc14cc15b10038c5afe21be0a99d` (no local modifications on 2026-11-28). The checkout is
+`8d33f671515dbc14cc15b10038c5afe21be0a99d` (no local modifications on 2026-11-29). The checkout is
 read-only and is not a build or runtime dependency.
 
 Labels used below are deliberate and separate implementation status from evidence:
@@ -120,3 +120,50 @@ Known cross-cutting status after the first implementation pass:
    workflow) before touching a real new account.
 5. Rerun the historical live features that share changed foundations (appearance after promotion,
    any inventory/object workflow after packet-tracking resets) before relying on their old results.
+
+## 2026-11-29 batch
+
+Offline suite: 817/818 passed on the first run and 818/818 on the rerun; two selection/linking tests
+failed once under parallel load and passed in isolation and on rerun (real-time Watchdog contention,
+not asserted behavior). Coverage regenerated at `8d33f67151`: 50 message and 39 capability TODOs
+(down from 62/42). `git diff --check` reported no whitespace errors.
+
+| Feature / scenario | Viewer revision + paths/symbols | Library/API status | Offline evidence | Current live evidence | Gap / blocker / next action |
+|---|---|---|---|---|---|
+| ViewerAsset type table and URL shape | `8d33f67151`; `llassettype.cpp:74-100`; `llviewerassetstorage.cpp:669-674`; `llmeshrepository.cpp:1443`; `lltexturefetch.cpp:1284-1290` | All lookup names and `<cap>/?<type>_id=` | `ViewerAssetTests` | `LIVE-BLOCKED`: the grid does not grant ViewerAsset (`ViewerAssetNotGranted`) | Region-change fallback remains; do not advertise a grant |
+| GetObjectCost / GetObjectPhysicsData per-id failures and batching | `8d33f67151`; `llviewerobjectlist.cpp:1096-1139,1222-1276` | Per-id results, error identifier/message, 256-id physics batches | `ObjectMetricsTests` | `LIVE-VERIFIED (2026-11-29)`: `--feature object-metrics` passed | None found in this scenario |
+| ObjectMedia / Navigate wire and retry | `8d33f67151`; `llmediadataclient.cpp:83-84,872-879,1030-1121` | LLSD UUID, 503 retry, bounce outcomes, active-region guard | `SessionTests.ObjectMedia` | `LIVE-VERIFIED (2026-11-29)`: `--feature object-media` passed; navigate Accepted; media restored | Neighbour caps still unavailable |
+| RequestTaskInventory conditional/304/stale/unsolicited | `8d33f67151`; `llviewerobject.cpp:3135-3182,3363-3389` | Conditional serial, 304 cache, desync refetch, ReplyTaskInventory handler | `SessionTests.ObjectInventory` (13 tests) | `LIVE-VERIFIED (2026-11-29)`: `--feature object-inventory` reported `ConditionalReadNotModified` | None in the active region |
+| EventQueueGet retry and bodyless events | `8d33f67151`; `lleventpoll.cpp:76-78,277-352,380-451` | 15-attempt 1+3n retry, 404 stop, undefined-body dispatch | `SessionTests.Events`, `SessionTests.DisplayNames` | `LIVE-HISTORICAL` (baseline uses the queue) | Per-region polling still blocked on neighbour caps; no forced disconnect on exhaustion |
+| ObjectAdd create-tool volume kinds | `8d33f67151`; `lltoolplacer.cpp:250-400`; `llvolume.h:75-80,633-636` | 13 kind presets, HandleFromGlobal helper | `SessionTests.ObjectShapes` (24 cases) | `LIVE-VERIFIED (2026-11-29)`: all nine new kinds created, read by both bots, removed | Sculpted prims use SetSculpt; meshes are rezzed objects, not ObjectAdd kinds |
+| ObjectGrab linked child | `8d33f67151`; `lltoolgrab.cpp:216-269,380-423` | Child local id, root-frame offset, root-centered cursor, composed confirmation | `DragCanGrabALinkedChildWithTheRootRelativeOffset` | `LIVE-VERIFIED (2026-11-29)`: linked child drag confirmed by both bots; one earlier run hit the known physics terse-motion flake | None |
+| ObjectDetach attachment-only and batch | `8d33f67151`; `llselectmgr.cpp:5150-5153`; `llagentwearables.cpp:1414-1432` | Attachment/root validation, one packed message per region | `SessionTests.Attachments` | `LIVE-HISTORICAL` (attach/drop feature); detach cleanup used by other checks | Detach itself has no dedicated live check |
+| RezObject RemoveItem/FromTaskID/RezSelected | `8d33f67151`; `lltooldraganddrop.cpp:1870-1990` | Derived RemoveItem, task source, optional RezSelected | `SessionTests.InventoryObjectRez` (12 cases) | `LIVE-VERIFIED (2026-11-29)`: `--feature object-rez-inventory` passed with RezSelected=false | Task-inventory source is offline-only |
+| Batched ObjectGroup/Owner/Permissions/Sale/Click/Search | `8d33f67151`; `llselectmgr.cpp` SEND_ONLY_ROOTS/SEND_INDIVIDUALS; `llpanelpermissions.cpp:1269-1297` | One message per region, god Base/Owner Override, sale click follow-up | `ObjectBatchPackingTests`, `BatchedIncludeInSearch...`, sale tests | `LIVE-VERIFIED (2026-11-29)`: two-root sale, click and search confirmed by both bots, restored, second object removed | Owner/group batches are offline-only (no safe live owner change) |
+| ObjectExtraParams ExtendedMesh/ReflectionProbe | `8d33f67151`; `llprimitive.h:103-112,183-221,351-371`; `llprimitive.cpp:1837-1859,2273-2285` | 4-byte flags and 9-byte probe payloads set/clear/read | No dedicated unit test yet | `LIVE-VERIFIED (2026-11-29)`: both parameters set, read by both bots, cleared and restored | Add deterministic codec coverage |
+| ObjectDelink physics pre-step | `8d33f67151`; `llselectmgr.cpp:5208-5225` | Capability-driven NONE→CONVEX_HULL ObjectFlagUpdate | `DelinkConvertsNonePhysicsShapeToConvexHullBeforeUnlinking` | `LIVE-VERIFIED (2026-11-29)`: linked child None read back as ConvexHull after unlink | None |
+| AgentRequestSit non-root seat | `8d33f67151`; `llviewermessage.cpp:4218-4257`; `lltoolgrab` N/A | World transform composition through the linkset; approval accepts the part or its root; approach treats arrival as success | `SessionTests.Seating` (25 seat tests) | `LIVE-VERIFIED (2026-11-29)`: `--feature object-seating` sat on a linked child, both bots observed the parent, stood up, and the child was removed | Moving/compound seats are not separately exercised |
+| GetScriptRunning local validation and cache | `8d33f67151`; `llpreviewscript.cpp:2329-2372` | Cached task inventory avoids a second capability read; copy+modify gate | `SessionTests.ObjectScriptState` | `LIVE-VERIFIED (2026-11-29)`: `--feature object-scripts` passed | None |
+| MuteListRequest/Update/UseCachedMuteList cache | `8d33f67151`; `llstartup.cpp:1982`; `llmutelist.cpp:277-282,832-950,1067-1075` | Per-account cache file, CRC, startup request, cache restore, one region-change retry | `SessionTests.MuteList` (18 tests) | `LIVE-VERIFIED (2026-11-29)`: startup list loaded with 5 entries; mute-list feature passed | Region-change retry is offline-only |
+| EstateCovenantReply automatic transfer | `8d33f67151`; `llviewermessage.cpp:6869-6882` | Auto-download, cache by covenant id, text/failed events | `EstateCovenantReplyStartsAndCachesTheAutomaticTransfer` | `LIVE-VERIFIED (2026-11-29)`: automatic 4588-character document received; explicit read cached | None |
+| ChatSessionRequest verbs | `8d33f67151`; `llimview.cpp:430-700`; `llfloaterimsession.cpp:1220-1234`; `llspeakers.cpp:810-947,3213-3245` | alt_params, invite, mute/session update, history, declines, accept reply, 400 legacy fallback | `ChatSessionRequestVerbsCarryTheViewerBodiesAndFallBackOnBadRequest`, `SessionTests.Conversations` | `LIVE-VERIFIED (start/invite)` + `LIVE-BLOCKED (join/message/history)`: deterministic session reuse suppresses the invitation; history 403 without membership | Needs a fresh account pair or a cleared server-side ad-hoc session |
+
+## 2026-11-29 second audit batch
+
+Viewer checkout `8d33f671515dbc14cc15b10038c5afe21be0a99d`, clean (no local modifications). Offline suite:
+849/849 passed. Coverage regenerated: 44 message and 19 capability TODOs.
+
+| Feature / scenario | Viewer revision + paths/symbols | Library/API status | Offline evidence | Current live evidence | Gap / blocker / next action |
+|---|---|---|---|---|---|
+| ScriptDefinitions gating/cache/XML entries | `8d33f67151`; `llsyntaxid.cpp:99-180,257-345` | LSLSyntaxId gate, definitions preference, per-id cache/in-flight dedupe, XML/string files, missing `files` = no update | `ScriptKeywords*` (3), `LlsdBinaryTests` (2) | `LIVE-VERIFIED (2026-11-29)`: `--feature region-reads` resolved syntax id `af29bb2b-...` with 8 definitions files | None found |
+| GroupExperiences / RegionExperiences / preference reply | `8d33f67151`; `llexperiencecache.cpp:678-848`; `llfloaterregioninfo.cpp:3121-3143` | Group GET, estate document GET/POST, PUT/DELETE reply applied | `ExperienceListsAndPreferencesTests` | `LIVE-VERIFIED (2026-11-29)`: region allowed=1, group answered, preference `Allow`/`Forget` matched GET | Estate POST not live-tested (shared configuration, no authorization) |
+| AgentExperiences acquire | `8d33f67151`; `llfloaterexperiences.cpp:241-386` | Empty POST, owned ids, `purchase` flag | `ExperienceListsAndPreferencesTests` | `LIVE-BLOCKED`: may charge for a new experience; not invoked | Needs explicit authorization for a charge |
+| UpdateScriptAgent/UpdateScriptTask targets, experience, retry, result semantics | `8d33f67151`; `llviewerassetupload.cpp:838-847,896-947`; `llpreviewscript.cpp:1978-2013,2600-2700` | Target/experience bodies, 3-round stage-2 retry, tolerant compile reply, no readback wait | `ScriptUploadTests` (12), `SessionTests.ObjectScriptUpload`, `SessionTests.PersonalScriptUpload` | `LIVE-VERIFIED (2026-11-29)`: object compile failure/success/running/execution by second bot; personal compile, rejection and restore | None found |
+| Task special save routing/limit/no readback | `8d33f67151`; `llsettingsvo.cpp:271-292`; `llpreviewgesture.cpp:1065-1080` | Task settings post to UpdateSettingsAgentInventory; 1000-byte gesture limit; no task re-read | `TaskSpecialAssetUploadTests`, `GestureCodecTests` | `LIVE-BLOCKED (transport)`: two task-special-save runs failed at login HTTP 500 before the feature | Retry when login service recovers; writes are harmless to own test object |
+| DisplayName 409 refresh and language | `8d33f67151`; `llviewerdisplayname.cpp:110-157` | 409 re-request, `reason` exposure, configurable Accept-Language | `SessionTests.DisplayNames` (8) | Not live-tested: a name change is a durable account mutation | Needs explicit authorization for a live name change |
+| Persistent chat strict validation | `8d33f67151`; `llchatservicehistorycore.cpp:1139-1270` | Full row/page validation and cursor echo | `PersistentChatTests` (13) | `LIVE-VERIFIED (history)` + `LIVE-BLOCKED (list)`: grid list has a self-participant row the viewer rejects; history page contained the sent message | List blocker is server data violating the viewer invariant |
+| UpdateAvatarAppearance suppression/retry/error | `8d33f67151`; `llappearancemgr.cpp:3899-4014` | Version/in-flight suppression, textures request, 2^n-1 retries, empty COF, error text | `InventoryBakeRequiresAcceptanceAndMatchingSelfAppearance` | `LIVE-VERIFIED (2026-11-29)`: `--feature self-appearance` passed with both agents' appearance | Retry path not exercised live (no stale version observed) |
+| ExtEnvironment writes/parse/legacy fallback | `8d33f67151`; `llenvironment.cpp:2025-2270`; `llwlhandlers.cpp:75-145` | PUT/DELETE parcel/track, success/message/settings, new parsed fields, legacy GET + region check | `SessionTests.Environment` (11) | `LIVE-HISTORICAL` (read); writes not live-tested | Writes change shared region/parcel state and need estate authorization |
+| AIS depth/subset/links | `8d33f67151`; `llaisapi.cpp:58,447-498,601-677,716-779` | Depth capped at 50, named-child subset, folder links, tolerant empty maps | `InventoryFetchesUseViewerDepthSubsetAndLinkQueries` | `LIVE-VERIFIED (2026-11-29)`: depth 1 (1613 items), 2-child subset, links route | `/orphans`, 410/403 recovery and 180 s pool timeout remain |
+| Task item creation rejection detail | `8d33f67151`; `llviewerobject.cpp:2928-2950`; `llpanelcontents.cpp:345-352` | Server `message` exposed as `ObjectException.Detail` | `SessionTests.ObjectInventory` creation case | `LIVE-HISTORICAL` (creation success paths) | Rejection path needs a server-side denial fixture |
+| NewFileAgentInventory balance refresh | `8d33f67151`; `llviewerassetupload.cpp:958-966` | Paid upload queues MoneyBalanceRequest; masks visible via AIS readback | `SessionTests.MaterialUploads`/asset upload tests | `LIVE-HISTORICAL` (texture/sound upload) | Mesh/GLTF, snapshot kind and legacy UDP fallback remain |

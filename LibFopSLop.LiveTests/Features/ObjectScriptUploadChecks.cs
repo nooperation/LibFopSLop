@@ -11,13 +11,14 @@ namespace LibFopSLop.LiveTests.Features
             using var messages = observer.Subscribe<ObjectInstantMessageEvent>();
             var script = await ObjectScriptChecks.RunAsync(owner, objectId, token);
             var itemId = script.Details.Item.Id;
-            var invalid = await UploadCheckedAsync(owner, objectId, itemId, "default { this is deliberately invalid LSL; }", false, script.Details.AssetId, token);
-            if (invalid.Compiled != false || invalid.Errors.Count == 0 || invalid.State.Running != false)
+            var invalid = await owner.Objects.UploadScriptAsync(objectId, itemId, "default { this is deliberately invalid LSL; }", false, token);
+            var invalidState = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
+            if (invalid.Compiled != false || invalid.Errors.Count == 0 || invalid.State is not null || invalidState.Running != false)
             {
                 throw new LiveCheckException("ScriptCompileFailureNotReported");
             }
 
-            Write("CompilerRejectionAndStoppedStateConfirmed", objectId, itemId, invalid);
+            Write("CompilerRejectionAndStoppedStateConfirmed", objectId, itemId, invalid, invalidState);
             var nonce = $"LibFopSLop script verification {Guid.NewGuid():N}";
             var source = $$"""
                 default
@@ -35,13 +36,14 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
                 """;
-            var compiled = await UploadCheckedAsync(owner, objectId, itemId, source, true, script.Details.AssetId, token);
-            if (compiled.Compiled != true || compiled.State.Running != true || compiled.State.Mono != true)
+            var compiled = await owner.Objects.UploadScriptAsync(objectId, itemId, source, true, token);
+            var compiledState = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
+            if (compiled.Compiled != true || compiled.State is not null || compiledState.Running != true || compiledState.Mono != true)
             {
                 throw new LiveCheckException("ScriptCompilationOrRunningStateUnconfirmed");
             }
 
-            Write("CompilationAssetAndRunningStateConfirmed", objectId, itemId, compiled);
+            Write("CompilationAssetAndRunningStateConfirmed", objectId, itemId, compiled, compiledState);
             await VerifyExecutionAsync(owner, observer, objectId, itemId, compiled, nonce, messages, token);
             if (verifyControl == true)
             {
@@ -84,7 +86,7 @@ namespace LibFopSLop.LiveTests.Features
                     var properties = await observer.Objects.GetPropertiesAsync(objectId, propertyStop.Token);
                     if (properties.Description == nonce)
                     {
-                        Write("ExecutionDescriptionObservedBySecondBot", objectId, itemId, compiled);
+                        Write("ExecutionDescriptionObservedBySecondBot", objectId, itemId, compiled, null);
                         break;
                     }
 
@@ -116,7 +118,7 @@ namespace LibFopSLop.LiveTests.Features
 
                     if (message.ObjectId == objectId && message.OwnerId == owner.Avatar.Id && message.Text == nonce)
                     {
-                        Write("ExecutionObservedBySecondBot", objectId, itemId, compiled);
+                        Write("ExecutionObservedBySecondBot", objectId, itemId, compiled, null);
                         return;
                     }
                 }
@@ -129,7 +131,7 @@ namespace LibFopSLop.LiveTests.Features
             throw new LiveCheckException("ScriptExecutionObserverEnded");
         }
 
-        private static void Write(string code, Guid objectId, Guid itemId, ObjectScriptCompilationResult result)
+        private static void Write(string code, Guid objectId, Guid itemId, ObjectScriptCompilationResult result, ObjectScriptState? state)
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -139,60 +141,10 @@ namespace LibFopSLop.LiveTests.Features
                 itemId,
                 compiled = result.Compiled,
                 errors = result.Errors.Count,
-                running = result.State.Running,
-                mono = result.State.Mono,
+                uploadState = result.State,
+                running = state?.Running,
+                mono = state?.Mono,
             }));
-        }
-
-        private static async Task<ObjectScriptCompilationResult> UploadCheckedAsync(
-            SecondLifeClient owner,
-            Guid objectId,
-            Guid itemId,
-            string source,
-            bool running,
-            Guid? originalAsset,
-            CancellationToken token)
-        {
-            using var responses = owner.Subscribe<ObjectScriptUploadResponseEvent>();
-            try
-            {
-                return await owner.Objects.UploadScriptAsync(objectId, itemId, source, running, token);
-            }
-            catch (ObjectException error) when (error.Code == "ObjectScriptCompilationReadbackTimeout")
-            {
-                await using var reader = responses.ReadAllAsync(token).GetAsyncEnumerator(token);
-                ObjectScriptUploadResponseEvent? upload = null;
-                while (await reader.MoveNextAsync() == true)
-                {
-                    if (reader.Current.ObjectId == objectId && reader.Current.ItemId == itemId)
-                    {
-                        upload = reader.Current;
-                        break;
-                    }
-                }
-
-                var inventory = await owner.Objects.GetInventoryAsync(objectId, token);
-                var item = inventory.Items.SingleOrDefault(entry => entry.Details.Item.Id == itemId);
-                var state = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
-                var raw = await owner.Capabilities.SendAsync("RequestTaskInventory", HttpMethod.Get, token, resource: $"?task_id={objectId:D}");
-                var map = raw.ReadLlsdXml() as LlsdXml.Map;
-                var contents = map?.Entries.GetValueOrDefault("contents") as LlsdXml.Array;
-                var fields = contents?.Items.OfType<LlsdXml.Map>().SelectMany(entry => entry.Entries.Keys).Distinct().Order(StringComparer.Ordinal).ToArray();
-                Console.WriteLine(JsonSerializer.Serialize(new
-                {
-                    kind = "script-upload-readback-mismatch",
-                    compiled = upload?.Response.Compiled,
-                    assetIdAvailable = item?.Details.AssetId is not null,
-                    assetMatches = upload is not null && item?.Details.AssetId == upload.Response.AssetId,
-                    assetChanged = item?.Details.AssetId != originalAsset,
-                    running = state.Running,
-                    mono = state.Mono,
-                    luau = state.Luau,
-                    luauLanguage = state.LuauLanguage,
-                    itemFields = fields,
-                }));
-                throw;
-            }
         }
     }
 }

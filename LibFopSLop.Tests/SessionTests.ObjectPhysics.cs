@@ -82,17 +82,13 @@ namespace LibFopSLop.Tests
                     Assert.Equal(GridErrorCode.ObjectPhysicsRequestRejected, (await Assert.ThrowsAsync<GridException>(() => editing)).Code);
                     return;
                 }
-                if (outcome == "missing")
-                {
-                    Assert.Equal("ObjectPhysicsMaterialFieldsUnavailable", (await Assert.ThrowsAsync<ObjectException>(() => editing)).Code);
-                    return;
-                }
                 var packet = await grid.Simulator.ExpectAsync(MessageId.ObjectFlagUpdate, token);
                 Assert.True((packet.Flags & PacketFlags.Reliable) != 0);
                 Assert.Equal(58, packet.Body.Length);
                 Assert.Equal(47u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(32)));
                 Assert.Equal(new byte[] { 0, 1, 1, 0, 1, 2 }, packet.Body.AsSpan(36, 6).ToArray());
-                Assert.Equal(1000f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(42)));
+                // The viewer keeps a zeroed cached density when the capability omits it and still sends ExtraPhysics.
+                Assert.Equal(outcome == "missing" ? 0f : 1000f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(42)));
                 Assert.Equal(0.65f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(46)));
                 Assert.Equal(0.3f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(50)));
                 Assert.Equal(1f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(54)));

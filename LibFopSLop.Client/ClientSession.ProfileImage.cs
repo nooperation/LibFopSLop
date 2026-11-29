@@ -94,20 +94,16 @@ namespace LibFopSLop.Client
             for (var attempt = 1; attempt <= MaximumProfileImageAttempts; attempt++)
             {
                 var issued = await RequestProfileImageUploaderAsync(body, token).ConfigureAwait(false);
-                CapabilityResponse uploaded;
-                try
+                var uploaded = await http.PostBinaryWithRedirectsAsync(issued, image, "application/jp2", 5, token).ConfigureAwait(false);
+                if (uploaded.Status is < 200 or > 299)
                 {
-                    uploaded = await http.PostBinaryAsync(issued, image, "application/jp2", token).ConfigureAwait(false);
-                }
-                catch (GridException error) when (error.Code == GridErrorCode.HttpFailure && attempt < MaximumProfileImageAttempts)
-                {
-                    lastDetail = error.HttpStatus is { } status ? $"HTTP {status}" : error.Code.ToString();
-                    await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
-                    continue;
-                }
-                catch (GridException error) when (error.Code == GridErrorCode.HttpFailure)
-                {
-                    lastDetail = error.HttpStatus is { } status ? $"HTTP {status}" : error.Code.ToString();
+                    lastDetail = "HTTP " + uploaded.Status;
+                    if (attempt < MaximumProfileImageAttempts)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
+                        continue;
+                    }
+
                     break;
                 }
 
@@ -129,14 +125,21 @@ namespace LibFopSLop.Client
 
         private async Task<Uri> RequestProfileImageUploaderAsync(byte[] body, CancellationToken token)
         {
+            var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
             CapabilityResponse issued;
             try
             {
-                issued = await SendCapabilityAsync(ProfileImageCapability, HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
+                issued = await http.PostCapabilityWithRedirectsAsync(GetRegionContext().Grants, ProfileImageCapability, body,
+                    LlsdXml.MediaType, 5, token).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {
                 throw new ProfileImageUploadException("ProfileImageCapabilityNotGranted");
+            }
+
+            if (issued.Status is < 200 or > 299)
+            {
+                throw new ProfileImageUploadException("ProfileImageUploaderRejected", "HTTP " + issued.Status);
             }
 
             LlsdXml.Value document;

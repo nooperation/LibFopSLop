@@ -68,8 +68,8 @@ namespace LibFopSLop.LiveTests.Features
                 var script = await owner.Objects.CreateScriptAsync(objectId, "LibFopSLop note reader " + nonce, "Temporary task notecard reader", cancellationToken: token);
                 scriptItemId = script.Details.Item.Id;
                 var source = ReaderSource(name, nonce);
-                var compiled = await owner.Objects.UploadScriptAsync(objectId, scriptItemId.Value, source, running: true, token);
-                if (compiled.Compiled != true || compiled.State.Running != true)
+                var (compiled, compiledState) = await ObjectScriptChecks.UploadAndObserveAsync(owner, objectId, scriptItemId.Value, source, true, token);
+                if (compiled.Compiled != true || compiledState.Running != true)
                 {
                     throw new LiveCheckException("TaskNotecardReaderCompilationUnconfirmed");
                 }

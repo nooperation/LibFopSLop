@@ -18,7 +18,8 @@ namespace LibFopSLop.LiveTests.Features
             using var messages = owner.Subscribe<ObjectInstantMessageEvent>();
             using var copies = owner.Subscribe<ObjectInventoryItemCopiedEvent>();
             var compiled = await owner.Objects.UploadScriptAsync(objectId, itemId, source, running: true, cancellationToken: token);
-            if (compiled.Compiled != true || compiled.State.Running != true)
+            var compiledState = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
+            if (compiled.Compiled != true || compiledState.Running != true)
             {
                 throw new LiveCheckException("TaskCopyScriptCompilationUnconfirmed");
             }
@@ -71,7 +72,7 @@ namespace LibFopSLop.LiveTests.Features
                 await ObjectInventoryMetadataChecks.VerifyTouchAsync(owner, observer, objectId, nonce, 2, script.Details.Item.Name, messages, token);
                 var retainedSource = await owner.Objects.GetScriptSourceAsync(objectId, itemId, token);
                 var state = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
-                if (retainedSource.AssetId != originalSource.AssetId || retainedSource.Source != source || state.Running != true || state.Mono != compiled.State.Mono)
+                if (retainedSource.AssetId != originalSource.AssetId || retainedSource.Source != source || state.Running != true || state.Mono != compiledState.Mono)
                 {
                     throw new LiveCheckException("TaskCopySourceRuntimePreservationUnconfirmed");
                 }

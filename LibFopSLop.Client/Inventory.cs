@@ -57,8 +57,9 @@ namespace LibFopSLop.Client
             bool optional)
         {
             var value = Field(embedded, key);
-            if (value is null && optional)
+            if (value is null)
             {
+                // The links endpoint omits categories/items, and servers may omit any empty child map.
                 return Array.Empty<T>();
             }
 

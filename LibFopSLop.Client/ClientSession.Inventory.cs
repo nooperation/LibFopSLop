@@ -27,9 +27,42 @@ namespace LibFopSLop.Client
             return new InventorySkeleton(inventory.RootId, Array.AsReadOnly(folders));
         }
 
+        /// <summary>The viewer caps recursive AIS folder requests at depth 50 (llaisapi.cpp:58,447-498).</summary>
+        public const int MaximumInventoryDepth = 50;
+
         public Task<InventoryContents> FetchInventoryFolderAsync(Guid folderId, InventorySource source, CancellationToken token)
         {
-            return FetchInventoryContentsAsync(InventoryCapability(source), $"category/{folderId:D}/children?depth=0", folderId, false, token);
+            return FetchInventoryFolderAsync(folderId, source, 0, token);
+        }
+
+        public Task<InventoryContents> FetchInventoryFolderAsync(Guid folderId, InventorySource source, int depth, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(depth);
+            depth = Math.Min(depth, MaximumInventoryDepth);
+            return FetchInventoryContentsAsync(InventoryCapability(source), $"category/{folderId:D}/children?depth={depth}", folderId, false, token);
+        }
+
+        /// <summary>Fetches named children only, using the viewer's depth and children query.</summary>
+        public Task<InventoryContents> FetchInventorySubsetAsync(Guid folderId, IReadOnlyList<Guid> children, InventorySource source,
+            int depth, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(children);
+            if (children.Count == 0 || children.Contains(Guid.Empty))
+            {
+                throw new ArgumentException("At least one non-empty child id is required.", nameof(children));
+            }
+
+            ArgumentOutOfRangeException.ThrowIfNegative(depth);
+            depth = Math.Min(depth, MaximumInventoryDepth);
+            var query = string.Join(",", children.Select(id => id.ToString("D")));
+            return FetchInventoryContentsAsync(InventoryCapability(source),
+                $"category/{folderId:D}/children?depth={depth}&children={query}", folderId, false, token);
+        }
+
+        /// <summary>Reads a folder's links without its ordinary children.</summary>
+        public Task<InventoryContents> FetchInventoryLinksAsync(Guid folderId, InventorySource source, CancellationToken token)
+        {
+            return FetchInventoryContentsAsync(InventoryCapability(source), $"category/{folderId:D}/links", folderId, false, token);
         }
 
         private static string InventoryCapability(InventorySource source) => source switch

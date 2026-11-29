@@ -194,6 +194,35 @@ namespace LibFopSLop.Tests
             });
         }
 
+        [Fact]
+        public async Task InventoryFetchesUseViewerDepthSubsetAndLinkQueries()
+        {
+            var folder = s_managementFolder;
+            var queries = new List<string>();
+            var response = $"""
+                <llsd><map><key>category_id</key><uuid>{folder:D}</uuid><key>parent_id</key><uuid>{s_managementRoot:D}</uuid>
+                <key>type_default</key><integer>-1</integer><key>name</key><string>Fixture</string><key>version</key><integer>1</integer>
+                <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map/></map></map></llsd>
+                """;
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                queries.Add(request.RequestUri!.AbsolutePath + request.RequestUri.Query);
+                return Task.FromResult(GridFixture.Ok(response));
+            }, async (client, token) =>
+            {
+                _ = await client.Inventory.FetchFolderAsync(folder, InventorySource.Personal, 75, token);
+                _ = await client.Inventory.FetchSubsetAsync(folder, [s_managementItem, s_managementLink], depth: 2, cancellationToken: token);
+                _ = await client.Inventory.FetchLinksAsync(folder, InventorySource.Personal, token);
+            });
+
+            Assert.Equal(new[]
+            {
+                $"/ais/category/{folder:D}/children?depth=50",
+                $"/ais/category/{folder:D}/children?depth=2&children={s_managementItem:D},{s_managementLink:D}",
+                $"/ais/category/{folder:D}/links",
+            }, queries);
+        }
+
         private static async Task WithInventoryManagementClientAsync(
             Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> ais,
             Func<SecondLifeClient, CancellationToken, Task> exercise,

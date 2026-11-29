@@ -1,6 +1,11 @@
 namespace LibFopSLop.Protocol.Http
 {
     /// <summary>The asset kinds the viewer's ViewerAsset capability accepts, named as LLAssetType::lookup returns them.</summary>
+    /// <remarks>
+    /// The viewer builds the query from <c>LLAssetType::lookup</c> (llassettype.cpp:74-100) and fetches any
+    /// stored type through this capability: textures, meshes, scripts and glTF assets each have a named id
+    /// (<c>texture_id</c>, <c>mesh_id</c>, <c>lsltext_id</c>, <c>gltf_id</c>, <c>glbin_id</c>) taken from that table.
+    /// </remarks>
     public enum ViewerAssetType
     {
         Texture,
@@ -11,11 +16,26 @@ namespace LibFopSLop.Protocol.Http
         Clothing,
         Object,
         Notecard,
+        Category,
+        ScriptText,
+        ScriptBytecode,
+        TextureTga,
         BodyPart,
+        SoundWav,
+        ImageTga,
+        ImageJpeg,
         Animation,
         Gesture,
+        SimState,
+        Link,
+        LinkFolder,
+        Mesh,
+        Widget,
+        Person,
         Settings,
         Material,
+        Gltf,
+        GltfBinary,
     }
 
     public sealed partial class GridHttp
@@ -31,11 +51,26 @@ namespace LibFopSLop.Protocol.Http
             ViewerAssetType.Clothing => "clothing",
             ViewerAssetType.Object => "object",
             ViewerAssetType.Notecard => "notecard",
+            ViewerAssetType.Category => "category",
+            ViewerAssetType.ScriptText => "lsltext",
+            ViewerAssetType.ScriptBytecode => "lslbyte",
+            ViewerAssetType.TextureTga => "txtr_tga",
             ViewerAssetType.BodyPart => "bodypart",
+            ViewerAssetType.SoundWav => "snd_wav",
+            ViewerAssetType.ImageTga => "img_tga",
+            ViewerAssetType.ImageJpeg => "jpeg",
             ViewerAssetType.Animation => "animatn",
             ViewerAssetType.Gesture => "gesture",
+            ViewerAssetType.SimState => "simstate",
+            ViewerAssetType.Link => "link",
+            ViewerAssetType.LinkFolder => "link_f",
+            ViewerAssetType.Mesh => "mesh",
+            ViewerAssetType.Widget => "widget",
+            ViewerAssetType.Person => "person",
             ViewerAssetType.Settings => "settings",
             ViewerAssetType.Material => "material",
+            ViewerAssetType.Gltf => "gltf",
+            ViewerAssetType.GltfBinary => "glbin",
             _ => throw new ArgumentOutOfRangeException(nameof(type)),
         };
 
@@ -50,7 +85,9 @@ namespace LibFopSLop.Protocol.Http
                 throw new ArgumentException("An asset id is required.", nameof(assetId));
             }
 
-            var resource = "?" + ViewerAssetTypeName(type) + "_id=" + assetId.ToString("D");
+            // The viewer appends "/?" to the granted URL, so the resource keeps the trailing slash that
+            // ViewerAsset serves (llmeshrepository.cpp:1443, lltexturefetch.cpp:1284-1290).
+            var resource = "./?" + ViewerAssetTypeName(type) + "_id=" + assetId.ToString("D");
             var response = await SendCapabilityAsync(grants, "ViewerAsset", HttpMethod.Get, token, null, null, resource).ConfigureAwait(false);
             if (response.Body.Length == 0)
             {

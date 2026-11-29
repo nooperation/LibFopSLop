@@ -81,10 +81,77 @@ namespace LibFopSLop.Protocol.Http
             return ReadExperienceIdsAsync(grants, "GetCreatorExperiences", token);
         }
 
-        /// <summary>Reads the experiences the current region allows (RegionExperiences, no body).</summary>
-        public Task<IReadOnlyList<Guid>> GetRegionExperiencesAsync(RegionCapabilities grants, CancellationToken token)
+        /// <summary>The estate experience lists RegionExperiences reads and writes (llfloaterregioninfo.cpp:3121-3143).</summary>
+        public sealed record RegionExperienceSettings(IReadOnlyList<Guid> Allowed, IReadOnlyList<Guid> Blocked,
+            IReadOnlyList<Guid> Trusted, Guid? Default, LlsdXml.Map Fields);
+
+        /// <summary>Reads the estate experience lists (RegionExperiences, no body).</summary>
+        public async Task<RegionExperienceSettings> GetRegionExperiencesAsync(RegionCapabilities grants, CancellationToken token)
         {
-            return ReadExperienceIdsAsync(grants, "RegionExperiences", token);
+            var map = await ReadExperienceListMapAsync(grants, "RegionExperiences", null, token).ConfigureAwait(false);
+            return ReadRegionExperienceSettings(map);
+        }
+
+        /// <summary>
+        /// Replaces the estate experience lists (RegionExperiences POST). The body carries allowed, blocked and trusted
+        /// id arrays, exactly as LLPanelRegionExperiences::sendUpdate builds it; the answer is the same document the GET
+        /// returns, and an empty answer means the lists were cleared.
+        /// </summary>
+        public async Task<RegionExperienceSettings> UpdateRegionExperiencesAsync(RegionCapabilities grants,
+            IReadOnlyList<Guid> allowed, IReadOnlyList<Guid> blocked, IReadOnlyList<Guid> trusted, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(allowed);
+            ArgumentNullException.ThrowIfNull(blocked);
+            ArgumentNullException.ThrowIfNull(trusted);
+            var body = Body(new Dictionary<string, LlsdXml.Value>
+            {
+                ["allowed"] = IdArray(allowed),
+                ["blocked"] = IdArray(blocked),
+                ["trusted"] = IdArray(trusted),
+            });
+            var response = await SendCapabilityAsync(grants, "RegionExperiences", HttpMethod.Post, token, body,
+                LlsdXml.MediaType).ConfigureAwait(false);
+            if (response.Body.Length == 0)
+            {
+                return new RegionExperienceSettings(Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(), null,
+                    new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>()));
+            }
+
+            return response.ReadLlsdXml() is LlsdXml.Map map
+                ? ReadRegionExperienceSettings(map)
+                : throw InvalidCapability(response.Status);
+        }
+
+        /// <summary>Reads the experiences a group owns (GroupExperiences, query is the bare group id).</summary>
+        public Task<IReadOnlyList<Guid>> GetGroupExperiencesAsync(RegionCapabilities grants, Guid groupId, CancellationToken token)
+        {
+            if (groupId == Guid.Empty)
+            {
+                throw new ArgumentException("A group id is required.", nameof(groupId));
+            }
+
+            return GetExperienceIdsAsync(grants, "GroupExperiences", "?" + groupId.ToString("D"), token);
+        }
+
+        private static RegionExperienceSettings ReadRegionExperienceSettings(LlsdXml.Map map)
+        {
+            return new RegionExperienceSettings(Ids(map, "allowed"), Ids(map, "blocked"), Ids(map, "trusted"),
+                Uuid(map, "default"), map);
+        }
+
+        private static LlsdXml.Array IdArray(IReadOnlyList<Guid> ids)
+        {
+            return new LlsdXml.Array(ids.Select(id => (LlsdXml.Value)new LlsdXml.Scalar<Guid>(id)).ToArray());
+        }
+
+        private static Guid? Uuid(LlsdXml.Map map, string key)
+        {
+            return Field(map, key) switch
+            {
+                LlsdXml.Scalar<Guid> uuid when uuid.Data != Guid.Empty => uuid.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) && parsed != Guid.Empty => parsed,
+                _ => null,
+            };
         }
 
         /// <summary>
@@ -101,8 +168,12 @@ namespace LibFopSLop.Protocol.Http
 
             return Ids(map, "blocked").Contains(experienceId) ? "Block" : null;
         }
-        /// <summary>Writes this agent's preference for one experience (ExperiencePreferences PUT).</summary>
-        public async Task SetExperiencePreferenceAsync(RegionCapabilities grants, Guid experienceId, string permission, CancellationToken token)
+        /// <summary>
+        /// Writes this agent's preference for one experience (ExperiencePreferences PUT) and applies the reply the way
+        /// LLFloaterExperienceProfile::experiencePermissionResults does: Allow when the id is in <c>experiences</c>,
+        /// Block when it is in <c>blocked</c>, otherwise Forget.
+        /// </summary>
+        public async Task<string> SetExperiencePreferenceAsync(RegionCapabilities grants, Guid experienceId, string permission, CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(permission);
             var body = Body(new Dictionary<string, LlsdXml.Value>
@@ -112,13 +183,51 @@ namespace LibFopSLop.Protocol.Http
                     ["permission"] = new LlsdXml.Scalar<string>(permission.Trim()),
                 }),
             });
-            await SendCapabilityAsync(grants, "ExperiencePreferences", HttpMethod.Put, token, body, LlsdXml.MediaType).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "ExperiencePreferences", HttpMethod.Put, token, body, LlsdXml.MediaType).ConfigureAwait(false);
+            return ReadPreferencePermission(response, experienceId);
         }
 
-        /// <summary>Forgets this agent's preference for one experience (ExperiencePreferences DELETE).</summary>
-        public async Task ForgetExperiencePreferenceAsync(RegionCapabilities grants, Guid experienceId, CancellationToken token)
+        /// <summary>Forgets this agent's preference for one experience (ExperiencePreferences DELETE) and applies the reply.</summary>
+        public async Task<string> ForgetExperiencePreferenceAsync(RegionCapabilities grants, Guid experienceId, CancellationToken token)
         {
-            await SendCapabilityAsync(grants, "ExperiencePreferences", HttpMethod.Delete, token, null, null, "?" + experienceId.ToString("D")).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "ExperiencePreferences", HttpMethod.Delete, token, null, null,
+                "?" + experienceId.ToString("D")).ConfigureAwait(false);
+            return ReadPreferencePermission(response, experienceId);
+        }
+
+        private static string ReadPreferencePermission(CapabilityResponse response, Guid experienceId)
+        {
+            if (response.Body.Length == 0 || response.ReadLlsdXml() is not LlsdXml.Map map)
+            {
+                return "Forget";
+            }
+
+            if (Ids(map, "experiences").Contains(experienceId))
+            {
+                return "Allow";
+            }
+
+            return Ids(map, "blocked").Contains(experienceId) ? "Block" : "Forget";
+        }
+
+        /// <summary>The answer to acquiring an experience: the owned id list and whether a purchase is offered.</summary>
+        public sealed record AgentExperienceAcquireResult(IReadOnlyList<Guid> Experiences, bool CanPurchase);
+
+        /// <summary>
+        /// Acquires (creates) a new experience with an empty POST to AgentExperiences, as
+        /// LLFloaterExperiences::sendPurchaseRequest does, and reports the updated owned list plus the presence of the
+        /// <c>purchase</c> key. The service may charge for the acquisition.
+        /// </summary>
+        public async Task<AgentExperienceAcquireResult> AcquireAgentExperienceAsync(RegionCapabilities grants, CancellationToken token)
+        {
+            var body = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Undefined()));
+            var response = await SendCapabilityAsync(grants, "AgentExperiences", HttpMethod.Post, token, body, LlsdXml.MediaType).ConfigureAwait(false);
+            if (response.Body.Length == 0 || response.ReadLlsdXml() is not LlsdXml.Map map)
+            {
+                return new AgentExperienceAcquireResult(Array.Empty<Guid>(), false);
+            }
+
+            return new AgentExperienceAcquireResult(Ids(map, "experience_ids"), map.Entries.ContainsKey("purchase"));
         }
 
         /// <summary>Reads whether this agent administers an experience (IsExperienceAdmin).</summary>
@@ -146,7 +255,12 @@ namespace LibFopSLop.Protocol.Http
         }
         private async Task<IReadOnlyList<Guid>> ReadExperienceIdsAsync(RegionCapabilities grants, string capability, CancellationToken token)
         {
-            var map = await ReadExperienceListMapAsync(grants, capability, null, token).ConfigureAwait(false);
+            return await GetExperienceIdsAsync(grants, capability, null, token).ConfigureAwait(false);
+        }
+
+        private async Task<IReadOnlyList<Guid>> GetExperienceIdsAsync(RegionCapabilities grants, string capability, string? resource, CancellationToken token)
+        {
+            var map = await ReadExperienceListMapAsync(grants, capability, resource, token).ConfigureAwait(false);
             return Ids(map, "experience_ids");
         }
 

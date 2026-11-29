@@ -29,6 +29,11 @@ namespace LibFopSLop.LiveTests.Features
             {
                 throw new LiveCheckException("MuteEntryNotRemoved");
             }
+
+            // Startup requests the stored list with the per-account cache CRC; it is answered by the served file,
+            // UseCachedMuteList from that cache, or emptymutelist.
+            var startupLoaded = await WaitForServerMuteListAsync(owner, TimeSpan.FromSeconds(20), token);
+            var startupMutes = owner.Chat.ServerMutes.Count;
             // The viewer asks for the stored file with MuteListRequest; a zero CRC forces the simulator to send it.
             await owner.Chat.RequestServerMuteListAsync(0, token);
             var offer = await TryWaitAsync(updates, TimeSpan.FromSeconds(20), token);
@@ -50,11 +55,35 @@ namespace LibFopSLop.LiveTests.Features
             {
                 kind = "mute-list",
                 code = "MuteEntrySentAndLocalFilterToggled",
+                startupMuteListLoaded = startupLoaded,
+                startupMutes,
                 muteFileOffered = offer is not null,
                 storedMutes,
                 mutedName = label,
                 removedEntry = true,
             }));
+        }
+
+        private static async Task<bool> WaitForServerMuteListAsync(SecondLifeClient owner, TimeSpan window, CancellationToken token)
+        {
+            using var deadline = new CancellationTokenSource(window);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                while (true)
+                {
+                    if (owner.Chat.HasLoadedServerMuteList == true)
+                    {
+                        return true;
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), stop.Token);
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+                return false;
+            }
         }
 
         private static async Task<MuteListUpdateAvailableEvent?> TryWaitAsync(EventSubscription<MuteListUpdateAvailableEvent> subscription, TimeSpan window, CancellationToken token)

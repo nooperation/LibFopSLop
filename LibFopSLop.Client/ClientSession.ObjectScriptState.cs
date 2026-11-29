@@ -20,11 +20,21 @@ namespace LibFopSLop.Client
                 throw new GridException(GridErrorCode.CapabilityNotGranted);
             }
 
-            var inventory = await GetObjectInventoryAsync(objectId, linked.Token).ConfigureAwait(false);
+            // The viewer validates the object inventory item it already holds; only read the capability when this
+            // client has not cached the task inventory yet.
+            var inventory = TryGetCachedTaskInventory(objectId, out var cached) == true
+                ? cached
+                : await GetObjectInventoryAsync(objectId, linked.Token).ConfigureAwait(false);
             var script = inventory.Items.SingleOrDefault(item => item.Details.Item.Id == itemId);
             if (script is null || script.Details.Item.AssetType is not (10 or 11))
             {
                 throw new ObjectException("ObjectScriptNotFound", objectId);
+            }
+
+            const uint CopyAndModify = (uint)(ObjectPermissionBits.Copy | ObjectPermissionBits.Modify);
+            if ((script.Details.OwnerMask & CopyAndModify) != CopyAndModify)
+            {
+                throw new ObjectException("ObjectScriptNotCopyModify", objectId);
             }
 
             var pending = new TaskCompletionSource<ObjectScriptState>(TaskCreationOptions.RunContinuationsAsynchronously);

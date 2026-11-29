@@ -43,10 +43,26 @@ namespace LibFopSLop.Protocol.Wire
     {
         internal static byte[] DetachObject(Guid agent, Guid session, uint localId)
         {
-            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint));
+            return DetachObject(agent, session, [localId]);
+        }
+
+        /// <summary>ObjectDetach packs one ObjectData row per attachment root (llagentwearables.cpp:1414-1432).</summary>
+        internal static byte[] DetachObject(Guid agent, Guid session, IReadOnlyList<uint> localIds)
+        {
+            ArgumentNullException.ThrowIfNull(localIds);
+            if (localIds.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(localIds), "ObjectDetach requires 1-255 local ids.");
+            }
+
+            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) * localIds.Count);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            writer.BlockCount(1); // ObjectData
-            writer.UInt32(localId);
+            writer.BlockCount(checked((byte)localIds.Count)); // ObjectData
+            foreach (var localId in localIds)
+            {
+                writer.UInt32(localId);
+            }
+
             return body;
         }
 

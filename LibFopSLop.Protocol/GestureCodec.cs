@@ -50,6 +50,8 @@ namespace LibFopSLop.Protocol
     public static class GestureCodec
     {
         public const int MaximumAssetBytes = 65536;
+        /// <summary>The viewer refuses to save a gesture whose serialized size exceeds 1000 bytes (llpreviewgesture.cpp:1069-1077).</summary>
+        public const int MaximumSavedBytes = 1000;
         public const int MaximumStringBytes = 255;
 
         public static byte[] Encode(GestureFile gesture)
@@ -93,9 +95,9 @@ namespace LibFopSLop.Protocol
             // Stored assets end with a single NUL after the last newline.
             builder.Append('\0');
             var bytes = Encoding.UTF8.GetBytes(builder.ToString());
-            if (bytes.Length > MaximumAssetBytes)
+            if (bytes.Length > MaximumSavedBytes)
             {
-                throw new ArgumentException("Gesture asset exceeds the size limit.", nameof(gesture));
+                throw new ArgumentException("Gesture asset exceeds the viewer's save limit.", nameof(gesture));
             }
 
             return bytes;

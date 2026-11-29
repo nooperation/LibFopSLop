@@ -238,6 +238,17 @@ namespace LibFopSLop.Tests
             Assert.Equal(3f, parsed.Flexible!.Tension);
             Assert.Equal(2, parsed.Flexible!.SimulateLod);
 
+            var meshBytes = SimMessages.EncodeExtendedMesh(new SimExtendedMeshParams(SimExtendedMeshParams.AnimatedMeshEnabled));
+            Assert.Equal(4, meshBytes.Length);
+            Assert.True(SimMessages.TryReadExtraParams(ExtraParamsBlob((ushort)SimExtraParamType.ExtendedMesh, meshBytes), out parsed));
+            Assert.Equal(new SimExtendedMeshParams(SimExtendedMeshParams.AnimatedMeshEnabled), parsed.ExtendedMesh);
+
+            var probe = new SimReflectionProbeParams(50, 64, SimReflectionProbeParams.BoxVolume | SimReflectionProbeParams.Mirror);
+            var probeBytes = SimMessages.EncodeReflectionProbe(probe);
+            Assert.Equal(9, probeBytes.Length);
+            Assert.True(SimMessages.TryReadExtraParams(ExtraParamsBlob((ushort)SimExtraParamType.ReflectionProbe, probeBytes), out parsed));
+            Assert.Equal(probe, parsed.ReflectionProbe);
+
             Assert.True(SimMessages.TryReadExtraParams(new byte[] { 0 }, out var empty));
             Assert.True(empty.IsEmpty);
 

@@ -6,12 +6,13 @@ namespace LibFopSLop.Protocol.Wire
     {
         private const int TouchSurfaceSize = 5 * VectorSize + sizeof(int);
 
-        internal static byte[] ObjectGrab(Guid agent, Guid session, uint localId)
+        internal static byte[] ObjectGrab(Guid agent, Guid session, uint localId, Vector3? grabOffset = null)
         {
             var body = AgentBody(agent, session, sizeof(uint) + VectorSize + sizeof(byte) + TouchSurfaceSize);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.UInt32(localId);
-            writer.Vector(Vector3.Zero); // Menu touch has no drag offset.
+            // A menu touch sends zero; the grab tool sends the root-to-picked-part offset in the root's frame.
+            writer.Vector(grabOffset ?? Vector3.Zero);
             WriteUnknownTouchSurface(ref writer);
             return body;
         }

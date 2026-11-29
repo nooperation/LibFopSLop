@@ -281,12 +281,11 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
+                // Startup requests the stored list with the cache CRC; without a cache directory that CRC is zero.
+                var automatic = await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(automatic.Body.AsSpan(32)));
                 await client.Chat.RequestServerMuteListAsync(0x11223344, token);
-                var request = await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
-                Assert.Equal(36, request.Body.Length);
-                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
-                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
-                Assert.Equal(0x11223344u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.MuteListRequest, TimeSpan.FromMilliseconds(200), token));
 
                 using var offers = client.Subscribe<MuteListUpdateAvailableEvent>();
                 await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -294,6 +293,150 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.MuteListUpdate, 107, MuteListUpdateBody(fileName));
                 var offer = await ExpectEventAsync<MuteListUpdateAvailableEvent>(reader, item => item.FileName == fileName);
                 Assert.Equal(fileName, offer.FileName);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MuteListRequestUsesThePerAccountCacheCrc()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var directory = Path.Combine(Path.GetTempPath(), "libfopslop-mute-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var path = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
+                var bytes = Encoding.UTF8.GetBytes("1 dddd1111-1111-1111-1111-111111111111 Cached|0\n");
+                await File.WriteAllBytesAsync(path, bytes, token);
+                using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
+                await using var client = grid.CreateClient(enableDisplayNames: false);
+                try
+                {
+                    await grid.ConnectAsync(client, token);
+                    var request = await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                    var crc = BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32));
+                    Assert.Equal(ClientSession.Crc32(bytes), crc);
+                    Assert.NotEqual(0u, crc);
+                }
+                finally
+                {
+                    grid.Simulator.ClosePeer();
+                }
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public async Task UseCachedMuteListRestoresThePerAccountCacheFile()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var directory = Path.Combine(Path.GetTempPath(), "libfopslop-mute-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var mutedId = Guid.Parse("dddd1111-1111-1111-1111-111111111111");
+                var path = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
+                await File.WriteAllTextAsync(path,
+                    $"1 {mutedId:D} Cached Agent|0\n0 00000000-0000-0000-0000-000000000000 Legacy Name|0\n", token);
+                using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
+                await using var client = grid.CreateClient(enableDisplayNames: false);
+                try
+                {
+                    await grid.ConnectAsync(client, token);
+                    await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                    using var loaded = client.Subscribe<MuteListCacheLoadedEvent>();
+                    using var preferred = client.Subscribe<MuteListCachePreferredEvent>();
+                    await using var reader = loaded.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    grid.Simulator.Send(MessageId.UseCachedMuteList, 107,
+                        GridFixture.Agent.ToByteArray(bigEndian: true), PacketFlags.Reliable);
+                    var restored = await ExpectEventAsync<MuteListCacheLoadedEvent>(reader, _ => true);
+                    Assert.Equal(2, restored.Entries.Count);
+                    Assert.Equal(mutedId, restored.Entries[0].Id);
+                    Assert.Equal("Cached Agent", restored.Entries[0].Name);
+                    Assert.Equal("Legacy Name", restored.Entries[1].Name);
+                    Assert.Contains(client.Chat.ServerMutes, entry => entry.Id == mutedId);
+                    Assert.Empty(client.Chat.AppliedServerMutes);
+                }
+                finally
+                {
+                    grid.Simulator.ClosePeer();
+                }
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public async Task DownloadedMuteListIsSavedToThePerAccountCache()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var directory = Path.Combine(Path.GetTempPath(), "libfopslop-mute-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
+                await using var client = grid.CreateClient(enableDisplayNames: false);
+                try
+                {
+                    await grid.ConnectAsync(client, token);
+                    await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                    var downloading = client.Chat.DownloadServerMutesAsync("mutes.txt", token);
+                    var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                    var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+                    var payload = Encoding.UTF8.GetBytes("1 dddd1111-1111-1111-1111-111111111111 Saved Mute|0\n");
+                    var data = new byte[sizeof(int) + payload.Length];
+                    BinaryPrimitives.WriteInt32LittleEndian(data, payload.Length);
+                    payload.CopyTo(data, sizeof(int));
+                    SendXferBody(grid, id, 200, 0, true, data);
+                    await grid.Simulator.ExpectAsync(MessageId.ConfirmXferPacket, token);
+                    Assert.Single(await downloading);
+                    var cachePath = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
+                    Assert.True(File.Exists(cachePath));
+                    var cached = ClientSession.ParseMuteList(await File.ReadAllBytesAsync(cachePath, token));
+                    var entry = Assert.Single(cached);
+                    Assert.Equal("Saved Mute", entry.Name);
+                    Assert.Equal(0u, entry.Flags);
+                }
+                finally
+                {
+                    grid.Simulator.ClosePeer();
+                }
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public async Task RegionChangeRetriesTheMuteListRequestOnlyOnce()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var startup = await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(startup.Body.AsSpan(32)));
+                // No answer arrived, so a region change retries once, and only once per session.
+                await client.GetConnectedSession().RetryMuteListAfterRegionChangeAsync();
+                var retry = await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(retry.Body.AsSpan(32)));
+                await client.GetConnectedSession().RetryMuteListAfterRegionChangeAsync();
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.MuteListRequest, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {

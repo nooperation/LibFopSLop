@@ -55,7 +55,12 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("ObjectMediaUpdateReadbackDidNotMatch");
             }
 
-            await client.Objects.NavigateMediaAsync(objectId, 0, "https://secondlife.com/", token);
+            var navigation = await client.Objects.NavigateMediaAsync(objectId, 0, "https://secondlife.com/", token);
+            if (navigation.Outcome != ObjectMediaNavigateOutcome.Accepted)
+            {
+                throw new LiveCheckException("ObjectMediaNavigateNotAccepted:" + navigation.Outcome + ":" + navigation.ErrorCode);
+            }
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "object-media",
@@ -64,6 +69,7 @@ namespace LibFopSLop.LiveTests.Features
                 homeUrl = updated.Faces[0].HomeUrl,
                 autoPlay = updated.Faces[0].AutoPlay,
                 whitelist = updated.Faces[0].Whitelist,
+                navigateOutcome = navigation.Outcome.ToString(),
             }));
 
             var restored = await client.Objects.SetMediaAsync(objectId, original.Faces, token);

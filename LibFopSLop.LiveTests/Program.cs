@@ -75,6 +75,7 @@ namespace LibFopSLop.LiveTests
         ["--feature", "event-info"] or ["--bots", "2", "--feature", "event-info"] => (2, "event-info"),
         ["--feature", "self-appearance"] or ["--bots", "2", "--feature", "self-appearance"] => (2, "self-appearance"),
         ["--feature", "nearby-chat"] or ["--bots", "2", "--feature", "nearby-chat"] => (2, "nearby-chat"),
+        ["--feature", "chat-conference"] or ["--bots", "2", "--feature", "chat-conference"] => (2, "chat-conference"),
         ["--feature", "object-hover-text"] or ["--bots", "2", "--feature", "object-hover-text"] => (2, "object-hover-text"),
         ["--feature", "mute-chat"] or ["--bots", "2", "--feature", "mute-chat"] => (2, "mute-chat"),
         ["--feature", "name-cache"] or ["--bots", "2", "--feature", "name-cache"] => (2, "name-cache"),
@@ -152,7 +153,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -441,6 +442,10 @@ namespace LibFopSLop.LiveTests
             else if (feature == "nearby-chat")
             {
                 await NearbyChatChecks.RunAsync(clients[0], clients[1], token);
+            }
+            else if (feature == "chat-conference")
+            {
+                await ChatConferenceChecks.RunAsync(clients[0], clients[1], token);
             }
             else if (feature == "event-info")
             {

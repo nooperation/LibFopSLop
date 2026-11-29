@@ -174,6 +174,8 @@ namespace LibFopSLop.Tests
             using var deadline = Watchdog();
             var token = deadline.Token;
             var posts = Channel.CreateUnbounded<TaskCompletionSource<string>>();
+            var bakeVersions = new List<int>();
+            var clock = new ManualClock();
             using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
             {
                 switch (request.RequestUri!.AbsolutePath)
@@ -185,7 +187,11 @@ namespace LibFopSLop.Tests
                         Assert.Equal(HttpMethod.Post, request.Method);
                         var body = XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
                         Assert.Equal("cof_version", body.Descendants("key").Single().Value);
-                        Assert.Equal("42", body.Descendants("integer").Single().Value);
+                        lock (bakeVersions)
+                        {
+                            bakeVersions.Add(int.Parse(body.Descendants("integer").Single().Value, System.Globalization.CultureInfo.InvariantCulture));
+                        }
+
                         var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                         await posts.Writer.WriteAsync(response, ct);
                         return GridFixture.Ok(await response.Task.WaitAsync(ct));
@@ -202,7 +208,7 @@ namespace LibFopSLop.Tests
             {
                 Inventory = new LoginInventory(s_root, [new LoginInventoryFolder(s_cof, s_root, "Current", 46, 11)]),
             };
-            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(login), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(login), http.GrantSeedAsync, _ => simulator, clock, http));
             await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
             try
             {
@@ -235,12 +241,36 @@ namespace LibFopSLop.Tests
                 }
 
                 simulator.Send(MessageId.ObjectUpdate, 107, OutfitAvatarObject());
+                if (early == true)
+                {
+                    // The simulator already confirmed this COF version, so the viewer does not bake again.
+                    var current = await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true);
+                    Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.AlreadyCurrent, 42), current);
+                    Assert.False(posts.Reader.TryRead(out _));
+                    return;
+                }
+
                 var post = await posts.Reader.ReadAsync(token);
                 if (versionMismatch)
                 {
                     post.SetResult("<llsd><map><key>success</key><boolean>false</boolean><key>expected</key><integer>43</integer></map></llsd>");
-                    var mismatch = await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true);
-                    Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.VersionMismatch, 42), mismatch);
+                    // The viewer forces an avatar-textures request, waits 2^n-1 seconds and retries the expected version.
+                    var textures = await simulator.ExpectAsync(MessageId.GenericMessage, token);
+                    Assert.True(SimMessages.TryReadGenericMessage(textures.Body, out var generic));
+                    Assert.Equal("avatartexturesrequest", generic.Method);
+                    Assert.Equal(GridFixture.Agent.ToString("D"), Assert.Single(generic.Parameters));
+                    while (clock.HasOneShotTimer(TimeSpan.FromSeconds(1)) == false)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        await Task.Yield();
+                    }
+
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    var retry = await posts.Reader.ReadAsync(token);
+                    retry.SetResult("<llsd><map><key>success</key><boolean>true</boolean></map></llsd>");
+                    var accepted = await ExpectEventAsync<OutfitInitializationEvent>(events, _ => true);
+                    Assert.Equal(new OutfitInitializationEvent(OutfitInitializationStage.BakeAccepted, 43), accepted);
+                    Assert.Equal(new[] { 42, 43 }, bakeVersions);
                     return;
                 }
 

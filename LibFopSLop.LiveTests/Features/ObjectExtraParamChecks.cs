@@ -12,6 +12,8 @@ namespace LibFopSLop.LiveTests.Features
             var before = await owner.Objects.GetStateAsync(objectId, token);
             var originalLight = before.ExtraParams?.Light;
             var originalFlexible = before.ExtraParams?.Flexible;
+            var originalExtendedMesh = before.ExtraParams?.ExtendedMesh;
+            var originalReflectionProbe = before.ExtraParams?.ReflectionProbe;
 
             var light = new ObjectLight(220, 180, 120, 255, 6, 60, 1.25f);
             var lightConfirmed = await owner.Objects.SetLightAsync(objectId, light, token);
@@ -73,6 +75,69 @@ namespace LibFopSLop.LiveTests.Features
             {
                 throw new LiveCheckException("ObjectExtraParamsRestoreNotObserved");
             }
+
+            var extendedMesh = new ObjectExtendedMesh(AnimatedMeshEnabled: true);
+            var meshConfirmed = await owner.Objects.SetExtendedMeshAsync(objectId, extendedMesh, token);
+            if (meshConfirmed.ExtraParams?.ExtendedMesh?.Flags != SimExtendedMeshParams.AnimatedMeshEnabled)
+            {
+                throw new LiveCheckException("ObjectExtendedMeshOwnerReadbackMismatch");
+            }
+
+            var observerMesh = await observer.Objects.GetStateAsync(objectId, token);
+            if (observerMesh.ExtraParams?.ExtendedMesh?.Flags != SimExtendedMeshParams.AnimatedMeshEnabled)
+            {
+                throw new LiveCheckException("ObjectExtendedMeshObserverReadbackMismatch");
+            }
+
+            var meshCleared = await owner.Objects.ClearExtendedMeshAsync(objectId, token);
+            if (meshCleared.ExtraParams?.ExtendedMesh is not null)
+            {
+                throw new LiveCheckException("ObjectExtendedMeshNotCleared");
+            }
+
+            if (originalExtendedMesh is not null)
+            {
+                await owner.Objects.SetExtendedMeshAsync(objectId,
+                    new ObjectExtendedMesh((originalExtendedMesh.Flags & SimExtendedMeshParams.AnimatedMeshEnabled) != 0), token);
+            }
+
+            var probe = new ObjectReflectionProbe(50, 64, BoxVolume: true);
+            var probeConfirmed = await owner.Objects.SetReflectionProbeAsync(objectId, probe, token);
+            if (probeConfirmed.ExtraParams?.ReflectionProbe != new SimReflectionProbeParams(50, 64, SimReflectionProbeParams.BoxVolume))
+            {
+                throw new LiveCheckException("ObjectReflectionProbeOwnerReadbackMismatch");
+            }
+
+            var observerProbe = await observer.Objects.GetStateAsync(objectId, token);
+            if (observerProbe.ExtraParams?.ReflectionProbe != new SimReflectionProbeParams(50, 64, SimReflectionProbeParams.BoxVolume))
+            {
+                throw new LiveCheckException("ObjectReflectionProbeObserverReadbackMismatch");
+            }
+
+            var probeCleared = await owner.Objects.ClearReflectionProbeAsync(objectId, token);
+            if (probeCleared.ExtraParams?.ReflectionProbe is not null)
+            {
+                throw new LiveCheckException("ObjectReflectionProbeNotCleared");
+            }
+
+            if (originalReflectionProbe is { } previousProbe)
+            {
+                await owner.Objects.SetReflectionProbeAsync(objectId, new ObjectReflectionProbe(previousProbe.Ambiance,
+                    previousProbe.ClipDistance, (previousProbe.Flags & SimReflectionProbeParams.BoxVolume) != 0,
+                    (previousProbe.Flags & SimReflectionProbeParams.Dynamic) != 0,
+                    (previousProbe.Flags & SimReflectionProbeParams.Mirror) != 0), token);
+            }
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "object-extra-params",
+                code = "ExtendedMeshAndReflectionProbeConfirmedByBothBotsAndRestored",
+                objectId,
+                hadOriginalExtendedMesh = originalExtendedMesh is not null,
+                hadOriginalReflectionProbe = originalReflectionProbe is not null,
+                probeAmbiance = probe.Ambiance,
+                probeClipDistance = probe.ClipDistance,
+            }));
 
             Console.WriteLine(JsonSerializer.Serialize(new
             {

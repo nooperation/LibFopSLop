@@ -16,13 +16,24 @@ namespace LibFopSLop.Client
     /// <summary>Published whenever the region reports its estate covenant.</summary>
     public sealed record EstateCovenantEvent(EstateCovenant Covenant) : ClientEvent;
 
+    /// <summary>The covenant notecard text after the viewer-style automatic transfer and decode.</summary>
+    public sealed record EstateCovenantTextEvent(Guid CovenantId, string Text) : ClientEvent;
+
+    /// <summary>A failed automatic covenant transfer or decode; the text is not cached.</summary>
+    public sealed record EstateCovenantTextFailedEvent(Guid CovenantId, string Code) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<Guid, EstateAssetTransfer> _estateAssetTransfers = [];
+        private readonly Lock _covenantGate = new();
+        private readonly Dictionary<Guid, string> _covenantTexts = [];
+        private Task<string?>? _covenantDownload;
+        private Guid _covenantDownloadId;
 
         /// <summary>
-        /// Downloads the covenant notecard through the viewer's estate-source transfer (source type 4, ET_Covenant 0) and
-        /// decodes the Linden text asset. Returns null when the region has no covenant id.
+        /// Returns the covenant notecard text. The viewer starts this estate-source transfer as soon as
+        /// EstateCovenantReply names a covenant and caches the decoded text; this method reuses that cache and starts
+        /// the transfer on demand if the automatic attempt has not run. Returns null when the region has no covenant.
         /// </summary>
         public async Task<string?> GetEstateCovenantTextAsync(CancellationToken token)
         {
@@ -32,6 +43,35 @@ namespace LibFopSLop.Client
                 return null;
             }
 
+            return await StartCovenantDownloadAsync(covenant).WaitAsync(token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Starts or joins the automatic covenant download for one covenant id. The shared attempt is bounded by the
+        /// session token; callers can stop waiting early without aborting it for other callers.
+        /// </summary>
+        private Task<string?> StartCovenantDownloadAsync(EstateCovenant covenant)
+        {
+            lock (_covenantGate)
+            {
+                if (_covenantTexts.TryGetValue(covenant.CovenantId, out var cached) == true)
+                {
+                    return Task.FromResult<string?>(cached);
+                }
+
+                if (_covenantDownload is { } running && _covenantDownloadId == covenant.CovenantId)
+                {
+                    return running;
+                }
+
+                _covenantDownloadId = covenant.CovenantId;
+                _covenantDownload = DownloadCovenantTextAsync(covenant, _stopToken);
+                return _covenantDownload;
+            }
+        }
+
+        private async Task<string?> DownloadCovenantTextAsync(EstateCovenant covenant, CancellationToken token)
+        {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30), _services.Time);
@@ -49,22 +89,44 @@ namespace LibFopSLop.Client
                     SimMessages.RequestEstateAsset(transfer.Id, login.Agent, login.Session, 0), stop.Token).ConfigureAwait(false);
                 var asset = await transfer.Completion.WaitAsync(stop.Token).ConfigureAwait(false);
                 received = true;
-                try
+                var text = NotecardCodec.Decode(asset.Data.Span);
+                lock (_covenantGate)
                 {
-                    return NotecardCodec.Decode(asset.Data.Span);
+                    _covenantTexts[covenant.CovenantId] = text;
+                    _covenantDownload = null;
                 }
-                catch (NotecardFormatException error)
-                {
-                    throw new ParcelException(error.Code);
-                }
+
+                _events.TryWrite(new EstateCovenantTextEvent(covenant.CovenantId, text));
+                return text;
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
             {
-                throw new ParcelException("EstateCovenantTextTimeout");
+                throw FailCovenant(covenant.CovenantId, "EstateCovenantTextTimeout");
+            }
+            catch (NotecardFormatException error)
+            {
+                throw FailCovenant(covenant.CovenantId, error.Code);
             }
             catch (InventoryAssetTransferException error)
             {
-                throw new ParcelException(error.Code);
+                throw FailCovenant(covenant.CovenantId, error.Code);
+            }
+            catch (ObjectException error)
+            {
+                throw FailCovenant(covenant.CovenantId, error.Code);
+            }
+            catch (ParcelException error)
+            {
+                throw FailCovenant(covenant.CovenantId, error.Code);
+            }
+            catch (OperationCanceledException)
+            {
+                ClearCovenantDownload(covenant.CovenantId);
+                throw;
+            }
+            catch (GridException error)
+            {
+                throw FailCovenant(covenant.CovenantId, error.Code.ToString());
             }
             finally
             {
@@ -80,6 +142,24 @@ namespace LibFopSLop.Client
                     catch (Exception error) when (error is ObjectException or OperationCanceledException)
                     {
                     }
+                }
+            }
+        }
+
+        private ParcelException FailCovenant(Guid covenantId, string code)
+        {
+            ClearCovenantDownload(covenantId);
+            _events.TryWrite(new EstateCovenantTextFailedEvent(covenantId, code));
+            return new ParcelException(code);
+        }
+
+        private void ClearCovenantDownload(Guid covenantId)
+        {
+            lock (_covenantGate)
+            {
+                if (_covenantDownloadId == covenantId)
+                {
+                    _covenantDownload = null;
                 }
             }
         }
@@ -122,13 +202,29 @@ namespace LibFopSLop.Client
 
         private void ObserveEstateCovenant(Packet packet)
         {
-            if (SimMessages.TryReadEstateCovenant(packet.Body, out var covenant) == false)
+            if (SimMessages.TryReadEstateCovenant(packet.Body, out var reply) == false)
             {
                 return;
             }
 
-            _events.TryWrite(new EstateCovenantEvent(
-                new EstateCovenant(covenant.CovenantId, covenant.CovenantTimestamp, covenant.EstateName, covenant.EstateOwnerId)));
+            var covenant = new EstateCovenant(reply.CovenantId, reply.CovenantTimestamp, reply.EstateName, reply.EstateOwnerId);
+            _events.TryWrite(new EstateCovenantEvent(covenant));
+            if (covenant.HasCovenant == true)
+            {
+                // The viewer starts the covenant asset transfer immediately on a non-null covenant id
+                // (llviewermessage.cpp:6869-6882) and caches the text.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await StartCovenantDownloadAsync(covenant).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is ParcelException or OperationCanceledException or GridException or ObjectException)
+                    {
+                        // EstateCovenantTextFailedEvent already carries the code.
+                    }
+                });
+            }
         }
     }
 }

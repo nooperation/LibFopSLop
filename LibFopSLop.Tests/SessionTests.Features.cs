@@ -176,5 +176,84 @@ namespace LibFopSLop.Tests
                 grid.Simulator.ClosePeer();
             }
         }
+
+        [Fact]
+        public async Task ScriptKeywordsPreferDefinitionsAndCacheBySyntaxId()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            grid.SimulatorFeaturesHandler = (_, _) => Task.FromResult(GridFixture.Ok(FeatureDocument));
+            grid.ScriptDefinitionsHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref requests);
+                return Task.FromResult(GridFixture.Ok(
+                    "<llsd><map><key>files</key><map><key>lsl_keywords.xml</key><string>defs</string></map></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var first = await client.Scripts.GetKeywordsAsync(token);
+                Assert.NotNull(first);
+                Assert.True(first.UsesDefinitionsCapability);
+                Assert.Equal(Guid.Parse("11112222-3333-4444-5555-666677778888"), first.SyntaxId);
+                Assert.Equal("defs"u8.ToArray(), Assert.Single(first.Files).Value);
+
+                // The same syntax id is fetched once, as LLSyntaxDefCache keeps its keywords per id.
+                var second = await client.Scripts.GetKeywordsAsync(token);
+                Assert.Same(first, second);
+                Assert.Equal(1, Volatile.Read(ref requests));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ScriptKeywordsFallBackToLslSyntaxWhenDefinitionsAreNotGranted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.SimulatorFeaturesHandler = (_, _) => Task.FromResult(GridFixture.Ok(FeatureDocument));
+            grid.LslSyntaxHandler = (_, _) => Task.FromResult(GridFixture.Ok(
+                "<llsd><map><key>llsd-lsl-syntax-version</key><integer>2</integer><key>keywords</key><array /></map></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var files = await client.Scripts.GetKeywordsAsync(token);
+                Assert.NotNull(files);
+                Assert.False(files.UsesDefinitionsCapability);
+                var content = Assert.IsType<byte[]>(Assert.Single(files.Files).Value);
+                Assert.Contains("llsd-lsl-syntax-version", System.Text.Encoding.UTF8.GetString(content));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ScriptKeywordsAreNotFetchedWithoutASyntaxId()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.SimulatorFeaturesHandler = (_, _) => Task.FromResult(GridFixture.Ok("<llsd><map /></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Null(await client.Scripts.GetKeywordsAsync(token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
     }
 }

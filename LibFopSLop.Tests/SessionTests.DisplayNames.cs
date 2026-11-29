@@ -37,7 +37,8 @@ namespace LibFopSLop.Tests
                 first.Batch.SetResult("""
                     <llsd><map><key>id</key><string>cursor</string><key>events</key><array>
                     <map><key>message</key><string>FutureEvent</string><key>body</key><integer>7</integer></map>
-                    <map><key>message</key><string>Malformed</string></map>
+                    <map><key>message</key><string>BodylessEvent</string></map>
+                    <map><key>body</key><integer>9</integer></map>
                     <map><key>message</key><string>AnotherEvent</string><key>body</key><map /></map>
                     </array></map></llsd>
                     """);
@@ -46,6 +47,9 @@ namespace LibFopSLop.Tests
                 var future = await ExpectEventAsync<SimulatorEvent>(events, _ => true);
                 Assert.Equal("FutureEvent", future.Message.Name);
                 Assert.Equal(7, Assert.IsType<LibFopSLop.Protocol.LlsdXml.Scalar<int>>(future.Message.Body).Data);
+                var bodyless = await ExpectEventAsync<SimulatorEvent>(events, _ => true);
+                Assert.Equal("BodylessEvent", bodyless.Message.Name);
+                Assert.IsType<LibFopSLop.Protocol.LlsdXml.Undefined>(bodyless.Message.Body);
                 Assert.Equal("AnotherEvent", (await ExpectEventAsync<SimulatorEvent>(events, _ => true)).Message.Name);
                 var second = await grid.Polls.Reader.ReadAsync(token);
                 Assert.Equal("string", second.Ack.Name.LocalName);
@@ -110,7 +114,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(new AvatarDisplayNameUpdate("Old & Name", new AvatarDisplayName(setter.Agent, "fixturebot", "Beep Boop", null)), update.Update);
                 Assert.False(change.IsCompleted);
                 nextSetterPoll.Batch.SetResult(Batch(12, Reply(200)));
-                Assert.Equal(new DisplayNameChangeResult(DisplayNameChangeOutcome.Confirmed, 200), await change);
+                Assert.Equal(new DisplayNameChangeResult(DisplayNameChangeOutcome.Confirmed, 200, "private server text"), await change);
                 Assert.Equal(1, setter.PostCount);
                 Assert.Equal(0, observer.PostCount);
             }
@@ -153,12 +157,14 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             await using var client = grid.CreateClient();
+            using var refreshed = client.Subscribe<DisplayNameRefreshedEvent>();
             try
             {
                 await grid.ConnectAsync(client, token);
                 (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
                 var change = client.Names.SetOwnAsync("Beep Boop", token);
                 var post = await grid.Posts.Reader.ReadAsync(token);
+                var lookupsBefore = grid.Lookups;
                 var poll = await grid.Polls.Reader.ReadAsync(token);
                 if (replyStatus is { } status)
                 {
@@ -174,7 +180,19 @@ namespace LibFopSLop.Tests
                     grid.Clock.Advance(TimeSpan.FromSeconds(45));
                 }
 
-                Assert.Equal(new DisplayNameChangeResult(outcome, replyStatus), await change);
+                var result = await change;
+                Assert.Equal(outcome, result.Outcome);
+                Assert.Equal(replyStatus, result.Status);
+                Assert.Equal(replyStatus == 409 ? "private server text" : null, result.Reason);
+                if (replyStatus == 409)
+                {
+                    // The conflict flushes the stale name and re-requests it, exactly once.
+                    await using var reader = refreshed.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    Assert.True(await reader.MoveNextAsync());
+                    Assert.Equal("fixturebot", reader.Current.Name.Username);
+                    Assert.Equal(lookupsBefore + 1, grid.Lookups);
+                }
+
                 Assert.Equal(DisplayNameChangeOutcome.AlreadyAttempted, (await client.Names.SetOwnAsync("Beep Boop", token)).Outcome);
                 Assert.Equal(1, grid.PostCount);
             }
@@ -218,6 +236,7 @@ namespace LibFopSLop.Tests
             private int _preferencePosts;
             private int _seedRequests;
             private int _futureRequests;
+            private int _lookupCount;
 
             public NameGrid(Guid agent, string username, string oldName = "Old &amp; Name", string? next = "2000-01-01T00:00:00+00:00Z", ViewerBenefits? benefits = null)
             {
@@ -286,6 +305,9 @@ namespace LibFopSLop.Tests
                             return await inventoryHandler(request, token);
                         case "/profile-image":
                         case "/profile-image-upload":
+                        case "/profile-image-redirected":
+                        case "/profile-image-upload-redirect":
+                        case "/profile-image-upload-final":
                             var imageHandler = ProfileImageHandler ?? throw new InvalidOperationException("No profile image handler.");
                             return await imageHandler(request, token);
                         case "/modify-material":
@@ -296,9 +318,18 @@ namespace LibFopSLop.Tests
                         case "/environment":
                             var environmentHandler = EnvironmentHandler ?? throw new InvalidOperationException("No environment handler.");
                             return await environmentHandler(request, token);
+                        case "/legacy-environment":
+                            var legacyEnvironmentHandler = LegacyEnvironmentHandler ?? throw new InvalidOperationException("No legacy environment handler.");
+                            return await legacyEnvironmentHandler(request, token);
                         case "/sim-features":
                             var featuresHandler = SimulatorFeaturesHandler ?? throw new InvalidOperationException("No simulator features handler.");
                             return await featuresHandler(request, token);
+                        case "/script-definitions":
+                            var definitionsHandler = ScriptDefinitionsHandler ?? throw new InvalidOperationException("No script definitions handler.");
+                            return await definitionsHandler(request, token);
+                        case "/lsl-syntax":
+                            var syntaxHandler = LslSyntaxHandler ?? throw new InvalidOperationException("No LSL syntax handler.");
+                            return await syntaxHandler(request, token);
                         case "/task-create":
                             var createHandler = TaskCreateHandler ?? throw new InvalidOperationException("No task creation handler.");
                             return await createHandler(request, token);
@@ -327,6 +358,7 @@ namespace LibFopSLop.Tests
                         case "/lookup":
                             Assert.Equal(HttpMethod.Get, request.Method);
                             Assert.Equal($"?ids={agent:D}", request.RequestUri.Query);
+                            Interlocked.Increment(ref _lookupCount);
                             var eligibility = next is null ? "" : $"<key>display_name_next_update</key><date>{next}</date>";
                             return GridFixture.Ok($"""
                                 <llsd><map><key>agents</key><array><map><key>id</key><string>{agent:D}</string>
@@ -339,7 +371,12 @@ namespace LibFopSLop.Tests
                             var conferenceResponse = NewSignal();
                             await ConferencePosts.Writer.WriteAsync(new(conferenceBody, conferenceResponse), token);
                             await conferenceResponse.Task.WaitAsync(token);
-                            return GridFixture.Ok("");
+                            if (ConferenceFailureStatus is { } conferenceFailure)
+                            {
+                                return new HttpResponseMessage(conferenceFailure);
+                            }
+
+                            return GridFixture.Ok(ConferenceReplyBody);
                         case "/set":
                             Assert.Equal(HttpMethod.Post, request.Method);
                             Interlocked.Increment(ref _postCount);
@@ -365,7 +402,10 @@ namespace LibFopSLop.Tests
                             var profileCapability = ResidentProfileHandler is null ? "" : "<key>AgentProfile</key><uri>https://example.invalid/profile</uri>";
                             var physicsCapability = ObjectPhysicsHandler is null ? "" : "<key>GetObjectPhysicsData</key><uri>https://example.invalid/object-physics</uri>";
                             var featuresCapability = SimulatorFeaturesHandler is null ? "" : "<key>SimulatorFeatures</key><uri>https://example.invalid/sim-features</uri>";
+                            var definitionsCapability = ScriptDefinitionsHandler is null ? "" : "<key>ScriptDefinitions</key><uri>https://example.invalid/script-definitions</uri>";
+                            var syntaxCapability = LslSyntaxHandler is null ? "" : "<key>LSLSyntax</key><uri>https://example.invalid/lsl-syntax</uri>";
                             var environmentCapability = EnvironmentHandler is null ? "" : "<key>ExtEnvironment</key><uri>https://example.invalid/environment</uri>";
+                            var legacyEnvironmentCapability = LegacyEnvironmentHandler is null ? "" : "<key>EnvironmentSettings</key><uri>https://example.invalid/legacy-environment</uri>";
                             var mediaCapability = ObjectMediaHandler is null ? "" : "<key>ObjectMedia</key><uri>https://example.invalid/object-media</uri><key>ObjectMediaNavigate</key><uri>https://example.invalid/object-media-navigate</uri><key>ModifyMaterialParams</key><uri>https://example.invalid/modify-material</uri>";
                             var imageCapability = ProfileImageHandler is null ? "" : "<key>UploadAgentProfileImage</key><uri>https://example.invalid/profile-image</uri>";
                             var assetUploadCapability = AssetUploadHandler is null ? "" : "<key>NewFileAgentInventory</key><uri>https://example.invalid/asset-upload</uri>";
@@ -387,7 +427,10 @@ namespace LibFopSLop.Tests
                                 {profileCapability}
                                 {physicsCapability}
                                 {featuresCapability}
+                                {definitionsCapability}
+                                {syntaxCapability}
                                 {environmentCapability}
+                                {legacyEnvironmentCapability}
                                 {mediaCapability}
                                 {imageCapability}
                                 {assetUploadCapability}
@@ -419,6 +462,7 @@ namespace LibFopSLop.Tests
             public int PreferencePosts => Volatile.Read(ref _preferencePosts);
             public int SeedRequests => Volatile.Read(ref _seedRequests);
             public int FutureRequests => Volatile.Read(ref _futureRequests);
+            public int Lookups => Volatile.Read(ref _lookupCount);
             public int FailFutureRequests { get; set; }
             public int FailSeedRequestNumber { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupMemberHandler { get; set; }
@@ -431,19 +475,33 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ResidentProfileHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectPhysicsHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SimulatorFeaturesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ScriptDefinitionsHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LslSyntaxHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? PreferencesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? EnvironmentHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LegacyEnvironmentHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectMediaHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ProfileImageHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AssetUploadHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? InventoryHandler { get; set; }
+            /// <summary>Per-account mute cache directory; null disables the on-disk cache in tests.</summary>
+            public string? MuteCacheDirectory { get; set; }
+            /// <summary>Status returned for ChatSessionRequest posts; null returns 200 with <see cref="ConferenceReplyBody"/>.</summary>
+            public System.Net.HttpStatusCode? ConferenceFailureStatus { get; set; }
+            public string ConferenceReplyBody { get; set; } = "";
 
             public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false)
             {
                 return new(new SessionServices(
                     (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
                         GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, OpenTransport, Clock, _http,
-                    enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"]));
+                    enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"], MuteCacheDirectory: MuteCacheDirectory));
+            }
+
+            /// <summary>Removes the viewer's five-second media retry wait from offline tests.</summary>
+            public void UseImmediateCapabilityRetry()
+            {
+                _http.DelayAsync = static (_, _) => Task.CompletedTask;
             }
 
             public async Task ConnectAsync(SecondLifeClient client, CancellationToken token)

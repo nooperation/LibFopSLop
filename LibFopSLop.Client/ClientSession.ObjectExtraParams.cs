@@ -36,6 +36,16 @@ namespace LibFopSLop.Client
 
     public sealed record ObjectLightImage(Guid TextureId, Vector3 Direction);
 
+    /// <summary>ExtendedMesh animation flag (LLExtendedMeshParams::ANIMATED_MESH_ENABLED_FLAG).</summary>
+    public sealed record ObjectExtendedMesh(bool AnimatedMeshEnabled);
+
+    /// <summary>Reflection probe influence volume and capture flags.</summary>
+    public sealed record ObjectReflectionProbe(float Ambiance, float ClipDistance, bool BoxVolume = false, bool Dynamic = false, bool Mirror = false)
+    {
+        public const float MaximumAmbiance = 100;
+        public const float MaximumClipDistance = 1024;
+    }
+
     public sealed record ObjectExtraParamsUpdatedEvent(Guid ObjectId, SimExtraParamType Type, WorldObjectSnapshot Result) : ClientEvent;
 
     internal sealed partial class ClientSession
@@ -89,6 +99,46 @@ namespace LibFopSLop.Client
                 snapshot => snapshot.ExtraParams?.LightImage == new SimLightImageParams(lightImage.TextureId, lightImage.Direction), token);
         }
 
+        public Task<WorldObjectSnapshot> SetObjectExtendedMeshAsync(Guid objectId, ObjectExtendedMesh extendedMesh, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(extendedMesh);
+            var flags = extendedMesh.AnimatedMeshEnabled == true ? SimExtendedMeshParams.AnimatedMeshEnabled : 0u;
+            var data = SimMessages.EncodeExtendedMesh(new SimExtendedMeshParams(flags));
+            return SendExtraParamsAsync(objectId, SimExtraParamType.ExtendedMesh, true, data,
+                snapshot => snapshot.ExtraParams?.ExtendedMesh?.Flags == flags, token);
+        }
+
+        public Task<WorldObjectSnapshot> ClearObjectExtendedMeshAsync(Guid objectId, CancellationToken token)
+        {
+            return ClearExtraParamsAsync(objectId, SimExtraParamType.ExtendedMesh, params_ => params_.ExtendedMesh is null, token);
+        }
+
+        public Task<WorldObjectSnapshot> SetObjectReflectionProbeAsync(Guid objectId, ObjectReflectionProbe probe, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(probe);
+            if (float.IsFinite(probe.Ambiance) == false || probe.Ambiance is < 0 or > ObjectReflectionProbe.MaximumAmbiance)
+            {
+                throw new ArgumentOutOfRangeException(nameof(probe), "Ambiance must be 0-100.");
+            }
+            if (float.IsFinite(probe.ClipDistance) == false || probe.ClipDistance is < 0 or > ObjectReflectionProbe.MaximumClipDistance)
+            {
+                throw new ArgumentOutOfRangeException(nameof(probe), "Clip distance must be 0-1024.");
+            }
+
+            var flags = (byte)((probe.BoxVolume == true ? SimReflectionProbeParams.BoxVolume : 0)
+                | (probe.Dynamic == true ? SimReflectionProbeParams.Dynamic : 0)
+                | (probe.Mirror == true ? SimReflectionProbeParams.Mirror : 0));
+            var expected = new SimReflectionProbeParams(probe.Ambiance, probe.ClipDistance, flags);
+            var data = SimMessages.EncodeReflectionProbe(expected);
+            return SendExtraParamsAsync(objectId, SimExtraParamType.ReflectionProbe, true, data,
+                snapshot => snapshot.ExtraParams?.ReflectionProbe == expected, token);
+        }
+
+        public Task<WorldObjectSnapshot> ClearObjectReflectionProbeAsync(Guid objectId, CancellationToken token)
+        {
+            return ClearExtraParamsAsync(objectId, SimExtraParamType.ReflectionProbe, params_ => params_.ReflectionProbe is null, token);
+        }
+
         private Task<WorldObjectSnapshot> ClearExtraParamsAsync(Guid objectId, SimExtraParamType type,
             Func<SimExtraParams, bool> cleared, CancellationToken token)
         {
@@ -100,6 +150,8 @@ namespace LibFopSLop.Client
                 { Flexible: { } flexible } when type == SimExtraParamType.Flexible => SimMessages.EncodeFlexible(flexible),
                 { Sculpt: { } sculpt } when type == SimExtraParamType.Sculpt => SimMessages.EncodeSculpt(sculpt),
                 { LightImage: { } lightImage } when type == SimExtraParamType.LightImage => SimMessages.EncodeLightImage(lightImage),
+                { ExtendedMesh: { } extendedMesh } when type == SimExtraParamType.ExtendedMesh => SimMessages.EncodeExtendedMesh(extendedMesh),
+                { ReflectionProbe: { } probe } when type == SimExtraParamType.ReflectionProbe => SimMessages.EncodeReflectionProbe(probe),
                 _ => throw new ObjectException("ObjectExtraParamsNotPresent", objectId),
             };
 

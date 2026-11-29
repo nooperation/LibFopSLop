@@ -44,26 +44,44 @@ namespace LibFopSLop.Client
             try
             {
                 var state = await Objects.GetStateAsync(objectId, regionStop.Token).ConfigureAwait(false);
+                // A seated avatar can be parented to the picked part or, on some servers, to its linkset root.
+                var seatParents = new HashSet<uint> { state.LocalId };
+                var seatObjects = new HashSet<Guid> { objectId };
+                if (state.ParentLocalId != 0 && Objects.TryGetRoot(objectId, out var seatRoot) == true)
+                {
+                    seatParents.Add(seatRoot.LocalId);
+                    seatObjects.Add(seatRoot.Id);
+                }
                 using var approvals = subscribeApprovals();
                 using var avatars = subscribeAvatars();
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
-                var approval = ReadSitApprovalAsync(approvals, objectId, stop.Token);
-                var seated = ReadSeatedAvatarAsync(avatars, _login!.Agent, state.LocalId, stop.Token);
+                var approval = ReadSitApprovalAsync(approvals, seatObjects, stop.Token);
+                var seated = ReadSeatedAvatarAsync(avatars, _login!.Agent, seatParents, stop.Token);
                 try
                 {
                     await QueueMotionAsync(MotionCommand.Stop, MovementControls.None, TimeSpan.Zero, false, stop.Token).ConfigureAwait(false);
                     await QueueObjectPacketToRegionAsync(objectId, MessageId.AgentRequestSit, SimMessages.RequestSit(_login!.Agent, _login.Session, objectId, offset), stop.Token).ConfigureAwait(false);
                     var response = await approval.ConfigureAwait(false);
                     await QueueMotionAsync(MotionCommand.Fly, MovementControls.None, TimeSpan.Zero, false, stop.Token).ConfigureAwait(false);
-                    if (response.AutoPilot == true && seated.IsCompletedSuccessfully == false)
+                    if (response.AutoPilot == true && seated.IsCompletedSuccessfully == false
+                        && seatParents.Contains(Volatile.Read(ref _avatarParentId)) == false)
                     {
-                        if (state.ParentLocalId != 0 || state.Position is not { } position || state.Rotation is not { } rotation)
+                        // The viewer skips autopilot when already sitting on this linkset (llviewermessage.cpp:4249).
+                        if (Volatile.Read(ref _avatarParentId) != 0)
                         {
-                            throw new AvatarSeatingException("SitApproachRequiresObservedRootTransform");
+                            throw new AvatarSeatingException("SitApproachAvatarParented:" + Volatile.Read(ref _avatarParentId)
+                                + ":seat=" + string.Join(',', seatParents));
                         }
 
-                        var target = position + Vector3.Transform(response.Position, rotation);
+                        // The simulator may name either the picked part or its root in SitObject.
+                        if (Objects.TryGetWorldTransform(response.ObjectId, out var seatPosition, out var seatRotation) == false
+                            && Objects.TryGetWorldTransform(objectId, out seatPosition, out seatRotation) == false)
+                        {
+                            throw new AvatarSeatingException("SitApproachRequiresObservedSeatTransform");
+                        }
+
+                        var target = seatPosition + Vector3.Transform(response.Position, seatRotation);
                         if (float.IsFinite(target.X) == false || float.IsFinite(target.Y) == false || float.IsFinite(target.Z) == false)
                         {
                             throw new AvatarSeatingException("InvalidSitApproachTarget");
@@ -71,9 +89,9 @@ namespace LibFopSLop.Client
 
                         try
                         {
-                            await _motion.QueueApproachAsync(target, response.Rotation, state.LocalId, stop.Token).ConfigureAwait(false);
+                            await _motion.QueueApproachAsync(target, response.Rotation, seatParents, stop.Token).ConfigureAwait(false);
                             // The actor may have observed server-side seating while the asynchronous event reader was still resuming.
-                            if (Volatile.Read(ref _avatarParentId) != state.LocalId)
+                            if (seatParents.Contains(Volatile.Read(ref _avatarParentId)) == false)
                             {
                                 _events.TryWrite(new AvatarSitApproachReachedEvent(objectId, target));
                                 await QueueObjectPacketAsync(MessageId.AgentSit, SimMessages.Sit(_login.Agent, _login.Session), stop.Token).ConfigureAwait(false);
@@ -122,11 +140,12 @@ namespace LibFopSLop.Client
             }
         }
 
-        private static async Task<AvatarSitResponseEvent> ReadSitApprovalAsync(EventSubscription<AvatarSitResponseEvent> events, Guid objectId, CancellationToken token)
+        private static async Task<AvatarSitResponseEvent> ReadSitApprovalAsync(EventSubscription<AvatarSitResponseEvent> events,
+            IReadOnlySet<Guid> seatObjects, CancellationToken token)
         {
             await foreach (var update in events.ReadAllAsync(token).ConfigureAwait(false))
             {
-                if (update.ObjectId == objectId)
+                if (seatObjects.Contains(update.ObjectId))
                 {
                     return update;
                 }
@@ -135,11 +154,12 @@ namespace LibFopSLop.Client
             throw new AvatarSeatingException("SitResponseStreamClosed");
         }
 
-        private static async Task<SceneEntity> ReadSeatedAvatarAsync(EventSubscription<AvatarChangedEvent> events, Guid agentId, uint localId, CancellationToken token)
+        private static async Task<SceneEntity> ReadSeatedAvatarAsync(EventSubscription<AvatarChangedEvent> events, Guid agentId,
+            IReadOnlySet<uint> seatLocalIds, CancellationToken token)
         {
             await foreach (var update in events.ReadAllAsync(token).ConfigureAwait(false))
             {
-                if (update.Change != SceneChange.Removed && update.Entity.Id == agentId && update.Entity.ParentLocalId == localId)
+                if (update.Change != SceneChange.Removed && update.Entity.Id == agentId && seatLocalIds.Contains(update.Entity.ParentLocalId))
                 {
                     return update.Entity;
                 }

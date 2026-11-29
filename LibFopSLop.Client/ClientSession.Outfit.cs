@@ -67,15 +67,8 @@ namespace LibFopSLop.Client
             {
                 var outfit = await FetchCurrentOutfitAsync(context.Token).ConfigureAwait(false);
                 version = outfit.Folder.Version!.Value;
-                if (outfit.Links.Any(link => link.IsFolderLink == false) == false)
-                {
-                    result = new OutfitInitializationEvent(OutfitInitializationStage.CurrentOutfitEmpty, version);
-                }
-                else
-                {
-                    var stage = await RequestOutfitBakeAsync(version.Value, context.Token).ConfigureAwait(false);
-                    result = new OutfitInitializationEvent(stage, version);
-                }
+                var bake = await RequestOutfitBakeAsync(version.Value, context.Token).ConfigureAwait(false);
+                result = new OutfitInitializationEvent(bake.Stage, bake.Version, Message: bake.Error);
             }
             catch (GridException error)
             {
@@ -86,18 +79,50 @@ namespace LibFopSLop.Client
             _inbox.Writer.TryWrite(new OutfitBaked(context, result));
         }
 
-        private async Task<OutfitInitializationStage> RequestOutfitBakeAsync(int version, CancellationToken token)
+        private const int MaximumBakeRetries = 5;
+        private int _lastRequestedOutfitVersion = -1;
+
+        /// <summary>
+        /// Posts the bake request and applies the viewer's stale-version recovery: request avatar textures, wait
+        /// 2^n-1 seconds and retry with the server's expected COF version up to five times
+        /// (llappearancemgr.cpp:3899-4014).
+        /// </summary>
+        private async Task<(OutfitInitializationStage Stage, int Version, string? Error)> RequestOutfitBakeAsync(int version, CancellationToken token)
         {
-            var body = InventoryBody("cof_version", new LlsdXml.Scalar<int>(version));
-            var response = await SendCapabilityAsync("UpdateAvatarAppearance", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
-            var data = InventoryAis.Map(response.ReadLlsdXml());
-            return InventoryAis.Field(data, "success") switch
+            var current = version;
+            for (var retry = 0; ; retry++)
             {
-                LlsdXml.Scalar<bool> { Data: true } => OutfitInitializationStage.BakeAccepted,
-                LlsdXml.Scalar<bool> when InventoryAis.Number(data, "expected") is not null => OutfitInitializationStage.VersionMismatch,
-                LlsdXml.Scalar<bool> => OutfitInitializationStage.BakeRejected,
-                _ => throw InventoryAis.Invalid(),
-            };
+                if (current <= _latestSelfAppearance || _lastRequestedOutfitVersion >= current)
+                {
+                    // Already received or still in flight for this COF version; the viewer does not re-post.
+                    return (OutfitInitializationStage.AlreadyCurrent, current, null);
+                }
+
+                _lastRequestedOutfitVersion = current;
+                var body = InventoryBody("cof_version", new LlsdXml.Scalar<int>(current));
+                var response = await SendCapabilityAsync("UpdateAvatarAppearance", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
+                var data = InventoryAis.Map(response.ReadLlsdXml());
+                var errorText = InventoryAis.Field(data, "error") is LlsdXml.Scalar<string> text ? text.Data : null;
+                switch (InventoryAis.Field(data, "success"))
+                {
+                    case LlsdXml.Scalar<bool> { Data: true }:
+                        return (OutfitInitializationStage.BakeAccepted, current, null);
+                    case LlsdXml.Scalar<bool> when InventoryAis.Number(data, "expected") is { } expected:
+                        await SendAvatarPropertiesRequestAsync("avatartexturesrequest", AgentId, token).ConfigureAwait(false);
+                        if (retry >= MaximumBakeRetries)
+                        {
+                            return (OutfitInitializationStage.VersionMismatch, current, errorText);
+                        }
+
+                        await Task.Delay(TimeSpan.FromSeconds(Math.Pow(2, retry + 1) - 1), _services.Time, token).ConfigureAwait(false);
+                        current = expected;
+                        continue;
+                    case LlsdXml.Scalar<bool>:
+                        return (OutfitInitializationStage.BakeRejected, current, errorText);
+                    default:
+                        throw InventoryAis.Invalid();
+                }
+            }
         }
 
         /// <summary>Latest accepted self appearance; null until the simulator sends one for this agent.</summary>

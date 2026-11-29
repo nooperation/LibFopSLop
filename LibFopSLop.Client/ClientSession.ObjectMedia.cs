@@ -6,6 +6,15 @@ namespace LibFopSLop.Client
 
     public sealed record ObjectMediaNavigatedEvent(Guid ObjectId, int Face, string Url) : ClientEvent;
 
+    /// <summary>Reports a navigate request the region denied or that failed in transport, where the viewer bounces the face.</summary>
+    public sealed record ObjectMediaNavigateFailedEvent(
+        Guid ObjectId,
+        int Face,
+        string Url,
+        ObjectMediaNavigateOutcome Outcome,
+        int? ErrorCode,
+        string? ErrorMessage) : ClientEvent;
+
     public sealed class ObjectMediaException : Exception
     {
         public ObjectMediaException(string code) : base(code)
@@ -21,6 +30,7 @@ namespace LibFopSLop.Client
         public async Task<ObjectMedia> GetObjectMediaAsync(Guid objectId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            EnsureMediaRegion(objectId);
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
@@ -61,6 +71,7 @@ namespace LibFopSLop.Client
                 ValidateMediaEntry(face);
             }
 
+            EnsureMediaRegion(objectId);
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
@@ -90,34 +101,58 @@ namespace LibFopSLop.Client
             return readback;
         }
 
-        public async Task NavigateObjectMediaAsync(Guid objectId, int face, string url, CancellationToken token)
+        /// <summary>
+        /// Navigates one media face and reports the region's answer. A denial or transport failure returns
+        /// <see cref="ObjectMediaNavigateOutcome.Bounced"/> and publishes <see cref="ObjectMediaNavigateFailedEvent"/>,
+        /// as the viewer restores the face instead of treating the send as success.
+        /// </summary>
+        public async Task<ObjectMediaNavigateResult> NavigateObjectMediaAsync(Guid objectId, int face, string url, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegative(face);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(face, 255);
             ArgumentNullException.ThrowIfNull(url);
             ValidateMediaUrl(url);
+            EnsureMediaRegion(objectId);
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+            ObjectMediaNavigateResult result;
             try
             {
-                await WithCapabilityRefreshAsync(context, async (grants, ct) =>
-                {
-                    await http.NavigateObjectMediaAsync(grants, objectId, face, url, ct).ConfigureAwait(false);
-                    return true;
-                }, linked.Token).ConfigureAwait(false);
+                result = await WithCapabilityRefreshAsync(context, (grants, ct) =>
+                    http.NavigateObjectMediaAsync(grants, objectId, face, url, ct), linked.Token).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {
                 throw new ObjectMediaException("ObjectMediaNavigateNotGranted");
             }
-            catch (GridException error) when (error.Code == GridErrorCode.ObjectMediaRejected)
+
+            if (result.Outcome == ObjectMediaNavigateOutcome.Accepted)
             {
-                throw new ObjectMediaException("ObjectMediaNavigateRejected");
+                _events.TryWrite(new ObjectMediaNavigatedEvent(objectId, face, url));
+            }
+            else
+            {
+                _events.TryWrite(new ObjectMediaNavigateFailedEvent(objectId, face, url, result.Outcome, result.ErrorCode, result.ErrorMessage));
             }
 
-            _events.TryWrite(new ObjectMediaNavigatedEvent(objectId, face, url));
+            return result;
+        }
+
+        /// <summary>
+        /// The viewer resolves ObjectMedia from the object's own region. Neighbour circuits carry no capability
+        /// grant in this client, so an object in another region is reported instead of sending to the wrong one.
+        /// </summary>
+        private void EnsureMediaRegion(Guid objectId)
+        {
+            if (Objects.TryGetRegionHandle(objectId, out var regionHandle) == true
+                && _login is { } login
+                && regionHandle != 0
+                && regionHandle != login.RegionHandle)
+            {
+                throw new ObjectMediaException("ObjectMediaRegionCapabilitiesUnavailable");
+            }
         }
 
         private static void ValidateMediaEntry(ObjectMediaEntry entry)

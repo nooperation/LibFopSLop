@@ -68,7 +68,7 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(settings);
             return SaveObjectSpecialAssetAsync(objectId, itemId, SettingsAssetType, TaskSettingsInventoryType, SettingsCodec.Encode(settings),
-                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadSettingsTaskAsync(grants, objectId, itemId, asset, ct), token);
+                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadTaskSettingsAsync(grants, objectId, itemId, asset, ct), token);
         }
 
         public async Task<ObjectGestureAsset> GetObjectGestureAsync(Guid objectId, Guid itemId, CancellationToken token)
@@ -253,7 +253,10 @@ namespace LibFopSLop.Client
                 var response = InventoryAis.Map(reply.ReadLlsdXml());
                 if (InventoryAis.Field(response, "success") is not LlsdXml.Scalar<bool> success || success.Data == false)
                 {
-                    throw new ObjectException(operation + "Rejected", objectId);
+                    throw new ObjectException(operation + "Rejected", objectId)
+                    {
+                        Detail = InventoryAis.Field(response, "message") is LlsdXml.Scalar<string> message ? message.Data : null,
+                    };
                 }
 
                 Guid? expected = InventoryAis.Field(response, "item_id") is null ? null : InventoryAis.Id(response, "item_id");
@@ -327,16 +330,8 @@ namespace LibFopSLop.Client
 
                 var context = GetRegionContext();
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
-                var assetId = await upload(context.Grants, asset, stop.Token).ConfigureAwait(false);
-                var after = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
-                var updated = after.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
-                    ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
-                if (updated.Details.AssetId is not { } readback || readback != assetId)
-                {
-                    throw new ObjectException("ObjectAssetSaveReadbackMismatch", objectId);
-                }
-
-                return assetId;
+                // The viewer applies the uploader's new asset id to its local item without re-reading task inventory.
+                return await upload(context.Grants, asset, stop.Token).ConfigureAwait(false);
             }, token);
         }
 

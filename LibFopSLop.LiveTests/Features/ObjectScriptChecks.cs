@@ -29,5 +29,21 @@ namespace LibFopSLop.LiveTests.Features
             }));
             return script;
         }
+        public static async Task<ObjectScriptState> ReadStateAsync(SecondLifeClient owner, Guid objectId, Guid itemId, CancellationToken token)
+        {
+            return await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
+        }
+
+        /// <summary>
+        /// Uploads source and reads the resulting server state. The upload result intentionally carries only the
+        /// uploader's compile answer, so checks that need running/runtime state query it explicitly.
+        /// </summary>
+        public static async Task<(ObjectScriptCompilationResult Compilation, ObjectScriptState State)> UploadAndObserveAsync(
+            SecondLifeClient owner, Guid objectId, Guid itemId, string source, bool running, CancellationToken token)
+        {
+            var compilation = await owner.Objects.UploadScriptAsync(objectId, itemId, source, running, cancellationToken: token);
+            var state = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
+            return (compilation, state);
+        }
     }
 }

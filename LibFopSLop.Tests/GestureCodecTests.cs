@@ -61,5 +61,15 @@ namespace LibFopSLop.Tests
             Assert.Throws<FormatException>(() => GestureCodec.Decode("1\n255\n0\nx\n\n0\n\0"u8.ToArray()));
             Assert.Throws<FormatException>(() => GestureCodec.Decode("<?llsd/binary?>\n{}\n"u8.ToArray()));
         }
+
+        [Fact]
+        public void GestureCodecEnforcesTheViewerSaveLimit()
+        {
+            var steps = Enumerable.Range(0, 20)
+                .Select(index => (GestureStep)new GestureChatStep(new string((char)('a' + (index % 26)), 60)))
+                .ToArray();
+            Assert.True(GestureCodec.Encode(new GestureFile(255, 0, "small", string.Empty, [steps[0]])).Length < GestureCodec.MaximumSavedBytes);
+            Assert.Throws<ArgumentException>(() => GestureCodec.Encode(new GestureFile(255, 0, "large", string.Empty, steps)));
+        }
     }
 }

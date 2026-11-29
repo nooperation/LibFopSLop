@@ -30,7 +30,7 @@ namespace LibFopSLop.Tests
                 var media = await client.Objects.GetMediaAsync(s_objectId, token);
                 var request = captured!;
                 Assert.Equal("GET", request.Element("map")?.Element("string")?.Value);
-                Assert.Equal(s_objectId.ToString("D"), request.Descendants("string").Skip(1).First().Value);
+                Assert.Equal(s_objectId, Guid.Parse(request.Descendants("uuid").Single().Value));
                 Assert.Equal(s_objectId, media.ObjectId);
                 Assert.Equal(7, media.Version);
                 var face = Assert.Single(media.Faces);
@@ -172,11 +172,114 @@ namespace LibFopSLop.Tests
                 await client.Objects.NavigateMediaAsync(s_objectId, 3, "https://example.invalid/page", token);
                 var body = XElement.Parse(captured!);
                 var strings = body.Descendants("string").Select(element => element.Value).ToArray();
-                Assert.Equal(new[] { s_objectId.ToString("D"), "https://example.invalid/page" }, strings);
+                Assert.Equal(new[] { "https://example.invalid/page" }, strings);
+                Assert.Equal(s_objectId, Guid.Parse(body.Descendants("uuid").Single().Value));
                 Assert.Equal("3", body.Descendants("integer").Single().Value);
                 Assert.True(await reader.MoveNextAsync());
                 Assert.Equal(3, reader.Current.Face);
                 Assert.Equal("https://example.invalid/page", reader.Current.Url);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectMediaNavigatePermissionDenialBouncesTheFace()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.ObjectMediaHandler = (_, _) => Task.FromResult(GridFixture.Ok("""
+                <llsd><map><key>error</key><map><key>code</key><integer>8002</integer>
+                <key>message</key><string>denied</string></map></map></llsd>
+                """));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var failures = client.Subscribe<ObjectMediaNavigateFailedEvent>();
+            await using var reader = failures.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var result = await client.Objects.NavigateMediaAsync(s_objectId, 2, "https://example.invalid/denied", token);
+                Assert.Equal(ObjectMediaNavigateOutcome.Bounced, result.Outcome);
+                Assert.Equal(8002, result.ErrorCode);
+                Assert.Equal("denied", result.ErrorMessage);
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal(ObjectMediaNavigateOutcome.Bounced, reader.Current.Outcome);
+                Assert.Equal(2, reader.Current.Face);
+                Assert.Equal("https://example.invalid/denied", reader.Current.Url);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectMediaNavigateRetriesServiceUnavailableFourTimesThenRejectsWithoutBouncing()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.UseImmediateCapabilityRetry();
+            var attempts = 0;
+            grid.ObjectMediaHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref attempts);
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var result = await client.Objects.NavigateMediaAsync(s_objectId, 0, "https://example.invalid/unavailable", token);
+                Assert.Equal(4, attempts);
+                Assert.Equal(ObjectMediaNavigateOutcome.Rejected, result.Outcome);
+                Assert.Equal(503, result.ErrorCode);
+                Assert.Equal("ServiceUnavailable", result.ErrorMessage);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectMediaNavigateTransportFailureBouncesTheFace()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.ObjectMediaHandler = (_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var result = await client.Objects.NavigateMediaAsync(s_objectId, 1, "https://example.invalid/failure", token);
+                Assert.Equal(ObjectMediaNavigateOutcome.Bounced, result.Outcome);
+                Assert.Equal(500, result.ErrorCode);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectMediaNavigateSuccessIsAccepted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.ObjectMediaHandler = (_, _) => Task.FromResult(GridFixture.Ok(""));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var result = await client.Objects.NavigateMediaAsync(s_objectId, 0, "https://example.invalid/accepted", token);
+                Assert.Equal(ObjectMediaNavigateOutcome.Accepted, result.Outcome);
+                Assert.Null(result.ErrorCode);
             }
             finally
             {

@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol;
@@ -128,6 +129,160 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task ObjectInventoryConditionalReadSendsTheHeldSerialAndReusesTheCacheOn304()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            string? secondQuery = null;
+            grid.TaskInventoryHandler = (request, _) =>
+            {
+                var count = Interlocked.Increment(ref requests);
+                if (count == 1)
+                {
+                    Assert.Equal($"?task_id={s_objectId:D}", request.RequestUri!.Query);
+                    return Task.FromResult(GridFixture.Ok(
+                        "<llsd><map><key>inventory_serial</key><integer>5</integer><key>contents</key><array/></map></llsd>"));
+                }
+
+                secondQuery = request.RequestUri!.Query;
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotModified));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var first = await client.Objects.GetInventoryAsync(s_objectId, token);
+                Assert.Equal(5, first.Serial);
+                var second = await client.Objects.GetInventoryAsync(s_objectId, token);
+                Assert.Equal($"?task_id={s_objectId:D}&inventory_serial=5", secondQuery);
+                Assert.Equal(5, second.Serial);
+                Assert.Same(first, second);
+                Assert.Equal(2, requests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectInventoryResponseBehindTheExpectedSerialRefetchesAfterTheDesyncDelay()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            var queries = new List<string>();
+            grid.TaskInventoryHandler = (request, _) =>
+            {
+                var count = Interlocked.Increment(ref requests);
+                queries.Add(request.RequestUri!.Query);
+                var serial = count == 1 ? 2 : 1;
+                var contents = count >= 3 ? TaskInventoryItemXml(s_objectId, "lsltext") : "";
+                return Task.FromResult(GridFixture.Ok(
+                    $"<llsd><map><key>inventory_serial</key><integer>{serial}</integer><key>contents</key><array>{contents}</array></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var first = await client.Objects.GetInventoryAsync(s_objectId, token);
+                Assert.Equal(2, first.Serial);
+                var second = client.Objects.GetInventoryAsync(s_objectId, token);
+                await WaitForAsync(() => grid.Clock.HasOneShotTimer(TimeSpan.FromSeconds(5)), token);
+                grid.Clock.Advance(TimeSpan.FromSeconds(5));
+                var refetched = await second;
+                Assert.Equal(1, refetched.Serial);
+                Assert.Equal(3, requests);
+                Assert.Equal($"?task_id={s_objectId:D}&inventory_serial=2", queries[1]);
+                Assert.Equal($"?task_id={s_objectId:D}&inventory_serial=1", queries[2]);
+                Assert.Single(refetched.Items);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ReplyTaskInventoryWithTheCapabilityRefetchesAndPublishesTheInventory()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            grid.TaskInventoryHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref requests);
+                return Task.FromResult(GridFixture.Ok(
+                    $"<llsd><map><key>inventory_serial</key><integer>7</integer><key>contents</key>" +
+                    $"<array>{TaskInventoryItemXml(s_objectId, "lsltext")}</array></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            using var inventoryChanges = client.Subscribe<ObjectInventoryChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var inventoryReader = inventoryChanges.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                grid.Simulator.Send(MessageId.ReplyTaskInventory, 105, ReplyTaskInventoryBody(s_objectId, 7, "inv.obj"));
+                Assert.True(await inventoryReader.MoveNextAsync());
+                var changed = inventoryReader.Current;
+                Assert.Equal(s_objectId, changed.ObjectId);
+                Assert.Equal("ReplyTaskInventory", changed.Reason);
+                Assert.Equal(7, changed.Inventory.Serial);
+                Assert.Single(changed.Inventory.Items);
+                Assert.Equal(1, requests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] ReplyTaskInventoryBody(Guid taskId, short serial, string filename)
+        {
+            var name = Encoding.UTF8.GetBytes(filename);
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            writer.Write((byte)1);
+            writer.Write(taskId.ToByteArray(bigEndian: true));
+            writer.Write(serial);
+            writer.Write(checked((byte)(name.Length + 1)));
+            writer.Write(name);
+            writer.Write((byte)0);
+            return stream.ToArray();
+        }
+
+        private static async Task WaitForAsync(Func<bool> condition, CancellationToken token)
+        {
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                if (condition() == true)
+                {
+                    return;
+                }
+
+                await Task.Delay(5, token);
+            }
+
+            throw new Xunit.Sdk.XunitException("The expected condition was not reached.");
+        }
+
         private static string TaskInventoryItemXml(Guid parent, string assetType)
         {
             return $"""
@@ -175,7 +330,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0, InventoryAis.Number(permissions, "everyone"));
                 Assert.Equal(0, InventoryAis.Number(permissions, "group"));
                 var success = accepted == true ? "true" : "false";
-                return GridFixture.Ok($"<llsd><map><key>success</key><boolean>{success}</boolean><key>item_id</key><uuid>12340000-0000-0000-0000-000000000001</uuid></map></llsd>");
+                var message = accepted == true ? "" : "<key>message</key><string>Server says no</string>";
+                return GridFixture.Ok($"<llsd><map><key>success</key><boolean>{success}</boolean>{message}<key>item_id</key><uuid>12340000-0000-0000-0000-000000000001</uuid></map></llsd>");
             };
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var changes = client.Subscribe<ObjectChangedEvent>();
@@ -190,7 +346,9 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
                 if (accepted == false)
                 {
-                    Assert.Equal("ObjectScriptCreationRejected", (await Assert.ThrowsAsync<ObjectException>(() => creating)).Code);
+                    var rejection = await Assert.ThrowsAsync<ObjectException>(() => creating);
+                    Assert.Equal("ObjectScriptCreationRejected", rejection.Code);
+                    Assert.Equal("Server says no", rejection.Detail);
                     Assert.Equal(1, reads);
                 }
 

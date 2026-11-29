@@ -7,6 +7,9 @@ namespace LibFopSLop.Client
 
     public sealed record DisplayNameUpdatedEvent(AvatarDisplayNameUpdate Update) : ClientEvent;
 
+    /// <summary>Emitted after a 409 SetDisplayName conflict triggers the viewer's name-cache refresh.</summary>
+    public sealed record DisplayNameRefreshedEvent(AvatarDisplayName Name) : ClientEvent;
+
     public sealed record DisplayNameDiagnosticEvent(string Code, int? HttpStatus = null) : ClientEvent;
 
     public enum DisplayNameChangeOutcome
@@ -21,7 +24,7 @@ namespace LibFopSLop.Client
         Unconfirmed,
     }
 
-    public sealed record DisplayNameChangeResult(DisplayNameChangeOutcome Outcome, int? Status = null);
+    public sealed record DisplayNameChangeResult(DisplayNameChangeOutcome Outcome, int? Status = null, string? Reason = null);
 
     internal sealed partial class ClientSession
     {
@@ -65,7 +68,7 @@ namespace LibFopSLop.Client
             private NamePost? _namePost;
             private TimeSpan _nameDeadline;
             private bool _postAccepted;
-            private int? _nameReply;
+            private AvatarDisplayNameReply? _nameReply;
 
             public async Task<DisplayNameSessionInfo> GetOwnDisplayNameAsync(CancellationToken token)
             {
@@ -130,14 +133,26 @@ namespace LibFopSLop.Client
 
                         break;
                     case "SetDisplayNameReply":
-                        var status = GridHttp.ReadDisplayNameReply(message);
-                        if (status is null)
+                        var reply = GridHttp.ReadDisplayNameReply(message);
+                        if (reply is null)
                         {
                             session._events.TryWrite(new DisplayNameDiagnosticEvent("InvalidSetDisplayNameReply"));
                         }
                         else if (_namePost is not null && _nameReply is null)
                         {
-                            _nameReply = status;
+                            _nameReply = reply;
+                            if (reply.Status == 409)
+                            {
+                                // The viewer's cached name was stale: flush it, re-request the name and invalidate name
+                                // tags (llviewerdisplayname.cpp:149-157). This library has no persistent display-name
+                                // cache or name tags, so the re-request is the observable part.
+                                var context = session._regionContext;
+                                if (context is not null)
+                                {
+                                    _ = Task.Run(() => RefreshOwnNameAfterConflictAsync(context.Grants));
+                                }
+                            }
+
                             ConfirmNameReply();
                         }
 
@@ -200,7 +215,8 @@ namespace LibFopSLop.Client
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    await session._services.CapabilitiesHttp!.PostDisplayNameAsync(grants, request.Current.DisplayName, request.NewName, token).ConfigureAwait(false);
+                    await session._services.CapabilitiesHttp!.PostDisplayNameAsync(grants, request.Current.DisplayName, request.NewName, token,
+                        session._services.DisplayNameLanguage).ConfigureAwait(false);
                     session._inbox.Writer.TryWrite(new NamePostFinished(null));
                 }
                 catch (GridException error)
@@ -214,15 +230,38 @@ namespace LibFopSLop.Client
 
             private void ConfirmNameReply()
             {
-                if (_postAccepted == true && _nameReply is { } status)
+                if (_postAccepted == true && _nameReply is { } reply)
                 {
-                    FinishNamePost(status == 200 ? DisplayNameChangeOutcome.Confirmed : DisplayNameChangeOutcome.Rejected, status);
+                    FinishNamePost(reply.Status == 200 ? DisplayNameChangeOutcome.Confirmed : DisplayNameChangeOutcome.Rejected,
+                        reply.Status, reply.Reason);
                 }
             }
 
-            public void FinishNamePost(DisplayNameChangeOutcome outcome, int? status = null)
+            private async Task RefreshOwnNameAfterConflictAsync(RegionCapabilities grants)
             {
-                _namePost?.Completion.TrySetResult(new(outcome, status));
+                try
+                {
+                    var agent = session._regionContext?.Movement.Agent ?? session._login?.Agent ?? Guid.Empty;
+                    if (agent == Guid.Empty)
+                    {
+                        return;
+                    }
+
+                    var name = await session._services.CapabilitiesHttp!.GetDisplayNameAsync(grants, agent, session._stopToken).ConfigureAwait(false);
+                    session._events.TryWrite(new DisplayNameRefreshedEvent(name));
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (GridException)
+                {
+                    session._events.TryWrite(new DisplayNameDiagnosticEvent("DisplayNameConflictRefreshFailed"));
+                }
+            }
+
+            public void FinishNamePost(DisplayNameChangeOutcome outcome, int? status = null, string? reason = null)
+            {
+                _namePost?.Completion.TrySetResult(new(outcome, status, reason));
                 _namePost = null;
             }
 

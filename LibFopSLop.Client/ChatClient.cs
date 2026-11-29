@@ -90,6 +90,9 @@ namespace LibFopSLop.Client
         /// <summary>The last stored mute list downloaded from the simulator, if any.</summary>
         public IReadOnlyList<ObjectMuteEntry> ServerMutes => GetConnectedSession().ServerMutes;
 
+        /// <summary>True once the startup mute request was answered by a file, the local cache, or emptymutelist.</summary>
+        public bool HasLoadedServerMuteList => GetConnectedSession().ServerMuteListSatisfied;
+
         /// <summary>Downloads the stored mute list file the simulator advertised and parses it.</summary>
         /// <summary>
         /// Requests the stored mute list from the simulator. A zero CRC forces the file; the resulting
@@ -98,6 +101,15 @@ namespace LibFopSLop.Client
         public Task RequestServerMuteListAsync(uint muteCrc = 0, CancellationToken cancellationToken = default)
         {
             return GetConnectedSession().RequestServerMuteListAsync(muteCrc, cancellationToken);
+        }
+
+        /// <summary>
+        /// Requests the stored mute list with the CRC of this account's cache file, as the viewer does at startup.
+        /// A missing cache produces CRC 0, which forces the simulator to send its file.
+        /// </summary>
+        public Task RequestServerMuteListAsync(CancellationToken cancellationToken)
+        {
+            return GetConnectedSession().RequestServerMuteListAsync(cancellationToken);
         }
         public Task<IReadOnlyList<ObjectMuteEntry>> DownloadServerMutesAsync(string fileName, CancellationToken cancellationToken = default)
         {
@@ -200,6 +212,51 @@ namespace LibFopSLop.Client
         public Task AcceptConferenceAsync(Guid conferenceId, CancellationToken cancellationToken = default)
         {
             return GetConnectedSession().AcceptConferenceAsync(conferenceId, cancellationToken);
+        }
+
+        /// <summary>Starts a WebRTC-style p2p voice session and returns its session id; 400 reports SessionDoesNotExist.</summary>
+        public Task<Guid> StartP2PVoiceAsync(Guid otherParticipant, string voiceServerType = "webrtc",
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(otherParticipant, Guid.Empty);
+            return GetConnectedSession().StartP2PVoiceAsync(otherParticipant, voiceServerType, cancellationToken);
+        }
+
+        /// <summary>Invites more residents into an existing conference session.</summary>
+        public Task InviteToConferenceAsync(Guid conferenceId, IReadOnlyList<Guid> invitees, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
+            return GetConnectedSession().InviteToConferenceAsync(conferenceId, invitees, cancellationToken);
+        }
+
+        /// <summary>Moderator mute for one speaker's text and/or voice channel.</summary>
+        public Task MuteConferenceSpeakerAsync(Guid conferenceId, Guid speakerId, bool? muteText = null,
+            bool? muteVoice = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
+            return GetConnectedSession().MuteConferenceSpeakerAsync(conferenceId, speakerId, muteText, muteVoice, cancellationToken);
+        }
+
+        /// <summary>Sets the session-wide moderated voice mode.</summary>
+        public Task UpdateConferenceModerationAsync(Guid conferenceId, bool disallowVoice, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
+            return GetConnectedSession().UpdateConferenceModerationAsync(conferenceId, disallowVoice, cancellationToken);
+        }
+
+        /// <summary>Declines a text conference invitation or a p2p voice invitation through ChatSessionRequest.</summary>
+        public Task DeclineConferenceAsync(Guid conferenceId, bool p2pVoice = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
+            return GetConnectedSession().DeclineConferenceAsync(conferenceId, p2pVoice, cancellationToken);
+        }
+
+        /// <summary>Fetches chat-server history for a session, oldest to newest.</summary>
+        public Task<IReadOnlyList<ConferenceHistoryEntry>> FetchConferenceHistoryAsync(Guid conferenceId,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
+            return GetConnectedSession().FetchConferenceHistoryAsync(conferenceId, cancellationToken);
         }
 
         public Task SendConferenceMessageAsync(Guid conferenceId, string text, CancellationToken cancellationToken = default)

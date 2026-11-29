@@ -94,7 +94,20 @@ namespace LibFopSLop.LiveTests.Features
                 }
 
                 Write("LinkedChildMaterialConfirmedByBothBots", child.Id);
+                var noneShape = await first.Objects.SetPhysicsAsync(child.Id, new ObjectPhysicsChange(ShapeType: ObjectPhysicsShapeType.None), token);
+                if (noneShape.ShapeType != ObjectPhysicsShapeType.None)
+                {
+                    throw new LiveCheckException("LinkedChildNonePhysicsNotConfirmed");
+                }
+
                 await first.Objects.UnlinkAsync([child.Id], token);
+                var converted = await first.Objects.GetPhysicsAsync(child.Id, token);
+                if (converted.ShapeType != ObjectPhysicsShapeType.ConvexHull)
+                {
+                    throw new LiveCheckException("LinkedChildNonePhysicsNotConvertedOnDelink");
+                }
+
+                Write("LinkedChildNonePhysicsConvertedToConvexHullOnDelink", child.Id);
                 await ObserveHierarchyAsync(observer, rootId, child.Id, linked: false, partWorld, token);
                 Write("UnlinkParentAndWorldPositionConfirmedByBothBots", child.Id);
                 await first.Objects.DeleteAsync(child.Id, token);

@@ -200,12 +200,16 @@ namespace LibFopSLop.Client
             try
             {
                 var stage = OutfitInitializationStage.Unavailable;
+                var message = (string?)null;
                 if (_supportsServerBake && context.Grants.Contains("UpdateAvatarAppearance"))
                 {
-                    stage = await RequestOutfitBakeAsync(version, token).ConfigureAwait(false);
+                    var bake = await RequestOutfitBakeAsync(version, token).ConfigureAwait(false);
+                    stage = bake.Stage;
+                    message = bake.Error;
+                    version = bake.Version;
                 }
 
-                result = new OutfitInitializationEvent(stage, version);
+                result = new OutfitInitializationEvent(stage, version, Message: message);
             }
             catch (GridException error)
             {

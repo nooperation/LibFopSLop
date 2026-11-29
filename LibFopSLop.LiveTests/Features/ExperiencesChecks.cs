@@ -37,8 +37,28 @@ namespace LibFopSLop.LiveTests.Features
                 agent = agent.Count,
                 admin = admin.Count,
                 creator = creator.Count,
-                region = region.Count,
+                regionAllowed = region.Allowed.Count,
+                regionBlocked = region.Blocked.Count,
+                regionTrusted = region.Trusted.Count,
+                regionDefault = region.Default,
             }));
+
+            // GroupExperiences takes a bare group id in the query and answers with experience_ids; Bad Coders is the
+            // permitted read-only fixture.
+            var directoryGroups = await client.Directory.FindGroupsAsync("Bad Coders", cancellationToken: token)
+                .WaitAsync(TimeSpan.FromSeconds(25), token);
+            var fixtureGroup = directoryGroups.FirstOrDefault(row => row.Name == "Bad Coders") ?? directoryGroups.FirstOrDefault();
+            if (fixtureGroup is not null)
+            {
+                var groupExperiences = await client.Experiences.GetGroupAsync(fixtureGroup.GroupId, token);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "experiences",
+                    code = "GroupExperiencesRead",
+                    group = fixtureGroup.GroupId,
+                    count = groupExperiences.Count,
+                }));
+            }
 
             // Use a searched experience rather than a default-allowed one so the round trip cannot change the defaults.
             var candidate = rows[0].PublicId;
@@ -46,9 +66,9 @@ namespace LibFopSLop.LiveTests.Features
             {
                 var isAdmin = await client.Experiences.IsAdminAsync(candidate, token);
                 var isContributor = await client.Experiences.IsContributorAsync(candidate, token);
-                await client.Experiences.SetPreferenceAsync(candidate, "Allow", token);
+                var applied = await client.Experiences.SetPreferenceAsync(candidate, "Allow", token);
                 var preference = await client.Experiences.GetPreferenceAsync(candidate, token);
-                await client.Experiences.ForgetPreferenceAsync(candidate, token);
+                var forgottenApplied = await client.Experiences.ForgetPreferenceAsync(candidate, token);
                 var forgotten = await client.Experiences.GetPreferenceAsync(candidate, token);
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
@@ -57,10 +77,13 @@ namespace LibFopSLop.LiveTests.Features
                     experience = candidate,
                     isAdmin,
                     isContributor,
+                    applied,
                     preference,
+                    forgottenApplied,
                     forgotten,
                 }));
-                if (string.Equals(preference, "Allow", StringComparison.OrdinalIgnoreCase) == false)
+                if (string.Equals(preference, "Allow", StringComparison.OrdinalIgnoreCase) == false
+                    || string.Equals(applied, "Allow", StringComparison.OrdinalIgnoreCase) == false)
                 {
                     throw new LiveCheckException("ExperiencePreferenceNotStored");
                 }

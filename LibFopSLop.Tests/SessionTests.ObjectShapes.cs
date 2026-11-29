@@ -12,6 +12,15 @@ namespace LibFopSLop.Tests
         [InlineData(PrimitiveKind.Cylinder)]
         [InlineData(PrimitiveKind.Sphere)]
         [InlineData(PrimitiveKind.Torus)]
+        [InlineData(PrimitiveKind.Prism)]
+        [InlineData(PrimitiveKind.Pyramid)]
+        [InlineData(PrimitiveKind.Tetrahedron)]
+        [InlineData(PrimitiveKind.CylinderHemi)]
+        [InlineData(PrimitiveKind.Cone)]
+        [InlineData(PrimitiveKind.ConeHemi)]
+        [InlineData(PrimitiveKind.SphereHemi)]
+        [InlineData(PrimitiveKind.Tube)]
+        [InlineData(PrimitiveKind.Ring)]
         public async Task PrimitivePresetEditsRequireMatchingWholeShapeReadback(PrimitiveKind kind)
         {
             using var deadline = Watchdog();

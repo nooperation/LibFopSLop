@@ -18,7 +18,9 @@ namespace LibFopSLop.Tests
             {
                 ["GetExperiences"] = new("https://example.invalid/allowed"),
                 ["RegionExperiences"] = new("https://example.invalid/region"),
+                ["GroupExperiences"] = new("https://example.invalid/group"),
                 ["ExperiencePreferences"] = new("https://example.invalid/pref"),
+                ["AgentExperiences"] = new("https://example.invalid/agent-experiences"),
                 ["IsExperienceAdmin"] = new("https://example.invalid/admin"),
                 ["IsExperienceContributor"] = new("https://example.invalid/admin"),
             });
@@ -34,8 +36,39 @@ namespace LibFopSLop.Tests
 
                 if (path == "/region")
                 {
+                    Assert.Equal(string.Empty, request.RequestUri.Query);
+                    if (request.Method == HttpMethod.Post)
+                    {
+                        var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                        Assert.Equal(Other, Assert.IsType<LlsdXml.Scalar<Guid>>(Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["allowed"]).Items)).Data);
+                        Assert.Equal(Blocked, Assert.IsType<LlsdXml.Scalar<Guid>>(Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["blocked"]).Items)).Data);
+                        Assert.Equal(Allowed, Assert.IsType<LlsdXml.Scalar<Guid>>(Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["trusted"]).Items)).Data);
+                    }
+                    else
+                    {
+                        Assert.Equal(HttpMethod.Get, request.Method);
+                    }
+
+                    return GridFixture.Ok("<llsd><map><key>allowed</key><array><uuid>" + Other.ToString("D") +
+                        "</uuid></array><key>blocked</key><array><uuid>" + Blocked.ToString("D") +
+                        "</uuid></array><key>trusted</key><array><uuid>" + Allowed.ToString("D") +
+                        "</uuid></array><key>default</key><uuid>" + Other.ToString("D") + "</uuid></map></llsd>");
+                }
+
+                if (path == "/group")
+                {
                     Assert.Equal(HttpMethod.Get, request.Method);
-                    return GridFixture.Ok("<llsd><map><key>experience_ids</key><array><uuid>" + Other.ToString("D") + "</uuid></array></map></llsd>");
+                    Assert.Equal("?" + Allowed.ToString("D"), request.RequestUri.Query);
+                    return GridFixture.Ok("<llsd><map><key>experience_ids</key><array><uuid>" + Other.ToString("D") +
+                        "</uuid></array></map></llsd>");
+                }
+
+                if (path == "/agent-experiences")
+                {
+                    Assert.Equal(HttpMethod.Post, request.Method);
+                    Assert.Equal("undef", XDocument.Parse(await request.Content!.ReadAsStringAsync(ct)).Root?.Element("undef")?.Name.LocalName);
+                    return GridFixture.Ok("<llsd><map><key>experience_ids</key><array><uuid>" + Other.ToString("D") +
+                        "</uuid></array><key>purchase</key><string>true</string></map></llsd>");
                 }
 
                 if (path == "/pref")
@@ -45,13 +78,13 @@ namespace LibFopSLop.Tests
                         var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                         var entry = Assert.IsType<LlsdXml.Map>(body.Entries[Other.ToString("D")]);
                         Assert.Equal("Allow", Assert.IsType<LlsdXml.Scalar<string>>(entry.Entries["permission"]).Data);
-                        return GridFixture.Ok("<llsd><map /></llsd>");
+                        return GridFixture.Ok("<llsd><map><key>experiences</key><array><uuid>" + Other.ToString("D") + "</uuid></array></map></llsd>");
                     }
 
                     if (request.Method == HttpMethod.Delete)
                     {
                         Assert.Equal("?" + Other.ToString("D"), request.RequestUri.Query);
-                        return GridFixture.Ok("<llsd><map /></llsd>");
+                        return GridFixture.Ok("<llsd><map><key>blocked</key><array><uuid>" + Other.ToString("D") + "</uuid></array></map></llsd>");
                     }
 
                     return GridFixture.Ok(request.RequestUri.Query switch
@@ -72,12 +105,21 @@ namespace LibFopSLop.Tests
             Assert.Equal(Allowed, Assert.Single(lists.Experiences));
             Assert.Empty(lists.Blocked);
             Assert.Empty(lists.Owned);
-            Assert.Equal(Other, Assert.Single(await http.GetRegionExperiencesAsync(grants, token)));
+            Assert.Equal(Other, Assert.Single((await http.GetRegionExperiencesAsync(grants, token)).Allowed));
+            var updated = await http.UpdateRegionExperiencesAsync(grants, [Other], [Blocked], [Allowed], token);
+            Assert.Equal(Other, updated.Default);
+            Assert.Equal(Other, Assert.Single(updated.Allowed));
+            Assert.Equal(Blocked, Assert.Single(updated.Blocked));
+            Assert.Equal(Allowed, Assert.Single(updated.Trusted));
+            Assert.Equal(Other, Assert.Single(await http.GetGroupExperiencesAsync(grants, Allowed, token)));
             Assert.Equal("Allow", await http.GetExperiencePreferenceAsync(grants, Allowed, token));
             Assert.Equal("Block", await http.GetExperiencePreferenceAsync(grants, Blocked, token));
             Assert.Null(await http.GetExperiencePreferenceAsync(grants, Other, token));
-            await http.SetExperiencePreferenceAsync(grants, Other, "Allow", token);
-            await http.ForgetExperiencePreferenceAsync(grants, Other, token);
+            Assert.Equal("Allow", await http.SetExperiencePreferenceAsync(grants, Other, "Allow", token));
+            Assert.Equal("Block", await http.ForgetExperiencePreferenceAsync(grants, Other, token));
+            var acquired = await http.AcquireAgentExperienceAsync(grants, token);
+            Assert.True(acquired.CanPurchase);
+            Assert.Equal(Other, Assert.Single(acquired.Experiences));
             Assert.True(await http.IsExperienceAdminAsync(grants, Allowed, token));
             Assert.False(await http.IsExperienceContributorAsync(grants, Allowed, token));
         }

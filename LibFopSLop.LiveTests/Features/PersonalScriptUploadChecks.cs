@@ -12,9 +12,9 @@ namespace LibFopSLop.LiveTests.Features
                 using var events = owner.Subscribe<PersonalScriptCompilationEvent>();
                 var source = $"// LibFopSLop personal script {Guid.NewGuid():N}\ndefault {{ state_entry() {{ }} }}\n";
                 var uploaded = await owner.Inventory.UploadScriptAsync(item.Id, source, ct);
-                if (uploaded.Compiled != true || uploaded.SourceStored != true || uploaded.StoredAssetId != uploaded.UploadedAssetId)
+                if (uploaded.Compiled != true || uploaded.UploadedAssetId == Guid.Empty)
                 {
-                    throw new LiveCheckException("PersonalScriptCompileOrReadbackUnconfirmed");
+                    throw new LiveCheckException("PersonalScriptCompileUnconfirmed");
                 }
                 await VerifyEventAsync(events, uploaded, ct);
                 var stored = await owner.Inventory.GetScriptSourceAsync(item.Id, ct);
@@ -31,13 +31,19 @@ namespace LibFopSLop.LiveTests.Features
                 }
                 await VerifyEventAsync(events, rejected, ct);
                 var afterRejection = await owner.Inventory.GetScriptSourceAsync(item.Id, ct);
-                if (afterRejection.AssetId != rejected.StoredAssetId || (afterRejection.AssetId == rejected.UploadedAssetId && afterRejection.Source == InvalidSource) != rejected.SourceStored)
+                if (afterRejection.AssetId == rejected.UploadedAssetId && afterRejection.Source != InvalidSource)
                 {
                     throw new LiveCheckException("PersonalScriptRejectionStoredStateMismatch");
                 }
-                Console.WriteLine(JsonSerializer.Serialize(new { kind = "personal-script-upload", code = "CompilerRejectionAndActualStoredStateConfirmed", rejected.SourceStored }));
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "personal-script-upload",
+                    code = "CompilerRejectionAndActualStoredStateConfirmed",
+                    storedUploadedAsset = afterRejection.AssetId == rejected.UploadedAssetId,
+                    retainedPreviousAsset = afterRejection.AssetId == stored.AssetId,
+                }));
                 var restored = await owner.Inventory.UploadScriptAsync(item.Id, source, ct);
-                if (restored.Compiled != true || restored.SourceStored != true)
+                if (restored.Compiled != true)
                 {
                     throw new LiveCheckException("PersonalScriptValidSourceRestoreUnconfirmed");
                 }

@@ -220,6 +220,41 @@ namespace LibFopSLop.Protocol.Wire
             writer.String8(description, terminateEmpty: true);
             return body;
         }
+
+        /// <summary>
+        /// ReplyTaskInventory (Low 290): the simulator announces a task inventory serial and, on the legacy path, a
+        /// filename served by xfer. The viewer reads only the serial when the RequestTaskInventory capability exists
+        /// and refetches the inventory over HTTP (llviewerobject.cpp:3363-3389).
+        /// </summary>
+        internal static bool TryReadReplyTaskInventory(ReadOnlySpan<byte> body, out SimReplyTaskInventory reply)
+        {
+            reply = null!;
+            var reader = new FieldReader(body);
+            if (reader.TryBlockCount(out var count) == false || count != 1)
+            {
+                return false;
+            }
+
+            if (reader.TryGuid(out var taskId) == false
+                || reader.TryInt16(out var serial) == false
+                || reader.TryString8(out var filename) == false
+                || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            reply = new SimReplyTaskInventory(taskId, serial, filename);
+            return true;
+        }
+    }
+
+    /// <summary>One ReplyTaskInventory announcement.</summary>
+    public sealed record SimReplyTaskInventory(Guid TaskId, short Serial, string Filename)
+    {
+        public override string ToString()
+        {
+            return nameof(SimReplyTaskInventory);
+        }
     }
 
     internal readonly record struct InventoryCopyReply(uint Callback, Guid ItemId, Guid FolderId, Guid AssetId,

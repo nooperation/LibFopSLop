@@ -38,6 +38,12 @@ namespace LibFopSLop.Client
     /// <summary>The stored mute list was downloaded and parsed; entries are server state, not local filters.</summary>
     public sealed record MuteListDownloadedEvent(IReadOnlyList<ObjectMuteEntry> Entries) : ClientEvent;
 
+    /// <summary>UseCachedMuteList restored the entries from the per-account cache file.</summary>
+    public sealed record MuteListCacheLoadedEvent(IReadOnlyList<ObjectMuteEntry> Entries) : ClientEvent;
+
+    /// <summary>UseCachedMuteList arrived but no usable per-account cache file exists.</summary>
+    public sealed record MuteListCacheMissingEvent : ClientEvent;
+
     /// <summary>The server said its mute list is empty through the emptymutelist generic method.</summary>
     public sealed record MuteListClearedEvent : ClientEvent;
 
@@ -56,8 +62,13 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, ObjectMuteEntry> _appliedMutes = new();
         private volatile IReadOnlyList<ObjectMuteEntry> _serverMutes = Array.Empty<ObjectMuteEntry>();
         private int _muteListRequested;
+        private volatile bool _muteListSatisfied;
+        private int _muteListRegionRetry;
 
         internal IReadOnlyList<ObjectMuteEntry> ServerMutes => _serverMutes;
+
+        /// <summary>True once the startup MuteListRequest was answered by a file, the cache, or emptymutelist.</summary>
+        internal bool ServerMuteListSatisfied => _muteListSatisfied;
 
         /// <summary>
         /// Applies the viewer's emptymutelist dispatcher: server-backed mutes are cleared and the list is treated as a clean
@@ -66,6 +77,8 @@ namespace LibFopSLop.Client
         internal void ApplyEmptyServerMuteList()
         {
             Volatile.Write(ref _serverMutes, Array.Empty<ObjectMuteEntry>());
+            _muteListSatisfied = true;
+            SaveMuteCache(Array.Empty<ObjectMuteEntry>());
             _events.TryWrite(new MuteListClearedEvent());
         }
 
@@ -118,8 +131,18 @@ namespace LibFopSLop.Client
                 token).ConfigureAwait(false);
             _appliedMutes[entry.Id] = entry;
             ReplaceServerMute(entry);
+            CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryUpdatedEvent(entry));
             return entry;
+        }
+
+        /// <summary>
+        /// Asks for the stored mute list using the CRC of the per-account cache file, exactly as the viewer does; a
+        /// missing cache produces CRC 0, which forces the simulator to send its file.
+        /// </summary>
+        public Task RequestServerMuteListAsync(CancellationToken token)
+        {
+            return RequestServerMuteListAsync(ReadMuteCacheCrc(), token);
         }
 
         /// <summary>
@@ -134,6 +157,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            _muteListSatisfied = false;
             try
             {
                 await Objects.SendAsync(MessageId.MuteListRequest, SimMessages.MuteListRequest(_login!.Agent, _login.Session, muteCrc), token)
@@ -143,6 +167,29 @@ namespace LibFopSLop.Client
             {
                 Interlocked.Exchange(ref _muteListRequested, 0);
                 throw;
+            }
+        }
+
+        /// <summary>
+        /// The viewer retries one time after a region change while the mute list is still degraded
+        /// (llmutelist.cpp:1067-1075).
+        /// </summary>
+        internal async Task RetryMuteListAfterRegionChangeAsync()
+        {
+            if (_muteListRequested == 0
+                || _muteListSatisfied == true
+                || Interlocked.Exchange(ref _muteListRegionRetry, 1) != 0)
+            {
+                return;
+            }
+
+            Interlocked.Exchange(ref _muteListRequested, 0);
+            try
+            {
+                await RequestServerMuteListAsync(ReadMuteCacheCrc(), _stopToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is ObjectException or OperationCanceledException)
+            {
             }
         }
         /// <summary>
@@ -161,6 +208,7 @@ namespace LibFopSLop.Client
                 SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, Guid.Empty, name), token).ConfigureAwait(false);
             _serverMutes = _serverMutes.Where(entry => !(entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal)))
                 .ToArray();
+            CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryRemovedEvent(Guid.Empty));
         }
 
@@ -178,6 +226,7 @@ namespace LibFopSLop.Client
                 SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, id, name), token).ConfigureAwait(false);
             _appliedMutes.TryRemove(id, out _);
             _serverMutes = _serverMutes.Where(entry => entry.Id != id).ToArray();
+            CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryRemovedEvent(id));
         }
 
@@ -195,6 +244,7 @@ namespace LibFopSLop.Client
                 _serverMutes = _serverMutes.Where(entry => entry.Id != ownerId).ToArray();
             }
 
+            CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryRemovedEvent(ownerId));
             if (_login is not { } login)
             {
@@ -242,7 +292,18 @@ namespace LibFopSLop.Client
                         return;
                     }
 
+                    _muteListSatisfied = true;
                     _events.TryWrite(new MuteListCachePreferredEvent(cachedAgentId));
+                    if (LoadMuteCache() is { } cached)
+                    {
+                        _serverMutes = cached;
+                        _events.TryWrite(new MuteListCacheLoadedEvent(cached));
+                    }
+                    else
+                    {
+                        _events.TryWrite(new MuteListCacheMissingEvent());
+                    }
+
                     break;
             }
         }
@@ -254,8 +315,111 @@ namespace LibFopSLop.Client
             var bytes = await RequestFileAsync(fileName, XferPath.Cache, token).ConfigureAwait(false);
             var entries = ParseMuteList(bytes);
             _serverMutes = entries;
+            _muteListSatisfied = true;
+            // The viewer caches the downloaded list under the per-account name; the offered file is temporary.
+            SaveMuteCache(entries);
             _events.TryWrite(new MuteListDownloadedEvent(entries));
             return entries;
+        }
+
+        /// <summary>The per-account cache file the viewer names <c>&lt;agent id&gt;.cached_mute</c>.</summary>
+        private string? MuteCachePath()
+        {
+            var directory = _services.MuteCacheDirectory;
+            return string.IsNullOrWhiteSpace(directory) == false
+                ? Path.Combine(directory, AgentId.ToString("D") + ".cached_mute")
+                : null;
+        }
+
+        private uint ReadMuteCacheCrc()
+        {
+            var path = MuteCachePath();
+            if (path is null)
+            {
+                return 0;
+            }
+
+            try
+            {
+                return File.Exists(path) == true ? Crc32(File.ReadAllBytes(path)) : 0;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return 0;
+            }
+        }
+
+        private IReadOnlyList<ObjectMuteEntry>? LoadMuteCache()
+        {
+            var path = MuteCachePath();
+            if (path is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return File.Exists(path) == true ? ParseMuteList(File.ReadAllBytes(path)) : null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        private void CacheCurrentMutes()
+        {
+            var entries = _serverMutes
+                .Concat(_appliedMutes.Values.Where(applied => _serverMutes.All(server => server.Id != applied.Id)))
+                .ToArray();
+            SaveMuteCache(entries);
+        }
+
+        private void SaveMuteCache(IReadOnlyList<ObjectMuteEntry> entries)
+        {
+            var path = MuteCachePath();
+            if (path is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var directory = Path.GetDirectoryName(path);
+                if (string.IsNullOrEmpty(directory) == false)
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                // Same line format as LLMuteList::saveToFile; external mutes are not persisted.
+                var text = new System.Text.StringBuilder();
+                foreach (var entry in entries.Where(entry => entry.Type != ObjectMuteType.External))
+                {
+                    text.Append((int)entry.Type).Append(' ').Append(entry.Id.ToString("D")).Append(' ').Append(entry.Name)
+                        .Append('|').Append(entry.Flags).Append('\n');
+                }
+
+                File.WriteAllText(path, text.ToString(), new System.Text.UTF8Encoding(false));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        /// <summary>LLCRC (standard reflected CRC-32) over the cache file bytes, matching the viewer's MuteCRC.</summary>
+        internal static uint Crc32(ReadOnlySpan<byte> bytes)
+        {
+            var crc = 0xFFFFFFFFu;
+            foreach (var value in bytes)
+            {
+                crc ^= value;
+                for (var bit = 0; bit < 8; bit++)
+                {
+                    crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+                }
+            }
+
+            return ~crc;
         }
 
         private async Task DownloadMuteListAsync(string fileName)

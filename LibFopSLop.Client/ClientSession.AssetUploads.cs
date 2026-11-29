@@ -126,6 +126,19 @@ namespace LibFopSLop.Client
                 throw new AssetUploadException("AssetUploadReadbackMismatch", $"item={itemId:D}; asset={assetId:D}");
             }
 
+            if (uploadPrice > 0)
+            {
+                // The viewer requests a fresh balance after a paid upload without blocking the upload result
+                // (llviewerassetupload.cpp:958-966).
+                try
+                {
+                    _ = await QueueMoneyBalanceQueryAsync(token).ConfigureAwait(false);
+                }
+                catch (MoneyException)
+                {
+                }
+            }
+
             return new UploadedAsset(itemId, assetId, request.Kind, uploadPrice, item);
         }
 

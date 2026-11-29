@@ -54,6 +54,7 @@ if ((Test-Path -LiteralPath (Join-Path $ViewerRoot '.git')) -and (Get-Command gi
 }
 
 $implemented = @{
+    'ReplyTaskInventory' = 'Reads the InventoryData task id, serial and filename; when RequestTaskInventory is granted it sets the expected serial and refetches the inventory over HTTP, publishing ObjectInventoryChangedEvent, as the viewer does.'
     'ParcelInfoRequest' = 'Sends the viewer parcel-info request (agent, session, parcel UUID) reliably and unencoded and resolves the matching ParcelInfoReply; LIVE-VERIFIED: the current parcel resolved by name, sim, areas and dwell.'
     'ParcelInfoReply' = 'Reads parcel id, owner, name, description, areas, flags, global position, sim name, snapshot, dwell, sale price and auction id into a typed record; LIVE-VERIFIED alongside the request.'
     'MuteListRequest' = 'Sends the viewer MuteListRequest (agent, session, saved CRC; zero forces the file) so the simulator answers MuteListUpdate or UseCachedMuteList; LIVE-VERIFIED: a zero-CRC request produced the stored mute file, which downloaded and parsed through Xfer.'
@@ -497,7 +498,6 @@ foreach ($name in @('UUIDNameRequest', 'UUIDGroupNameRequest', 'GodlikeMessage',
 # or viewer paths that no longer exist. Nothing here is implemented and nothing here is a fallback this client needs.
 $legacyOutOfScope = @{
     'RequestTaskInventory' = 'Legacy task-inventory request; current viewers use the RequestTaskInventory capability and log "Using old task inventory path!" only when it is missing.'
-    'ReplyTaskInventory' = 'Legacy reply plus xfer of an inv_item text stream; superseded by the RequestTaskInventory capability, which the viewer refetches over HTTP even when the UDP reply arrives.'
     'FetchInventory' = 'Legacy UDP inventory fetch; replaced by the AIS FetchInventoryDescendents2 capabilities.'
     'FetchInventoryReply' = 'Legacy UDP inventory reply; replaced by AIS replies.'
     'FetchInventoryDescendents' = 'Legacy UDP folder fetch; replaced by the AIS FetchInventoryDescendents2 capability.'
@@ -537,7 +537,6 @@ $capabilityClassified = @{
     'CreateInventoryCategory' = @{ Status = 'Out of scope'; Note = 'AIS v1 folder creation; the client uses InventoryAPIv3.' }
     'DirectDelivery' = @{ Status = 'Out of scope'; Note = 'Marketplace delivery.' }
     'DispatchRegionInfo' = @{ Status = 'Out of scope'; Note = 'Region combat/dispatch settings for estate owners.' }
-    'EnvironmentSettings' = @{ Status = 'Partial'; Note = 'Legacy environment fallback; detailed deficiency in coverage-deficiencies.json.' }
     'EstateAccess' = @{ Status = 'Out of scope'; Note = 'Estate access lists for estate owners.' }
     'ExperienceQuery' = @{ Status = 'Out of scope'; Note = 'Experience query used by the environment editor path, not by the read-only experience API.' }
     'FetchInventory2' = @{ Status = 'Out of scope'; Note = 'AIS v1 item fetch; the client uses InventoryAPIv3.' }
@@ -545,7 +544,7 @@ $capabilityClassified = @{
     'FetchLib2' = @{ Status = 'Out of scope'; Note = 'AIS v1 library fetch; the client uses LibraryAPIv3.' }
     'FetchLibDescendents2' = @{ Status = 'Out of scope'; Note = 'AIS v1 library folder fetch; the client uses LibraryAPIv3.' }
     'GetMetadata' = @{ Status = 'Out of scope'; Note = 'Experience association lookup used by the script editor; this client has no experiences editor.' }
-    'GroupExperiences' = @{ Status = 'Tracked'; Note = 'Needs a group id; the named test group UUID is not discoverable to these accounts.' }
+    'IsExperienceContributor' = @{ Status = 'Out of scope'; Note = 'Granted but never consumed by the viewer beyond seed registration (llviewerregion.cpp:3294); there is no viewer behavior to match.' }
     'GroupProposalBallot' = @{ Status = 'Out of scope'; Note = 'Legacy group voting; the viewer requests it but no current caller uses the ballot path.' }
     'IncrementCOFVersion' = @{ Status = 'Out of scope'; Note = 'Granted but never called; COF versions move through AIS writes here.' }
     'InterestList' = @{ Status = 'Out of scope'; Note = '360-capture object streaming, not object updates.' }
@@ -575,13 +574,14 @@ $capabilityClassified = @{
     'TextureStats' = @{ Status = 'Out of scope'; Note = 'Rendering analytics upload.' }
     'UntrustedSimulatorMessage' = @{ Status = 'Out of scope'; Note = 'Proxy for unsigned simulator messages; no headless equivalent.' }
     'UpdateExperience' = @{ Status = 'Out of scope'; Note = 'Experience authoring; read-only experience APIs are implemented.' }
+    'UploadBakedTexture' = @{ Status = 'Out of scope'; Note = 'Granted but never read or posted by current viewer code; server-side baking uses UpdateAvatarAppearance.' }
+    'UpdateSettingsTaskInventory' = @{ Status = 'Out of scope'; Note = 'Never used as an upload endpoint by the viewer; task settings post task_id to UpdateSettingsAgentInventory (llsettingsvo.cpp:271-292).' }
     'ViewerBenefits' = @{ Status = 'Out of scope'; Note = 'Granted but never fetched; upload prices come from the login benefits.' }
     'ViewerMetrics' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }
     'ViewerStats' = @{ Status = 'Out of scope'; Note = 'Viewer telemetry.' }
     'VoiceSignalingRequest' = @{ Status = 'Out of scope'; Note = 'WebRTC signaling; the client has no voice stack.' }
     'EstateChangeInfo' = @{ Status = 'Out of scope'; Note = 'God/estate region change history.' }
     'ObjectAnimation' = @{ Status = 'Out of scope'; Note = 'Simulator object animation channel; the client tracks avatar animation only.' }
-    'UploadBakedTexture' = @{ Status = 'Tracked'; Note = 'Server-side bake upload; this client requests baking and waits for the simulator appearance confirmation instead of uploading textures.' }
     'ViewerStartAuction' = @{ Status = 'Out of scope'; Note = 'Legacy auction start; the viewer requests it but no current caller uses it.' }
 }
 

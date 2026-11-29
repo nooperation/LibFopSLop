@@ -1,21 +1,151 @@
 using System.Text;
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>
+    /// Reports a task inventory the simulator asked us to re-read with ReplyTaskInventory while the
+    /// RequestTaskInventory capability is granted.
+    /// </summary>
+    public sealed record ObjectInventoryChangedEvent(Guid ObjectId, ObjectInventorySnapshot Inventory, string Reason) : ClientEvent;
+
+    /// <summary>Reports one RequestTaskInventory read: whether it carried a serial and whether the server answered 304.</summary>
+    public sealed record ObjectInventoryReadEvent(Guid ObjectId, short Serial, bool Conditional, bool NotModified) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
+        private readonly Dictionary<Guid, ObjectInventorySnapshot> _taskInventoryCache = [];
+        private readonly Dictionary<Guid, short> _taskInventoryExpectedSerials = [];
+        private readonly object _taskInventoryGate = new();
+
+        /// <summary>Uses the last task-inventory read when one is cached, as the viewer's object inventory cache does.</summary>
+        internal bool TryGetCachedTaskInventory(Guid objectId, out ObjectInventorySnapshot snapshot)
+        {
+            lock (_taskInventoryGate)
+            {
+                return _taskInventoryCache.TryGetValue(objectId, out snapshot!);
+            }
+        }
+
         public async Task<ObjectInventorySnapshot> GetObjectInventoryAsync(Guid objectId, CancellationToken token)
         {
             await Objects.EnsureCanReadInventoryAsync(objectId, token).ConfigureAwait(false);
             return await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
         }
 
-        private async Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token)
+        private Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token)
         {
-            var reply = await SendCapabilityAsync("RequestTaskInventory", HttpMethod.Get, token, null, null, $"?task_id={objectId:D}").ConfigureAwait(false);
-            return ObjectInventory.Read(reply.ReadLlsdXml(), objectId);
+            return ReadObjectInventoryAsync(objectId, token, 0);
+        }
+
+        private async Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token, int staleRetries)
+        {
+            ObjectInventorySnapshot? cached;
+            short expected;
+            lock (_taskInventoryGate)
+            {
+                _taskInventoryCache.TryGetValue(objectId, out cached);
+                expected = _taskInventoryExpectedSerials.GetValueOrDefault(objectId);
+            }
+
+            // The viewer sends the serial it already holds so the server can answer 304 (llviewerobject.cpp:3135-3176).
+            var resource = $"?task_id={objectId:D}";
+            if (cached is not null)
+            {
+                resource += "&inventory_serial=" + cached.Serial;
+            }
+
+            var reply = await SendCapabilityAsync("RequestTaskInventory", HttpMethod.Get, token, null, null, resource,
+                throwOnHttpFailure: false).ConfigureAwait(false);
+            if (reply.Status == 304)
+            {
+                if (cached is null)
+                {
+                    throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
+                }
+
+                bool refetch;
+                lock (_taskInventoryGate)
+                {
+                    refetch = cached.Serial < expected;
+                    _taskInventoryExpectedSerials[objectId] = cached.Serial;
+                }
+
+                if (refetch == true && staleRetries < 2)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
+                    return await ReadObjectInventoryAsync(objectId, token, staleRetries + 1).ConfigureAwait(false);
+                }
+
+                _events.TryWrite(new ObjectInventoryReadEvent(objectId, cached.Serial, Conditional: true, NotModified: true));
+                return cached;
+            }
+
+            if (reply.Status is < 200 or > 299)
+            {
+                throw new GridException(GridErrorCode.HttpFailure, reply.Status);
+            }
+
+            var snapshot = ObjectInventory.Read(reply.ReadLlsdXml(), objectId);
+            bool stale;
+            lock (_taskInventoryGate)
+            {
+                stale = snapshot.Serial < expected;
+                _taskInventoryExpectedSerials[objectId] = snapshot.Serial;
+                _taskInventoryCache[objectId] = snapshot;
+            }
+
+            if (stale == true && staleRetries < 2)
+            {
+                // A response behind the expected serial may not include a mutation we issued; refetch once after
+                // the viewer's five-second desync delay (llviewerobject.cpp:147,3157-3182).
+                await Task.Delay(TimeSpan.FromSeconds(5), _services.Time, token).ConfigureAwait(false);
+                return await ReadObjectInventoryAsync(objectId, token, staleRetries + 1).ConfigureAwait(false);
+            }
+
+            _events.TryWrite(new ObjectInventoryReadEvent(objectId, snapshot.Serial, Conditional: cached is not null, NotModified: false));
+            return snapshot;
+        }
+
+        /// <summary>
+        /// ReplyTaskInventory carries only a serial when the capability is available; the viewer ignores the legacy
+        /// xfer payload and refetches the inventory over HTTP (llviewerobject.cpp:3363-3389).
+        /// </summary>
+        private void ObserveReplyTaskInventory(Packet packet)
+        {
+            if (SimMessages.TryReadReplyTaskInventory(packet.Body, out var reply) == false)
+            {
+                return;
+            }
+
+            if (Objects.TryGetObserved(reply.TaskId, out _) == false
+                || GetRegionContext().Grants.Contains("RequestTaskInventory") == false)
+            {
+                return;
+            }
+
+            lock (_taskInventoryGate)
+            {
+                _taskInventoryExpectedSerials[reply.TaskId] = reply.Serial;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var inventory = await ReadObjectInventoryAsync(reply.TaskId, _stopToken).ConfigureAwait(false);
+                    _events.TryWrite(new ObjectInventoryChangedEvent(reply.TaskId, inventory, "ReplyTaskInventory"));
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (GridException)
+                {
+                    // The object can be removed or the region can change while the refetch is in flight.
+                }
+            });
         }
 
         public Task<ObjectInventoryItem> CreateObjectScriptAsync(Guid objectId, string name, string description, bool enabled, CancellationToken token)
@@ -77,7 +207,10 @@ namespace LibFopSLop.Client
                 }
                 if (success.Data == false)
                 {
-                    throw new ObjectException("ObjectScriptCreationRejected", objectId);
+                    throw new ObjectException("ObjectScriptCreationRejected", objectId)
+                    {
+                        Detail = InventoryAis.Field(response, "message") is LlsdXml.Scalar<string> message ? message.Data : null,
+                    };
                 }
 
                 expectedId = InventoryAis.Field(response, "item_id") is null ? null : InventoryAis.Id(response, "item_id");

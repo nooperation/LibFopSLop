@@ -86,15 +86,17 @@ namespace LibFopSLop.Protocol.Http
             return names;
         }
 
-        public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct)
+        public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct,
+            string acceptLanguage = "en")
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(acceptLanguage);
             var endpoint = grants.Find("SetDisplayName") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
             var body = WriteMap("display_name", new LlsdXml.Array([new LlsdXml.Scalar<string>(oldName), new LlsdXml.Scalar<string>(newName)]));
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {
                 Content = new StringContent(body, System.Text.Encoding.UTF8, LlsdXml.MediaType),
             };
-            request.Headers.AcceptLanguage.ParseAdd("en");
+            request.Headers.AcceptLanguage.ParseAdd(acceptLanguage);
             await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct, headersOnly: true).ConfigureAwait(false);
         }
 
@@ -112,11 +114,11 @@ namespace LibFopSLop.Protocol.Http
             return new AvatarDisplayNameUpdate(oldName, name);
         }
 
-        public static int? ReadDisplayNameReply(SimulatorQueueMessage message)
+        public static AvatarDisplayNameReply? ReadDisplayNameReply(SimulatorQueueMessage message)
         {
             if (message.Body is LlsdXml.Map reply && Field(reply, "status") is LlsdXml.Scalar<int> code && code.Data is >= 100 and <= 599)
             {
-                return code.Data;
+                return new AvatarDisplayNameReply(code.Data, Text(reply, "reason") ?? string.Empty, Field(reply, "content"));
             }
 
             return null;
@@ -159,5 +161,8 @@ namespace LibFopSLop.Protocol.Http
     public sealed record AvatarDisplayName(Guid AgentId, string Username, string DisplayName, DateTimeOffset? NextUpdate);
 
     public sealed record AvatarDisplayNameUpdate(string OldDisplayName, AvatarDisplayName Name);
+
+    /// <summary>The SetDisplayNameReply event-queue body: status, localized reason and optional content.</summary>
+    public sealed record AvatarDisplayNameReply(int Status, string Reason, LlsdXml.Value? Content);
 
 }

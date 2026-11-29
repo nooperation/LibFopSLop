@@ -49,6 +49,8 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updates = client.Subscribe<ObjectChangedEvent>();
+            await using var updateReader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
             try
             {
                 await grid.ConnectAsync(client, token);
@@ -63,6 +65,10 @@ namespace LibFopSLop.Tests
                 var dropped = await dropping;
                 Assert.Equal(0u, dropped.ParentLocalId);
 
+                var reattached = new Vector3(122, 130, 25);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou, parentLocalId: 99));
+                await ExpectEventAsync<ObjectChangedEvent>(updateReader, update => update.Object.Id == s_objectId
+                    && update.Object.ParentLocalId == 99 && update.Object.Position == reattached);
                 await client.Objects.DetachAttachmentAsync(s_objectId, token);
                 var detach = await grid.Simulator.ExpectAsync(MessageId.ObjectDetach, token);
                 Assert.Equal(37, detach.Body.Length);
@@ -88,6 +94,44 @@ namespace LibFopSLop.Tests
                 var child = await Assert.ThrowsAsync<ObjectException>(() => client.Objects.AttachAsync(s_objectId, AttachmentPoint.Chest, cancellationToken: token));
                 Assert.Equal("ObjectAttachRequiresWorldRoot", child.Code);
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Objects.AttachAsync(s_objectId, (AttachmentPoint)200, cancellationToken: token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+        [Fact]
+        public async Task DetachRejectsWorldObjectsAndPacksAttachmentRootsIntoOneMessage()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updates = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                var world = await Assert.ThrowsAsync<ObjectException>(() => client.Objects.DetachAttachmentAsync(s_objectId, token));
+                Assert.Equal("ObjectDetachRequiresAttachment", world.Code);
+
+                var otherId = Guid.Parse("abcdefab-cdef-abcd-efab-cdefabcdefab");
+                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId && update.Object.ParentLocalId == 99);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(45, otherId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == otherId);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(44, childId, new Vector3(120.5f, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 43));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == childId);
+
+                await client.Objects.DetachAttachmentsAsync([s_objectId, otherId, childId], token);
+                var detach = await grid.Simulator.ExpectAsync(MessageId.ObjectDetach, token);
+                Assert.Equal(41, detach.Body.Length);
+                Assert.Equal((byte)2, detach.Body[32]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(detach.Body.AsSpan(33)));
+                Assert.Equal(45u, BinaryPrimitives.ReadUInt32LittleEndian(detach.Body.AsSpan(37)));
             }
             finally
             {

@@ -125,7 +125,8 @@ namespace LibFopSLop.Client
             // The viewer announces the UDP listen port on every capability request so uploads bind to the agent.
             http.UdpListenPort = hub.LocalEndPoint.Port;
             return new SessionServices(http.LoginAsync, http.GrantSeedAsync, hub.Open, TimeProvider.System,
-                http, enableDisplayNames, receiveSimulatorEvents, requested, hub);
+                http, enableDisplayNames, receiveSimulatorEvents, requested, hub,
+                Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"));
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -230,5 +231,7 @@ namespace LibFopSLop.Client
         bool EnableDisplayNames = false,
         bool ReceiveSimulatorEvents = false,
         IReadOnlyList<string>? AdditionalCapabilities = null,
-        DatagramHub? Hub = null);
+        DatagramHub? Hub = null,
+        string? MuteCacheDirectory = null,
+        string DisplayNameLanguage = "en");
 }

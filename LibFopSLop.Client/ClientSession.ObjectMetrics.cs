@@ -14,6 +14,16 @@ namespace LibFopSLop.Client
             return rows;
         }
 
+        /// <summary>Reads per-object GetObjectCost outcomes, including application errors and missing rows.</summary>
+        public async Task<IReadOnlyList<ObjectCostFetch>> GetObjectCostResultsAsync(IReadOnlyList<Guid> objectIds, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var rows = await _services.CapabilitiesHttp!.GetObjectCostResultsAsync(context.Grants, objectIds, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return rows;
+        }
+
         /// <summary>Reads the server selection totals (ResourceCostSelected capability) for roots or individual prims.</summary>
         public async Task<SelectionCost> GetSelectionCostAsync(IReadOnlyList<Guid> objectIds, bool roots, CancellationToken token)
         {

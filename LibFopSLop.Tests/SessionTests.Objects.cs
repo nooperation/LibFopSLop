@@ -10,6 +10,105 @@ namespace LibFopSLop.Tests
     {
         private static readonly Guid s_objectId = new("12345678-1234-5678-1234-123456789abc");
 
+        [Theory]
+        [InlineData(PrimitiveKind.Prism)]
+        [InlineData(PrimitiveKind.Pyramid)]
+        [InlineData(PrimitiveKind.Tetrahedron)]
+        [InlineData(PrimitiveKind.CylinderHemi)]
+        [InlineData(PrimitiveKind.Cone)]
+        [InlineData(PrimitiveKind.ConeHemi)]
+        [InlineData(PrimitiveKind.SphereHemi)]
+        [InlineData(PrimitiveKind.Tube)]
+        [InlineData(PrimitiveKind.Ring)]
+        public async Task ObjectCreationSendsTheSelectedCreateToolVolumeKind(PrimitiveKind kind)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var create = client.Objects.CreateAsync(new ObjectCreation(new Vector3(120, 130, 0))
+                {
+                    Kind = kind,
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = new Vector3(120, 130, 25),
+                }, token);
+                var add = await grid.Simulator.ExpectAsync(MessageId.ObjectAdd, token);
+                Assert.Equal(SimMessages.PrimitiveShapeBytes(ObjectController.PresetShape(kind)), add.Body[54..77]);
+                grid.Simulator.Ack(104, add.Sequence);
+                var createdId = Guid.Parse("abcdefab-cdef-abcd-efab-cdefabcdefab");
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(45, createdId, new Vector3(120, 130, 25), ObjectFlags.CreateSelected, kind: kind));
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(createdId, GridFixture.Agent, "Object"));
+                Assert.Equal(kind, (await create).Kind);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void GlobalPositionSelectsTheContainingRegionHandle()
+        {
+            var handle = RegionsClient.HandleFromGlobal(992 * 256 + 100.5, 755 * 256 + 200.25);
+            Assert.Equal(((ulong)(992 * 256) << 32) | (755 * 256), handle);
+            Assert.Throws<ArgumentOutOfRangeException>(() => RegionsClient.HandleFromGlobal(-1, 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => RegionsClient.HandleFromGlobal(0, double.NaN));
+        }
+
+        [Fact]
+        public async Task BatchedIncludeInSearchSendsFlagsThenOnePackedMessageAndConfirmsBoth()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var otherId = Guid.Parse("abcdefab-cdef-abcd-efab-cdefabcdefab");
+                var baseFlags = ObjectFlags.OwnedByYou | ObjectFlags.CanModify;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), baseFlags));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, otherId, new Vector3(121, 130, 25), baseFlags));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == otherId);
+                var setting = client.Objects.SetIncludeInSearchAsync([s_objectId, otherId], true, token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), baseFlags));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(44, otherId, new Vector3(121, 130, 25), baseFlags));
+                var firstFlags = await grid.Simulator.ExpectAsync(MessageId.ObjectFlagUpdate, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(firstFlags.Body.AsSpan(32)));
+                grid.Simulator.Ack(106, firstFlags.Sequence);
+                var secondFlags = await grid.Simulator.ExpectAsync(MessageId.ObjectFlagUpdate, token);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(secondFlags.Body.AsSpan(32)));
+                grid.Simulator.Ack(107, secondFlags.Sequence);
+                var include = await grid.Simulator.ExpectAsync(MessageId.ObjectIncludeInSearch, token);
+                Assert.Equal((byte)2, include.Body[32]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(include.Body.AsSpan(33)));
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(include.Body.AsSpan(38)));
+                grid.Simulator.Ack(108, include.Sequence);
+                var included = baseFlags | ObjectFlags.IncludeInSearch;
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), included));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110, ObjectFull(44, otherId, new Vector3(121, 130, 25), included));
+                var confirmed = await setting;
+                Assert.Equal(2, confirmed.Count);
+                Assert.All(confirmed, snapshot => Assert.True((snapshot.Flags & ObjectFlags.IncludeInSearch) != 0));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task ObjectCreationAndDeletionRequireSimulatorRepliesRatherThanAcks()
         {
@@ -728,15 +827,7 @@ namespace LibFopSLop.Tests
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(108), omega.Z);
             BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(116), (uint)flags);
             BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(112), parentLocalId);
-            var shape = Convert.FromHexString("1001000000006464000000000000000000000000000000");
-            shape[0] = kind is PrimitiveKind.Sphere or PrimitiveKind.Torus ? (byte)0x20 : (byte)0x10;
-            shape[1] = kind switch
-            {
-                PrimitiveKind.Cube => 1,
-                PrimitiveKind.Sphere => 5,
-                _ => 0,
-            };
-            shape[7] = kind == PrimitiveKind.Torus ? (byte)175 : (byte)100;
+            var shape = SimMessages.PrimitiveShapeBytes(ObjectController.PresetShape(kind));
             if (shapeBytes is { Length: 23 } supplied)
             {
                 shape = supplied;

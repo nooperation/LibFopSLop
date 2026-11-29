@@ -12,7 +12,8 @@ namespace LibFopSLop.Protocol.Http
             ReadOnlyMemory<byte>? body = null,
             string? contentType = null,
             string? resource = null,
-            bool allowRedirect = false)
+            bool allowRedirect = false,
+            bool throwOnHttpFailure = true)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentNullException.ThrowIfNull(method);
@@ -64,7 +65,7 @@ namespace LibFopSLop.Protocol.Http
                 }
             }
 
-            var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect).ConfigureAwait(false);
+            var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect, throwOnHttpFailure).ConfigureAwait(false);
             return new CapabilityResponse(response.Status, response.MediaType, response.Body)
             {
                 Location = response.Location,
@@ -92,6 +93,80 @@ namespace LibFopSLop.Protocol.Http
             {
                 Location = response.Location,
             };
+        }
+
+        /// <summary>
+        /// POSTs a binary body to a simulator-provided uploader and follows HTTPS redirects, as the viewer's
+        /// profile-image upload does for both stages (llpanelprofile.cpp:105-238).
+        /// </summary>
+        public async Task<CapabilityResponse> PostBinaryWithRedirectsAsync(Uri endpoint, ReadOnlyMemory<byte> body, string contentType,
+            int maximumRedirects, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(endpoint);
+            ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+            ArgumentOutOfRangeException.ThrowIfNegative(maximumRedirects);
+            ct.ThrowIfCancellationRequested();
+            var current = endpoint;
+            for (var redirect = 0; ; redirect++)
+            {
+                if (IsHttpsCapability(current) == false)
+                {
+                    throw new ArgumentException("The uploader must be an absolute HTTPS URL without credentials or a fragment.", nameof(endpoint));
+                }
+
+                using var request = new HttpRequestMessage(HttpMethod.Post, current)
+                {
+                    Content = new ReadOnlyMemoryContent(body),
+                };
+                request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+                var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect: true, throwOnHttpFailure: false).ConfigureAwait(false);
+                if (response.Status is >= 300 and < 400 && response.Location is { } location && redirect < maximumRedirects)
+                {
+                    current = location;
+                    continue;
+                }
+
+                return new CapabilityResponse(response.Status, response.MediaType, response.Body)
+                {
+                    Location = response.Location,
+                };
+            }
+        }
+
+        /// <summary>POSTs an LLSD body to a named capability and follows HTTPS redirects like the viewer's HTTP adapter.</summary>
+        public async Task<CapabilityResponse> PostCapabilityWithRedirectsAsync(RegionCapabilities grants, string name, ReadOnlyMemory<byte> body,
+            string contentType, int maximumRedirects, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
+            ArgumentOutOfRangeException.ThrowIfNegative(maximumRedirects);
+            ct.ThrowIfCancellationRequested();
+            var current = grants.Find(name) ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            for (var redirect = 0; ; redirect++)
+            {
+                if (IsHttpsCapability(current) == false)
+                {
+                    throw new ArgumentException("Capability redirects must target an absolute HTTPS URL without credentials or a fragment.", nameof(name));
+                }
+
+                using var request = new HttpRequestMessage(HttpMethod.Post, current)
+                {
+                    Content = new ReadOnlyMemoryContent(body),
+                };
+                request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+                var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect: true, throwOnHttpFailure: false).ConfigureAwait(false);
+                if (response.Status is >= 300 and < 400 && response.Location is { } location && redirect < maximumRedirects)
+                {
+                    current = location;
+                    continue;
+                }
+
+                return new CapabilityResponse(response.Status, response.MediaType, response.Body)
+                {
+                    Location = response.Location,
+                };
+            }
         }
 
         /// <summary>Reads the region SimulatorFeatures document. Missing grants or malformed documents fail explicitly.</summary>
@@ -168,6 +243,162 @@ namespace LibFopSLop.Protocol.Http
                 : throw new GridException(GridErrorCode.InvalidCapabilityResponse, (int)response.Status);
         }
 
+        /// <summary>Fields an ExtEnvironment write may set; null fields are omitted like the viewer's UpdateInfo.</summary>
+        public sealed record EnvironmentUpdate(double? DayLength, double? DayOffset, IReadOnlyList<double>? TrackAltitudes,
+            LlsdXml.Map? DayCycle, Guid? DayAssetId, string? DayName, int Flags);
+
+        /// <summary>The ExtEnvironment write answer: success, the server message on failure and any new settings.</summary>
+        public sealed record EnvironmentWriteResult(bool Success, string? Message, LlsdXml.Value? Environment);
+
+        /// <summary>
+        /// Writes region, parcel or track environment settings through ExtEnvironment PUT
+        /// (llenvironment.cpp:2025-2140). Region altitude tracks are only sent when no parcel is addressed.
+        /// </summary>
+        public async Task<EnvironmentWriteResult> UpdateEnvironmentAsync(RegionCapabilities grants, int? parcelId, int? trackNo,
+            EnvironmentUpdate update, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentNullException.ThrowIfNull(update);
+            var fields = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal);
+            if (update.DayLength is > 0)
+            {
+                fields["day_length"] = new LlsdXml.Scalar<double>(update.DayLength.Value);
+            }
+
+            if (update.DayOffset is > 0)
+            {
+                fields["day_offset"] = new LlsdXml.Scalar<double>(update.DayOffset.Value);
+            }
+
+            if (parcelId is null && update.TrackAltitudes is { Count: 3 } altitudes)
+            {
+                fields["track_altitudes"] = new LlsdXml.Array(altitudes
+                    .Select(value => (LlsdXml.Value)new LlsdXml.Scalar<double>(value)).ToArray());
+            }
+
+            if (update.DayCycle is not null)
+            {
+                fields["day_cycle"] = update.DayCycle;
+            }
+            else if (update.DayAssetId is { } dayAsset && dayAsset != Guid.Empty)
+            {
+                fields["day_asset"] = new LlsdXml.Scalar<Guid>(dayAsset);
+                if (string.IsNullOrEmpty(update.DayName) == false)
+                {
+                    fields["day_name"] = new LlsdXml.Scalar<string>(update.DayName!);
+                }
+            }
+
+            fields["flags"] = new LlsdXml.Scalar<int>(update.Flags);
+            var body = Body(new Dictionary<string, LlsdXml.Value>
+            {
+                ["environment"] = new LlsdXml.Map(fields),
+            });
+            var resource = EnvironmentResource(parcelId, trackNo);
+            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Put, ct, body, LlsdXml.MediaType,
+                resource, throwOnHttpFailure: false).ConfigureAwait(false);
+            return ReadEnvironmentWrite(response, ct);
+        }
+
+        /// <summary>Resets region, parcel or track environment settings through ExtEnvironment DELETE.</summary>
+        public async Task<EnvironmentWriteResult> ResetEnvironmentAsync(RegionCapabilities grants, int? parcelId, int? trackNo, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            var resource = EnvironmentResource(parcelId, trackNo);
+            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Delete, ct, null, null, resource,
+                throwOnHttpFailure: false).ConfigureAwait(false);
+            return ReadEnvironmentWrite(response, ct);
+        }
+
+        private static string? EnvironmentResource(int? parcelId, int? trackNo)
+        {
+            if (parcelId is < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelId));
+            }
+
+            if (trackNo is { } track && track < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(trackNo));
+            }
+
+            var parts = new List<string>(2);
+            if (parcelId is { } parcel)
+            {
+                parts.Add("parcelid=" + parcel.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            if (trackNo is { } number)
+            {
+                parts.Add("trackno=" + number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            return parts.Count == 0 ? null : "?" + string.Join("&", parts);
+        }
+
+        private static EnvironmentWriteResult ReadEnvironmentWrite(CapabilityResponse response, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (response.Body.Length == 0)
+            {
+                return new EnvironmentWriteResult(response.Status is >= 200 and <= 299, null, null);
+            }
+
+            LlsdXml.Value document;
+            try
+            {
+                document = response.ReadLlsdXml();
+            }
+            catch (GridException)
+            {
+                return new EnvironmentWriteResult(false, null, null);
+            }
+
+            var map = document as LlsdXml.Map;
+            var success = map?.Entries.GetValueOrDefault("success") switch
+            {
+                LlsdXml.Scalar<bool> flag => flag.Data,
+                LlsdXml.Scalar<int> number => number.Data != 0,
+                LlsdXml.Scalar<string> text => string.Equals(text.Data, "true", StringComparison.OrdinalIgnoreCase),
+                _ => false,
+            };
+            var message = (map?.Entries.GetValueOrDefault("message") as LlsdXml.Scalar<string>)?.Data;
+            return new EnvironmentWriteResult(success, message, map?.Entries.GetValueOrDefault("environment"));
+        }
+
+        /// <summary>Legacy Windlight settings served by the EnvironmentSettings capability.</summary>
+        public sealed record LegacyEnvironmentSettings(Guid RegionId, bool MatchesRegion, LlsdXml.Value Water, LlsdXml.Value Sky,
+            LlsdXml.Value DayCycle, IReadOnlyList<LlsdXml.Value> Entries);
+
+        /// <summary>
+        /// Reads the legacy EnvironmentSettings document, the viewer's fallback when ExtEnvironment is not granted
+        /// (llwlhandlers.cpp:97-145). The content array starts with the region id and the legacy water, sky and
+        /// day-cycle maps; a document naming another region is reported but not applied.
+        /// </summary>
+        public async Task<LegacyEnvironmentSettings> GetLegacyEnvironmentAsync(RegionCapabilities grants, Guid? expectedRegionId, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            var response = await SendCapabilityAsync(grants, "EnvironmentSettings", HttpMethod.Get, ct, null, null).ConfigureAwait(false);
+            if (response.ReadLlsdXml() is not LlsdXml.Map map || Field(map, "content") is not LlsdXml.Array content
+                || content.Items.Count == 0 || content.Items[0] is not LlsdXml.Map first)
+            {
+                throw InvalidCapability(response.Status);
+            }
+
+            var regionId = Field(first, "regionID") switch
+            {
+                LlsdXml.Scalar<Guid> uuid => uuid.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) => parsed,
+                _ => throw InvalidCapability(response.Status),
+            };
+            var matches = expectedRegionId is not { } expected || expected == Guid.Empty || expected == regionId;
+            IReadOnlyList<LlsdXml.Value> entries = content.Items;
+            return new LegacyEnvironmentSettings(regionId, matches,
+                entries.Count > 1 ? entries[1] : new LlsdXml.Undefined(),
+                entries.Count > 2 ? entries[2] : new LlsdXml.Undefined(),
+                entries.Count > 3 ? entries[3] : new LlsdXml.Undefined(), entries);
+        }
+
         public async Task<EventQueueBatch> PollEventQueueAsync(RegionCapabilities grants, LlsdXml.Value ack, CancellationToken ct)
         {
             var endpoint = grants.Find("EventQueueGet") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
@@ -185,9 +416,10 @@ namespace LibFopSLop.Protocol.Http
             var malformed = 0;
             foreach (var item in events.Items)
             {
-                if (item is LlsdXml.Map entry && Text(entry, "message") is { Length: > 0 } message && Field(entry, "body") is { } data)
+                // A message without a body is dispatched with an undefined body (lleventpoll.cpp:380-451).
+                if (item is LlsdXml.Map entry && Text(entry, "message") is { Length: > 0 } message)
                 {
-                    entries.Add(new SimulatorQueueMessage(message, data));
+                    entries.Add(new SimulatorQueueMessage(message, Field(entry, "body") ?? new LlsdXml.Undefined()));
                 }
                 else
                 {

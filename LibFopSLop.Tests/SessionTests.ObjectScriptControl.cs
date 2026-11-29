@@ -61,8 +61,7 @@ namespace LibFopSLop.Tests
 
                 Assert.Equal(running == true ? 1 : 0, packet.Body[4 * GuidSize]);
                 grid.Simulator.Ack(106, packet.Sequence);
-                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
+                // The task inventory was cached by the preflight, so the state query sends GetScriptRunning directly.
                 await grid.Simulator.ExpectAsync(MessageId.GetScriptRunning, token);
                 Assert.False(request.IsCompleted);
                 var flag = running == true ? "<boolean>true</boolean>" : "<boolean>false</boolean>";

@@ -32,7 +32,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(new[] { 1f, 1f, 1f, 2f, 3f, 4f }, Enumerable.Range(0, 6).Select(_ => reader.ReadSingle()));
             Assert.Equal(Guid.Empty, ReadId());
             Assert.False(reader.ReadBoolean());
-            Assert.True(reader.ReadBoolean());
+            Assert.False(reader.ReadBoolean());
             Assert.False(reader.ReadBoolean());
             Assert.Equal(new uint[] { 0x10, 0x2000, 0x8000, 0xC000 }, Enumerable.Range(0, 4).Select(_ => reader.ReadUInt32()));
             Assert.Equal(Enumerable.Range(1, 5).Select(Id), Enumerable.Range(0, 5).Select(_ => ReadId()));
@@ -49,6 +49,12 @@ namespace LibFopSLop.Tests
             Assert.Equal(123, reader.ReadInt32());
             Assert.Equal(0xB20FA1CCu, reader.ReadUInt32());
             Assert.Equal(body.Length, reader.BaseStream.Position);
+
+            var taskBody = SimMessages.RezInventoryObject(GridFixture.Agent, GridFixture.Session, Id(9), Vector3.One,
+                new Vector3(2, 3, 4), false, item, removeItem: true, rezSelected: true, fromTaskId: Id(10));
+            Assert.Equal(Id(10), new Guid(taskBody.AsSpan(48, 16), bigEndian: true));
+            Assert.Equal(1, taskBody[106]);
+            Assert.Equal(1, taskBody[107]);
         }
 
         [Theory]
@@ -133,7 +139,6 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
-        [InlineData("no-copy", "OwnedCopyablePersonalInventoryObjectRequired")]
         [InlineData("coalesced", "CoalescedInventoryObjectRezUnsupported")]
         [InlineData("metadata", "InventoryObjectRezMissingBaseMask")]
         public async Task InventoryObjectRezRejectsUnsafeSourcesBeforeSending(string variant, string error)
@@ -145,6 +150,38 @@ namespace LibFopSLop.Tests
                     Assert.Equal(error, (await Assert.ThrowsAsync<ObjectException>(() =>
                         client.Objects.RezInventoryAsync(s_managementItem, new InventoryObjectPlacement(new Vector3(120, 130, 25)), token))).Code);
                 });
+        }
+
+        [Fact]
+        public async Task InventoryObjectRezOfANonCopyableItemSetsRemoveItemAndSkipsRetention()
+        {
+            var peer = new SimulatorFixture();
+            await WithInventoryManagementClientAsync((request, _) =>
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem)
+                    ? Task.FromResult(InventoryRezItem(GridFixture.Agent, "no-copy"))
+                    : Task.FromResult(ManagementOrdinaryFolder(request)),
+                async (client, token) =>
+                {
+                    using var events = client.Subscribe<InventoryObjectRezzedEvent>();
+                    var creating = client.Objects.RezInventoryAsync(s_managementItem, new InventoryObjectPlacement(new Vector3(120, 130, 25))
+                    {
+                        Placement = ObjectPlacement.Raycast,
+                        RayStart = new Vector3(120, 130, 30),
+                    }, token);
+                    var packet = await peer.ExpectAsync(MessageId.RezObject, token);
+                    Assert.Equal(0, packet.Body[106]); // RezSelected
+                    Assert.Equal(1, packet.Body[107]); // RemoveItem
+                    peer.Ack(110, packet.Sequence);
+                    var id = Guid.NewGuid();
+                    peer.Send(MessageId.ObjectUpdate, 111, ObjectFull(43, id, new Vector3(120, 130, 25), ObjectFlags.CreateSelected));
+                    await peer.ExpectAsync(MessageId.ObjectSelect, token);
+                    peer.Send(MessageId.ObjectProperties, 112, ObjectPropertiesBody(id, GridFixture.Agent, "Fixture"));
+                    Assert.Equal(id, (await creating).Id);
+                    await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    var confirmation = await ExpectEventAsync<InventoryObjectRezzedEvent>(reader, _ => true);
+                    Assert.Equal(s_managementItem, confirmation.ItemId);
+                    Assert.True(confirmation.RemovedFromInventory);
+                }, peer);
         }
 
         private static HttpResponseMessage InventoryRezItem(Guid owner, string variant = "success")

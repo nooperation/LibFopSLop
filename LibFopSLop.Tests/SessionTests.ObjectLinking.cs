@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
@@ -162,6 +163,56 @@ namespace LibFopSLop.Tests
                 var detached = Assert.Single(await unlink);
                 Assert.Equal(0u, detached.ParentLocalId);
                 Assert.Equal(childPosition, detached.Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+        [Fact]
+        public async Task DelinkConvertsNonePhysicsShapeToConvexHullBeforeUnlinking()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.ObjectPhysicsHandler = async (request, ct) =>
+            {
+                var body = XDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                var ids = body.Descendants("uuid").Select(value => value.Value).ToArray();
+                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                Assert.Contains(ids, value => Guid.Parse(value) == childId);
+                return GridFixture.Ok($"<llsd><map><key>{childId:D}</key><map>" +
+                    "<key>PhysicsShapeType</key><integer>1</integer><key>Density</key><real>1000</real>" +
+                    "<key>Friction</key><real>0.6</real><key>Restitution</key><real>0.5</real>" +
+                    "<key>GravityMultiplier</key><real>1</real></map></map></llsd>");
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                var position = new Vector3(120, 130, 25);
+                var flags = ObjectFlags.OwnedByYou | ObjectFlags.CanModify;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, flags));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, Vector3.UnitX, flags, parentLocalId: 43));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == childId);
+                var unlink = client.Objects.UnlinkAsync([childId], token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(44, childId, Vector3.UnitX, flags, parentLocalId: 43));
+                var physics = await grid.Simulator.ExpectAsync(MessageId.ObjectFlagUpdate, token);
+                Assert.Equal(58, physics.Body.Length);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(physics.Body.AsSpan(32)));
+                Assert.Equal((byte)2, physics.Body[41]); // ExtraPhysics.PhysicsShapeType = CONVEX_HULL
+                grid.Simulator.Ack(107, physics.Sequence);
+                var delink = await grid.Simulator.ExpectAsync(MessageId.ObjectDelink, token);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(delink.Body.AsSpan(33)));
+                grid.Simulator.Ack(108, delink.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(44, childId, position + Vector3.UnitX, flags));
+                var detached = Assert.Single(await unlink);
+                Assert.Equal(0u, detached.ParentLocalId);
             }
             finally
             {

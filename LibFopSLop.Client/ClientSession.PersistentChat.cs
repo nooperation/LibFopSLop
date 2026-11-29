@@ -9,7 +9,7 @@ namespace LibFopSLop.Client
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var rows = await _services.CapabilitiesHttp!.GetPersistentChatConversationsAsync(context.Grants, stop.Token).ConfigureAwait(false);
+            var rows = await _services.CapabilitiesHttp!.GetPersistentChatConversationsAsync(context.Grants, AgentId, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             return rows;
         }

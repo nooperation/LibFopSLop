@@ -169,6 +169,172 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task EnvironmentWritePostsTheViewerBodyAndQuery()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var method = HttpMethod.Get;
+            string? query = null;
+            System.Xml.Linq.XElement? body = null;
+            grid.EnvironmentHandler = async (request, ct) =>
+            {
+                method = request.Method;
+                query = request.RequestUri!.Query;
+                body = System.Xml.Linq.XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
+                return GridFixture.Ok("""
+                    <llsd><map><key>success</key><boolean>true</boolean><key>environment</key><map>
+                    <key>day_hash</key><integer>77</integer><key>day_names</key><array><string>a</string><string>b</string></array>
+                    </map></map></llsd>
+                    """);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var asset = Guid.Parse("aaaaaaaa-1111-2222-3333-444444444444");
+                var update = new GridHttp.EnvironmentUpdate(100, 200, [10, 20, 30], null, asset, "Cycle", 1);
+                var result = await client.Environment.UpdateParcelAsync(42, update, trackNo: 1, cancellationToken: token);
+                Assert.True(result.Success);
+                Assert.Equal("?parcelid=42&trackno=1", query);
+                Assert.Equal(HttpMethod.Put, method);
+                Assert.NotNull(body);
+                var environment = Assert.Single(body!.Descendants("key").Where(key => key.Value == "environment")).ElementsAfterSelf().First();
+                Assert.Equal(new[] { "day_length", "day_offset", "day_asset", "day_name", "flags" },
+                    environment.Descendants("key").Select(key => key.Value));
+                Assert.Equal(77, result.Settings?.DayHash);
+                Assert.Equal(new[] { "a", "b" }, result.Settings?.DayNames);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task EnvironmentResetDeletesTheAddressedTrack()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var method = HttpMethod.Get;
+            string? query = null;
+            grid.EnvironmentHandler = (request, _) =>
+            {
+                method = request.Method;
+                query = request.RequestUri!.Query;
+                return Task.FromResult(GridFixture.Ok("<llsd><map><key>success</key><boolean>true</boolean></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var result = await client.Environment.ResetRegionAsync(trackNo: 1, cancellationToken: token);
+                Assert.True(result.Success);
+                Assert.Null(result.Settings);
+                Assert.Equal(HttpMethod.Delete, method);
+                Assert.Equal("?trackno=1", query);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void EnvironmentParserAppliesTheViewerDefaults()
+        {
+            var value = LlsdXml.Read(System.Xml.Linq.XDocument.Parse(
+                "<llsd><map><key>day_hash</key><integer>5</integer><key>day_names</key><string>Only</string></map></llsd>"));
+            var settings = EnvironmentSettings.Read(value, currentDayLength: 123, currentDayOffset: 456);
+            Assert.True(settings.IsDefault);
+            Assert.Equal(-1, settings.EnvironmentVersion);
+            Assert.Equal(123, settings.DayLength);
+            Assert.Equal(456, settings.DayOffset);
+            Assert.Equal(5, settings.DayHash);
+            Assert.Equal(new[] { "Only" }, settings.DayNames);
+
+            var cycle = LlsdXml.Read(System.Xml.Linq.XDocument.Parse(
+                "<llsd><map><key>day_cycle</key><map><key>tracks</key><array /></map></map></llsd>"));
+            var withCycle = EnvironmentSettings.Read(cycle);
+            Assert.Equal(-1, withCycle.DayLength);
+            Assert.Equal(-1, withCycle.DayOffset);
+        }
+
+        [Fact]
+        public async Task LegacyEnvironmentIsReadAndWrongRegionsAreRejected()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var region = Guid.Parse("77777777-1111-2222-3333-444444444444");
+            grid.LegacyEnvironmentHandler = (request, _) =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal("/legacy-environment", request.RequestUri!.AbsolutePath);
+                return Task.FromResult(GridFixture.Ok(
+                    $"<llsd><map><key>content</key><array><map><key>regionID</key><uuid>{region:D}</uuid></map>" +
+                    "<map><key>water</key><integer>1</integer></map><map><key>sky</key><integer>2</integer></map>" +
+                    "<map><key>day</key><integer>3</integer></map></array></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var received = client.Subscribe<LegacyEnvironmentReceivedEvent>();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var legacy = await client.Environment.GetLegacyAsync(token);
+                Assert.NotNull(legacy);
+                Assert.Equal(region, legacy!.RegionId);
+                Assert.True(legacy.MatchesRegion);
+                Assert.Equal(4, legacy.Entries.Count);
+                await using var reader = received.ReadAllAsync(token).GetAsyncEnumerator(token);
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Same(legacy, reader.Current.Settings);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LegacyEnvironmentFallsBackWhenNotGranted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var fallback = client.Subscribe<LegacyEnvironmentFallbackEvent>();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Null(await client.Environment.GetLegacyAsync(token));
+                await using var reader = fallback.ReadAllAsync(token).GetAsyncEnumerator(token);
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal("EnvironmentSettingsNotGranted", reader.Current.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LegacyEnvironmentParserChecksTheRegionIdentity()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var region = Guid.Parse("77777777-1111-2222-3333-444444444444");
+            var other = Guid.Parse("88888888-1111-2222-3333-444444444444");
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["EnvironmentSettings"] = new("https://example.invalid/legacy") });
+            using var http = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
+                $"<llsd><map><key>content</key><array><map><key>regionID</key><uuid>{region:D}</uuid></map></array></map></llsd>"))));
+
+            Assert.True((await http.GetLegacyEnvironmentAsync(grants, region, token)).MatchesRegion);
+            Assert.False((await http.GetLegacyEnvironmentAsync(grants, other, token)).MatchesRegion);
+            Assert.True((await http.GetLegacyEnvironmentAsync(grants, null, token)).MatchesRegion);
+        }
+
+        [Fact]
         public void GenericMessageReaderMatchesTheWriter()
         {
             var experience = Guid.Parse("33333333-2222-3333-4444-555555555555");

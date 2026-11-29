@@ -60,6 +60,44 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task ObjectScriptStateUsesTheCachedTaskInventoryWithoutASecondCapabilityRead()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var itemId = new Guid("12340000-0000-0000-0000-000000000001");
+            var reads = 0;
+            grid.TaskInventoryHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref reads);
+                return Task.FromResult(GridFixture.Ok(
+                    $"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{TaskInventoryItemXml(s_objectId, "lsltext")}</array></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var inventory = await client.Objects.GetInventoryAsync(s_objectId, token);
+                Assert.Single(inventory.Items);
+                Assert.Equal(1, reads);
+                var query = client.Objects.GetScriptStateAsync(s_objectId, itemId, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.GetScriptRunning, token);
+                grid.Simulator.Ack(105, request.Sequence);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1, ScriptStateReplyXml(itemId, "<boolean>true</boolean>")));
+                Assert.True((await query).Running);
+                Assert.Equal(1, reads);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static string ScriptStateReplyXml(Guid itemId, string running)
         {
             return $"""

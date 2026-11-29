@@ -44,6 +44,92 @@ namespace LibFopSLop.LiveTests.Features
             }));
 
             await VerifyTerseMotionAsync(owner, observer, objectId, before.Flags & ObjectFlags.Physics, position, token);
+            await VerifyLinkedChildDragAsync(owner, observer, objectId, token);
+        }
+
+        /// <summary>The viewer's grab tool can pick a linked child in Edit Linked Parts; send its local id and root-relative offset.</summary>
+        private static async Task VerifyLinkedChildDragAsync(SecondLifeClient owner, SecondLifeClient observer, Guid rootId, CancellationToken token)
+        {
+            Guid? childId = null;
+            try
+            {
+                var root = await owner.Objects.GetStateAsync(rootId, token);
+                var rootPosition = root.Position ?? throw new LiveCheckException("ChildDragRootPositionUnavailable");
+                var near = rootPosition + new Vector3(1.5f, 0, 0);
+                var child = await owner.Objects.CreateAsync(new ObjectCreation(near - new Vector3(0, 0, 10))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = near + new Vector3(0, 0, 2),
+                }, token);
+                childId = child.Id;
+                await owner.Objects.LinkAsync(rootId, [child.Id], token);
+                var linkedRoot = await owner.Objects.GetStateAsync(rootId, token);
+                var linkedChild = await owner.Objects.GetStateAsync(child.Id, token);
+                if (linkedRoot.Position is not { } linkedPosition
+                    || linkedChild.ParentLocalId != linkedRoot.LocalId
+                    || linkedChild.Position is not { } partPosition)
+                {
+                    throw new LiveCheckException("ChildDragHierarchyUnavailable");
+                }
+
+                var rotation = linkedRoot.Rotation ?? Quaternion.Identity;
+                var childWorld = linkedPosition + Vector3.Transform(partPosition, rotation);
+                var destination = childWorld + new Vector3(0.5f, 0.5f, 0);
+                var confirmed = await owner.Objects.DragAsync(child.Id, destination, token);
+                var movedRoot = await owner.Objects.GetStateAsync(rootId, token);
+                var confirmedWorld = movedRoot.Position is { } movedPosition && confirmed.Position is { } confirmedPart
+                    ? movedPosition + Vector3.Transform(confirmedPart, movedRoot.Rotation ?? Quaternion.Identity)
+                    : throw new LiveCheckException("ChildDragReadbackUnavailable");
+                if (confirmed.ParentLocalId != linkedRoot.LocalId || Vector3.DistanceSquared(confirmedWorld, destination) > 0.25f * 0.25f)
+                {
+                    throw new LiveCheckException("ChildDragOwnerReadbackMismatch");
+                }
+
+                var observedRoot = await observer.Objects.GetStateAsync(rootId, token);
+                var observedChild = await observer.Objects.GetStateAsync(child.Id, token);
+                var observedWorld = observedRoot.Position is { } observedPosition && observedChild.Position is { } observedPart
+                    ? observedPosition + Vector3.Transform(observedPart, observedRoot.Rotation ?? Quaternion.Identity)
+                    : throw new LiveCheckException("ChildDragObserverReadbackUnavailable");
+                if (observedChild.ParentLocalId != observedRoot.LocalId
+                    || Vector3.DistanceSquared(observedWorld, destination) > 0.25f * 0.25f)
+                {
+                    throw new LiveCheckException("ChildDragObserverReadbackMismatch");
+                }
+
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "object-drag",
+                    code = "LinkedChildGrabConfirmedByBothBots",
+                    rootId,
+                    childId = child.Id,
+                    requestedWorld = destination.ToString(),
+                    ownerWorld = confirmedWorld.ToString(),
+                    observerWorld = observedWorld.ToString(),
+                }));
+            }
+            finally
+            {
+                if (childId is { } id)
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    try
+                    {
+                        var state = await owner.Objects.GetStateAsync(id, cleanup.Token);
+                        if (state.ParentLocalId != 0)
+                        {
+                            await owner.Objects.UnlinkAsync([id], cleanup.Token);
+                        }
+
+                        await owner.Objects.DeleteAsync(id, cleanup.Token);
+                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "object-drag", code = "LinkedChildRemoved", childId = id }));
+                    }
+                    catch (Exception error) when (error is ObjectException or LiveCheckException)
+                    {
+                        Console.Error.WriteLine("object-drag child cleanup: " + error.Message);
+                        throw new LiveCheckException("ChildDragCleanupFailed");
+                    }
+                }
+            }
         }
 
         /// <summary>Grab movement of a non-physical object reaches observers through full updates, so motion needs a falling physics object.</summary>

@@ -52,10 +52,36 @@ namespace LibFopSLop.Client
             return WithExperienceIdsAsync((http, grants, ct) => http.GetCreatorExperiencesAsync(grants, ct), token);
         }
 
-        /// <summary>Reads the experiences the current region allows.</summary>
-        public Task<IReadOnlyList<Guid>> GetRegionExperiencesAsync(CancellationToken token)
+        /// <summary>Reads the estate experience lists for the current region.</summary>
+        public async Task<GridHttp.RegionExperienceSettings> GetRegionExperiencesAsync(CancellationToken token)
         {
-            return WithExperienceIdsAsync((http, grants, ct) => http.GetRegionExperiencesAsync(grants, ct), token);
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var settings = await _services.CapabilitiesHttp!.GetRegionExperiencesAsync(context.Grants, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return settings;
+        }
+
+        /// <summary>Replaces the estate experience lists. This writes shared estate configuration.</summary>
+        public async Task<GridHttp.RegionExperienceSettings> UpdateRegionExperiencesAsync(IReadOnlyList<Guid> allowed,
+            IReadOnlyList<Guid> blocked, IReadOnlyList<Guid> trusted, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var settings = await _services.CapabilitiesHttp!.UpdateRegionExperiencesAsync(context.Grants, allowed, blocked,
+                trusted, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return settings;
+        }
+
+        /// <summary>Reads the experiences a group owns.</summary>
+        public async Task<IReadOnlyList<Guid>> GetGroupExperiencesAsync(Guid groupId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var ids = await _services.CapabilitiesHttp!.GetGroupExperiencesAsync(context.Grants, groupId, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return ids;
         }
 
         /// <summary>Reads this agent's preference for one experience.</summary>
@@ -68,22 +94,34 @@ namespace LibFopSLop.Client
             return permission;
         }
 
-        /// <summary>Writes this agent's preference for one experience.</summary>
-        public async Task SetExperiencePreferenceAsync(Guid experienceId, string permission, CancellationToken token)
+        /// <summary>Writes this agent's preference for one experience and returns the applied permission.</summary>
+        public async Task<string> SetExperiencePreferenceAsync(Guid experienceId, string permission, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            await _services.CapabilitiesHttp!.SetExperiencePreferenceAsync(context.Grants, experienceId, permission, stop.Token).ConfigureAwait(false);
+            var applied = await _services.CapabilitiesHttp!.SetExperiencePreferenceAsync(context.Grants, experienceId, permission, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
+            return applied;
         }
 
-        /// <summary>Forgets this agent's preference for one experience.</summary>
-        public async Task ForgetExperiencePreferenceAsync(Guid experienceId, CancellationToken token)
+        /// <summary>Forgets this agent's preference for one experience and returns the applied permission.</summary>
+        public async Task<string> ForgetExperiencePreferenceAsync(Guid experienceId, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            await _services.CapabilitiesHttp!.ForgetExperiencePreferenceAsync(context.Grants, experienceId, stop.Token).ConfigureAwait(false);
+            var applied = await _services.CapabilitiesHttp!.ForgetExperiencePreferenceAsync(context.Grants, experienceId, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
+            return applied;
+        }
+
+        /// <summary>Acquires a new experience. The service may charge for the acquisition.</summary>
+        public async Task<GridHttp.AgentExperienceAcquireResult> AcquireExperienceAsync(CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var result = await _services.CapabilitiesHttp!.AcquireAgentExperienceAsync(context.Grants, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return result;
         }
 
         /// <summary>Reads whether this agent administers an experience.</summary>

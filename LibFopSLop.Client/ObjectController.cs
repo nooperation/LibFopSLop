@@ -11,7 +11,8 @@ namespace LibFopSLop.Client
         TimeProvider time,
         Func<MessageId, byte[], CancellationToken, Task> send,
         Func<ulong, MessageId, byte[], bool, CancellationToken, Task> sendToRegion,
-        Action<ClientEvent> publish)
+        Action<ClientEvent> publish,
+        Func<Guid, CancellationToken, Task<ObjectPhysicsSnapshot?>>? readPhysics = null)
     {
         private const byte MaterialTypeMask = 0x0F;
         private const byte MaterialFlagsMask = 0xF0;
@@ -24,6 +25,20 @@ namespace LibFopSLop.Client
             [PrimitiveKind.Cylinder] = new SimPrimitiveShape { ProfileCurve = 0 },
             [PrimitiveKind.Sphere] = new SimPrimitiveShape { PathCurve = 0x20, ProfileCurve = 5 },
             [PrimitiveKind.Torus] = new SimPrimitiveShape { PathCurve = 0x20, ProfileCurve = 0, PathScaleY = 175 },
+            // The remaining presets mirror the create tool's LL_PCODE_* cases (lltoolplacer.cpp:250-400) and the
+            // object panel's Tube/Ring profiles (llpanelobject.cpp:1296-1318). PathEnd/ProfileEnd use the same
+            // zero encoding as the four basic presets above; the viewer decodes it back to a full cut.
+            // The viewer's S cut is the profile cut and T is the path cut (llvolume.h:633-636); cut quanta are
+            // 0.00002 with end encoded as 50000 - cut, so 0.25..0.75 is begin 12500 and end 12500.
+            [PrimitiveKind.Prism] = new SimPrimitiveShape { PathScaleX = 200, PathShearX = unchecked((byte)(sbyte)-50) },
+            [PrimitiveKind.Pyramid] = new SimPrimitiveShape { PathScaleX = 200, PathScaleY = 200 },
+            [PrimitiveKind.Tetrahedron] = new SimPrimitiveShape { ProfileCurve = 3, PathScaleX = 200, PathScaleY = 200 },
+            [PrimitiveKind.CylinderHemi] = new SimPrimitiveShape { ProfileCurve = 0, ProfileBegin = 12500, ProfileEnd = 12500 },
+            [PrimitiveKind.Cone] = new SimPrimitiveShape { ProfileCurve = 0, PathScaleX = 200, PathScaleY = 200 },
+            [PrimitiveKind.ConeHemi] = new SimPrimitiveShape { ProfileCurve = 0, ProfileBegin = 12500, ProfileEnd = 12500, PathScaleX = 200, PathScaleY = 200 },
+            [PrimitiveKind.SphereHemi] = new SimPrimitiveShape { PathCurve = 0x20, ProfileCurve = 5, PathEnd = 25000 },
+            [PrimitiveKind.Tube] = new SimPrimitiveShape { PathCurve = 0x20, ProfileCurve = 1, PathScaleY = 175 },
+            [PrimitiveKind.Ring] = new SimPrimitiveShape { PathCurve = 0x20, ProfileCurve = 3, PathScaleY = 175 },
         };
         private readonly Lock _gate = new();
         private readonly SemaphoreSlim _mutations = new(1, 1);
@@ -45,6 +60,7 @@ namespace LibFopSLop.Client
         private Vector3 _creationRayStart;
         private Vector3 _creationRayEnd;
         private ulong _creationRegion;
+        private bool _creationRequireSelected = true;
 
         internal void Reset()
         {
@@ -258,15 +274,28 @@ namespace LibFopSLop.Client
             }
         }
 
-        internal Task<WorldObjectSnapshot> RezInventoryWithinMutationAsync(SimInventoryItem item, InventoryObjectPlacement placement, CancellationToken token)
+        internal Task<WorldObjectSnapshot> RezInventoryWithinMutationAsync(SimInventoryItem item, InventoryObjectPlacement placement, bool removeItem, CancellationToken token)
         {
             var start = placement.RayStart ?? placement.Position + new Vector3(0, 0, 1);
             var bypass = placement.Placement == ObjectPlacement.SurfacePoint;
             var end = bypass == true ? placement.Position : 2 * placement.Position - start;
             return CreateCoreAsync("RezInventory", MessageId.RezObject, placement.RegionHandle, start, placement.Position,
                 agent => SimMessages.RezInventoryObject(agent.Agent, agent.Session, placement.GroupId, start, end, bypass, item,
-                    placement.RayTargetId),
-                item.CreatorId, item.ItemId, item.Name, token);
+                    placement.RayTargetId, removeItem, placement.SelectOnRez),
+                item.CreatorId, item.ItemId, item.Name, token, requireCreateSelected: placement.SelectOnRez);
+        }
+
+        /// <summary>Rezzes a task-inventory item, setting FromTaskID so the copy is saved back into the source object.</summary>
+        internal Task<WorldObjectSnapshot> RezTaskInventoryWithinMutationAsync(Guid sourceObjectId, SimInventoryItem item,
+            InventoryObjectPlacement placement, CancellationToken token)
+        {
+            var start = placement.RayStart ?? placement.Position + new Vector3(0, 0, 1);
+            var bypass = placement.Placement == ObjectPlacement.SurfacePoint;
+            var end = bypass == true ? placement.Position : 2 * placement.Position - start;
+            return CreateCoreAsync("RezTaskInventory", MessageId.RezObject, placement.RegionHandle, start, placement.Position,
+                agent => SimMessages.RezInventoryObject(agent.Agent, agent.Session, placement.GroupId, start, end, bypass, item,
+                    placement.RayTargetId, removeItem: false, rezSelected: placement.SelectOnRez, fromTaskId: sourceObjectId),
+                item.CreatorId, item.ItemId, item.Name, token, requireCreateSelected: placement.SelectOnRez);
         }
 
         private async Task<WorldObjectSnapshot> CreateCoreAsync(
@@ -279,7 +308,8 @@ namespace LibFopSLop.Client
             Guid? expectedCreator,
             Guid? inventoryItemId,
             string? expectedName,
-            CancellationToken token)
+            CancellationToken token,
+            bool requireCreateSelected = true)
         {
             var received = new TaskCompletionSource<WorldObjectSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
             Guid? createdId = null;
@@ -290,6 +320,7 @@ namespace LibFopSLop.Client
                     _creationRayStart = rayStart;
                     _creationRayEnd = rayEnd;
                     _creationRegion = regionHandle;
+                    _creationRequireSelected = requireCreateSelected;
                     _created = received;
                 }
 
@@ -698,6 +729,43 @@ namespace LibFopSLop.Client
                     throw new ObjectException(link == true ? "ObjectLinkCrossRegion" : "ObjectDelinkCrossRegion", ids[0]);
                 }
                 var agent = login();
+
+                // The viewer converts every modifiable part with physics shape NONE to CONVEX_HULL before delinking
+                // (llselectmgr.cpp:5208-5225). Physics shape is only available from the GetObjectPhysicsData capability.
+                if (link == false && readPhysics is not null)
+                {
+                    foreach (var state in states)
+                    {
+                        if (EffectiveFlag(state, ObjectFlags.CanModify) == false)
+                        {
+                            continue;
+                        }
+
+                        ObjectPhysicsSnapshot? physics;
+                        try
+                        {
+                            physics = await readPhysics(state.Id, linked.Token).ConfigureAwait(false);
+                        }
+                        catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
+                        {
+                            break;
+                        }
+
+                        if (physics is null || physics.ShapeType != ObjectPhysicsShapeType.None)
+                        {
+                            continue;
+                        }
+
+                        var flags = state.Flags;
+                        await SendObjectAsync(state.Id, MessageId.ObjectFlagUpdate,
+                            SimMessages.ObjectPhysics(agent.Agent, agent.Session, state.LocalId,
+                                (flags & ObjectFlags.Physics) != 0, (flags & ObjectFlags.Temporary) != 0,
+                                (flags & ObjectFlags.Phantom) != 0, (byte)ObjectPhysicsShapeType.ConvexHull,
+                                physics.Density ?? 0, physics.Friction ?? 0, physics.Restitution ?? 0,
+                                physics.GravityMultiplier ?? 0), linked.Token).ConfigureAwait(false);
+                    }
+                }
+
                 var localIds = states.Select(state => state.LocalId).ToArray();
                 var message = link == true ? MessageId.ObjectLink : MessageId.ObjectDelink;
                 if (link == true && localIds.Length > 254)
@@ -846,6 +914,12 @@ namespace LibFopSLop.Client
             return null;
         }
 
+        /// <summary>The shape an <see cref="ObjectCreation"/> of this kind sends; exposed for deterministic tests.</summary>
+        internal static SimPrimitiveShape PresetShape(PrimitiveKind kind)
+        {
+            return s_shapes[kind];
+        }
+
         public Task<WorldObjectSnapshot> SetMaterialAsync(Guid id, ObjectMaterial material, CancellationToken token)
         {
             byte? preservedFlags = null;
@@ -881,7 +955,7 @@ namespace LibFopSLop.Client
             await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
-                await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
+                var previous = await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
                 var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
                 if (state.ParentLocalId != 0)
                 {
@@ -893,6 +967,18 @@ namespace LibFopSLop.Client
                     linked.Token).ConfigureAwait(false);
                 var confirmed = await ConfirmPropertiesAsync(id, "SetSaleInfo",
                     properties => properties.SaleType == (byte)sale.Type && properties.SalePrice == sale.Price, linked.Token).ConfigureAwait(false);
+
+                // The viewer switches a default Buy/Touch click action when the for-sale state changes (llpanelpermissions.cpp:1269-1297).
+                var wasForSale = previous.SaleType != (byte)ObjectSaleType.NotForSale;
+                var isForSale = (byte)sale.Type != (byte)ObjectSaleType.NotForSale;
+                if (wasForSale != isForSale && state.ClickAction is ObjectClickAction.Buy or ObjectClickAction.Touch)
+                {
+                    var clickAction = isForSale == true ? ObjectClickAction.Buy : ObjectClickAction.Touch;
+                    await SendObjectAsync(id, MessageId.ObjectClickAction,
+                        SimMessages.ObjectClickAction(agent.Agent, agent.Session, state.LocalId, (byte)clickAction), linked.Token).ConfigureAwait(false);
+                    await ConfirmStateAsync(id, "SetClickAction", snapshot => snapshot.ClickAction == clickAction, linked.Token).ConfigureAwait(false);
+                }
+
                 publish(new ObjectSaleUpdatedEvent(id, sale));
                 return confirmed;
             }
@@ -902,7 +988,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        public async Task<ObjectProperties> SetOwnerAsync(Guid id, Guid ownerId, Guid groupId, CancellationToken token)
+        public async Task<ObjectProperties> SetOwnerAsync(Guid id, Guid ownerId, Guid groupId, bool bypassPermissions, CancellationToken token)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
             await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
@@ -916,7 +1002,7 @@ namespace LibFopSLop.Client
                 }
 
                 var agent = login();
-                await SendObjectAsync(id, MessageId.ObjectOwner, SimMessages.ObjectOwner(agent.Agent, agent.Session, state.LocalId, ownerId, groupId, bypassPermissions: false),
+                await SendObjectAsync(id, MessageId.ObjectOwner, SimMessages.ObjectOwner(agent.Agent, agent.Session, state.LocalId, ownerId, groupId, bypassPermissions),
                     linked.Token).ConfigureAwait(false);
                 // A null-owner header with a group deeds to that group; the simulator reports the group as the owner.
                 var expectedOwner = ownerId == Guid.Empty && groupId != Guid.Empty ? groupId : ownerId;
@@ -982,6 +1068,144 @@ namespace LibFopSLop.Client
                 _mutations.Release();
             }
         }
+        private const int ObjectEditBatchLimit = 254;
+
+        /// <summary>
+        /// Sends one ObjectData row per selected root, grouped by region and chunked at the viewer's 254-row limit,
+        /// then confirms each object. The viewer packs a whole selection into one message per region
+        /// (llselectmgr.cpp SEND_ONLY_ROOTS).
+        /// </summary>
+        private async Task<IReadOnlyList<T>> RootBatchAsync<T>(
+            string operation,
+            MessageId message,
+            IReadOnlyList<Guid> ids,
+            Func<LoginData, IReadOnlyList<WorldObjectSnapshot>, byte[]> encode,
+            Func<Guid, CancellationToken, Task<T>> confirm,
+            bool requireModify,
+            CancellationToken token,
+            Func<LoginData, IReadOnlyList<WorldObjectSnapshot>, CancellationToken, Task>? beforeSend = null)
+        {
+            ArgumentNullException.ThrowIfNull(ids);
+            ArgumentNullException.ThrowIfNull(encode);
+            ArgumentNullException.ThrowIfNull(confirm);
+            if (ids.Count is 0 or > ObjectEditBatchLimit)
+            {
+                throw new ArgumentOutOfRangeException(nameof(ids), "Supply 1-254 objects.");
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var states = new List<WorldObjectSnapshot>(ids.Count);
+                foreach (var id in ids.Distinct())
+                {
+                    if (requireModify == true)
+                    {
+                        await EnsureCanModifyAsync(id, linked.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
+                    }
+
+                    var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                    if (state.ParentLocalId != 0)
+                    {
+                        throw new ObjectException(operation + "RequiresRootObject", id);
+                    }
+
+                    states.Add(state);
+                }
+
+                var agent = login();
+                foreach (var region in states.GroupBy(state => state.RegionHandle))
+                {
+                    foreach (var chunk in region.Chunk(ObjectEditBatchLimit))
+                    {
+                        if (beforeSend is not null)
+                        {
+                            await beforeSend(agent, chunk, linked.Token).ConfigureAwait(false);
+                        }
+
+                        var body = encode(agent, chunk);
+                        await sendToRegion(region.Key, message, body, true, linked.Token).ConfigureAwait(false);
+                    }
+                }
+
+                var confirmed = new List<T>(states.Count);
+                foreach (var state in states)
+                {
+                    confirmed.Add(await confirm(state.Id, linked.Token).ConfigureAwait(false));
+                }
+
+                return confirmed;
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        public Task<IReadOnlyList<ObjectProperties>> SetSaleInfosAsync(IReadOnlyList<Guid> ids, ObjectSale sale, CancellationToken token)
+        {
+            return RootBatchAsync("SetSaleInfo", MessageId.ObjectSaleInfo, ids,
+                (agent, states) => SimMessages.ObjectSaleInfo(agent.Agent, agent.Session,
+                    states.Select(state => (state.LocalId, (byte)sale.Type, sale.Price)).ToArray()),
+                (id, ct) => ConfirmPropertiesAsync(id, "SetSaleInfo",
+                    properties => properties.SaleType == (byte)sale.Type && properties.SalePrice == sale.Price, ct),
+                requireModify: true, token);
+        }
+
+        public Task<IReadOnlyList<ObjectProperties>> SetOwnerBatchAsync(IReadOnlyList<Guid> ids, Guid ownerId, Guid groupId, bool bypassPermissions, CancellationToken token)
+        {
+            var expectedOwner = ownerId == Guid.Empty && groupId != Guid.Empty ? groupId : ownerId;
+            return RootBatchAsync("SetOwner", MessageId.ObjectOwner, ids,
+                (agent, states) => SimMessages.ObjectOwner(agent.Agent, agent.Session, states.Select(state => state.LocalId).ToArray(),
+                    ownerId, groupId, bypassPermissions),
+                (id, ct) => ConfirmPropertiesAsync(id, "SetOwner",
+                    properties => properties.OwnerId == expectedOwner && properties.GroupId == groupId, ct),
+                requireModify: false, token);
+        }
+
+        public Task<IReadOnlyList<ObjectProperties>> SetGroupsAsync(IReadOnlyList<Guid> ids, Guid groupId, CancellationToken token)
+        {
+            return RootBatchAsync("SetGroup", MessageId.ObjectGroup, ids,
+                (agent, states) => SimMessages.ObjectGroup(agent.Agent, agent.Session, groupId, states.Select(state => state.LocalId).ToArray()),
+                (id, ct) => ConfirmPropertiesAsync(id, "SetGroup", properties => properties.GroupId == groupId, ct),
+                requireModify: false, token);
+        }
+
+        public Task<IReadOnlyList<WorldObjectSnapshot>> SetClickActionsAsync(IReadOnlyList<Guid> ids, ObjectClickAction action, CancellationToken token)
+        {
+            return RootBatchAsync("SetClickAction", MessageId.ObjectClickAction, ids,
+                (agent, states) => SimMessages.ObjectClickAction(agent.Agent, agent.Session,
+                    states.Select(state => (state.LocalId, (byte)action)).ToArray()),
+                (id, ct) => ConfirmStateAsync(id, "SetClickAction", snapshot => snapshot.ClickAction == action, ct),
+                requireModify: true, token);
+        }
+
+        public Task<IReadOnlyList<WorldObjectSnapshot>> SetIncludeInSearchBatchAsync(IReadOnlyList<Guid> ids, bool includeInSearch, CancellationToken token)
+        {
+            return RootBatchAsync("SetIncludeInSearch", MessageId.ObjectIncludeInSearch, ids,
+                (agent, states) => SimMessages.ObjectIncludeInSearch(agent.Agent, agent.Session,
+                    states.Select(state => (state.LocalId, includeInSearch)).ToArray()),
+                (id, ct) => ConfirmStateAsync(id, "SetIncludeInSearch",
+                    snapshot => SimMessages.HasFlag((uint)snapshot.Flags, 15) == includeInSearch, ct),
+                requireModify: true, token,
+                beforeSend: async (agent, states, ct) =>
+                {
+                    foreach (var state in states)
+                    {
+                        var flags = state.Flags;
+                        await SendObjectAsync(state.Id, MessageId.ObjectFlagUpdate,
+                            SimMessages.ObjectBehavior(agent.Agent, agent.Session, state.LocalId,
+                                (flags & ObjectFlags.Physics) != 0, (flags & ObjectFlags.Temporary) != 0,
+                                (flags & ObjectFlags.Phantom) != 0), ct).ConfigureAwait(false);
+                    }
+                });
+        }
+
         public async Task<WorldObjectSnapshot> DragAsync(Guid id, Vector3 destination, CancellationToken token)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
@@ -990,26 +1214,54 @@ namespace LibFopSLop.Client
             {
                 await EnsureCanMoveAsync(id, linked.Token).ConfigureAwait(false);
                 var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
-                if (state.ParentLocalId != 0)
-                {
-                    throw new ObjectException("DragRequiresRootObject", id);
-                }
                 if (state.Position is not { } start)
                 {
                     throw new ObjectException("DragPositionUnavailable", id);
                 }
 
+                // The viewer's grab tool picks any part, including a linked child in Edit Linked Parts, and sends
+                // that part's local id with the root-to-part offset in the root's frame (lltoolgrab.cpp:216-269,380-423).
+                Vector3 startWorld;
+                Vector3 cursorStart;
+                Vector3 grabOffset;
+                if (state.ParentLocalId != 0)
+                {
+                    if (TryGetRoot(id, out var foundRoot) == false)
+                    {
+                        throw new ObjectException("DragRootUnavailable", id);
+                    }
+
+                    if (foundRoot.Position is not { } rootStart || foundRoot.Rotation is not { } rootRotation || foundRoot.ParentLocalId != 0)
+                    {
+                        throw new ObjectException("DragPositionUnavailable", id);
+                    }
+
+                    // A linked child's stored Position is parent-relative; the grab tool works in region space.
+                    startWorld = rootStart + Vector3.Transform(start, rootRotation);
+                    // The viewer drags from the root center even when the pick is a part (lltoolgrab.cpp:389-392).
+                    cursorStart = rootStart;
+                    grabOffset = -start;
+                }
+                else
+                {
+                    startWorld = start;
+                    cursorStart = start;
+                    grabOffset = Vector3.Zero;
+                }
+
+                // The mouse delta that brings the grabbed point to the destination also moves the root.
+                var cursorEnd = cursorStart + (destination - startWorld);
                 var agent = login();
-                await SendObjectAsync(id, MessageId.ObjectGrab, SimMessages.ObjectGrab(agent.Agent, agent.Session, state.LocalId), linked.Token, reliable: false).ConfigureAwait(false);
+                await SendObjectAsync(id, MessageId.ObjectGrab, SimMessages.ObjectGrab(agent.Agent, agent.Session, state.LocalId, grabOffset), linked.Token, reliable: false).ConfigureAwait(false);
                 try
                 {
                     const int StepCount = 3;
                     for (var step = 1; step <= StepCount; step++)
                     {
-                        // The viewer streams grab updates while the pointer moves; a grabbed root follows the target point.
-                        var grabPosition = Vector3.Lerp(start, destination, step / (float)StepCount);
+                        // The viewer streams grab updates while the pointer moves; the grabbed part follows the target point.
+                        var grabPosition = Vector3.Lerp(cursorStart, cursorEnd, step / (float)StepCount);
                         await SendObjectAsync(id, MessageId.ObjectGrabUpdate,
-                            SimMessages.ObjectGrabUpdate(agent.Agent, agent.Session, id, Vector3.Zero, grabPosition, 50), linked.Token,
+                            SimMessages.ObjectGrabUpdate(agent.Agent, agent.Session, id, grabOffset, grabPosition, 50), linked.Token,
                             reliable: false).ConfigureAwait(false);
                         await Task.Delay(TimeSpan.FromMilliseconds(100), time, linked.Token).ConfigureAwait(false);
                     }
@@ -1019,9 +1271,10 @@ namespace LibFopSLop.Client
                     await ReleaseGrabAsync(id, state.LocalId).ConfigureAwait(false);
                 }
 
-                const float ToleranceSquared = 0.25f * 0.25f;
-                var confirmed = await ConfirmStateAsync(id, "Drag",
-                    current => current.Position is { } position && Vector3.DistanceSquared(position, destination) <= ToleranceSquared, linked.Token).ConfigureAwait(false);
+                var confirmed = state.ParentLocalId != 0
+                    ? await ConfirmLinkedWorldPositionAsync(id, destination, linked.Token).ConfigureAwait(false)
+                    : await ConfirmStateAsync(id, "Drag",
+                        current => current.Position is { } position && Vector3.DistanceSquared(position, destination) <= 0.25f * 0.25f, linked.Token).ConfigureAwait(false);
                 publish(new ObjectDraggedEvent(id, destination, confirmed));
                 return confirmed;
             }
@@ -1239,6 +1492,42 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Confirms a linked part's region position, composing the root transform with the part's parent-relative
+        /// Position. A full refresh also fetches the root so both values describe the same update window.
+        /// </summary>
+        private async Task<WorldObjectSnapshot> ConfirmLinkedWorldPositionAsync(Guid id, Vector3 expectedWorld, CancellationToken token)
+        {
+            using var deadline = new CancellationTokenSource(s_timeout, time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                while (true)
+                {
+                    var current = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                    if (current.ParentLocalId != 0
+                        && TryGetRoot(id, out var root) == true
+                        && root.Position is { } rootPosition
+                        && root.Rotation is { } rootRotation
+                        && current.Position is { } partPosition
+                        && Vector3.DistanceSquared(rootPosition + Vector3.Transform(partPosition, rootRotation), expectedWorld) <= 0.25f * 0.25f)
+                    {
+                        return current;
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), time, linked.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == false)
+            {
+                throw ReadbackTimeout(id, "Drag");
+            }
+            catch (ObjectException error) when (error.Code == "ObjectStateTimeout")
+            {
+                throw ReadbackTimeout(id, "Drag");
+            }
+        }
+
         private ObjectException ReadbackTimeout(Guid id, string operation)
         {
             var code = operation switch
@@ -1366,6 +1655,11 @@ namespace LibFopSLop.Client
                     throw new ObjectException("PermissionsRequireRootObject", id);
                 }
 
+                if ((change.Field is ObjectPermissionField.Base or ObjectPermissionField.Owner) && change.Override == false)
+                {
+                    throw new ObjectException("ObjectPermissionFieldRequiresOverride", id);
+                }
+
                 var mask = (uint)change.Mask;
                 if (change.Enabled == true && (mask & ~properties.OwnerMask) != 0)
                 {
@@ -1388,9 +1682,94 @@ namespace LibFopSLop.Client
                 }
 
                 var agent = login();
-                var body = SimMessages.ObjectPermissions(agent.Agent, agent.Session, state.LocalId, (byte)change.Field, change.Enabled, mask);
+                var body = SimMessages.ObjectPermissions(agent.Agent, agent.Session, state.LocalId, (byte)change.Field, change.Enabled, mask,
+                    change.Override);
                 await SendObjectAsync(id, MessageId.ObjectPermissions, body, linked.Token).ConfigureAwait(false);
                 return await ConfirmPropertiesAsync(id, "SetPermissions", result => PermissionMask(result, change.Field) == expectedMask, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        /// <summary>
+        /// Applies one permission change to several roots in one ObjectPermissions message per region. The viewer's
+        /// Base/Owner rows are god-only and always set HeaderData.Override.
+        /// </summary>
+        public async Task<IReadOnlyList<ObjectProperties>> SetPermissionsBatchAsync(IReadOnlyList<Guid> ids, ObjectPermissionChange change,
+            CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(ids);
+            if (ids.Count is 0 or > ObjectEditBatchLimit)
+            {
+                throw new ArgumentOutOfRangeException(nameof(ids), "Supply 1-254 objects.");
+            }
+            if ((change.Field is ObjectPermissionField.Base or ObjectPermissionField.Owner) && change.Override == false)
+            {
+                throw new ArgumentException("Base and Owner permission rows require Override.", nameof(change));
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var states = new List<WorldObjectSnapshot>(ids.Count);
+                var expected = new List<(Guid Id, uint Mask)>(ids.Count);
+                foreach (var id in ids.Distinct())
+                {
+                    var properties = await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
+                    var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                    if (state.ParentLocalId != 0)
+                    {
+                        throw new ObjectException("PermissionsRequireRootObject", id);
+                    }
+
+                    var mask = (uint)change.Mask;
+                    if (change.Enabled == true && (mask & ~properties.OwnerMask) != 0)
+                    {
+                        throw new ObjectException("ObjectPermissionNotGrantedToOwner", id);
+                    }
+                    const uint CopyAndTransfer = (uint)(ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer);
+                    if (change.Field == ObjectPermissionField.Everyone
+                        && change.Enabled == true
+                        && (change.Mask & ObjectPermissionBits.Copy) != 0
+                        && (properties.OwnerMask & CopyAndTransfer) != CopyAndTransfer)
+                    {
+                        throw new ObjectException("EveryoneCopyRequiresOwnerCopyAndTransfer", id);
+                    }
+
+                    var currentMask = PermissionMask(properties, change.Field);
+                    var expectedMask = change.Enabled == true ? currentMask | mask : currentMask & ~mask;
+                    if (change.Field == ObjectPermissionField.NextOwner && (expectedMask & CopyAndTransfer) == 0)
+                    {
+                        throw new ObjectException("NextOwnerRequiresCopyOrTransfer", id);
+                    }
+
+                    states.Add(state);
+                    expected.Add((id, expectedMask));
+                }
+
+                var agent = login();
+                foreach (var region in states.GroupBy(state => state.RegionHandle))
+                {
+                    foreach (var chunk in region.Chunk(ObjectEditBatchLimit))
+                    {
+                        var body = SimMessages.ObjectPermissions(agent.Agent, agent.Session,
+                            chunk.Select(state => (state.LocalId, (byte)change.Field, change.Enabled, (uint)change.Mask)).ToArray(),
+                            change.Override);
+                        await sendToRegion(region.Key, MessageId.ObjectPermissions, body, true, linked.Token).ConfigureAwait(false);
+                    }
+                }
+
+                var confirmed = new List<ObjectProperties>(states.Count);
+                foreach (var (id, expectedMask) in expected)
+                {
+                    confirmed.Add(await ConfirmPropertiesAsync(id, "SetPermissions",
+                        result => PermissionMask(result, change.Field) == expectedMask, linked.Token).ConfigureAwait(false));
+                }
+
+                return confirmed;
             }
             finally
             {
@@ -1402,6 +1781,8 @@ namespace LibFopSLop.Client
         {
             return field switch
             {
+                ObjectPermissionField.Base => properties.BaseMask,
+                ObjectPermissionField.Owner => properties.OwnerMask,
                 ObjectPermissionField.Group => properties.GroupMask,
                 ObjectPermissionField.Everyone => properties.EveryoneMask,
                 ObjectPermissionField.NextOwner => properties.NextOwnerMask,
@@ -1844,6 +2225,43 @@ namespace LibFopSLop.Client
             return false;
         }
 
+        /// <summary>
+        /// Composes a part's parent-relative Position and Rotation through its ancestors, matching the viewer's
+        /// getPositionAgent/getRotation for linked parts.
+        /// </summary>
+        internal bool TryGetWorldTransform(Guid id, out Vector3 position, out Quaternion rotation)
+        {
+            position = default;
+            rotation = Quaternion.Identity;
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(id, out var current) == false || current.Position is not { } partPosition)
+                {
+                    return false;
+                }
+
+                position = partPosition;
+                rotation = current.Rotation ?? Quaternion.Identity;
+                var visited = new HashSet<Guid>();
+                while (current.ParentLocalId != 0 && visited.Add(current.Id) == true)
+                {
+                    if (_localIds.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parentId) == false
+                        || _objects.TryGetValue(parentId, out var parent) == false
+                        || parent.Position is not { } parentPosition)
+                    {
+                        break;
+                    }
+
+                    var parentRotation = parent.Rotation ?? Quaternion.Identity;
+                    position = parentPosition + Vector3.Transform(position, parentRotation);
+                    rotation = parentRotation * rotation;
+                    current = parent;
+                }
+
+                return true;
+            }
+        }
+
         public void Observe(Packet packet, ulong region)
         {
             lock (_gate)
@@ -1917,11 +2335,14 @@ namespace LibFopSLop.Client
                         {
                             stateRead.TrySetResult(current);
                         }
-                        if (added == true && (current.Flags & ObjectFlags.CreateSelected) != 0
+                        if (added == true
+                            && (_creationRequireSelected == false || (current.Flags & ObjectFlags.CreateSelected) != 0)
                             && current.ParentLocalId == 0
                             && (_creationRegion == 0 || region == _creationRegion)
                             && current.Position is { } createdPosition && NearCreationRay(createdPosition) == true)
                         {
+                            // With RezSelected=false the simulator does not mark the new root as create-selected, so
+                            // identify it by the new root's position on the requested ray instead.
                             _created?.TrySetResult(current);
                         }
                     }

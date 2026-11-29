@@ -144,8 +144,6 @@ namespace LibFopSLop.Tests
                     Assert.Equal(expected, (await Assert.ThrowsAsync<ObjectException>(() => inserting)).Code);
                     return;
                 }
-                await peer.ExpectAsync(MessageId.ObjectSelect, token);
-                peer.Send(MessageId.ObjectProperties, incoming++, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
                 await peer.ExpectAsync(MessageId.GetScriptRunning, token);
                 var flag = running == true && outcome != "runtime" ? "<boolean>true</boolean>" : "<boolean>false</boolean>";
                 var reply = ScriptStateReplyXml(s_managementSpecial, flag);

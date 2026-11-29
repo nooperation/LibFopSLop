@@ -27,36 +27,27 @@ namespace LibFopSLop.Client
 
     public sealed class ObjectMaterialException : Exception
     {
-        public ObjectMaterialException(string code) : base(code)
+        public ObjectMaterialException(string code, string? detail = null) : base(code)
         {
             Code = code;
+            Detail = detail;
         }
 
         public string Code { get; }
+        public string? Detail { get; }
     }
+
+    /// <summary>One glTF override update in a batched ModifyMaterialParams request.</summary>
+    public sealed record ObjectMaterialFaceUpdate(Guid ObjectId, int Face, string GltfJson);
+
+    /// <summary>One material-asset application in a batched ModifyMaterialParams request.</summary>
+    public sealed record ObjectMaterialAssetUpdate(Guid ObjectId, int Face, Guid AssetId, string? GltfJson = null);
 
     internal sealed partial class ClientSession
     {
         public async Task SetMaterialOverrideAsync(Guid objectId, int face, string gltfJson, CancellationToken token)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ArgumentOutOfRangeException.ThrowIfNegative(face);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(face, 255);
-            ArgumentNullException.ThrowIfNull(gltfJson);
-            // A non-empty override must be a single JSON document; an empty string is the viewer's clear form.
-            if (gltfJson.Length > 0)
-            {
-                try
-                {
-                    using var document = System.Text.Json.JsonDocument.Parse(gltfJson);
-                }
-                catch (System.Text.Json.JsonException)
-                {
-                    throw new ObjectMaterialException("GltfJsonInvalid");
-                }
-            }
-
-            await QueueMaterialUpdateAsync(objectId, face, gltfJson, token).ConfigureAwait(false);
+            await SetMaterialOverridesAsync([new ObjectMaterialFaceUpdate(objectId, face, gltfJson)], token).ConfigureAwait(false);
         }
 
         public Task ClearMaterialOverrideAsync(Guid objectId, int face, CancellationToken token)
@@ -64,26 +55,128 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegative(face);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(face, 255);
-            return QueueMaterialUpdateAsync(objectId, face, string.Empty, token);
+            return SetMaterialOverridesAsync([new ObjectMaterialFaceUpdate(objectId, face, string.Empty)], token);
         }
 
-        private async Task QueueMaterialUpdateAsync(Guid objectId, int face, string gltfJson, CancellationToken token)
+        /// <summary>Applies glTF overrides to up to 255 faces in one ModifyMaterialParams request.</summary>
+        public async Task SetMaterialOverridesAsync(IReadOnlyList<ObjectMaterialFaceUpdate> updates, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(updates);
+            if (updates.Count is 0 or > 255)
+            {
+                throw new ArgumentOutOfRangeException(nameof(updates), "Supply 1-255 material updates.");
+            }
+
+            var rows = new List<LlsdXml.Map>(updates.Count);
+            foreach (var update in updates)
+            {
+                ArgumentOutOfRangeException.ThrowIfEqual(update.ObjectId, Guid.Empty);
+                ArgumentOutOfRangeException.ThrowIfNegative(update.Face);
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(update.Face, 255);
+                ValidateGltfJson(update.GltfJson);
+                rows.Add(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+                {
+                    ["object_id"] = new LlsdXml.Scalar<Guid>(update.ObjectId),
+                    ["side"] = new LlsdXml.Scalar<int>(update.Face),
+                    ["gltf_json"] = new LlsdXml.Scalar<string>(update.GltfJson),
+                }));
+            }
+
+            await ModifyMaterialParamsAsync(rows, token).ConfigureAwait(false);
+        }
+
+        /// <summary>Applies a stored material asset to one face, optionally with an override document.</summary>
+        public Task ApplyMaterialAssetAsync(Guid objectId, int face, Guid assetId, string? gltfJson, CancellationToken token)
+        {
+            return ApplyMaterialAssetsAsync([new ObjectMaterialAssetUpdate(objectId, face, assetId, gltfJson)], token);
+        }
+
+        /// <summary>Applies material assets to up to 255 faces in one ModifyMaterialParams request.</summary>
+        public async Task ApplyMaterialAssetsAsync(IReadOnlyList<ObjectMaterialAssetUpdate> updates, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(updates);
+            if (updates.Count is 0 or > 255)
+            {
+                throw new ArgumentOutOfRangeException(nameof(updates), "Supply 1-255 material updates.");
+            }
+
+            var rows = new List<LlsdXml.Map>(updates.Count);
+            foreach (var update in updates)
+            {
+                ArgumentOutOfRangeException.ThrowIfEqual(update.ObjectId, Guid.Empty);
+                ArgumentOutOfRangeException.ThrowIfNegative(update.Face);
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(update.Face, 255);
+                ArgumentOutOfRangeException.ThrowIfEqual(update.AssetId, Guid.Empty);
+                ValidateGltfJson(update.GltfJson ?? string.Empty);
+                rows.Add(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+                {
+                    ["object_id"] = new LlsdXml.Scalar<Guid>(update.ObjectId),
+                    ["side"] = new LlsdXml.Scalar<int>(update.Face),
+                    ["asset_id"] = new LlsdXml.Scalar<Guid>(update.AssetId),
+                    ["gltf_json"] = new LlsdXml.Scalar<string>(update.GltfJson ?? string.Empty),
+                }));
+            }
+
+            await ModifyMaterialParamsAsync(rows, token).ConfigureAwait(false);
+        }
+
+        private static void ValidateGltfJson(string gltfJson)
+        {
+            ArgumentNullException.ThrowIfNull(gltfJson);
+            if (gltfJson.Length == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(gltfJson);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                throw new ObjectMaterialException("GltfJsonInvalid");
+            }
+        }
+
+        private async Task ModifyMaterialParamsAsync(IReadOnlyList<LlsdXml.Map> updates, CancellationToken token)
         {
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
-            var update = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
-            {
-                ["object_id"] = new LlsdXml.Scalar<Guid>(objectId),
-                ["side"] = new LlsdXml.Scalar<int>(face),
-                ["gltf_json"] = new LlsdXml.Scalar<string>(gltfJson),
-            };
-            var body = new LlsdXml.Array([new LlsdXml.Map(update)]);
+            var body = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(
+                new LlsdXml.Array(updates.Cast<LlsdXml.Value>().ToArray())));
             try
             {
                 await WithCapabilityRefreshAsync(context, async (grants, ct) =>
                 {
-                    await http.SendCapabilityLlsdAsync(grants, "ModifyMaterialParams", body, GridErrorCode.ObjectMediaRejected, ct).ConfigureAwait(false);
+                    var response = await http.PostCapabilityWithRedirectsAsync(grants, "ModifyMaterialParams", body,
+                        LlsdXml.MediaType, 5, ct).ConfigureAwait(false);
+                    if (response.Status is < 200 or > 299)
+                    {
+                        throw new GridException(GridErrorCode.ObjectMediaRejected, response.Status);
+                    }
+
+                    if (response.Body.Length > 0)
+                    {
+                        LlsdXml.Value document;
+                        try
+                        {
+                            document = response.ReadLlsdXml();
+                        }
+                        catch (System.Xml.XmlException)
+                        {
+                            throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+                        }
+
+                        // A 200 answer with success=false is a failure; the viewer logs error.message and reports it.
+                        if (document is LlsdXml.Map map
+                            && map.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<bool> { Data: false })
+                        {
+                            var message = map.Entries.GetValueOrDefault("message") is LlsdXml.Scalar<string> text ? text.Data : null;
+                            throw new ObjectMaterialException("ModifyMaterialParamsRejected", message);
+                        }
+                    }
+
                     return true;
                 }, linked.Token).ConfigureAwait(false);
             }

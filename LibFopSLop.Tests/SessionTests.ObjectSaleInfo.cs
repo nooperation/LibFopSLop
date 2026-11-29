@@ -42,6 +42,14 @@ namespace LibFopSLop.Tests
                 Assert.False(setting.IsCompleted);
                 grid.Simulator.Send(MessageId.ObjectProperties, 108,
                     ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", saleType: (byte)ObjectSaleType.Copy, salePrice: 150));
+                // Switching from not-for-sale to for-sale also switches a default Touch click action to Buy.
+                var click = await grid.Simulator.ExpectAsync(MessageId.ObjectClickAction, token);
+                Assert.Equal(47u, BinaryPrimitives.ReadUInt32LittleEndian(click.Body.AsSpan(33)));
+                Assert.Equal((byte)ObjectClickAction.Buy, click.Body[37]);
+                grid.Simulator.Ack(109, click.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110,
+                    ObjectFull(47, s_objectId, position, ObjectFlags.None, clickAction: ObjectClickAction.Buy));
                 var confirmed = await setting;
                 Assert.Equal((byte)ObjectSaleType.Copy, confirmed.SaleType);
                 Assert.Equal(150, confirmed.SalePrice);

@@ -75,6 +75,15 @@ namespace LibFopSLop.Client
         {
             return _client.GetConnectedSession().GetScriptDefinitionsAsync(cancellationToken);
         }
+
+        /// <summary>
+        /// Reads the region's keyword files the way the viewer does: gated on SimulatorFeatures.LSLSyntaxId, preferring
+        /// ScriptDefinitions, and cached per syntax id. Null when the region publishes no syntax id.
+        /// </summary>
+        public Task<ScriptKeywordFiles?> GetKeywordsAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetScriptKeywordsAsync(cancellationToken);
+        }
         /// <summary>Reads the region's LSL keyword document (LSLSyntax capability) with its schema version.</summary>
         public Task<Protocol.Http.LslSyntaxDocument> GetLslSyntaxAsync(CancellationToken cancellationToken = default)
         {

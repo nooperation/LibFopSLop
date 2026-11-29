@@ -105,14 +105,55 @@ namespace LibFopSLop.Client
 
         public Task DetachAttachmentAsync(Guid objectId, CancellationToken token)
         {
-            return Objects.RunMutationAsync(objectId, "DetachAttachment", async ct =>
+            return DetachAttachmentsAsync([objectId], token);
+        }
+
+        /// <summary>
+        /// Detaches one or more attachments by their linkset roots, packing every root into one ObjectDetach per
+        /// region. The viewer only detaches attachment selections, never world objects (llselectmgr.cpp:5150-5153).
+        /// </summary>
+        public Task DetachAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            if (objectIds.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectIds), "Supply 1-255 objects.");
+            }
+
+            return Objects.RunMutationAsync(null, "DetachAttachment", async ct =>
             {
                 var context = GetRegionContext();
                 using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
-                var observed = Objects.GetStateSnapshot(objectId);
+                var roots = new Dictionary<Guid, (uint LocalId, ulong RegionHandle)>();
+                foreach (var objectId in objectIds.Distinct())
+                {
+                    var observed = Objects.GetStateSnapshot(objectId);
+                    if (observed.ParentLocalId == 0)
+                    {
+                        throw new ObjectException("ObjectDetachRequiresAttachment", objectId);
+                    }
+
+                    if (Objects.TryGetRoot(objectId, out var root) == false || root.ParentLocalId == 0)
+                    {
+                        throw new ObjectException("ObjectDetachRequiresAttachment", objectId);
+                    }
+
+                    roots[root.Id] = (root.LocalId, root.RegionHandle);
+                }
+
+                if (roots.Count == 0)
+                {
+                    throw new ObjectException("ObjectDetachRequiresAttachment", objectIds[0]);
+                }
+
                 var login = _login!;
-                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectDetach,
-                    SimMessages.DetachObject(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
+                foreach (var group in roots.GroupBy(entry => entry.Value.RegionHandle))
+                {
+                    var localIds = group.Select(entry => entry.Value.LocalId).ToArray();
+                    await QueueObjectPacketToRegionAsync(group.First().Key, MessageId.ObjectDetach,
+                        SimMessages.DetachObject(login.Agent, login.Session, localIds), regionStop.Token).ConfigureAwait(false);
+                }
+
                 return true;
             }, token);
         }

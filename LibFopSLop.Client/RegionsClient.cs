@@ -29,6 +29,24 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
+        /// <summary>
+        /// Computes the handle of the region containing a grid-global X/Y, matching the viewer's
+        /// <c>to_region_handle</c> (llregionhandle.h:40-64). Use it to derive <see cref="ObjectCreation.RegionHandle"/>
+        /// from a global create-ray endpoint.
+        /// </summary>
+        public static ulong HandleFromGlobal(double globalX, double globalY)
+        {
+            if (globalX < 0 || globalY < 0 || double.IsFinite(globalX) == false || double.IsFinite(globalY) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(globalX), "Grid-global coordinates must be finite and non-negative.");
+            }
+
+            var x = (uint)globalX;
+            x -= x % 256u;
+            var y = (uint)globalY;
+            y -= y % 256u;
+            return ((ulong)x << 32) | y;
+        }
         /// <summary>The active region, or null before region entry.</summary>
         public CurrentRegion? Current => _client.GetConnectedSession().CurrentRegion;
 

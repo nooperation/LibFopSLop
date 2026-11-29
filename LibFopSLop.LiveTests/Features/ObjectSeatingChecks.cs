@@ -59,6 +59,66 @@ namespace LibFopSLop.LiveTests.Features
                     WaitForParentAsync(peerStand, sitter.Avatar.Id, 0, cleanup.Token));
                 Write("StandingConfirmedByBothBots", objectId);
             }
+
+            await VerifyLinkedChildSeatAsync(owner, sitter, objectId, token);
+        }
+
+        /// <summary>The viewer sends the picked child's UUID in AgentRequestSit and the seat transform composes through the linkset.</summary>
+        private static async Task VerifyLinkedChildSeatAsync(SecondLifeClient owner, SecondLifeClient sitter, Guid rootId, CancellationToken token)
+        {
+            var root = await owner.Objects.GetStateAsync(rootId, token);
+            var rootPosition = root.Position ?? throw new LiveCheckException("ChildSeatRootPositionUnavailable");
+            Guid? childId = null;
+            try
+            {
+                var near = rootPosition + new Vector3(1.5f, 0, 0);
+                var child = await owner.Objects.CreateAsync(new ObjectCreation(near - new Vector3(0, 0, 10))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = near + new Vector3(0, 0, 2),
+                }, token);
+                childId = child.Id;
+                await owner.Objects.LinkAsync(rootId, [child.Id], token);
+                var linkedRoot = await owner.Objects.GetStateAsync(rootId, token);
+                var seat = await owner.Objects.GetStateAsync(child.Id, token);
+                if (seat.ParentLocalId != linkedRoot.LocalId)
+                {
+                    throw new LiveCheckException("ChildSeatHierarchyUnavailable");
+                }
+
+                using var observer = owner.Subscribe<AvatarChangedEvent>();
+                var seated = await sitter.Movement.SitOnAsync(child.Id, token);
+                if (seated.Id != sitter.Avatar.Id
+                    || (seated.ParentLocalId != seat.LocalId && seated.ParentLocalId != linkedRoot.LocalId))
+                {
+                    throw new LiveCheckException("ChildSeatParentMismatch");
+                }
+
+                var expectedParent = seated.ParentLocalId;
+                await WaitForParentAsync(observer, sitter.Avatar.Id, expectedParent, token);
+                Write("LinkedChildSeatConfirmedByBothBots", child.Id);
+                using var ownStand = sitter.Subscribe<AvatarChangedEvent>();
+                using var peerStand = owner.Subscribe<AvatarChangedEvent>();
+                await sitter.Movement.StandAsync(token);
+                await Task.WhenAll(WaitForParentAsync(ownStand, sitter.Avatar.Id, 0, token),
+                    WaitForParentAsync(peerStand, sitter.Avatar.Id, 0, token));
+                Write("ChildSeatStandingConfirmedByBothBots", child.Id);
+            }
+            finally
+            {
+                if (childId is { } id)
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    var child = await owner.Objects.GetStateAsync(id, cleanup.Token);
+                    if (child.ParentLocalId != 0)
+                    {
+                        await owner.Objects.UnlinkAsync([id], cleanup.Token);
+                    }
+
+                    await owner.Objects.DeleteAsync(id, cleanup.Token);
+                    Write("ChildSeatObjectRemoved", id);
+                }
+            }
         }
 
         private static async Task PrepareScriptAsync(SecondLifeClient owner, Guid objectId, string nonce, CancellationToken token)
@@ -89,8 +149,8 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
                 """;
-            var compiled = await owner.Objects.UploadScriptAsync(objectId, script.Details.Item.Id, source, running: true, cancellationToken: token);
-            if (compiled.Compiled != true || compiled.State.Running != true)
+            var (compiled, compiledState) = await ObjectScriptChecks.UploadAndObserveAsync(owner, objectId, script.Details.Item.Id, source, true, token);
+            if (compiled.Compiled != true || compiledState.Running != true)
             {
                 throw new LiveCheckException("SeatScriptCompilationUnconfirmed");
             }

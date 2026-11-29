@@ -111,12 +111,12 @@ namespace LibFopSLop.Client
         }
 
         public async Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken token,
-            ReadOnlyMemory<byte>? body, string? contentType, string? resource, bool allowRedirect = false)
+            ReadOnlyMemory<byte>? body, string? contentType, string? resource, bool allowRedirect = false, bool throwOnHttpFailure = true)
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var response = await WithCapabilityRefreshAsync(context,
-                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect),
+                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect, throwOnHttpFailure),
                 cancel.Token).ConfigureAwait(false);
             cancel.Token.ThrowIfCancellationRequested();
             return response;
@@ -263,14 +263,23 @@ namespace LibFopSLop.Client
                             continue;
                         }
 
-                        var terminal = error.HttpStatus is 401 or 403 or 404 or 410 || ++failures >= 3;
-                        _inbox.Writer.TryWrite(new QueueFailure(context, terminal, error));
-                        if (terminal)
+                        if (error.HttpStatus == 404)
                         {
+                            // The viewer treats 404 as the server cancelling this poll (lleventpoll.cpp:277-283).
+                            StopEventQueue("EventQueueCanceled", error);
                             return;
                         }
 
-                        await Task.Delay(TimeSpan.FromSeconds(3 * failures), _services.Time, token).ConfigureAwait(false);
+                        // Any other failure retries up to 15 times with a 1 + 3n-second backoff (lleventpoll.cpp:76-78,291-352).
+                        if (failures >= 15)
+                        {
+                            StopEventQueue("EventQueueFailed", error);
+                            return;
+                        }
+
+                        _inbox.Writer.TryWrite(new QueueFailure(context, false, error));
+                        await Task.Delay(TimeSpan.FromSeconds(1 + 3 * failures), _services.Time, token).ConfigureAwait(false);
+                        failures++;
                     }
                 }
             }

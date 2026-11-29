@@ -65,6 +65,89 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ProfileImageUploadFollowsHttpsRedirectsForBothStages()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var image = Convert.FromBase64String(ProfileImageFixture);
+            var assetId = Guid.Parse("22222222-3333-4444-5555-666666666666");
+            var uploads = 0;
+            grid.ProfileImageHandler = async (request, ct) =>
+            {
+                switch (request.RequestUri!.AbsolutePath)
+                {
+                    case "/profile-image":
+                        return Redirect("https://example.invalid/profile-image-redirected");
+                    case "/profile-image-redirected":
+                        return GridFixture.Ok($"<llsd><map><key>uploader</key><string>https://example.invalid/profile-image-upload-redirect</string></map></llsd>");
+                    case "/profile-image-upload-redirect":
+                        return Redirect("https://example.invalid/profile-image-upload-final");
+                    case "/profile-image-upload-final":
+                        Assert.Equal(HttpMethod.Post, request.Method);
+                        Assert.Equal("application/jp2", request.Content!.Headers.ContentType?.MediaType);
+                        Assert.Equal(image, await request.Content.ReadAsByteArrayAsync(ct));
+                        uploads++;
+                        return GridFixture.Ok($"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{assetId:D}</uuid></map></llsd>");
+                    default:
+                        throw new Xunit.Sdk.XunitException("Unexpected profile image path " + request.RequestUri.AbsolutePath);
+                }
+            };
+            grid.ResidentProfileHandler = (request, _) =>
+                Task.FromResult(GridFixture.Ok($"<llsd><map><key>id</key><uuid>{GridFixture.Agent:D}</uuid>" +
+                    $"<key>sl_image_id</key><uuid>{assetId:D}</uuid></map></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var profile = await client.Avatar.UploadProfileImageAsync(image, ProfileImageKind.SecondLife, token);
+                Assert.Equal(1, uploads);
+                Assert.Equal(assetId, profile.ImageId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+
+            static HttpResponseMessage Redirect(string location)
+            {
+                var response = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+                response.Headers.Location = new Uri(location);
+                return response;
+            }
+        }
+
+        [Fact]
+        public async Task ProfileImageUploadRejectsNonHttpsRedirects()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.ProfileImageHandler = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath == "/profile-image"
+                ? Redirect("http://example.invalid/cleartext")
+                : throw new Xunit.Sdk.XunitException("The cleartext redirect must not be followed."));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+                    client.Avatar.UploadProfileImageAsync(Convert.FromBase64String(ProfileImageFixture), ProfileImageKind.SecondLife, token));
+                Assert.Contains("HTTPS", error.Message, StringComparison.Ordinal);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+
+            static HttpResponseMessage Redirect(string location)
+            {
+                var response = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+                response.Headers.Location = new Uri(location);
+                return response;
+            }
+        }
+
+        [Fact]
         public async Task FirstLifeProfileImageUploadNamesTheFirstLifeField()
         {
             using var deadline = Watchdog();
@@ -347,35 +430,5 @@ namespace LibFopSLop.Tests
             }
         }
 
-        [Fact]
-        public async Task ProfileImageUploadRejectsRedirects()
-        {
-            using var deadline = Watchdog();
-            var token = deadline.Token;
-            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            var image = Convert.FromBase64String(ProfileImageFixture);
-            grid.ProfileImageHandler = (request, ct) =>
-            {
-                if (request.RequestUri!.AbsolutePath == "/profile-image")
-                {
-                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>uploader</key><string>https://example.invalid/profile-image-upload</string></map></llsd>"));
-                }
-
-                var redirect = new HttpResponseMessage(System.Net.HttpStatusCode.Redirect);
-                redirect.Headers.Location = new Uri("https://example.invalid/elsewhere");
-                return Task.FromResult(redirect);
-            };
-            await using var client = grid.CreateClient(enableDisplayNames: false);
-            try
-            {
-                await grid.ConnectAsync(client, token);
-                var error = await Assert.ThrowsAsync<GridException>(() => client.Avatar.UploadProfileImageAsync(image, ProfileImageKind.SecondLife, token));
-                Assert.Equal(GridErrorCode.RedirectNotSupported, error.Code);
-            }
-            finally
-            {
-                grid.Simulator.ClosePeer();
-            }
-        }
     }
 }

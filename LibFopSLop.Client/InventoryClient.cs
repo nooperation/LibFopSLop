@@ -52,6 +52,41 @@ namespace LibFopSLop.Client
             return GetConnectedSession().FetchInventoryFolderAsync(folderId, source, cancellationToken);
         }
 
+        /// <summary>Fetches a folder and up to <paramref name="depth"/> levels of children (capped at 50, as the viewer does).</summary>
+        public Task<InventoryContents> FetchFolderAsync(Guid folderId, InventorySource source, int depth, CancellationToken cancellationToken = default)
+        {
+            if (folderId == Guid.Empty)
+            {
+                throw new ArgumentException("A folder ID is required.", nameof(folderId));
+            }
+
+            return GetConnectedSession().FetchInventoryFolderAsync(folderId, source, depth, cancellationToken);
+        }
+
+        /// <summary>Fetches only the named children of a folder through the AIS children query.</summary>
+        public Task<InventoryContents> FetchSubsetAsync(Guid folderId, IReadOnlyList<Guid> children,
+            InventorySource source = InventorySource.Personal, int depth = 0, CancellationToken cancellationToken = default)
+        {
+            if (folderId == Guid.Empty)
+            {
+                throw new ArgumentException("A folder ID is required.", nameof(folderId));
+            }
+
+            return GetConnectedSession().FetchInventorySubsetAsync(folderId, children, source, depth, cancellationToken);
+        }
+
+        /// <summary>Reads a folder's links without requesting its ordinary children.</summary>
+        public Task<InventoryContents> FetchLinksAsync(Guid folderId, InventorySource source = InventorySource.Personal,
+            CancellationToken cancellationToken = default)
+        {
+            if (folderId == Guid.Empty)
+            {
+                throw new ArgumentException("A folder ID is required.", nameof(folderId));
+            }
+
+            return GetConnectedSession().FetchInventoryLinksAsync(folderId, source, cancellationToken);
+        }
+
         /// <summary>Creates an ordinary personal folder. After an ambiguous failure, fetch the parent before retrying.</summary>
         public Task<InventoryFolder> CreateFolderAsync(Guid parentId, string name, CancellationToken cancellationToken = default)
         {
@@ -247,12 +282,19 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(gesture);
             return GetConnectedSession().SavePersonalGestureAsync(itemId, gesture, cancellationToken);
         }
-        /// <summary>Updates owned copyable modifiable personal LSL source. Compilation and actual source storage are reported separately.</summary>
+        /// <summary>Updates owned copyable modifiable personal LSL source. Reports the uploader's compile answer; read the source back to confirm storage.</summary>
         public Task<PersonalScriptCompilationResult> UploadScriptAsync(Guid itemId, string source, CancellationToken cancellationToken = default)
         {
+            return UploadScriptAsync(itemId, source, "mono", cancellationToken);
+        }
+
+        /// <summary>Updates personal LSL source with the editor's compile target (lsl2, mono, luau or lsl-luau).</summary>
+        public Task<PersonalScriptCompilationResult> UploadScriptAsync(Guid itemId, string source, string target, CancellationToken cancellationToken = default)
+        {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(target);
             var bytes = ScriptSourceEncoding.Encode(source);
-            return _client.GetConnectedSession().UploadPersonalScriptSourceAsync(itemId, bytes, cancellationToken);
+            return _client.GetConnectedSession().UploadPersonalScriptSourceAsync(itemId, bytes, target, cancellationToken);
         }
 
         public Task<PersonalScriptSource> GetScriptSourceAsync(Guid itemId, CancellationToken cancellationToken = default)

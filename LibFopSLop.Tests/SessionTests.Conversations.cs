@@ -329,7 +329,8 @@ namespace LibFopSLop.Tests
 
                 var start = client.Chat.StartConferenceAsync([peer], token);
                 var startPost = await grid.ConferencePosts.Reader.ReadAsync(token);
-                Assert.Equal("start conference", startPost.Body.Descendants("string").Single().Value);
+                Assert.Equal("start conference", startPost.Body.Descendants("key").Single(key => key.Value == "method").ElementsAfterSelf().First().Value);
+                Assert.Equal("webrtc", startPost.Body.Descendants("key").Single(key => key.Value == "voice_server_type").ElementsAfterSelf().First().Value);
                 Assert.Equal(peer.ToString("D"), startPost.Body.Descendants("array").Single().Element("uuid")?.Value);
                 var temporary = startPost.Body.Descendants("key").Single(key => key.Value == "session-id").ElementsAfterSelf().First().Value;
                 startPost.Response.SetResult();
@@ -473,5 +474,108 @@ namespace LibFopSLop.Tests
             Assert.False(SimMessages.TryReadLureBucket(System.Text.Encoding.UTF8.GetBytes("1|2|3|4|5|6|7|x|A"), out _));
         }
 
+    }
+}
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public async Task ChatSessionRequestVerbsCarryTheViewerBodiesAndFallBackOnBadRequest()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var peer = Guid.Parse("00000000-0000-0000-0000-000000000042");
+            var other = Guid.Parse("00000000-0000-0000-0000-000000000043");
+            var session = Guid.Parse("00000000-0000-0000-0000-000000000044");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+
+                var p2p = client.Chat.StartP2PVoiceAsync(peer, cancellationToken: token);
+                var p2pPost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("start p2p voice", Method(p2pPost.Body));
+                Assert.Equal(peer.ToString("D"), KeyValue(p2pPost.Body, "params"));
+                Assert.Equal("webrtc", KeyValue(p2pPost.Body, "voice_server_type"));
+                p2pPost.Response.SetResult();
+                var p2pSession = await p2p;
+                Assert.Equal(KeyValue(p2pPost.Body, "session-id"), p2pSession.ToString("D"));
+
+                var invite = client.Chat.InviteToConferenceAsync(session, [other], token);
+                var invitePost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("invite", Method(invitePost.Body));
+                Assert.Equal(other.ToString("D"), invitePost.Body.Descendants("array").Single().Element("uuid")?.Value);
+                invitePost.Response.SetResult();
+                await invite;
+
+                var mute = client.Chat.MuteConferenceSpeakerAsync(session, peer, muteText: true, muteVoice: false, token);
+                var mutePost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("mute update", Method(mutePost.Body));
+                Assert.Equal(peer.ToString("D"), KeyValue(mutePost.Body, "agent_id"));
+                Assert.Equal("true", KeyValue(mutePost.Body, "text"));
+                Assert.Equal("false", KeyValue(mutePost.Body, "voice"));
+                mutePost.Response.SetResult();
+                await mute;
+
+                var moderation = client.Chat.UpdateConferenceModerationAsync(session, true, token);
+                var moderationPost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("session update", Method(moderationPost.Body));
+                Assert.Equal("true", KeyValue(moderationPost.Body, "voice"));
+                moderationPost.Response.SetResult();
+                await moderation;
+
+                using var histories = client.Subscribe<ConferenceHistoryReceivedEvent>();
+                await using var historyReader = histories.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.ConferenceReplyBody = $"<llsd><array><map><key>from_id</key><uuid>{peer:D}</uuid><key>from</key><string>Peer</string>" +
+                    "<key>message</key><string>Earlier text</string><key>time</key><integer>1234</integer></map></array></llsd>";
+                var history = client.Chat.FetchConferenceHistoryAsync(session, token);
+                var historyPost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("fetch history", Method(historyPost.Body));
+                historyPost.Response.SetResult();
+                var entry = Assert.Single(await history);
+                Assert.Equal(new ConferenceHistoryEntry(peer, "Peer", "Earlier text", 1234), entry);
+                var historyEvent = await ExpectEventAsync<ConferenceHistoryReceivedEvent>(historyReader, _ => true);
+                Assert.Equal(session, historyEvent.SessionId);
+                grid.ConferenceReplyBody = "";
+
+                var decline = client.Chat.DeclineConferenceAsync(session, p2pVoice: true, token);
+                var declinePost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("decline p2p voice", Method(declinePost.Body));
+                declinePost.Response.SetResult();
+                await decline;
+
+                grid.ConferenceFailureStatus = System.Net.HttpStatusCode.BadRequest;
+                var fallback = client.Chat.StartConferenceAsync([peer], token);
+                var fallbackPost = await grid.ConferencePosts.Reader.ReadAsync(token);
+                Assert.Equal("start conference", Method(fallbackPost.Body));
+                var temporary = KeyValue(fallbackPost.Body, "session-id");
+                fallbackPost.Response.SetResult();
+                var legacy = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(legacy.Body, out var legacyMessage, out var bucket));
+                Assert.Equal(InstantDialog.SessionConferenceStart, legacyMessage.Dialog);
+                Assert.Equal(Guid.Parse(temporary), legacyMessage.Conversation);
+                Assert.Equal(peer.ToByteArray(bigEndian: true), bucket.ToArray());
+                Assert.Equal(temporary, (await fallback).ToString("D"));
+                grid.ConferenceFailureStatus = null;
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+
+            static string Method(System.Xml.Linq.XElement body)
+            {
+                return KeyValue(body, "method");
+            }
+
+            static string KeyValue(System.Xml.Linq.XElement body, string key)
+            {
+                return body.Descendants("key").First(element => element.Value == key).ElementsAfterSelf().First().Value;
+            }
+        }
     }
 }

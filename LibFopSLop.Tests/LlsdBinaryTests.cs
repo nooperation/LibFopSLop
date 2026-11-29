@@ -94,5 +94,26 @@ namespace LibFopSLop.Tests
             var files = await http.GetScriptDefinitionsAsync(grants, token);
             Assert.Equal("keywords"u8.ToArray(), Assert.Single(files).Value);
         }
+
+        [Fact]
+        public async Task ScriptDefinitionsAcceptsXmlTextAndTreatsAMissingFilesMapAsNoUpdate()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["ScriptDefinitions"] = new("https://example.invalid/defs") });
+            var textMode = true;
+            using var http = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(textMode
+                    ? "<llsd><map><key>files</key><map><key>lsl_keywords.xml</key><string>keyword text</string></map></map></llsd>"
+                    : "<llsd><map><key>other</key><integer>1</integer></map></llsd>", System.Text.Encoding.UTF8, "application/xml"),
+            })));
+
+            var files = await http.GetScriptDefinitionsAsync(grants, token);
+            Assert.Equal("keyword text"u8.ToArray(), Assert.Single(files).Value);
+
+            // A document without the files map is a warning in the viewer, not a failed fetch.
+            textMode = false;
+            Assert.Empty(await http.GetScriptDefinitionsAsync(grants, token));
+        }
     }
 }

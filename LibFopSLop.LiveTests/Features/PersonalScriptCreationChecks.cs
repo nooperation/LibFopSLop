@@ -31,7 +31,7 @@ namespace LibFopSLop.LiveTests.Features
                     var source = $"// LibFopSLop new personal script {nonce}\ndefault {{ state_entry() {{ }} }}\n";
                     var compiled = await client.Inventory.UploadScriptAsync(item.Id, source, token);
                     var stored = await client.Inventory.GetScriptSourceAsync(item.Id, token);
-                    if (compiled.Compiled != true || compiled.SourceStored != true || stored.AssetId != compiled.UploadedAssetId || stored.Source != source)
+                    if (compiled.Compiled != true || stored.AssetId != compiled.UploadedAssetId || stored.Source != source)
                     {
                         throw new LiveCheckException("CreatedPersonalScriptCompileOrSourceUnconfirmed");
                     }

@@ -10,7 +10,7 @@ namespace LibFopSLop.Tests
         {
             "UpdateGestureTaskInventory",
             "UpdateMaterialTaskInventory",
-            "UpdateSettingsTaskInventory",
+            "UpdateSettingsAgentInventory",
         };
 
         [Theory]
@@ -45,7 +45,7 @@ namespace LibFopSLop.Tests
             {
                 "UpdateGestureTaskInventory" => await http.UploadGestureTaskAsync(grants, GridFixture.Agent, GridFixture.Session, asset, token),
                 "UpdateMaterialTaskInventory" => await http.UploadMaterialTaskAsync(grants, GridFixture.Agent, GridFixture.Session, asset, token),
-                _ => await http.UploadSettingsTaskAsync(grants, GridFixture.Agent, GridFixture.Session, asset, token),
+                _ => await http.UploadTaskSettingsAsync(grants, GridFixture.Agent, GridFixture.Session, asset, token),
             };
             Assert.Equal(2, calls);
             Assert.Equal(GridFixture.Session, uploaded);
@@ -67,7 +67,7 @@ namespace LibFopSLop.Tests
             {
                 "UpdateGestureTaskInventory" => http.UploadGestureTaskAsync(other, GridFixture.Agent, GridFixture.Session, new byte[] { 1 }, token),
                 "UpdateMaterialTaskInventory" => http.UploadMaterialTaskAsync(other, GridFixture.Agent, GridFixture.Session, new byte[] { 1 }, token),
-                _ => http.UploadSettingsTaskAsync(other, GridFixture.Agent, GridFixture.Session, new byte[] { 1 }, token),
+                _ => http.UploadTaskSettingsAsync(other, GridFixture.Agent, GridFixture.Session, new byte[] { 1 }, token),
             });
             Assert.Equal(GridErrorCode.CapabilityNotGranted, error.Code);
             _ = grants;

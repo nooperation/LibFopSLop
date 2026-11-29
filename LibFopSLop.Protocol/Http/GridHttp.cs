@@ -13,6 +13,9 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>Local UDP port announced to capabilities that bind uploads to the agent's circuit.</summary>
         public int? UdpListenPort { get; set; }
 
+        /// <summary>Delay used by capability retry loops (the viewer's media retry is 5 s); offline tests replace it.</summary>
+        public Func<TimeSpan, CancellationToken, Task> DelayAsync { get; set; } = Task.Delay;
+
         public GridHttp() : this(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -213,7 +216,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location)> SendAsync(HttpRequestMessage request, string? accept,
-            CancellationToken ct, bool headersOnly = false, bool allowRedirect = false)
+            CancellationToken ct, bool headersOnly = false, bool allowRedirect = false, bool throwOnHttpFailure = true)
         {
             if (accept is not null)
             {
@@ -242,10 +245,16 @@ namespace LibFopSLop.Protocol.Http
                         return ([], status, null, response.Headers.Location);
                     }
 
+                    if (throwOnHttpFailure == false)
+                    {
+                        // Callers such as RequestTaskInventory treat 304 as a valid unchanged answer.
+                        return ([], status, null, response.Headers.Location);
+                    }
+
                     throw new GridException(GridErrorCode.RedirectNotSupported, httpStatus: status);
                 }
 
-                if (!response.IsSuccessStatusCode)
+                if (!response.IsSuccessStatusCode && throwOnHttpFailure == true)
                 {
                     throw new GridException(GridErrorCode.HttpFailure, httpStatus: status);
                 }

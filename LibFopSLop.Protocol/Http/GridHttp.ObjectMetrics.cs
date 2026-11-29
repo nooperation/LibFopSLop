@@ -1,9 +1,22 @@
 using System.Text;
+using System.Xml;
 
 namespace LibFopSLop.Protocol.Http
 {
     /// <summary>Server-computed resource weights for one object from the GetObjectCost capability.</summary>
     public sealed record ServerObjectCost(Guid ObjectId, float ResourceCost, float LinkedSetResourceCost, float PhysicsCost, float LinkedSetPhysicsCost);
+
+    /// <summary>
+    /// One requested object's outcome from GetObjectCost. The viewer reports every requested id as failed when the
+    /// answer carries an application error and reports a failure for an id missing from a successful answer
+    /// (llviewerobjectlist.cpp:1096-1139).
+    /// </summary>
+    public sealed record ObjectCostFetch(Guid ObjectId, ServerObjectCost? Cost, string? ErrorIdentifier, string? ErrorMessage)
+    {
+        public bool Succeeded => Cost is not null;
+    }
+
+    internal sealed record CapabilityError(string? Identifier, string? Message);
 
     /// <summary>The selected-roots or selected-prims totals from the ResourceCostSelected capability.</summary>
     public sealed record SelectionCost(float Physics, float Streaming, float Simulation);
@@ -12,6 +25,16 @@ namespace LibFopSLop.Protocol.Http
     {
         /// <summary>Reads the server weights for several objects with GetObjectCost, keyed by the requested ids.</summary>
         public async Task<IReadOnlyList<ServerObjectCost>> GetObjectCostsAsync(RegionCapabilities grants, IReadOnlyList<Guid> objectIds, CancellationToken token)
+        {
+            var rows = await GetObjectCostResultsAsync(grants, objectIds, token).ConfigureAwait(false);
+            return rows.Where(row => row.Cost is not null).Select(row => row.Cost!).ToArray();
+        }
+
+        /// <summary>
+        /// Reads the server weights per requested id. Application-level errors and ids missing from the answer are
+        /// reported as failed rows, as the viewer does, instead of aborting the whole request.
+        /// </summary>
+        public async Task<IReadOnlyList<ObjectCostFetch>> GetObjectCostResultsAsync(RegionCapabilities grants, IReadOnlyList<Guid> objectIds, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
             if (objectIds.Count == 0)
@@ -25,29 +48,52 @@ namespace LibFopSLop.Protocol.Http
             });
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(request));
             var response = await SendCapabilityAsync(grants, "GetObjectCost", HttpMethod.Post, token, body, LlsdXml.MediaType).ConfigureAwait(false);
-            if (response.ReadLlsdXml() is not LlsdXml.Map map)
+            LlsdXml.Map? map = null;
+            if (response.Status is >= 200 and <= 299 && response.Body.Length > 0)
             {
-                throw InvalidCapability(response.Status);
+                try
+                {
+                    map = response.ReadLlsdXml() as LlsdXml.Map;
+                }
+                catch (XmlException)
+                {
+                    map = null;
+                }
             }
 
-            if (Field(map, "error") is not null)
+            var error = map is null ? null : ReadCapabilityError(map);
+            if (response.Status is < 200 or > 299 || map is null || error is not null)
             {
-                throw new GridException(GridErrorCode.ObjectCostRequestRejected, response.Status);
+                return objectIds
+                    .Select(id => new ObjectCostFetch(id, null, error?.Identifier ?? "ObjectCostFetchFailure", error?.Message))
+                    .ToArray();
             }
 
-            var rows = new List<ServerObjectCost>(objectIds.Count);
+            var rows = new List<ObjectCostFetch>(objectIds.Count);
             foreach (var objectId in objectIds)
             {
                 if (Field(map, objectId.ToString("D")) is not LlsdXml.Map row)
                 {
+                    rows.Add(new ObjectCostFetch(objectId, null, "ObjectCostDataMissing", null));
                     continue;
                 }
 
-                rows.Add(new ServerObjectCost(objectId, Real(row, "resource_cost", response.Status), Real(row, "linked_set_resource_cost", response.Status),
-                    Real(row, "physics_cost", response.Status), Real(row, "linked_set_physics_cost", response.Status)));
+                rows.Add(new ObjectCostFetch(objectId, new ServerObjectCost(objectId, Real(row, "resource_cost", response.Status),
+                    Real(row, "linked_set_resource_cost", response.Status), Real(row, "physics_cost", response.Status),
+                    Real(row, "linked_set_physics_cost", response.Status)), null, null));
             }
 
             return rows;
+        }
+
+        internal static CapabilityError? ReadCapabilityError(LlsdXml.Map map)
+        {
+            if (Field(map, "error") is not LlsdXml.Map error)
+            {
+                return null;
+            }
+
+            return new CapabilityError(Text(error, "identifier"), Text(error, "message"));
         }
 
         /// <summary>

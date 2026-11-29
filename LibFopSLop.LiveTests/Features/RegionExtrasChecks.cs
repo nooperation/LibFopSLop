@@ -10,6 +10,7 @@ namespace LibFopSLop.LiveTests.Features
             using var economies = owner.Subscribe<RegionEconomyEvent>();
             using var telehubs = owner.Subscribe<RegionTelehubEvent>();
             using var simStatsEvents = owner.Subscribe<SimStatsReceivedEvent>();
+            using var covenantTextEvents = owner.Subscribe<EstateCovenantTextEvent>();
             // Both messages are simulator-initiated, so this waits a bounded window instead of requesting them. A region may
             // legitimately never send either one, which is reported rather than treated as a failure.
             var economy = (await TryWaitAsync(economies, TimeSpan.FromSeconds(20), token))?.Economy ?? owner.Regions.Economy;
@@ -27,8 +28,11 @@ namespace LibFopSLop.LiveTests.Features
 
             string covenantTextCode;
             var covenantTextLength = 0;
+            EstateCovenantTextEvent? automaticCovenantText = null;
             if (covenant?.HasCovenant == true)
             {
+                // The viewer starts the estate transfer as soon as the reply names a covenant.
+                automaticCovenantText = await TryWaitAsync(covenantTextEvents, TimeSpan.FromSeconds(35), token);
                 try
                 {
                     var text = await owner.Parcels.GetCovenantTextAsync(token).WaitAsync(TimeSpan.FromSeconds(35), token);
@@ -165,6 +169,8 @@ namespace LibFopSLop.LiveTests.Features
                 estateOwner = covenant?.EstateOwnerId,
                 covenantTextCode,
                 covenantTextLength,
+                covenantTextAutoCode = automaticCovenantText is null ? "EstateCovenantTextAutoNotObserved" : "EstateCovenantTextAutoReceived",
+                covenantTextAutoLength = automaticCovenantText?.Text.Length,
             }));
         }
 

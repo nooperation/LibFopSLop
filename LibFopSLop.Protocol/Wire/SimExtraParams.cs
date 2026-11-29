@@ -24,6 +24,20 @@ namespace LibFopSLop.Protocol.Wire
 
     public sealed record SimLightImageParams(Guid TextureId, Vector3 Direction);
 
+    /// <summary>ExtendedMesh flags (LLExtendedMeshParams::ANIMATED_MESH_ENABLED_FLAG).</summary>
+    public sealed record SimExtendedMeshParams(uint Flags)
+    {
+        public const uint AnimatedMeshEnabled = 0x1;
+    }
+
+    /// <summary>ReflectionProbe parameters; flags are box volume 0x1, dynamic 0x2 and mirror 0x4.</summary>
+    public sealed record SimReflectionProbeParams(float Ambiance, float ClipDistance, byte Flags)
+    {
+        public const byte BoxVolume = 0x01;
+        public const byte Dynamic = 0x02;
+        public const byte Mirror = 0x04;
+    }
+
     /// <summary>The extra parameters a full object update reported as in use. Absent entries are not in use.</summary>
     public sealed record SimExtraParams
     {
@@ -31,8 +45,11 @@ namespace LibFopSLop.Protocol.Wire
         public SimFlexibleParams? Flexible { get; init; }
         public SimSculptParams? Sculpt { get; init; }
         public SimLightImageParams? LightImage { get; init; }
+        public SimExtendedMeshParams? ExtendedMesh { get; init; }
+        public SimReflectionProbeParams? ReflectionProbe { get; init; }
 
-        public bool IsEmpty => Light is null && Flexible is null && Sculpt is null && LightImage is null;
+        public bool IsEmpty => Light is null && Flexible is null && Sculpt is null && LightImage is null
+            && ExtendedMesh is null && ReflectionProbe is null;
 
         public override string ToString()
         {
@@ -46,6 +63,8 @@ namespace LibFopSLop.Protocol.Wire
         private const int FlexibleSize = 16;
         private const int SculptSize = 17;
         private const int LightImageSize = 28;
+        private const int ExtendedMeshSize = 4;
+        private const int ReflectionProbeSize = 9;
         private const int ExtraParamRowHeaderSize = sizeof(ushort) + sizeof(int);
 
         internal static byte[] ObjectExtraParams(Guid agent, Guid session, uint localId, SimExtraParamType type, bool inUse, ReadOnlySpan<byte> data)
@@ -113,6 +132,22 @@ namespace LibFopSLop.Protocol.Wire
             return data;
         }
 
+        internal static byte[] EncodeExtendedMesh(SimExtendedMeshParams extendedMesh)
+        {
+            var data = new byte[ExtendedMeshSize];
+            BinaryPrimitives.WriteUInt32LittleEndian(data, extendedMesh.Flags);
+            return data;
+        }
+
+        internal static byte[] EncodeReflectionProbe(SimReflectionProbeParams probe)
+        {
+            var data = new byte[ReflectionProbeSize];
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(0), probe.Ambiance);
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(4), probe.ClipDistance);
+            data[8] = probe.Flags;
+            return data;
+        }
+
         private static byte QuantizeFlexible(float value, float minimum, float maximum, string name)
         {
             if (float.IsFinite(value) == false || value < minimum || value > maximum)
@@ -137,6 +172,8 @@ namespace LibFopSLop.Protocol.Wire
             SimFlexibleParams? flexible = null;
             SimSculptParams? sculpt = null;
             SimLightImageParams? lightImage = null;
+            SimExtendedMeshParams? extendedMesh = null;
+            SimReflectionProbeParams? reflectionProbe = null;
             for (var index = 0; index < count; index++)
             {
                 if (tail.Length < ExtraParamRowHeaderSize)
@@ -171,6 +208,14 @@ namespace LibFopSLop.Protocol.Wire
                                 BinaryPrimitives.ReadSingleLittleEndian(payload[20..]),
                                 BinaryPrimitives.ReadSingleLittleEndian(payload[24..])));
                         break;
+                    case SimExtraParamType.ExtendedMesh when length == ExtendedMeshSize:
+                        extendedMesh = new SimExtendedMeshParams(BinaryPrimitives.ReadUInt32LittleEndian(payload));
+                        break;
+                    case SimExtraParamType.ReflectionProbe when length == ReflectionProbeSize:
+                        reflectionProbe = new SimReflectionProbeParams(
+                            BinaryPrimitives.ReadSingleLittleEndian(payload),
+                            BinaryPrimitives.ReadSingleLittleEndian(payload[4..]), payload[8]);
+                        break;
                 }
             }
 
@@ -180,6 +225,8 @@ namespace LibFopSLop.Protocol.Wire
                 Flexible = flexible,
                 Sculpt = sculpt,
                 LightImage = lightImage,
+                ExtendedMesh = extendedMesh,
+                ReflectionProbe = reflectionProbe,
             };
             return true;
         }

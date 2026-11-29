@@ -6,6 +6,39 @@ namespace LibFopSLop.Tests
     public sealed partial class SessionTests
     {
         [Fact]
+        public async Task EventQueueRetriesUnexpectedFailuresBeyondThreeWithIncreasingBackoff()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var poll = await grid.Polls.Reader.ReadAsync(token);
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    Assert.Equal("undef", poll.Ack.Name.LocalName);
+                    poll.Batch.SetException(new HttpRequestException(null, null, System.Net.HttpStatusCode.InternalServerError));
+                    var wait = TimeSpan.FromSeconds(1 + 3 * attempt);
+                    await WaitForAsync(() => grid.Clock.HasOneShotTimer(wait), token);
+                    grid.Clock.Advance(wait);
+                    poll = await grid.Polls.Reader.ReadAsync(token);
+                }
+
+                // Five retries are past the old three-failure limit; the queue is still polling.
+                var logout = client.DisconnectAsync(token);
+                await grid.Simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                await poll.Canceled.Task.WaitAsync(token);
+                grid.Simulator.Send(MessageId.LogoutReply, 104, LogoutBody());
+                Assert.Equal(LogoutOutcome.PeerConfirmed, await logout);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+        [Fact]
         public async Task EventInfoRequestReturnsTheEventRecordAndIgnoresForeignReplies()
         {
             using var deadline = Watchdog();

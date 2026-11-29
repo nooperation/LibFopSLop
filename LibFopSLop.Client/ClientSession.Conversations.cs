@@ -6,6 +6,14 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>One chat-server history row; entries arrive oldest to newest.</summary>
+    public sealed record ConferenceHistoryEntry(Guid FromId, string From, string Text, int Time);
+
+    public sealed record ConferenceHistoryReceivedEvent(Guid SessionId, IReadOnlyList<ConferenceHistoryEntry> Entries) : ClientEvent;
+
+    /// <summary>The accept-invitation reply body carries the session's speaker state; the viewer seeds its speaker manager from it.</summary>
+    public sealed record ConferenceInvitationAcceptedEvent(Guid SessionId, LlsdXml.Value? Speakers) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         private readonly string _accountName;
@@ -102,6 +110,12 @@ namespace LibFopSLop.Client
 
         public async Task<Guid> StartConferenceAsync(Guid[] invitees, CancellationToken token)
         {
+            ArgumentNullException.ThrowIfNull(invitees);
+            if (invitees.Length == 0)
+            {
+                throw new ConferenceException("ConferenceInviteesRequired");
+            }
+
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             await _queueReady.Task.WaitAsync(TimeSpan.FromSeconds(35), stop.Token).ConfigureAwait(false);
@@ -118,14 +132,168 @@ namespace LibFopSLop.Client
                 var fields = new Dictionary<string, LlsdXml.Value>
                 {
                     ["params"] = new LlsdXml.Array(invitees.Select(id => (LlsdXml.Value)new LlsdXml.Scalar<Guid>(id)).ToArray()),
+                    ["alt_params"] = VoiceServerTypes(),
                 };
-                await PostConferenceAsync("start conference", temporaryId, fields, stop.Token).ConfigureAwait(false);
+                try
+                {
+                    await PostConferenceAsync("start conference", temporaryId, fields, stop.Token).ConfigureAwait(false);
+                }
+                catch (GridException error) when (error.HttpStatus == 400)
+                {
+                    // The viewer falls back to the deprecated IM conference start on a 400 (llimview.cpp:456-470).
+                    var bucket = new byte[invitees.Length * 16];
+                    for (var index = 0; index < invitees.Length; index++)
+                    {
+                        invitees[index].TryWriteBytes(bucket.AsSpan(index * 16, 16), bigEndian: true, out _);
+                    }
+
+                    await QueueGroupInstantAsync(invitees[0], temporaryId, InstantDialog.SessionConferenceStart, _accountName,
+                        string.Empty, bucket, stop.Token).ConfigureAwait(false);
+                    return temporaryId;
+                }
+
                 return await reply.Task.WaitAsync(TimeSpan.FromSeconds(20), stop.Token).ConfigureAwait(false);
             }
             finally
             {
                 _conferenceStarts.TryRemove(temporaryId, out _);
             }
+        }
+
+        /// <summary>Starts a WebRTC-style p2p voice session; HTTP 400 means the target session does not exist.</summary>
+        public async Task<Guid> StartP2PVoiceAsync(Guid otherParticipant, string voiceServerType, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(otherParticipant, Guid.Empty);
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
+            var sessionId = Guid.NewGuid();
+            var fields = new Dictionary<string, LlsdXml.Value>
+            {
+                ["params"] = new LlsdXml.Scalar<Guid>(otherParticipant),
+                ["alt_params"] = VoiceServerTypes(voiceServerType),
+            };
+            try
+            {
+                await PostConferenceAsync("start p2p voice", sessionId, fields, stop.Token).ConfigureAwait(false);
+            }
+            catch (GridException error) when (error.HttpStatus == 400)
+            {
+                throw new ConferenceException("SessionDoesNotExist");
+            }
+
+            return sessionId;
+        }
+
+        public Task InviteToConferenceAsync(Guid sessionId, IReadOnlyList<Guid> invitees, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(invitees);
+            if (invitees.Count == 0)
+            {
+                throw new ArgumentException("At least one invitee is required.", nameof(invitees));
+            }
+
+            var fields = new Dictionary<string, LlsdXml.Value>
+            {
+                ["params"] = new LlsdXml.Array(invitees.Select(id => (LlsdXml.Value)new LlsdXml.Scalar<Guid>(id)).ToArray()),
+            };
+            return PostConferenceAsync("invite", sessionId, fields, token);
+        }
+
+        public Task MuteConferenceSpeakerAsync(Guid sessionId, Guid speakerId, bool? muteText, bool? muteVoice, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(speakerId, Guid.Empty);
+            if (muteText is null && muteVoice is null)
+            {
+                throw new ArgumentException("Supply at least one mute channel.", nameof(muteText));
+            }
+
+            var muteInfo = new Dictionary<string, LlsdXml.Value>();
+            if (muteText is { } text)
+            {
+                muteInfo["text"] = new LlsdXml.Scalar<bool>(text);
+            }
+            if (muteVoice is { } voice)
+            {
+                muteInfo["voice"] = new LlsdXml.Scalar<bool>(voice);
+            }
+
+            var fields = new Dictionary<string, LlsdXml.Value>
+            {
+                ["params"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+                {
+                    ["agent_id"] = new LlsdXml.Scalar<Guid>(speakerId),
+                    ["mute_info"] = new LlsdXml.Map(muteInfo),
+                }),
+            };
+            return PostConferenceAsync("mute update", sessionId, fields, token);
+        }
+
+        public Task UpdateConferenceModerationAsync(Guid sessionId, bool disallowVoice, CancellationToken token)
+        {
+            var fields = new Dictionary<string, LlsdXml.Value>
+            {
+                ["params"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+                {
+                    ["update_info"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+                    {
+                        ["moderated_mode"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+                        {
+                            ["voice"] = new LlsdXml.Scalar<bool>(disallowVoice),
+                        }),
+                    }),
+                }),
+            };
+            return PostConferenceAsync("session update", sessionId, fields, token);
+        }
+
+        public Task DeclineConferenceAsync(Guid sessionId, bool p2pVoice, CancellationToken token)
+        {
+            var fields = new Dictionary<string, LlsdXml.Value>();
+            return PostConferenceAsync(p2pVoice == true ? "decline p2p voice" : "decline invitation", sessionId, fields, token);
+        }
+
+        /// <summary>Fetches chat-server history; entries are ordered oldest to newest as the viewer assumes.</summary>
+        public async Task<IReadOnlyList<ConferenceHistoryEntry>> FetchConferenceHistoryAsync(Guid sessionId, CancellationToken token)
+        {
+            var fields = new Dictionary<string, LlsdXml.Value>();
+            var response = await PostConferenceAsync("fetch history", sessionId, fields, token).ConfigureAwait(false);
+            var entries = new List<ConferenceHistoryEntry>();
+            if (response.Body.Length > 0)
+            {
+                var document = response.ReadLlsdXml();
+                if (document is LlsdXml.Array array)
+                {
+                    foreach (var item in array.Items)
+                    {
+                        if (item is not LlsdXml.Map map)
+                        {
+                            continue;
+                        }
+
+                        var fromId = InventoryAis.Field(map, "from_id") is LlsdXml.Scalar<Guid> id ? id.Data : Guid.Empty;
+                        var text = InventoryAis.Field(map, "message") is LlsdXml.Scalar<string> message ? message.Data : string.Empty;
+                        var from = InventoryAis.Field(map, "from") is LlsdXml.Scalar<string> name ? name.Data : string.Empty;
+                        var time = InventoryAis.Field(map, "time") switch
+                        {
+                            LlsdXml.Scalar<int> number => number.Data,
+                            LlsdXml.Scalar<double> real => (int)real.Data,
+                            _ => 0,
+                        };
+                        entries.Add(new ConferenceHistoryEntry(fromId, from, text, time));
+                    }
+                }
+            }
+
+            _events.TryWrite(new ConferenceHistoryReceivedEvent(sessionId, entries.AsReadOnly()));
+            return entries.AsReadOnly();
+        }
+
+        private static LlsdXml.Map VoiceServerTypes(string voiceServerType = "webrtc")
+        {
+            return new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["voice_server_type"] = new LlsdXml.Scalar<string>(voiceServerType),
+            });
         }
 
         public async Task AcceptConferenceAsync(Guid id, CancellationToken token)
@@ -138,7 +306,20 @@ namespace LibFopSLop.Client
 
             try
             {
-                await PostConferenceAsync("accept invitation", id, new Dictionary<string, LlsdXml.Value>(), token).ConfigureAwait(false);
+                var response = await PostConferenceAsync("accept invitation", id, new Dictionary<string, LlsdXml.Value>(), token).ConfigureAwait(false);
+                LlsdXml.Value? speakers = null;
+                if (response.Body.Length > 0)
+                {
+                    try
+                    {
+                        speakers = response.ReadLlsdXml();
+                    }
+                    catch (System.Xml.XmlException)
+                    {
+                    }
+                }
+
+                _events.TryWrite(new ConferenceInvitationAcceptedEvent(id, speakers));
                 if (!_conferences.TryUpdate(id, ConferenceState.Joined, ConferenceState.Accepting))
                 {
                     throw new ConferenceException("ConferenceClosed");

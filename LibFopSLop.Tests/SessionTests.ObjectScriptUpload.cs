@@ -48,19 +48,23 @@ namespace LibFopSLop.Tests
                 var uploading = client.Objects.UploadScriptAsync(s_objectId, itemId, "default { state_entry() {} }", running: true, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
-                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
-                await grid.Simulator.ExpectAsync(MessageId.GetScriptRunning, token);
-                Assert.False(uploading.IsCompleted);
-                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1, ScriptStateReplyXml(itemId, "<boolean>true</boolean>")));
                 var result = await uploading;
                 Assert.Equal(compiled, result.Compiled);
                 Assert.Equal(uploadedAsset, result.AssetId);
                 Assert.Equal(compiled == true ? 0 : 1, result.Errors.Count);
-                Assert.True(result.State.Running);
-                Assert.True(result.State.Mono);
+
+                // Matching the viewer's save path, the upload result does not wait for or query script state.
+                Assert.Null(result.State);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.GetScriptRunning, TimeSpan.FromMilliseconds(200), token));
                 Assert.Equal(2, posts);
-                Assert.Equal(2, reads);
+                Assert.Equal(1, reads);
+
+                var stateTask = client.Objects.GetScriptStateAsync(s_objectId, itemId, token);
+                await grid.Simulator.ExpectAsync(MessageId.GetScriptRunning, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1, ScriptStateReplyXml(itemId, "<boolean>true</boolean>")));
+                var state = await stateTask;
+                Assert.True(state.Running);
+                Assert.True(state.Mono);
             }
             finally
             {

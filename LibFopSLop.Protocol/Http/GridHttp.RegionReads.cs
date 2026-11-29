@@ -143,20 +143,28 @@ namespace LibFopSLop.Protocol.Http
             var document = LlsdBinary.IsBinary(payload)
                 ? LlsdBinary.Read(payload)
                 : LlsdXml.Read(System.Xml.Linq.XDocument.Parse(new System.Text.UTF8Encoding(false, true).GetString(payload)));
-            if (document is not LlsdXml.Map map || Field(map, "files") is not LlsdXml.Map files)
+            if (document is not LlsdXml.Map map)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+            }
+
+            // The viewer warns and keeps its previous definitions when the files map is absent or malformed.
+            if (Field(map, "files") is not LlsdXml.Map files)
+            {
+                return new Dictionary<string, byte[]>(StringComparer.Ordinal);
             }
 
             var content = new Dictionary<string, byte[]>(files.Entries.Count, StringComparer.Ordinal);
             foreach (var entry in files.Entries)
             {
-                if (entry.Value is not LlsdXml.Scalar<ReadOnlyMemory<byte>> binary)
+                // The viewer caches any LLSD value: binary blobs are written raw and text or structured values are
+                // serialized as LLSD XML (llsyntaxid.cpp:333-357).
+                content[entry.Key] = entry.Value switch
                 {
-                    throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
-                }
-
-                content[entry.Key] = binary.Data.ToArray();
+                    LlsdXml.Scalar<ReadOnlyMemory<byte>> binary => binary.Data.ToArray(),
+                    LlsdXml.Scalar<string> text => System.Text.Encoding.UTF8.GetBytes(text.Data),
+                    _ => System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(entry.Value)),
+                };
             }
 
             return content;

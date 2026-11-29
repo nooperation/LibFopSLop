@@ -68,6 +68,115 @@ namespace LibFopSLop.Tests
             Assert.Equal(compiled == true ? 0 : 1, result.ErrorCount);
         }
 
+        [Fact]
+        public async Task ScriptUploadSendsTheSelectedCompileTargetAndExperience()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var experience = new Guid("aaaa0000-0000-0000-0000-000000000001");
+            var grants = new RegionCapabilities(new Dictionary<string, Uri>
+            {
+                ["UpdateScriptTask"] = new("https://example.invalid/script-update"),
+                ["UpdateScriptAgent"] = new("https://example.invalid/script-update"),
+            });
+            using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/script-update")
+                {
+                    var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                    if (body.Entries.ContainsKey("task_id") == true)
+                    {
+                        Assert.Equal("lsl-luau", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["target"]).Data);
+                        Assert.Equal(experience, Assert.IsType<LlsdXml.Scalar<Guid>>(body.Entries["experience"]).Data);
+                        Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(body.Entries["is_script_running"]).Data);
+                    }
+                    else
+                    {
+                        Assert.Equal("luau", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["target"]).Data);
+                    }
+
+                    return GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/script-uploader</uri></map></llsd>");
+                }
+
+                return GridFixture.Ok($"<llsd><map><key>state</key><string>complete</string><key>compiled</key><boolean>true</boolean><key>new_asset</key><uuid>{GridFixture.Agent:D}</uuid></map></llsd>");
+            }));
+
+            _ = await http.UploadTaskScriptAsync(grants, GridFixture.Agent, GridFixture.Session, true, "lsl-luau", experience, "x"u8.ToArray(), token);
+            _ = await http.UploadPersonalScriptAsync(grants, GridFixture.Session, "luau", "x"u8.ToArray(), token);
+        }
+
+        [Fact]
+        public async Task ScriptUploadRetriesAFailedStageTwoWithAFreshUploader()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var offers = 0;
+            var uploads = 0;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["UpdateScriptAgent"] = new("https://example.invalid/script-update") });
+            using var http = new GridHttp(new StubHttpHandler((request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/script-update")
+                {
+                    offers++;
+                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/script-uploader</uri></map></llsd>"));
+                }
+
+                uploads++;
+                if (uploads < 3)
+                {
+                    return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError));
+                }
+
+                return Task.FromResult(GridFixture.Ok($"<llsd><map><key>state</key><string>complete</string><key>compiled</key><boolean>true</boolean><key>new_asset</key><uuid>{GridFixture.Agent:D}</uuid></map></llsd>"));
+            }))
+            {
+                DelayAsync = (_, _) => Task.CompletedTask,
+            };
+
+            var result = await http.UploadPersonalScriptAsync(grants, GridFixture.Session, "x"u8.ToArray(), token);
+            Assert.True(result.Compiled);
+            Assert.Equal(3, offers);
+            Assert.Equal(3, uploads);
+        }
+
+        [Fact]
+        public async Task ScriptUploadTreatsAMissingCompiledFlagAsCompileFailure()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["UpdateScriptAgent"] = new("https://example.invalid/script-update") });
+            using var http = new GridHttp(new StubHttpHandler((request, _) => Task.FromResult(request.RequestUri!.AbsolutePath == "/script-update"
+                ? GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/script-uploader</uri></map></llsd>")
+                : GridFixture.Ok("<llsd><map><key>state</key><string>complete</string></map></llsd>"))));
+
+            var result = await http.UploadPersonalScriptAsync(grants, GridFixture.Session, "x"u8.ToArray(), token);
+            Assert.False(result.Compiled);
+            Assert.Empty(result.Errors);
+            Assert.Equal(Guid.Empty, result.AssetId);
+        }
+
+        [Fact]
+        public async Task ScriptUploadGivesUpAfterThreeIncompleteStageTwoAnswers()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var uploads = 0;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["UpdateScriptAgent"] = new("https://example.invalid/script-update") });
+            using var http = new GridHttp(new StubHttpHandler((request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/script-update")
+                {
+                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/script-uploader</uri></map></llsd>"));
+                }
+
+                uploads++;
+                return Task.FromResult(GridFixture.Ok("<llsd><map><key>state</key><string>pending</string></map></llsd>"));
+            }))
+            {
+                DelayAsync = (_, _) => Task.CompletedTask,
+            };
+
+            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadPersonalScriptAsync(grants, GridFixture.Session, "x"u8.ToArray(), token));
+            Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
+            Assert.Equal(3, uploads);
+        }
+
         [Theory]
         [InlineData("http://example.invalid/uploader", 0, GridErrorCode.InvalidUploadEndpoint)]
         [InlineData("https://other.invalid/uploader", 0, GridErrorCode.InvalidUploadEndpoint)]

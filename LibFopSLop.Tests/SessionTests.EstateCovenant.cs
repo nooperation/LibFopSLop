@@ -67,6 +67,45 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task EstateCovenantReplyStartsAndCachesTheAutomaticTransfer()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var covenantId = new Guid("c0c0c0c0-1111-2222-3333-444444444444");
+            var text = "Automatic covenant text";
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var texts = client.Subscribe<EstateCovenantTextEvent>();
+                await using var reader = texts.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 106,
+                    CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
+                var transfer = await grid.Simulator.ExpectAsync(MessageId.TransferRequest, token);
+                var transferId = new Guid(transfer.Body.AsSpan(0, 16), bigEndian: true);
+                var asset = NotecardCodec.Encode(text);
+                grid.Simulator.Send(MessageId.TransferInfo, 107, TransferInfoBody(transferId, 2, 0, asset.Length, []),
+                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TransferPacket, 108, TransferPacketBody(transferId, 0, 1, asset),
+                    PacketFlags.Reliable);
+                var automatic = await ExpectEventAsync<EstateCovenantTextEvent>(reader, item => item.CovenantId == covenantId);
+                Assert.Equal(text, automatic.Text);
+
+                var reading = client.Parcels.GetCovenantTextAsync(token);
+                await grid.Simulator.ExpectAsync(MessageId.EstateCovenantRequest, token);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 109,
+                    CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
+                Assert.Equal(text, await reading);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.TransferRequest, TimeSpan.FromMilliseconds(200), token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task EstateCovenantTextDownloadsThroughTheEstateTransferSource()
         {
             using var deadline = Watchdog();

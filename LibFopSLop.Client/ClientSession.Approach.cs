@@ -10,14 +10,14 @@ namespace LibFopSLop.Client
             private ChangeMotion? _approach;
             private bool _slowApproach;
 
-            public Task QueueApproachAsync(Vector3 target, Quaternion rotation, uint seatLocalId, CancellationToken token)
+            public Task QueueApproachAsync(Vector3 target, Quaternion rotation, IReadOnlyCollection<uint> seatLocalIds, CancellationToken token)
             {
                 var request = new ChangeMotion(MotionCommand.Approach, MovementControls.None, null, false, token,
                     new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
                 {
                     Target = target,
                     TargetRotation = rotation,
-                    SeatLocalId = seatLocalId,
+                    SeatLocalIds = seatLocalIds.ToHashSet(),
                 };
                 return QueueMotionRequest(request);
             }
@@ -71,7 +71,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                if (session._avatarParentId == request.SeatLocalId)
+                if (request.SeatLocalIds.Contains(session._avatarParentId))
                 {
                     _approach = null;
                     ClearHeldControls();

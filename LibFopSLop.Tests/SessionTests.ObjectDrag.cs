@@ -113,10 +113,9 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
-        [InlineData("child")]
         [InlineData("owner")]
         [InlineData("modify")]
-        public async Task DragRejectsChildrenNonOwnersAndUnmodifiableObjects(string outcome)
+        public async Task DragRejectsNonOwnersAndUnmodifiableObjects(string outcome)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -128,29 +127,74 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var start = new Vector3(120, 130, 25);
-                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-                var target = outcome == "child" ? childId : s_objectId;
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, start, ObjectFlags.None));
-                if (outcome == "child")
-                {
-                    grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43));
-                }
-
-                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == target);
-                var drag = client.Objects.DragAsync(target, new Vector3(121, 131, 25.5f), token);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId);
+                var drag = client.Objects.DragAsync(s_objectId, new Vector3(121, 131, 25.5f), token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 var owner = outcome == "owner" ? Guid.Parse("bbbbbbbb-cccc-dddd-eeee-ffffffffffff") : GridFixture.Agent;
-                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(target, owner, "Object", ownerMask: outcome == "modify" ? 0u : uint.MaxValue));
-                if (outcome is "owner" or "modify")
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, owner, "Object", ownerMask: outcome == "modify" ? 0u : uint.MaxValue));
+                var error = await Assert.ThrowsAsync<ObjectException>(() => drag);
+                Assert.Equal(outcome == "owner" ? "ObjectNotOwned" : "ObjectNotMovable", error.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task DragCanGrabALinkedChildWithTheRootRelativeOffset()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            using var drags = client.Subscribe<ObjectDraggedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var receipts = drags.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var rootStart = new Vector3(120, 130, 25);
+                // Linked children store Position in the root's frame, so the part sits at +0.5m X in world space.
+                var childStart = new Vector3(0.5f, 0, 0);
+                var childWorld = rootStart + childStart;
+                var destination = childWorld + new Vector3(0.5f, 0.5f, 0);
+                var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, rootStart, ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, childStart, ObjectFlags.None, parentLocalId: 43));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == childId);
+                var drag = client.Objects.DragAsync(childId, destination, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(childId, GridFixture.Agent, "Child"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(44, childId, childStart, ObjectFlags.None, parentLocalId: 43));
+                var grab = await grid.Simulator.ExpectAsync(MessageId.ObjectGrab, token);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(grab.Body.AsSpan(32)));
+                Assert.Equal(-childStart, ReadVector(grab.Body.AsSpan(36)));
+                grid.Simulator.Ack(108, grab.Sequence);
+                var movedRoot = rootStart + (destination - childWorld);
+                for (var step = 1; step <= 3; step++)
                 {
-                    var error = await Assert.ThrowsAsync<ObjectException>(() => drag);
-                    Assert.Equal(outcome == "owner" ? "ObjectNotOwned" : "ObjectNotMovable", error.Code);
-                    return;
+                    var update = await grid.Simulator.ExpectAsync(MessageId.ObjectGrabUpdate, token);
+                    Assert.Equal(childId, new Guid(update.Body.AsSpan(32, 16), bigEndian: true));
+                    Assert.Equal(-childStart, ReadVector(update.Body.AsSpan(48)));
+                    // The viewer starts the cursor at the root center even when the pick is a child part.
+                    Assert.Equal(Vector3.Lerp(rootStart, movedRoot, step / 3f), ReadVector(update.Body.AsSpan(60)));
+                    grid.Simulator.Ack(109 + (uint)step, update.Sequence);
+                    await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(100));
                 }
 
+                var release = await grid.Simulator.ExpectAsync(MessageId.ObjectDeGrab, token);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(release.Body.AsSpan(32)));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(44, target, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43));
-                Assert.Equal("DragRequiresRootObject", (await Assert.ThrowsAsync<ObjectException>(() => drag)).Code);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 113, ObjectFull(43, s_objectId, movedRoot, ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 114, ObjectFull(44, childId, childStart, ObjectFlags.None, parentLocalId: 43));
+                var confirmed = await drag;
+                Assert.Equal(childStart, confirmed.Position);
+                Assert.True(await receipts.MoveNextAsync());
+                Assert.Equal(childId, receipts.Current.ObjectId);
             }
             finally
             {

@@ -226,3 +226,59 @@ namespace LibFopSLop.Tests
         }
     }
 }
+
+namespace LibFopSLop.Tests
+{
+    public sealed partial class SessionTests
+    {
+        [Fact]
+        public async Task ModifyMaterialParamsBatchesAssetIdsAndRejectsSuccessFalse()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var material = new Guid("eeee1111-2222-3333-4444-555555555555");
+            var second = new Guid("eeee1111-2222-3333-4444-666666666666");
+            var requests = 0;
+            grid.ObjectMediaHandler = async (request, ct) =>
+            {
+                Assert.Equal("/modify-material", request.RequestUri!.AbsolutePath);
+                Assert.Equal(HttpMethod.Post, request.Method);
+                var body = Assert.IsType<LlsdXml.Array>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                Assert.Equal(2, body.Items.Count);
+                var first = Assert.IsType<LlsdXml.Map>(body.Items[0]);
+                var secondRow = Assert.IsType<LlsdXml.Map>(body.Items[1]);
+                Assert.Equal(s_objectId, Assert.IsType<LlsdXml.Scalar<Guid>>(first.Entries["object_id"]).Data);
+                Assert.Equal(0, Assert.IsType<LlsdXml.Scalar<int>>(first.Entries["side"]).Data);
+                Assert.Equal(material, Assert.IsType<LlsdXml.Scalar<Guid>>(first.Entries["asset_id"]).Data);
+                Assert.Equal("{}", Assert.IsType<LlsdXml.Scalar<string>>(first.Entries["gltf_json"]).Data);
+                Assert.Equal(1, Assert.IsType<LlsdXml.Scalar<int>>(secondRow.Entries["side"]).Data);
+                Assert.Equal(second, Assert.IsType<LlsdXml.Scalar<Guid>>(secondRow.Entries["asset_id"]).Data);
+                Interlocked.Increment(ref requests);
+                return GridFixture.Ok("<llsd><map><key>success</key><boolean>true</boolean></map></llsd>");
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Objects.ApplyMaterialAssetsAsync(
+                [
+                    new ObjectMaterialAssetUpdate(s_objectId, 0, material, "{}"),
+                    new ObjectMaterialAssetUpdate(s_objectId, 1, second),
+                ], token);
+                Assert.Equal(1, requests);
+
+                grid.ObjectMediaHandler = (_, _) => Task.FromResult(GridFixture.Ok(
+                    "<llsd><map><key>success</key><boolean>false</boolean><key>message</key><string>denied</string></map></llsd>"));
+                var error = await Assert.ThrowsAsync<ObjectMaterialException>(() =>
+                    client.Objects.SetMaterialOverrideAsync(s_objectId, 0, "{}", token));
+                Assert.Equal("ModifyMaterialParamsRejected", error.Code);
+                Assert.Equal("denied", error.Detail);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+    }
+}

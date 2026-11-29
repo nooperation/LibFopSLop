@@ -30,7 +30,8 @@ namespace LibFopSLop.Protocol.Wire
         private const int InventoryItemDataSize = 6 * GuidSize + 5 * sizeof(uint) + 6 * sizeof(byte) + sizeof(uint) + 3 * sizeof(int);
 
         internal static byte[] RezInventoryObject(Guid agentId, Guid sessionId, Guid groupId, Vector3 rayStart, Vector3 rayEnd,
-            bool bypassRaycast, SimInventoryItem item, Guid rayTargetId = default)
+            bool bypassRaycast, SimInventoryItem item, Guid rayTargetId = default, bool removeItem = false,
+            bool rezSelected = false, Guid fromTaskId = default)
         {
             const int RezDataSize = 2 * GuidSize + 2 * VectorSize + 4 * sizeof(byte) + 4 * sizeof(uint);
             var strings = StringPayloadSize(item.Name, terminateEmpty: true) + StringPayloadSize(item.Description, terminateEmpty: true);
@@ -38,14 +39,15 @@ namespace LibFopSLop.Protocol.Wire
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(groupId);
 
-            writer.Guid(Guid.Empty); // FromTaskID: personal inventory only.
+            // Object inventory rezzes set FromTaskID so the simulator saves the copy back into the task inventory.
+            writer.Guid(fromTaskId);
             writer.Bool(bypassRaycast);
             writer.Vector(rayStart);
             writer.Vector(rayEnd);
             writer.Guid(rayTargetId);
             writer.Bool(false); // The viewer's inventory drop does not mark a precise intersection.
-            writer.Bool(true); // RezSelected: track the incoming selected root.
-            writer.Bool(false); // RemoveItem: retain the copyable inventory original.
+            writer.Bool(rezSelected); // True only in edit mode, when the viewer tracks the incoming selected root.
+            writer.Bool(removeItem); // The viewer sets this for non-copyable and Trash items.
             writer.UInt32(item.Flags);
             writer.UInt32(item.GroupMask);
             writer.UInt32(item.EveryoneMask);

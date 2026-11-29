@@ -115,17 +115,37 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] ObjectPermissions(Guid agent, Guid session, uint localId, byte field, bool set, uint mask)
+        internal static byte[] ObjectPermissions(Guid agent, Guid session, uint localId, byte field, bool set, uint mask,
+            bool overridePermissions = false)
         {
-            const bool OverridePermissions = false;
-            var body = AgentBody(agent, session, sizeof(byte) + BlockCountSize + sizeof(uint) + 2 * sizeof(byte) + sizeof(uint));
+            return ObjectPermissions(agent, session, [(localId, field, set, mask)], overridePermissions);
+        }
+
+        /// <summary>
+        /// ObjectPermissions packs one row per selected root. HeaderData.Override is the viewer's god bit and its
+        /// PERM_BASE/PERM_OWNER paths use it (llviewermenu.cpp:4889-4916).
+        /// </summary>
+        internal static byte[] ObjectPermissions(Guid agent, Guid session, IReadOnlyList<(uint LocalId, byte Field, bool Set, uint Mask)> rows,
+            bool overridePermissions = false)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            if (rows.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), "ObjectPermissions requires 1-255 rows.");
+            }
+
+            var body = AgentBody(agent, session, sizeof(byte) + BlockCountSize + rows.Count * (sizeof(uint) + 2 * sizeof(byte) + sizeof(uint)));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            writer.Bool(OverridePermissions);
-            writer.BlockCount(1);
-            writer.UInt32(localId);
-            writer.UInt8(field);
-            writer.Bool(set);
-            writer.UInt32(mask);
+            writer.Bool(overridePermissions);
+            writer.BlockCount(checked((byte)rows.Count));
+            foreach (var row in rows)
+            {
+                writer.UInt32(row.LocalId);
+                writer.UInt8(row.Field);
+                writer.Bool(row.Set);
+                writer.UInt32(row.Mask);
+            }
+
             return body;
         }
 
@@ -138,6 +158,15 @@ namespace LibFopSLop.Protocol.Wire
             writer.UInt32(localId);
             WritePrimitiveShape(ref writer, shape);
             return body;
+        }
+
+        /// <summary>The 23 wire bytes for one primitive shape, used by tests and by ObjectAdd/ObjectShape.</summary>
+        internal static byte[] PrimitiveShapeBytes(SimPrimitiveShape shape)
+        {
+            var bytes = new byte[23];
+            var writer = new FieldWriter(bytes);
+            WritePrimitiveShape(ref writer, shape);
+            return bytes;
         }
 
         internal static bool TryReadPrimitiveShape(ReadOnlySpan<byte> bytes, bool packed, out SimPrimitiveShape? shape)
@@ -200,7 +229,28 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] ObjectClickAction(Guid agent, Guid session, uint localId, byte action)
         {
-            return ObjectByteProperty(agent, session, localId, action);
+            return ObjectClickAction(agent, session, [(localId, action)]);
+        }
+
+        /// <summary>ObjectClickAction packs one row per selected node, including linked children (llselectmgr.cpp:2968-2988).</summary>
+        internal static byte[] ObjectClickAction(Guid agent, Guid session, IReadOnlyList<(uint LocalId, byte Action)> rows)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            if (rows.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), "ObjectClickAction requires 1-255 rows.");
+            }
+
+            var body = AgentBody(agent, session, BlockCountSize + rows.Count * (sizeof(uint) + sizeof(byte)));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(checked((byte)rows.Count));
+            foreach (var row in rows)
+            {
+                writer.UInt32(row.LocalId);
+                writer.UInt8(row.Action);
+            }
+
+            return body;
         }
 
         private static byte[] ObjectByteProperty(Guid agent, Guid session, uint localId, byte value)
@@ -480,12 +530,28 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] ObjectSaleInfo(Guid agent, Guid session, uint localId, byte saleType, int salePrice)
         {
-            var body = AgentBody(agent, session, BlockCountSize + sizeof(uint) + sizeof(byte) + sizeof(int));
+            return ObjectSaleInfo(agent, session, [(localId, saleType, salePrice)]);
+        }
+
+        /// <summary>ObjectSaleInfo packs one row per selected root (llselectmgr.cpp:5084-5092).</summary>
+        internal static byte[] ObjectSaleInfo(Guid agent, Guid session, IReadOnlyList<(uint LocalId, byte SaleType, int SalePrice)> rows)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            if (rows.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), "ObjectSaleInfo requires 1-255 rows.");
+            }
+
+            var body = AgentBody(agent, session, BlockCountSize + rows.Count * (sizeof(uint) + sizeof(byte) + sizeof(int)));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            writer.BlockCount(1);
-            writer.UInt32(localId);
-            writer.UInt8(saleType);
-            writer.Int32(salePrice);
+            writer.BlockCount(checked((byte)rows.Count));
+            foreach (var row in rows)
+            {
+                writer.UInt32(row.LocalId);
+                writer.UInt8(row.SaleType);
+                writer.Int32(row.SalePrice);
+            }
+
             return body;
         }
 

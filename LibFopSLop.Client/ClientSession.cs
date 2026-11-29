@@ -102,7 +102,7 @@ namespace LibFopSLop.Client
             _names = new DisplayNameController(this);
             Objects = new ObjectController(() => _login!, () => _activeGroup?.GroupId ?? Guid.Empty, _stop.Token, services.Time, QueueObjectPacketAsync,
                 (region, kind, body, reliable, token) => QueuePacketToRegionAsync(region, kind, body, reliable, token),
-                update => events.TryWrite(update));
+                update => events.TryWrite(update), (id, ct) => ReadObjectPhysicsAsync(id, ct));
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update));
             _events = events;
@@ -802,6 +802,9 @@ namespace LibFopSLop.Client
                 case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _circuitConfirmed == true:
                     ObserveMuteListNotifications(packet);
                     break;
+                case MessageId.ReplyTaskInventory when _circuitConfirmed == true && _closing == false:
+                    ObserveReplyTaskInventory(packet);
+                    break;
                 case MessageId.RegionInfo or MessageId.SimStats or MessageId.SimulatorViewerTimeMessage when _circuitConfirmed == true:
                     ObserveRegionDiagnostics(packet);
                     break;
@@ -942,6 +945,25 @@ namespace LibFopSLop.Client
             }
             StartCapabilities(movement);
             InitializeOutfit();
+            // The viewer requests its stored mute list once during startup and retries once after a region change
+            // while the list is still degraded (llstartup.cpp:1982; llmutelist.cpp:1067-1075).
+            if (Interlocked.CompareExchange(ref _muteListRequested, 0, 0) == 0)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RequestServerMuteListAsync(_stopToken).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is ObjectException or OperationCanceledException)
+                    {
+                    }
+                });
+            }
+            else
+            {
+                _ = Task.Run(RetryMuteListAfterRegionChangeAsync);
+            }
             while (_startupChat.TryDequeue(out var chat))
             {
                 if (IsMuted(chat.SourceId, chat.SenderName, ObjectMuteFlags.DontMuteTextChat) == false
@@ -1359,7 +1381,7 @@ namespace LibFopSLop.Client
         {
             public System.Numerics.Vector3 Target { get; init; }
             public System.Numerics.Quaternion TargetRotation { get; init; }
-            public uint SeatLocalId { get; init; }
+            public IReadOnlySet<uint> SeatLocalIds { get; init; } = new HashSet<uint>();
             public CancellationToken ApproachOwner { get; init; }
             public byte State { get; init; }
             public byte Flags { get; init; }

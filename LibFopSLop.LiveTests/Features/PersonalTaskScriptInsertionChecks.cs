@@ -15,7 +15,7 @@ namespace LibFopSLop.LiveTests.Features
             {
                 var source = ObjectInventoryMetadataChecks.CounterSource(nonce);
                 var compiled = await owner.Inventory.UploadScriptAsync(personal.Id, source, token);
-                if (compiled.Compiled != true || compiled.SourceStored != true)
+                if (compiled.Compiled != true)
                 {
                     throw new LiveCheckException("PersonalInsertionSourceCompileUnconfirmed");
                 }
