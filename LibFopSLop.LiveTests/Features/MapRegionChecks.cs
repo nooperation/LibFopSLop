@@ -24,7 +24,30 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("NamedRegionMapHandshakeMismatch");
             }
 
-            Console.WriteLine(JsonSerializer.Serialize(new { kind = "map-region", code = "BothNamedLookupsMatchLiveHandshake", name = entered.Name, handle = entered.RegionHandle }));
+            var byHandle = await first.Map.GetRegionByHandleAsync(entered.RegionHandle, token);
+            if (byHandle is null || byHandle.RegionHandle != entered.RegionHandle
+                || string.Equals(byHandle.Name, entered.Name, StringComparison.OrdinalIgnoreCase) == false)
+            {
+                throw new LiveCheckException("MapBlockHandleLookupMismatch");
+            }
+
+            var gridX = checked((ushort)((uint)(entered.RegionHandle >> 32) / 256u));
+            var gridY = checked((ushort)((uint)(entered.RegionHandle & 0xFFFFFFFFu) / 256u));
+            var block = await first.Map.GetRegionsAsync(gridX, gridY, gridX, gridY, token);
+            var blockMatch = block.FirstOrDefault(region => region.RegionHandle == entered.RegionHandle);
+            if (blockMatch is null || string.Equals(blockMatch.Name, entered.Name, StringComparison.OrdinalIgnoreCase) == false)
+            {
+                throw new LiveCheckException("MapBlockRangeLookupMismatch");
+            }
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "map-region",
+                code = "NamedBlockAndHandleLookupsMatchLiveHandshake",
+                name = entered.Name,
+                handle = entered.RegionHandle,
+                blockRows = block.Count,
+            }));
         }
 
         private static async Task<MapRegion> LookupAsync(SecondLifeClient client, string name, CancellationToken token)

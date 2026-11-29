@@ -8,7 +8,7 @@ namespace LibFopSLop.Client
     {
         public async Task<ObjectInventorySnapshot> GetObjectInventoryAsync(Guid objectId, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);
+            await Objects.EnsureCanReadInventoryAsync(objectId, token).ConfigureAwait(false);
             return await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
         }
 
@@ -20,18 +20,26 @@ namespace LibFopSLop.Client
 
         public Task<ObjectInventoryItem> CreateObjectScriptAsync(Guid objectId, string name, string description, bool enabled, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync(objectId, "CreateScript", ct => CreateObjectScriptCoreAsync(objectId, name, description, enabled, ct), token);
+            return CreateObjectScriptAsync(objectId, name, description, enabled, ScriptLanguage.Lsl, null, token);
         }
 
-        private async Task<ObjectInventoryItem> CreateObjectScriptCoreAsync(Guid objectId, string name, string description, bool enabled, CancellationToken token)
+        public Task<ObjectInventoryItem> CreateObjectScriptAsync(Guid objectId, string name, string description, bool enabled,
+            ScriptLanguage language, Guid? templateItemId, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token, requireModify: true).ConfigureAwait(false);
+            return Objects.RunInventoryMutationAsync(objectId, "CreateScript",
+                ct => CreateObjectScriptCoreAsync(objectId, name, description, enabled, language, templateItemId, ct), token);
+        }
+
+        private async Task<ObjectInventoryItem> CreateObjectScriptCoreAsync(Guid objectId, string name, string description, bool enabled,
+            ScriptLanguage language, Guid? templateItemId, CancellationToken token)
+        {
+            var world = await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var baseline = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var existingIds = baseline.Items.Select(item => item.Details.Item.Id).ToHashSet();
             const int AllPermissions = 0x7fffffff;
             const int LslTextAssetType = 10;
             const int ScriptInventoryType = 10;
-            const int LslSubtype = 0;
+            var subtype = (int)language;
             var nextOwnerPermissions = ObjectPermissionBits.Move | ObjectPermissionBits.Modify | ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer;
             var permissions = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
@@ -44,14 +52,14 @@ namespace LibFopSLop.Client
             var parameters = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
                 ["enabled"] = new LlsdXml.Scalar<bool>(enabled),
-                ["vm"] = new LlsdXml.Scalar<string>("mono"),
+                ["vm"] = new LlsdXml.Scalar<string>(language == ScriptLanguage.Lua ? "luau" : "mono"),
             });
             var request = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
                 ["object_id"] = new LlsdXml.Scalar<Guid>(objectId),
                 ["inventory_type"] = new LlsdXml.Scalar<int>(ScriptInventoryType),
                 ["asset_type"] = new LlsdXml.Scalar<int>(LslTextAssetType),
-                ["sub_type"] = new LlsdXml.Scalar<int>(LslSubtype),
+                ["sub_type"] = new LlsdXml.Scalar<int>(subtype),
                 ["name"] = new LlsdXml.Scalar<string>(name),
                 ["description"] = new LlsdXml.Scalar<string>(description),
                 ["permissions"] = permissions,
@@ -78,8 +86,9 @@ namespace LibFopSLop.Client
             {
                 var state = await Objects.GetStateAsync(objectId, token).ConfigureAwait(false);
                 var creationDate = checked((int)_services.Time.GetUtcNow().ToUnixTimeSeconds());
-                var body = SimMessages.RezScript(_login!.Agent, _login.Session, objectId, state.LocalId, name, description, enabled, creationDate);
-                await QueueObjectPacketAsync(MessageId.RezScript, body, token).ConfigureAwait(false);
+                var body = SimMessages.RezScript(_login!.Agent, _login.Session, objectId, _activeGroup?.GroupId ?? Guid.Empty,
+                    state.LocalId, name, description, enabled, creationDate, subtype, templateItemId ?? Guid.Empty);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.RezScript, body, token).ConfigureAwait(false);
             }
             if (expectedId is { } returnedId && existingIds.Contains(returnedId) == true)
             {
@@ -100,7 +109,8 @@ namespace LibFopSLop.Client
                         && item.Details.Item.Description == description
                         && item.Details.Item.AssetType == LslTextAssetType
                         && item.Details.Item.InventoryType == ScriptInventoryType
-                        && item.Details.OwnerId == _login!.Agent).ToArray();
+                        && (item.Details.OwnerId == _login!.Agent
+                            || (world.Flags & ObjectFlags.GroupOwned) != 0 && item.Details.OwnerId == (_activeGroup?.GroupId ?? Guid.Empty))).ToArray();
                     if (matches.Length > 1)
                     {
                         throw new ObjectException("ObjectScriptCreationAmbiguous", objectId);

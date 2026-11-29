@@ -66,8 +66,9 @@ namespace LibFopSLop.Tests
 
                 simulator.Send(MessageId.AgentMovementComplete, 105, MovementBody(GridFixture.Agent));
                 await ExpectEventAsync<ConnectionEvent>(events, update => update.Stage == ConnectionStage.MovementConfirmed);
-                Assert.False(connect.IsCompleted);
-                Assert.False(regionReceived.IsCompleted);
+                // Viewers enter the world on AgentMovementComplete, without waiting for the handshake-reply ACK.
+                await connect.WaitAsync(token);
+                Assert.True(await regionReceived.WaitAsync(token));
 
                 var inboundChat = Convert.FromHexString(
                     "045061740000112233445566778899AABBCCDDEEFFFFEEDDCCBBAA998877665544332211000101010000000000000000000000000300486900");
@@ -208,6 +209,38 @@ namespace LibFopSLop.Tests
                 oldSeed.TrySetResult();
                 currentSeed.TrySetResult();
                 simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LogoutReplyAcceptsBogusCredentialsAndPublishesItemIds()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var replies = client.Subscribe<LogoutReplyReceivedEvent>();
+            await using var reader = replies.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var item = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var disconnect = client.DisconnectAsync(token);
+                await grid.Simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                var body = new byte[49];
+                Guid.NewGuid().TryWriteBytes(body, bigEndian: true, out _);
+                Guid.NewGuid().TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+                body[32] = 1;
+                item.TryWriteBytes(body.AsSpan(33), bigEndian: true, out _);
+                grid.Simulator.Send(MessageId.LogoutReply, 104, body);
+                var reply = await ExpectEventAsync<LogoutReplyReceivedEvent>(reader, _ => true);
+                Assert.False(reply.CredentialsMatched);
+                Assert.Equal(item, Assert.Single(reply.ItemIds));
+                Assert.Equal(LogoutOutcome.PeerConfirmed, await disconnect);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
             }
         }
 

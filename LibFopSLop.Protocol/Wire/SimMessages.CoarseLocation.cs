@@ -26,22 +26,29 @@ namespace LibFopSLop.Protocol.Wire
 
             var rows = body.Slice(1, rowBytes);
             if (reader.TryInt16(out var youIndex) == false
-                || reader.TryInt16(out var preyIndex) == false
-                || reader.TryBlockCount(out var agentCount) == false
-                || agentCount != locationCount)
+                || reader.TryInt16(out var preyIndex) == false)
             {
                 return false;
             }
 
-            var agentIds = new Guid[agentCount];
-            for (var index = 0; index < agentCount; index++)
+            // The legacy form omits AgentData entirely; the viewer applies its positions without ids.
+            var agentIds = new Guid[locationCount];
+            if (reader.Remaining > 0)
             {
-                if (reader.TryGuid(out var agentId) == false)
+                if (reader.TryBlockCount(out var agentCount) == false || agentCount != locationCount)
                 {
                     return false;
                 }
 
-                agentIds[index] = agentId;
+                for (var index = 0; index < agentCount; index++)
+                {
+                    if (reader.TryGuid(out var agentId) == false)
+                    {
+                        return false;
+                    }
+
+                    agentIds[index] = agentId;
+                }
             }
 
             if (reader.Remaining != 0 || locationCount > maximumAvatars)
@@ -50,18 +57,23 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var avatars = new List<CoarseAvatarLocation>(locationCount);
+            CoarseAvatarLocation? prey = null;
             for (var index = 0; index < locationCount; index++)
             {
-                if (index == youIndex || index == preyIndex)
+                var row = rows.Slice(index * LocationRowSize, LocationRowSize);
+                var location = new CoarseAvatarLocation(agentIds[index], row[0], row[1], row[2]);
+                if (index == preyIndex)
                 {
-                    continue;
+                    prey = location;
                 }
 
-                var row = rows.Slice(index * LocationRowSize, LocationRowSize);
-                avatars.Add(new CoarseAvatarLocation(agentIds[index], row[0], row[1], row[2]));
+                if (index != youIndex)
+                {
+                    avatars.Add(location);
+                }
             }
 
-            locations = new CoarseLocations(youIndex, preyIndex, avatars.AsReadOnly());
+            locations = new CoarseLocations(youIndex, preyIndex, avatars.AsReadOnly()) { Prey = prey };
             return true;
         }
     }

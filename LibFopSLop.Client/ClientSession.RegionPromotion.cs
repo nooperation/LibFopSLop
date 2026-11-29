@@ -87,6 +87,10 @@ namespace LibFopSLop.Client
                 _movementRequestExpired = false;
                 _regionName = string.Empty;
                 _regionFlags = 0;
+                _regionObjectCapacity = 0;
+                _regionSimAccess = 0;
+                _regionWaterHeight = 0;
+                _regionBillableFactor = 0;
                 _regionHandshake = null;
                 _regionId = Guid.Empty;
                 _supportsServerBake = false;

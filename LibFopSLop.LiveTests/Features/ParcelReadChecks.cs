@@ -46,10 +46,40 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("ParcelPeerMismatch");
             }
 
-            var dwell = await owner.Parcels.GetDwellAsync(parcel.LocalId, token);
+            var dwell = await owner.Parcels.GetDwellAsync(parcel.LocalId, owner.Regions.Current?.Handle ?? 0, token);
             if (dwell.LocalId != parcel.LocalId)
             {
                 throw new LiveCheckException("ParcelDwellMismatch");
+            }
+
+            // PlacesQuery is UDPDeprecated but still registered by the viewer; observe whether this grid answers it.
+            string placesResult;
+            int placesRows = 0;
+            try
+            {
+                var places = await owner.Parcels.QueryOwnedPlacesAsync(token);
+                placesRows = places.Count;
+                placesResult = "PlacesReplyReceived";
+            }
+            catch (ParcelException error) when (error.Code is "PlacesQueryTimeout" or "ParcelRegionUnavailable")
+            {
+                placesResult = "PlacesQueryNotAnswered:" + error.Code;
+            }
+
+            // LandStatRequest is likewise deprecated; top scripts is the viewer's default report.
+            string landStatResult;
+            var landStatRows = 0;
+            var landStatTotal = 0u;
+            try
+            {
+                var stats = await owner.Parcels.GetLandStatsAsync(LandStatFlags.ReportTopScripts, 0, string.Empty, token);
+                landStatRows = stats.Rows.Count;
+                landStatTotal = stats.TotalObjectCount;
+                landStatResult = "LandStatReplyReceived";
+            }
+            catch (ParcelException error) when (error.Code is "LandStatTimeout" or "ParcelRegionUnavailable")
+            {
+                landStatResult = "LandStatRequestNotAnswered:" + error.Code;
             }
 
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -67,6 +97,11 @@ namespace LibFopSLop.LiveTests.Features
                 requestResult = parcel.RequestResult,
                 sampleX = used.X,
                 sampleY = used.Y,
+                placesResult,
+                placesRows,
+                landStatResult,
+                landStatRows,
+                landStatTotal,
             }));
         }
 

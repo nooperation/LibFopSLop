@@ -5,6 +5,18 @@ namespace LibFopSLop.Client
     {
         /// <summary>The simulator region UUID from RegionHandshake RegionInfo2, or empty when the simulator omits it.</summary>
         public Guid RegionId { get; init; }
+
+        /// <summary>Object capacity last supplied by SimStats, or zero before the first sample.</summary>
+        public uint ObjectCapacity { get; init; }
+
+        /// <summary>Region access code from the handshake or latest RegionInfo.</summary>
+        public byte SimAccess { get; init; }
+
+        /// <summary>Water height from the handshake or latest RegionInfo.</summary>
+        public float WaterHeight { get; init; }
+
+        /// <summary>Billable factor from the handshake or latest RegionInfo.</summary>
+        public float BillableFactor { get; init; }
     }
 
     /// <summary>Region-level state: the active region, its neighbours, and the values the simulator publishes.</summary>
@@ -23,10 +35,12 @@ namespace LibFopSLop.Client
         /// <summary>Announced neighbour regions by handle; each one has its own circuit and handshake.</summary>
         public IReadOnlyList<ulong> Neighbors => _client.GetConnectedSession().NeighborRegions;
 
-        /// <summary>Resolves a region UUID to its region handle through RegionHandleRequest (the viewer landmark path).</summary>
+        /// <summary>
+        /// Resolves a region UUID to its handle through the landmark path. A null id returns zero, the active region and
+        /// replies from the last ten minutes resolve locally, and one request is shared by concurrent callers.
+        /// </summary>
         public Task<ulong> GetHandleAsync(Guid regionId, CancellationToken cancellationToken = default)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
             return _client.GetConnectedSession().GetRegionHandleAsync(regionId, cancellationToken);
         }
         /// <summary>

@@ -131,12 +131,16 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == childId);
-                var edit = client.Objects.SetShapeParametersAsync(childId, new ObjectShapeParameters(), token);
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var edit = client.Objects.SetShapeParametersAsync(childId, new ObjectShapeParameters(), cancellation.Token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(childId, GridFixture.Agent, "Child"));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(44, childId, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43));
-                Assert.Equal("EditRequiresRootObject", (await Assert.ThrowsAsync<ObjectException>(() => edit)).Code);
+                var shape = await grid.Simulator.ExpectAsync(MessageId.ObjectShape, token);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(shape.Body.AsSpan(33)));
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit);
             }
             finally
             {

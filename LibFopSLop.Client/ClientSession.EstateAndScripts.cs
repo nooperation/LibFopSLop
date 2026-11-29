@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Text;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -15,6 +18,72 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        private readonly ConcurrentDictionary<Guid, EstateAssetTransfer> _estateAssetTransfers = [];
+
+        /// <summary>
+        /// Downloads the covenant notecard through the viewer's estate-source transfer (source type 4, ET_Covenant 0) and
+        /// decodes the Linden text asset. Returns null when the region has no covenant id.
+        /// </summary>
+        public async Task<string?> GetEstateCovenantTextAsync(CancellationToken token)
+        {
+            var covenant = await GetEstateCovenantAsync(token).ConfigureAwait(false);
+            if (covenant.HasCovenant == false)
+            {
+                return null;
+            }
+
+            var context = GetRegionContext();
+            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
+            var transfer = new EstateAssetTransfer(Guid.NewGuid(), covenant.CovenantId, NotecardCodec.MaximumAssetBytes);
+            if (_estateAssetTransfers.TryAdd(transfer.Id, transfer) == false)
+            {
+                throw new ParcelException("EstateAssetTransferIdentityCollision");
+            }
+            var received = false;
+            try
+            {
+                var login = _login!;
+                await QueueObjectPacketAsync(MessageId.TransferRequest,
+                    SimMessages.RequestEstateAsset(transfer.Id, login.Agent, login.Session, 0), stop.Token).ConfigureAwait(false);
+                var asset = await transfer.Completion.WaitAsync(stop.Token).ConfigureAwait(false);
+                received = true;
+                try
+                {
+                    return NotecardCodec.Decode(asset.Data.Span);
+                }
+                catch (NotecardFormatException error)
+                {
+                    throw new ParcelException(error.Code);
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
+            {
+                throw new ParcelException("EstateCovenantTextTimeout");
+            }
+            catch (InventoryAssetTransferException error)
+            {
+                throw new ParcelException(error.Code);
+            }
+            finally
+            {
+                _estateAssetTransfers.TryRemove(transfer.Id, out _);
+                transfer.Cancel();
+                if (received == false)
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2), _services.Time);
+                    try
+                    {
+                        await QueueObjectPacketAsync(MessageId.TransferAbort, SimMessages.AbortAssetTransfer(transfer.Id), cleanup.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is ObjectException or OperationCanceledException)
+                    {
+                    }
+                }
+            }
+        }
+
         /// <summary>
         /// Requests the estate covenant (EstateCovenantRequest) and reads EstateCovenantReply. The viewer sends this from its
         /// land, buy-land, region-info and place-profile floaters, and the reply is the same for every agent in the region.
@@ -39,6 +108,15 @@ namespace LibFopSLop.Client
             catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
             {
                 throw new ParcelException("EstateCovenantTimeout");
+            }
+        }
+
+        private void ObserveEstateAssetTransfer(Packet packet)
+        {
+            if (SimMessages.TryReadTransferIdentity(packet.Body, out var transferId) == true
+                && _estateAssetTransfers.TryGetValue(transferId, out var transfer) == true)
+            {
+                transfer.Receive(packet);
             }
         }
 

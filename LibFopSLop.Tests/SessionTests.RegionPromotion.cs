@@ -25,12 +25,18 @@ namespace LibFopSLop.Tests
                 using var cleared = client.Subscribe<SceneClearedEvent>();
                 using var entered = client.Subscribe<RegionEnteredEvent>();
                 using var animations = client.Subscribe<AvatarAnimationStateEvent>();
+                using var sceneAvatars = client.Subscribe<AvatarChangedEvent>();
                 await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var clearedReader = cleared.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var animationReader = animations.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var sceneAvatarReader = sceneAvatars.ReadAllAsync(token).GetAsyncEnumerator(token);
 
                 // The old circuit's high packet sequence must not suppress the new circuit's low sequence.
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 103,
+                    CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero));
+                await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader,
+                    item => item.Entity.Id == GridFixture.Session && item.Entity.RegionHandle == GridFixture.RegionHandle);
                 grid.Simulator.Send(MessageId.AvatarAnimation, 500,
                     AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
                 await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader,
@@ -55,6 +61,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Neighbor Isle", enteredEvent.Name);
                 Assert.Equal(NeighborHandle, enteredEvent.RegionHandle);
 
+                grid.Neighbor.Send(MessageId.ObjectUpdateCompressed, 103,
+                    CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero, NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader,
+                    item => item.Entity.Id == GridFixture.Session && item.Entity.RegionHandle == NeighborHandle);
                 grid.Neighbor.Send(MessageId.AvatarAnimation, 104,
                     AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
                 var afterPromotion = await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader,

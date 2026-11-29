@@ -12,6 +12,27 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        /// <summary>DeRezObject with the viewer AgentBlock plus up to 250 root local ids in one packet.</summary>
+        internal static byte[] DeRezObject(Guid agent, Guid session, Guid groupId, byte destination, Guid destinationId, Guid transactionId,
+            byte packetCount, byte packetNumber, ReadOnlySpan<uint> localIds)
+        {
+            var body = AgentBody(agent, session, 3 * GuidSize + 3 * sizeof(byte) + BlockCountSize + localIds.Length * sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId);
+            writer.UInt8(destination);
+            writer.Guid(destinationId);
+            writer.Guid(transactionId);
+            writer.UInt8(packetCount);
+            writer.UInt8(packetNumber);
+            writer.BlockCount(checked((byte)localIds.Length));
+            foreach (var localId in localIds)
+            {
+                writer.UInt32(localId);
+            }
+
+            return body;
+        }
+
         internal static byte[] TakeObjectCopy(Guid agentId, Guid sessionId, Guid groupId, uint localId, Guid folderId, Guid transactionId)
         {
             const byte AcquireToAgentInventory = 1;

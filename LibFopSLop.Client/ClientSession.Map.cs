@@ -6,6 +6,90 @@ namespace LibFopSLop.Client
     {
         private readonly SemaphoreSlim _mapLookups = new(1, 1);
 
+        private const uint MapLayerFlag = 2;
+        private const uint MapReturnNullSims = 0x00010000;
+
+        /// <summary>Requests a world-map rectangle in region-width units with MapBlockRequest.</summary>
+        public async Task<IReadOnlyList<MapRegion>> GetMapBlockAsync(ushort minX, ushort minY, ushort maxX, ushort maxY,
+            Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
+        {
+            if (minX > maxX || minY > maxY)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minX), "The minimum grid coordinate must not exceed the maximum.");
+            }
+
+            return await RequestMapBlockAsync(minX, minY, maxX, maxY, false, subscribe, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Checks one region handle through MapBlockRequest's null-sim mode. Returns null when the range has no valid
+        /// region row for the handle.
+        /// </summary>
+        public async Task<MapRegion?> GetMapRegionByHandleAsync(ulong regionHandle,
+            Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(regionHandle);
+            var x = (uint)(regionHandle >> 32) / 256u;
+            var y = (uint)(regionHandle & 0xFFFFFFFFu) / 256u;
+            if (x > ushort.MaxValue || y > ushort.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(regionHandle));
+            }
+
+            var rows = await RequestMapBlockAsync((ushort)x, (ushort)y, (ushort)x, (ushort)y, true, subscribe, token).ConfigureAwait(false);
+            return rows.FirstOrDefault(row => row.RegionHandle == regionHandle && row.Exists == true);
+        }
+
+        private async Task<IReadOnlyList<MapRegion>> RequestMapBlockAsync(ushort minX, ushort minY, ushort maxX, ushort maxY,
+            bool returnNonexistent, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _mapLookups.WaitAsync(regionStop.Token).ConfigureAwait(false);
+            try
+            {
+                using var regions = subscribe();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
+                try
+                {
+                    var login = _login!;
+                    var flags = returnNonexistent ? MapReturnNullSims : MapLayerFlag;
+                    await QueueObjectPacketAsync(MessageId.MapBlockRequest,
+                        SimMessages.MapBlockRequest(login.Agent, login.Session, flags, minX, minY, maxX, maxY), stop.Token)
+                        .ConfigureAwait(false);
+                    await foreach (var reply in regions.ReadAllAsync(stop.Token).ConfigureAwait(false))
+                    {
+                        if (reply.AgentId != login.Agent)
+                        {
+                            continue;
+                        }
+
+                        if (reply.Flags != MapLayerFlag && (returnNonexistent == false || reply.Regions.Count != 1))
+                        {
+                            continue;
+                        }
+
+                        var entries = reply.Regions
+                            .Select(region => new MapRegion(region.X, region.Y, region.Name, region.Access, region.Flags,
+                                region.WaterHeight, region.Agents, region.ImageId))
+                            .ToArray();
+                        return Array.AsReadOnly(entries);
+                    }
+
+                    throw new MapException("MapBlockStreamClosed");
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
+                {
+                    throw new MapException("MapBlockTimeout");
+                }
+            }
+            finally
+            {
+                _mapLookups.Release();
+            }
+        }
+
         public async Task<MapRegion> GetMapRegionAsync(string name, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
         {
             var context = GetRegionContext();

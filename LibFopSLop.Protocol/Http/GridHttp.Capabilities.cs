@@ -65,7 +65,10 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect).ConfigureAwait(false);
-            return new CapabilityResponse(response.Status, response.MediaType, response.Body);
+            return new CapabilityResponse(response.Status, response.MediaType, response.Body)
+            {
+                Location = response.Location,
+            };
         }
 
         /// <summary>Uploads a binary body to a simulator-provided uploader URL.</summary>
@@ -85,7 +88,10 @@ namespace LibFopSLop.Protocol.Http
             };
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
             var response = await SendAsync(request, null, ct).ConfigureAwait(false);
-            return new CapabilityResponse(response.Status, response.MediaType, response.Body);
+            return new CapabilityResponse(response.Status, response.MediaType, response.Body)
+            {
+                Location = response.Location,
+            };
         }
 
         /// <summary>Reads the region SimulatorFeatures document. Missing grants or malformed documents fail explicitly.</summary>
@@ -245,6 +251,9 @@ namespace LibFopSLop.Protocol.Http
         public int Status { get; }
         public string? MediaType { get; }
         public ReadOnlyMemory<byte> Body => _body;
+
+        /// <summary>The response Location header, which ServerReleaseNotes uses for its redirect target.</summary>
+        public Uri? Location { get; init; }
 
         public LlsdXml.Value ReadLlsdXml()
         {

@@ -1,3 +1,6 @@
+using System.Numerics;
+using LibFopSLop.Protocol.Wire;
+
 namespace LibFopSLop.Client
 {
     public sealed record InstantMessageReceivedEvent(Guid SenderId, string SenderName, string Text) : ClientEvent
@@ -16,9 +19,33 @@ namespace LibFopSLop.Client
 
     public sealed record DoNotDisturbMessageEvent(Guid SenderId, string SenderName, string Text) : ClientEvent;
 
+    /// <summary>A system notice (null sender) or a god broadcast (null recipient).</summary>
+    public sealed record SystemInstantMessageEvent(Guid SenderId, string SenderName, string Text, InstantDialog Dialog,
+        bool IsGodBroadcast) : ClientEvent;
+
+    /// <summary>MessageBox, ConsoleAndChatHistory and GotoUrl dialogs; Url is set for GotoUrl only.</summary>
+    public sealed record InstantMessageNoticeEvent(Guid SenderId, string SenderName, Guid TransactionId, InstantDialog Dialog,
+        string Text, string Url) : ClientEvent;
+
     public enum TeleportMessageKind { Offer, Request, Declined, Accepted }
 
-    public sealed record TeleportMessageEvent(Guid SenderId, string SenderName, Guid TransactionId, TeleportMessageKind Kind, string Text) : ClientEvent;
+    public sealed record TeleportMessageEvent(Guid SenderId, string SenderName, Guid TransactionId, TeleportMessageKind Kind, string Text) : ClientEvent
+    {
+        /// <summary>The lure bucket's global region handle, zero for a request without region data.</summary>
+        public ulong RegionHandle { get; init; }
+
+        public Vector3? RegionPosition { get; init; }
+        public Vector3? LookAt { get; init; }
+
+        /// <summary>The lure region's content rating: 42 adult, 21 mature, 13 PG, 0 unspecified.</summary>
+        public byte? RegionAccess { get; init; }
+
+        /// <summary>True when the destination is reachable only after raising the preferred maturity.</summary>
+        public bool RequiresMaturityIncrease { get; init; }
+    }
+
+    /// <summary>Published when a lure is auto-declined because this resident's access cannot enter the region.</summary>
+    public sealed record TeleportLureBlockedEvent(Guid SenderId, string SenderName, Guid TransactionId, ulong RegionHandle, byte RegionAccess) : ClientEvent;
 
     public sealed class ConferenceException(string code) : Exception(code)
     {

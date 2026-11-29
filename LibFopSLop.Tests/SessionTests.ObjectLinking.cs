@@ -51,6 +51,55 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData("cross-region")]
+        [InlineData("permanent")]
+        public async Task LinkingRejectsCrossRegionAndPermanentEnforcedRoots(string outcome)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var neighbourId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 120, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                var flags = ObjectFlags.CanModify;
+                var neighborFlags = flags | (outcome == "permanent" ? ObjectFlags.AffectsNavigation : ObjectFlags.None);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
+                    ObjectFull(43, s_objectId, new Vector3(10, 20, 25), flags));
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
+                    ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == neighbourId);
+
+                var link = client.Objects.LinkAsync(s_objectId, [neighbourId], token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 124,
+                    ObjectFull(43, s_objectId, new Vector3(10, 20, 25), flags));
+                await grid.Neighbor.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 125,
+                    ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                var error = await Assert.ThrowsAsync<ObjectException>(() => link);
+                Assert.Equal(outcome == "permanent" ? "ObjectLinkPermanentEnforced" : "ObjectLinkCrossRegion", error.Code);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task LinkingAndUnlinkingRequireParentReadbackAndUseRootFirstUnencodedPackets()
         {

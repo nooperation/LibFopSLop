@@ -48,6 +48,40 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("GroupAccountDetailsKeptAZeroRow");
             }
 
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "group-members", code = "LegacyRosterRequested" }));
+            var legacyMembers = await owner.Groups.GetMembersLegacyAsync(group.GroupId, token);
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "group-members", code = "LegacyRosterRead", rows = legacyMembers.Count }));
+            var capabilityMembers = await owner.Groups.GetMembersAsync(group.GroupId, "name", false, token);
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "group-members", code = "CapabilityRosterRead", rows = capabilityMembers.Count }));
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "group-members",
+                code = "RosterReadFromUdpAndCapability",
+                legacyMembers = legacyMembers.Count,
+                capabilityMembers = capabilityMembers.Count,
+                legacyTitles = legacyMembers.Count(member => member.Title.Length > 0),
+                legacyIncludesOwner = legacyMembers.Any(member => member.AgentId == owner.Avatar.Id),
+                capabilityTitles = capabilityMembers.Count(member => member.Title.Length > 0),
+                capabilityOwners = capabilityMembers.Count(member => member.IsOwner),
+                capabilityPowers = capabilityMembers.Count(member => member.Powers != 0),
+                capabilityContributions = capabilityMembers.Count(member => member.Contribution != 0),
+                capabilityOnlineStatuses = capabilityMembers.Count(member => member.OnlineStatus.Length > 0),
+            }));
+
+            if (capabilityMembers.Any(member => member.AgentId == owner.Avatar.Id) == false)
+            {
+                throw new LiveCheckException("CapabilityGroupRosterDidNotListTheResident");
+            }
+
+            var bans = await owner.Groups.GetBanListAsync(group.GroupId, token);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "group-bans",
+                code = "BanListRead",
+                entries = bans.Count,
+                withDates = bans.Count(ban => ban.BanDate.HasValue),
+            }));
+
             var observerProfile = await observer.Avatar.GetProfileAsync(owner.Avatar.Id, token);
             Console.WriteLine(JsonSerializer.Serialize(new
             {

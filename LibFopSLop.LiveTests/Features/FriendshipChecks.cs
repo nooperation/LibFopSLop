@@ -43,6 +43,26 @@ namespace LibFopSLop.LiveTests.Features
                 ids = presence?.AgentIds,
             }));
 
+            var buddy = offerer.Friends.Buddies.FirstOrDefault(item => item.AgentId == recipient.Avatar.Id);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "friendship",
+                code = buddy is null ? "BuddyRosterMissing" : "BuddyRosterApplied",
+                online = buddy?.Online,
+                rightsTo = buddy?.RightsTo,
+            }));
+
+            using var rights = recipient.Subscribe<FriendRightsChangedEvent>();
+            await offerer.Friends.GrantRightsAsync(recipient.Avatar.Id, 5, token);
+            var changed = await WaitAsync(rights, token, 20, item => item.AgentId == offerer.Avatar.Id);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "friendship",
+                code = changed is null ? "RightsPushNotObserved" : "RightsPushApplied",
+                rights = changed?.Rights.Sum(row => (long)row.Rights),
+            }));
+            await offerer.Friends.GrantRightsAsync(recipient.Avatar.Id, 1, token);
+
             await offerer.Friends.TerminateAsync(recipient.Avatar.Id, token);
             var ended = await WaitAsync(terminated, token, 30, item => true);
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -56,6 +76,13 @@ namespace LibFopSLop.LiveTests.Features
             {
                 throw new LiveCheckException("FriendshipTerminationNotReceived");
             }
+
+            var removed = recipient.Friends.Buddies.Any(item => item.AgentId == offerer.Avatar.Id) == false;
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "friendship",
+                code = removed ? "BuddyRosterRemoved" : "BuddyRosterStillPresent",
+            }));
         }
 
         private static async Task<T?> WaitAsync<T>(EventSubscription<T> reader, CancellationToken token, int seconds, Func<T, bool> match)

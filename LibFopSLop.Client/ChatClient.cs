@@ -31,6 +31,16 @@ namespace LibFopSLop.Client
             return await GetConnectedSession().FetchOfflineMessagesAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Viewer-equivalent offline-message request: capability when all three offline-related caps are granted, else
+        /// the legacy UDP request, with a capability-failure fallback. Only the first call per session does work.
+        /// </summary>
+        public Task<OfflineMessageRetrieval> RetrieveOfflineMessagesAsync(bool allowLegacyFallback = true,
+            CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RetrieveOfflineMessagesAsync(allowLegacyFallback, cancellationToken);
+        }
+
         /// <summary>Sends the legacy RetrieveInstantMessages request; any pending messages then arrive as normal IM events.</summary>
         public Task RequestLegacyOfflineMessagesAsync(CancellationToken cancellationToken = default)
         {
@@ -65,6 +75,13 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(name);
             await GetConnectedSession().RemoveMuteAsync(id, name, cancellationToken).ConfigureAwait(false);
             _muted.TryRemove(id, out _);
+        }
+
+        /// <summary>Removes a legacy by-name mute downloaded from the server by sending a null object id.</summary>
+        public Task RemoveServerMuteByNameAsync(string name, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return GetConnectedSession().RemoveMuteByNameAsync(name, cancellationToken);
         }
 
         /// <summary>Server mute entries this client applied during this session, not the grid's whole list.</summary>
@@ -156,6 +173,16 @@ namespace LibFopSLop.Client
             return QueueChat(text, NearbyChatKind.Normal, recipient, false, cancellationToken);
         }
 
+        /// <summary>
+        /// Sends a direct IM with the viewer's offline flag; use it for a buddy known to be offline so the service stores
+        /// the message instead of treating it as a live session message.
+        /// </summary>
+        public Task SendDirectAsync(Guid recipient, string text, bool offline, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
+            return QueueChat(text, NearbyChatKind.Normal, recipient, false, offline, cancellationToken);
+        }
+
         /// <summary>Starts an ad-hoc text conference and waits for its simulator-assigned ID.</summary>
         public Task<Guid> StartConferenceAsync(IEnumerable<Guid> invitees, CancellationToken cancellationToken = default)
         {
@@ -215,7 +242,19 @@ namespace LibFopSLop.Client
             return QueueChat(text, kind, target, conference, channel: 0, cancellationToken);
         }
 
+        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, bool offline,
+            CancellationToken cancellationToken)
+        {
+            return QueueChat(text, kind, target, conference, channel: 0, offline, cancellationToken);
+        }
+
         internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, int channel, CancellationToken cancellationToken)
+        {
+            return QueueChat(text, kind, target, conference, channel, false, cancellationToken);
+        }
+
+        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, int channel, bool offline,
+            CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(text);
             if (text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxChatBytes)
@@ -224,7 +263,7 @@ namespace LibFopSLop.Client
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            return _client.GetActiveSession().SendChatAsync(text, kind, target, conference, channel, cancellationToken);
+            return _client.GetActiveSession().SendChatAsync(text, kind, target, conference, channel, offline, cancellationToken);
         }
     }
 }

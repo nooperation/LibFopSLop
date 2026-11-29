@@ -122,6 +122,12 @@ namespace LibFopSLop.Client
             }
             var result = new LocalTeleportResult(login.RegionHandle, teleport.Position, teleport.LookAt, teleport.LocationId, teleport.Flags, packet.Sequence);
             _events.TryWrite(new LocalTeleportCompletedEvent(result));
+            if (Volatile.Read(ref _teleportPending) != 0 && Volatile.Read(ref _pendingTeleportCompletion) is { } remote)
+            {
+                // A landmark or lure in the current region completes through TeleportLocal rather than RegionEntered.
+                _teleportMoving = false;
+                remote.TrySetResult(new RegionEnteredEvent(_regionName, login.RegionHandle) { Flags = _regionFlags });
+            }
             var pending = _pendingLocalTeleport;
             _pendingLocalTeleport = null;
             if (pending?.Token.IsCancellationRequested == false)

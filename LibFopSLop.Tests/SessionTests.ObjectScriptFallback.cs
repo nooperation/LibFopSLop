@@ -63,7 +63,7 @@ namespace LibFopSLop.Tests
         public void RezScriptWireChecksumMatchesViewerInventoryChecksum()
         {
             const int CreationDate = 1234567890;
-            var body = SimMessages.RezScript(GridFixture.Agent, GridFixture.Session, s_objectId, 43, "Script", "Description", false, CreationDate);
+            var body = SimMessages.RezScript(GridFixture.Agent, GridFixture.Session, s_objectId, Guid.Empty, 43, "Script", "Description", false, CreationDate);
             Assert.Equal(211, body.Length);
             Assert.Equal(0x7fffffffu, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(133)));
             Assert.Equal(0x7fffffffu, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(137)));
@@ -74,6 +74,23 @@ namespace LibFopSLop.Tests
             Assert.Equal(10, body[171]);
             Assert.Equal(CreationDate, BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(body.Length - 9)));
             Assert.Equal(0xf732d2a0u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(body.Length - 5)));
+        }
+
+        [Fact]
+        public void RezScriptCarriesTheActiveGroupLuaSubtypeAndTemplateBlock()
+        {
+            const int CreationDate = 1234567890;
+            var group = Guid.NewGuid();
+            var template = Guid.NewGuid();
+            var body = SimMessages.RezScript(GridFixture.Agent, GridFixture.Session, s_objectId, group, 43, "Lua",
+                "Description", true, CreationDate, 1, template);
+            Assert.Equal(224, body.Length);
+            Assert.Equal(group, new Guid(body.AsSpan(32, 16), bigEndian: true));
+            Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(48)));
+            Assert.Equal(1, body[52]);
+            Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(172)) & 0xffu);
+            Assert.Equal(1, body[207]);
+            Assert.Equal(template, new Guid(body.AsSpan(208, 16), bigEndian: true));
         }
     }
 }

@@ -262,6 +262,15 @@ namespace LibFopSLop.Tests
                                 : GridFixture.Ok("ok");
                         case "/future-expired":
                             return new HttpResponseMessage(HttpStatusCode.NotFound);
+                        case "/group-members":
+                            var groupMemberHandler = GroupMemberHandler ?? throw new InvalidOperationException("No group member handler.");
+                            return await groupMemberHandler(request, token);
+                        case "/group-api":
+                            var groupApiHandler = GroupApiHandler ?? throw new InvalidOperationException("No group API handler.");
+                            return await groupApiHandler(request, token);
+                        case "/friendship":
+                            var friendshipHandler = FriendshipHandler ?? throw new InvalidOperationException("No friendship handler.");
+                            return await friendshipHandler(request, token);
                         case "/task-inventory":
                             var taskHandler = TaskInventoryHandler ?? throw new InvalidOperationException("No task inventory handler.");
                             return await taskHandler(request, token);
@@ -304,6 +313,10 @@ namespace LibFopSLop.Tests
                             var profileHandler = ResidentProfileHandler ?? throw new InvalidOperationException("No resident profile handler.");
                             return await profileHandler(request, token);
                         case "/preferences":
+                            if (PreferencesHandler is not null)
+                            {
+                                return await PreferencesHandler(request, token);
+                            }
                             Assert.Equal(HttpMethod.Post, request.Method);
                             Interlocked.Increment(ref _preferencePosts);
                             Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType?.MediaType);
@@ -357,6 +370,9 @@ namespace LibFopSLop.Tests
                             var imageCapability = ProfileImageHandler is null ? "" : "<key>UploadAgentProfileImage</key><uri>https://example.invalid/profile-image</uri>";
                             var assetUploadCapability = AssetUploadHandler is null ? "" : "<key>NewFileAgentInventory</key><uri>https://example.invalid/asset-upload</uri>";
                             var inventoryCapability = InventoryHandler is null ? "" : "<key>InventoryAPIv3</key><uri>https://example.invalid/inventory</uri>";
+                            var groupMemberCapability = GroupMemberHandler is null ? "" : "<key>GroupMemberData</key><uri>https://example.invalid/group-members</uri>";
+                            var groupApiCapability = GroupApiHandler is null ? "" : "<key>GroupAPIv1</key><uri>https://example.invalid/group-api</uri>";
+                            var friendshipCapability = FriendshipHandler is null ? "" : "<key>AcceptFriendship</key><uri>https://example.invalid/friendship</uri><key>DeclineFriendship</key><uri>https://example.invalid/friendship</uri>";
                             return GridFixture.Ok($"""
                                 <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
@@ -376,6 +392,9 @@ namespace LibFopSLop.Tests
                                 {imageCapability}
                                 {assetUploadCapability}
                                 {inventoryCapability}
+                                {groupMemberCapability}
+                                {groupApiCapability}
+                                {friendshipCapability}
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);
                     }
@@ -402,6 +421,9 @@ namespace LibFopSLop.Tests
             public int FutureRequests => Volatile.Read(ref _futureRequests);
             public int FailFutureRequests { get; set; }
             public int FailSeedRequestNumber { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupMemberHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupApiHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? FriendshipHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskInventoryHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskCreateHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ScriptUploadHandler { get; set; }
@@ -409,6 +431,7 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ResidentProfileHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectPhysicsHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SimulatorFeaturesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? PreferencesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? EnvironmentHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectMediaHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ProfileImageHandler { get; set; }

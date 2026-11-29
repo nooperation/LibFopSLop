@@ -60,7 +60,7 @@ namespace LibFopSLop.Protocol.Wire
     public static partial class SimMessages
     {
         internal static byte[] AddObject(Guid agent, Guid session, Guid group, Vector3 rayStart, Vector3 rayEnd, bool bypassRaycast,
-            Vector3 scale, Quaternion rotation, byte material, SimPrimitiveShape shape)
+            Vector3 scale, Quaternion rotation, byte material, SimPrimitiveShape shape, Guid rayTargetId)
         {
             const byte VolumePCode = 9;
             const uint CreateSelected = 1u << 1;
@@ -77,7 +77,7 @@ namespace LibFopSLop.Protocol.Wire
             writer.Bool(bypassRaycast);
             writer.Vector(rayStart);
             writer.Vector(rayEnd);
-            writer.Guid(Guid.Empty);
+            writer.Guid(rayTargetId);
             writer.UInt8(RayEndIsIntersection);
             writer.Vector(scale);
             writer.Quaternion(rotation);
@@ -85,14 +85,15 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] ObjectIds(Guid agent, Guid session, IReadOnlyList<uint> localIds, bool delete = false)
+        internal static byte[] ObjectIds(Guid agent, Guid session, IReadOnlyList<uint> localIds, bool delete = false,
+            bool force = false)
         {
             var forceFieldSize = delete ? sizeof(byte) : 0;
             var body = AgentBody(agent, session, forceFieldSize + BlockCountSize + sizeof(uint) * localIds.Count);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             if (delete == true)
             {
-                writer.Bool(false);
+                writer.Bool(force);
             }
 
             writer.BlockCount(checked((byte)localIds.Count));
@@ -300,7 +301,23 @@ namespace LibFopSLop.Protocol.Wire
 
             return body;
         }
-        internal static byte[] RequestObjects(Guid agent, Guid session, ReadOnlySpan<uint> localIds)        {
+        /// <summary>Undo/Redo: AgentData(agent, session, active group) plus one ObjectData UUID per object.</summary>
+        internal static byte[] ObjectHistory(Guid agent, Guid session, Guid group, ReadOnlySpan<Guid> objectIds)
+        {
+            var body = AgentBody(agent, session, GuidSize + BlockCountSize + objectIds.Length * GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(group);
+            writer.BlockCount(checked((byte)objectIds.Length));
+            foreach (var objectId in objectIds)
+            {
+                writer.Guid(objectId);
+            }
+
+            return body;
+        }
+
+        internal static byte[] RequestObjects(Guid agent, Guid session, ReadOnlySpan<uint> localIds)
+        {
             const byte FullCacheMiss = 0;
             var body = AgentBody(agent, session, BlockCountSize + localIds.Length * (sizeof(byte) + sizeof(uint)));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
@@ -314,9 +331,26 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadCachedObjectIds(ReadOnlySpan<byte> body, ulong region, out uint[] localIds)
+        internal static byte[] RequestObjects(Guid agent, Guid session, ReadOnlySpan<(uint LocalId, byte CacheMissType)> rows)
         {
-            localIds = [];
+            var body = AgentBody(agent, session, BlockCountSize + rows.Length * (sizeof(byte) + sizeof(uint)));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(checked((byte)rows.Length));
+            foreach (var row in rows)
+            {
+                writer.UInt8(row.CacheMissType);
+                writer.UInt32(row.LocalId);
+            }
+
+            return body;
+        }
+
+        /// <summary>One ObjectUpdateCached row: local id, CRC and the update flags to load on a cache hit.</summary>
+        internal readonly record struct SimCachedObject(uint LocalId, uint Crc, uint UpdateFlags);
+
+        internal static bool TryReadCachedObjects(ReadOnlySpan<byte> body, ulong region, out SimCachedObject[] objects)
+        {
+            objects = [];
             if (ReadObjectHeader(ref body, region, out var count) == false)
             {
                 return false;
@@ -328,14 +362,88 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var ids = new uint[count];
+            var rows = new SimCachedObject[count];
             for (var index = 0; index < count; index++)
             {
-                ids[index] = BinaryPrimitives.ReadUInt32LittleEndian(body[(index * CachedRowSize)..]);
+                var offset = index * CachedRowSize;
+                rows[index] = new SimCachedObject(BinaryPrimitives.ReadUInt32LittleEndian(body[offset..]),
+                    BinaryPrimitives.ReadUInt32LittleEndian(body[(offset + sizeof(uint))..]),
+                    BinaryPrimitives.ReadUInt32LittleEndian(body[(offset + 2 * sizeof(uint))..]));
             }
 
-            localIds = ids;
+            objects = rows;
             return true;
+        }
+
+        internal static bool TryReadCachedObjectIds(ReadOnlySpan<byte> body, ulong region, out uint[] localIds)
+        {
+            localIds = [];
+            if (TryReadCachedObjects(body, region, out var objects) == false)
+            {
+                return false;
+            }
+
+            localIds = objects.Select(item => item.LocalId).ToArray();
+            return true;
+        }
+
+        internal sealed record SimObjectTransformRow(uint LocalId, Vector3? Position, Quaternion? Rotation, Vector3? Scale,
+            bool LinkedSet, bool UniformScale);
+
+        internal static byte[] ObjectTransforms(Guid agent, Guid session, IReadOnlyList<SimObjectTransformRow> rows)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            if (rows.Count is 0 or > 254)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows));
+            }
+
+            const byte PositionFlag = 1;
+            const byte RotationFlag = 2;
+            const byte ScaleFlag = 4;
+            const byte LinkedSetFlag = 8;
+            const byte UniformScaleFlag = 16;
+            var fields = new (byte Flags, int Size)[rows.Count];
+            var dataSize = 0;
+            for (var index = 0; index < rows.Count; index++)
+            {
+                var row = rows[index] ?? throw new ArgumentException("A transform row is null.", nameof(rows));
+                var fieldCount = (row.Position.HasValue ? 1 : 0) + (row.Rotation.HasValue ? 1 : 0) + (row.Scale.HasValue ? 1 : 0);
+                if (fieldCount == 0)
+                {
+                    throw new ArgumentException("Every transform row needs at least one field.", nameof(rows));
+                }
+                var flags = (byte)((row.Position.HasValue ? PositionFlag : 0) | (row.Rotation.HasValue ? RotationFlag : 0)
+                    | (row.Scale.HasValue ? ScaleFlag : 0) | (row.LinkedSet ? LinkedSetFlag : 0)
+                    | (row.UniformScale ? UniformScaleFlag : 0));
+                fields[index] = (flags, fieldCount * VectorSize);
+                dataSize += sizeof(uint) + 2 * sizeof(byte) + fieldCount * VectorSize;
+            }
+
+            var body = AgentBody(agent, session, BlockCountSize + dataSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount(checked((byte)rows.Count));
+            for (var index = 0; index < rows.Count; index++)
+            {
+                var row = rows[index];
+                writer.UInt32(row.LocalId);
+                writer.UInt8(fields[index].Flags);
+                writer.UInt8(checked((byte)fields[index].Size));
+                if (row.Position is { } position)
+                {
+                    writer.Vector(position);
+                }
+                if (row.Rotation is { } rotation)
+                {
+                    writer.Quaternion(rotation);
+                }
+                if (row.Scale is { } scale)
+                {
+                    writer.Vector(scale);
+                }
+            }
+
+            return body;
         }
 
         internal static byte[] ObjectTransform(Guid agent, Guid session, uint localId, Vector3? position, Quaternion? rotation, Vector3? scale, bool linkedSet, bool uniformScale)

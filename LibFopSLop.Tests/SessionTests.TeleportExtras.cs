@@ -1,5 +1,6 @@
 using System.Numerics;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -31,6 +32,155 @@ namespace LibFopSLop.Tests
                 var failure = await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
                 Assert.Equal("RemoteTeleportFailed", failure.Code);
                 Assert.Equal("generic", failure.Detail);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task UnsolicitedTeleportStartBlocksANewTeleportUntilCancel()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var started = client.Subscribe<RemoteTeleportStartedEvent>();
+                await using var reader = started.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var flags = new byte[4];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(flags, 0x4);
+                grid.Simulator.Send(MessageId.TeleportStart, 105, flags, PacketFlags.None);
+                var update = await ExpectEventAsync<RemoteTeleportStartedEvent>(reader, _ => true);
+                Assert.Equal(0x4u, update.TeleportFlags);
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    client.Teleport.ToLandmarkAsync(Guid.NewGuid(), token));
+                grid.Simulator.Send(MessageId.TeleportCancel, 106, new byte[20], PacketFlags.None);
+                grid.Simulator.Send(MessageId.StartPingCheck, 107, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                var teleporting = client.Teleport.ToLandmarkAsync(Guid.NewGuid(), token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLandmarkRequest, token);
+                grid.Simulator.Send(MessageId.TeleportFailed, 108, TeleportFailedBody(GridFixture.Agent, "stop"), PacketFlags.Reliable);
+                await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task TeleportFailedAlertSuppliesTheAlertIdAndRegionName()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var landmark = new Guid("00000000-0000-0000-0000-0000000000ab");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var teleporting = client.Teleport.ToLandmarkAsync(landmark, token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLandmarkRequest, token);
+                var extra = LlsdNotation.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+                {
+                    ["REGION_NAME"] = new LlsdXml.Scalar<string>("Secret Isle"),
+                }));
+                grid.Simulator.Send(MessageId.TeleportFailed, 106,
+                    TeleportFailedBody(GridFixture.Agent, "Blocked from [REGION_NAME]",
+                        "RegionEntryAccessBlocked", extra), PacketFlags.Reliable);
+                var failure = await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
+                Assert.Equal("RegionEntryAccessBlocked", failure.AlertId);
+                Assert.Equal("Secret Isle", failure.RegionName);
+                Assert.Equal("Blocked from Secret Isle", failure.Detail);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LureFlagsDefaultToViaLureAndGodlikeUsesDisableCancel()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var lure = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var normal = client.Teleport.ToLureAsync(lure, token);
+                var normalRequest = await grid.Simulator.ExpectAsync(MessageId.TeleportLureRequest, token);
+                Assert.Equal(TeleportFlags.ViaLure, BitConverter.ToUInt32(normalRequest.Body, 48));
+                grid.Simulator.Send(MessageId.TeleportFailed, 105, TeleportFailedBody(GridFixture.Agent, "normal"), PacketFlags.Reliable);
+                await Assert.ThrowsAsync<RemoteTeleportException>(() => normal);
+
+                var godlike = client.Teleport.ToGodlikeLureAsync(lure, token);
+                var godlikeRequest = await grid.Simulator.ExpectAsync(MessageId.TeleportLureRequest, token);
+                Assert.Equal(TeleportFlags.ViaGodlikeLure | TeleportFlags.DisableCancel,
+                    BitConverter.ToUInt32(godlikeRequest.Body.AsSpan(48)));
+                grid.Simulator.Send(MessageId.TeleportFailed, 106, TeleportFailedBody(GridFixture.Agent, "godlike"), PacketFlags.Reliable);
+                await Assert.ThrowsAsync<RemoteTeleportException>(() => godlike);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MultiTargetLurePacksEveryRecipientInOneStartLure()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var first = Guid.NewGuid();
+            var second = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Teleport.OfferAsync([first, second], "Come here", appendSlurl: false, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.StartLure, token);
+                Assert.Equal(0, request.Body[32]);
+                var textLength = request.Body[33];
+                Assert.Equal("Come here", System.Text.Encoding.UTF8.GetString(request.Body, 34, textLength - 1));
+                var countOffset = 34 + textLength;
+                Assert.Equal(2, request.Body[countOffset]);
+                Assert.Equal(first, new Guid(request.Body.AsSpan(countOffset + 1, 16), bigEndian: true));
+                Assert.Equal(second, new Guid(request.Body.AsSpan(countOffset + 17, 16), bigEndian: true));
+                await Assert.ThrowsAsync<ArgumentException>(() =>
+                    client.Teleport.OfferAsync(Enumerable.Repeat(Guid.NewGuid(), 251).ToArray(), "too many", false, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NullLandmarkTeleportsHomeAndCompletesThroughTeleportLocal()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var target = new Vector3(20, 30, 40);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var teleporting = client.Teleport.ToLandmarkAsync(Guid.Empty, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.TeleportLandmarkRequest, token);
+                Assert.Equal(48, request.Body.Length);
+                Assert.Equal(Guid.Empty, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                grid.Simulator.Send(MessageId.TeleportLocal, 105, LocalTeleportBody(GridFixture.Agent, target));
+                var entered = await teleporting;
+                Assert.Equal(GridFixture.RegionHandle, entered.RegionHandle);
             }
             finally
             {
@@ -112,16 +262,33 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] TeleportFailedBody(Guid agent, string reason)
+        private static byte[] TeleportFailedBody(Guid agent, string reason, string? alertMessage = null,
+            string? extraParameters = null)
         {
-            var reasonBytes = System.Text.Encoding.UTF8.GetBytes(reason);
-            var body = new byte[16 + 1 + reasonBytes.Length + 1 + 1];
-            agent.ToByteArray(bigEndian: true).CopyTo(body, 0);
-            body[16] = checked((byte)(reasonBytes.Length + 1));
-            reasonBytes.CopyTo(body, 17);
-            body[17 + reasonBytes.Length] = 0;
-            body[18 + reasonBytes.Length] = 0;
-            return body;
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            writer.Write(agent.ToByteArray(bigEndian: true));
+            WriteTeleportString(writer, reason);
+            if (alertMessage is null)
+            {
+                writer.Write((byte)0);
+            }
+            else
+            {
+                writer.Write((byte)1);
+                WriteTeleportString(writer, alertMessage);
+                WriteTeleportString(writer, extraParameters ?? string.Empty);
+            }
+
+            return stream.ToArray();
+        }
+
+        private static void WriteTeleportString(BinaryWriter writer, string value)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+            writer.Write(checked((byte)(bytes.Length + 1)));
+            writer.Write(bytes);
+            writer.Write((byte)0);
         }
 
         private static byte[] ProgressBody(Guid agent, uint flags, string message)

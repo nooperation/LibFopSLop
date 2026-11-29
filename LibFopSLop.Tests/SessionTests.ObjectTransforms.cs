@@ -107,8 +107,9 @@ namespace LibFopSLop.Tests
                 // KillObject removed the old row; the later full update creates a fresh object with its own transform.
                 Assert.Equal(original, merged.Object.Position);
                 Assert.Equal(Quaternion.Identity, merged.Object.Rotation);
-                Assert.Null(merged.Object.Velocity);
-                Assert.Null(merged.Object.Acceleration);
+                Assert.Equal(Vector3.Zero, merged.Object.Velocity);
+                Assert.Equal(Vector3.Zero, merged.Object.Acceleration);
+                Assert.Equal(Vector3.Zero, merged.Object.AngularVelocity);
                 Assert.Equal(ObjectFlags.OwnedByYou, merged.Object.Flags);
                 grid.Simulator.Send(MessageId.KillObject, 108, [1, 43, 0, 0, 0]);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Removed);
@@ -123,12 +124,159 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation,
-            Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null)
+        [Fact]
+        public async Task FullUpdateMotionReplacesEarlierTerseMotion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var position = new Vector3(120, 130, 25);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None,
+                    velocity: new Vector3(1, 2, 3), acceleration: new Vector3(0.5f, 0, 0), angularVelocity: new Vector3(0, 0, 1)));
+                var initial = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                Assert.Equal(new Vector3(1, 2, 3), initial.Object.Velocity);
+                Assert.Equal(new Vector3(0.5f, 0, 0), initial.Object.Acceleration);
+                Assert.Equal(new Vector3(0, 0, 1), initial.Object.AngularVelocity);
+
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 105,
+                    ObjectTerse(43, position, Quaternion.Identity, velocity: new Vector3(4, 5, 6), acceleration: new Vector3(0, 0, 0.25f),
+                        angularVelocity: new Vector3(0, 0, 2)));
+                var terse = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
+                    && item.Object.Velocity is { } velocity && MathF.Abs(velocity.X - 4) < 0.01f);
+                Assert.Equal(5f, terse.Object.Velocity!.Value.Y, 0.01f);
+                Assert.Equal(6f, terse.Object.Velocity.Value.Z, 0.01f);
+                Assert.Equal(0.25f, terse.Object.Acceleration!.Value.Z, 0.01f);
+
+                var moved = position + Vector3.UnitY;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, moved, ObjectFlags.None,
+                    velocity: new Vector3(-1, -2, -3), acceleration: new Vector3(0.25f, 0, 0), angularVelocity: new Vector3(-0.5f, 0, 0)));
+                var full = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId && item.Object.Position == moved);
+                Assert.Equal(new Vector3(-1, -2, -3), full.Object.Velocity);
+                Assert.Equal(new Vector3(0.25f, 0, 0), full.Object.Acceleration);
+                Assert.Equal(new Vector3(-0.5f, 0, 0), full.Object.AngularVelocity);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task FullUpdateAppliesAttachmentStateAndNameValuePairs()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var attachItem = Guid.Parse("eeee2222-3333-4444-5555-666666666666");
+                var nameValues = $"Name STRING RW S Crate\nAttachItemID STRING RW S {attachItem:D}\n"
+                    + "RO STRING R S fixed\nRO STRING RW S changed\nDesc STRING RW S hello world";
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25),
+                    ObjectFlags.None, state: 5, nameValues: nameValues));
+                var update = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                Assert.Equal((byte)5, update.Object.AttachmentState);
+                Assert.NotNull(update.Object.NameValues);
+                Assert.Equal("Crate", update.Object.NameValues["Name"]);
+                Assert.Equal(attachItem.ToString("D"), update.Object.NameValues["AttachItemID"]);
+                Assert.Equal("fixed", update.Object.NameValues["RO"]);
+                Assert.Equal("hello world", update.Object.NameValues["Desc"]);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NameValuePairMessagesAddReplaceAndRemoveObservedPairs()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(43, s_objectId, new Vector3(120, 130, 25),
+                    ObjectFlags.None, nameValues: "Name STRING RW S Before\nRO STRING R S fixed"));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                var observed = client.Objects.GetObserved().Single(item => item.Id == s_objectId);
+                Assert.Contains("RO", observed.ReadOnlyNameValues!);
+
+                grid.Simulator.Send(MessageId.NameValuePair, 121, NameValueBody(s_objectId,
+                    "Name STRING RW S After", "RO STRING RW S changed", "New STRING RW S value with spaces"));
+                var updated = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
+                    && item.Object.NameValues?["Name"] == "After");
+                Assert.Equal("fixed", updated.Object.NameValues!["RO"]);
+                Assert.Equal("value with spaces", updated.Object.NameValues["New"]);
+                Assert.Contains("RO", updated.Object.ReadOnlyNameValues!);
+
+                grid.Simulator.Send(MessageId.RemoveNameValuePair, 122, NameValueBody(s_objectId, "New"));
+                var removed = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
+                    && item.Object.NameValues?.ContainsKey("New") == false);
+                Assert.Equal("After", removed.Object.NameValues!["Name"]);
+
+                var malformed = NameValueBody(s_objectId, "Name STRING RW S Broken");
+                grid.Simulator.Send(MessageId.NameValuePair, 123, malformed[..^1]);
+                grid.Simulator.Send(MessageId.NameValuePair, 124, NameValueBody(Guid.NewGuid(), "Other STRING RW S ignored"));
+                grid.Simulator.Send(MessageId.StartPingCheck, 125, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Equal("After", client.Objects.GetObserved().Single(item => item.Id == s_objectId).NameValues!["Name"]);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void NameValuePairReaderValidatesTheTaskAndStringRows()
+        {
+            Assert.True(SimMessages.TryReadNameValuePairMessage(NameValueBody(s_objectId, "A STRING RW S one", "B STRING R S two"),
+                out var id, out var pairs));
+            Assert.Equal(s_objectId, id);
+            Assert.Equal(new[] { "A STRING RW S one", "B STRING R S two" }, pairs);
+            var valid = NameValueBody(s_objectId, "A STRING RW S one");
+            Assert.False(SimMessages.TryReadNameValuePairMessage(valid[..^1], out _, out _));
+            Assert.False(SimMessages.TryReadNameValuePairMessage([.. valid, 0], out _, out _));
+        }
+
+        private static byte[] NameValueBody(Guid objectId, params string[] pairs)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-            writer.Write(GridFixture.RegionHandle);
+            writer.Write(objectId.ToByteArray(bigEndian: true));
+            writer.Write(checked((byte)pairs.Length));
+            foreach (var pair in pairs)
+            {
+                var bytes = Encoding.UTF8.GetBytes(pair + "\0");
+                writer.Write(checked((ushort)bytes.Length));
+                writer.Write(bytes);
+            }
+
+            return stream.ToArray();
+        }
+
+        private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation,
+            Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
+            ulong regionHandle = GridFixture.RegionHandle)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+            writer.Write(regionHandle);
             writer.Write((ushort)0);
             writer.Write((byte)1);
             writer.Write((byte)44);

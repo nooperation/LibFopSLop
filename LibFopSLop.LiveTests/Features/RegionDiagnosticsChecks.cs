@@ -18,6 +18,17 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("RegionInfoIncomplete");
             }
 
+            var current = owner.Regions.Current;
+            if (current is null
+                || current.Name != info.SimName
+                || current.Flags != (info.RegionFlagsExtended ?? info.RegionFlags)
+                || current.SimAccess != info.SimAccess
+                || current.WaterHeight != info.WaterHeight
+                || current.BillableFactor != info.BillableFactor)
+            {
+                throw new LiveCheckException("RegionInfoStateNotApplied");
+            }
+
             var peerInfo = await observer.Diagnostics.GetRegionInfoAsync(token);
             if (peerInfo.SimName != info.SimName || peerInfo.EstateId != info.EstateId)
             {
@@ -56,6 +67,8 @@ namespace LibFopSLop.LiveTests.Features
                 productSku = info.ProductSku,
                 maxAgents = info.MaxAgents,
                 waterHeight = info.WaterHeight,
+                appliedSimAccess = current.SimAccess,
+                appliedBillableFactor = current.BillableFactor,
                 chatWhisperRange = info.ChatWhisperRange,
                 chatNormalRange = info.ChatNormalRange,
                 chatShoutRange = info.ChatShoutRange,

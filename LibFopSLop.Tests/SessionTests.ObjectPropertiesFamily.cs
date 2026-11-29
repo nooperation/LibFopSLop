@@ -34,6 +34,39 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Hover description", family.Description);
                 Assert.Equal(5, family.SalePrice);
                 Assert.Equal(0x0100_0000u, family.Category);
+                Assert.Equal(0u, family.RequestFlags);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task PayRequestFlagsAutoUnmuteTheOwner()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var owner = Guid.NewGuid();
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var removals = client.Subscribe<MuteListEntryRemovedEvent>();
+            await using var removalReader = removals.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Chat.AddServerMuteAsync(owner, "Muted Owner", ObjectMuteType.Agent, cancellationToken: token);
+                var requesting = client.Objects.GetPropertiesFamilyAsync(s_objectId, ObjectRequestFlags.Pay, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestObjectPropertiesFamily, token);
+                Assert.Equal(ObjectRequestFlags.Pay, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
+                grid.Simulator.Send(MessageId.ObjectPropertiesFamily, 105,
+                    PropertiesFamilyBody(s_objectId, owner, "Paid Object", string.Empty, ObjectRequestFlags.Pay));
+                var family = await requesting;
+                Assert.Equal(ObjectRequestFlags.Pay, family.RequestFlags);
+                var removed = await ExpectEventAsync<MuteListEntryRemovedEvent>(removalReader, item => item.Id == owner);
+                Assert.Equal(owner, removed.Id);
+                var removal = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.Equal(owner, new Guid(removal.Body.AsSpan(32, 16), bigEndian: true));
             }
             finally
             {
@@ -93,11 +126,12 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] PropertiesFamilyBody(Guid objectId, Guid owner, string name, string description)
+        private static byte[] PropertiesFamilyBody(Guid objectId, Guid owner, string name, string description,
+            uint requestFlags = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-            writer.Write(0u);
+            writer.Write(requestFlags);
             writer.Write(objectId.ToByteArray(bigEndian: true));
             writer.Write(owner.ToByteArray(bigEndian: true));
             writer.Write(Guid.Empty.ToByteArray(bigEndian: true));

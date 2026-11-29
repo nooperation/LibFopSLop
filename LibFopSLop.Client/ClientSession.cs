@@ -49,6 +49,10 @@ namespace LibFopSLop.Client
         private string _regionName = string.Empty;
         private SimRegionHandshake? _regionHandshake;
         private ulong _regionFlags;
+        private uint _regionObjectCapacity;
+        private byte _regionSimAccess;
+        private float _regionWaterHeight;
+        private float _regionBillableFactor;
         private Guid _regionId;
         private uint? _movementRequest;
         private Movement? _movement;
@@ -94,9 +98,11 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken)
         {
             _services = services;
-            _scene = new SceneTracker(update => events.TryWrite(update));
+            _scene = new SceneTracker(() => _login?.Agent ?? Guid.Empty, update => events.TryWrite(update));
             _names = new DisplayNameController(this);
-            Objects = new ObjectController(() => _login!, _stop.Token, services.Time, QueueObjectPacketAsync, update => events.TryWrite(update));
+            Objects = new ObjectController(() => _login!, () => _activeGroup?.GroupId ?? Guid.Empty, _stop.Token, services.Time, QueueObjectPacketAsync,
+                (region, kind, body, reliable, token) => QueuePacketToRegionAsync(region, kind, body, reliable, token),
+                update => events.TryWrite(update));
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update));
             _events = events;
@@ -181,13 +187,20 @@ namespace LibFopSLop.Client
 
         public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, int channel, CancellationToken cancellationToken)
         {
+            return SendChatAsync(text, kind, target, conference, channel, false, cancellationToken);
+        }
+
+        public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, int channel, bool offline,
+            CancellationToken cancellationToken)
+        {
             if (Interlocked.Increment(ref _queuedChat) > ChatLimit)
             {
                 Interlocked.Decrement(ref _queuedChat);
                 throw new InvalidOperationException("The chat queue is full.");
             }
 
-            var request = new SendChat(text, kind, target, conference, channel, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            var request = new SendChat(text, kind, target, conference, channel, cancellationToken,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { Offline = offline };
             if (!_inbox.Writer.TryWrite(request))
             {
                 Interlocked.Decrement(ref _queuedChat);
@@ -485,13 +498,16 @@ namespace LibFopSLop.Client
                 {
                     if (!_logoutReply && packet.Message == MessageId.LogoutReply)
                     {
-                        if (!SimMessages.IsLogoutReply(packet.Body, login.Agent, login.Session))
+                        if (!SimMessages.TryReadLogoutReply(packet.Body, out var logoutAgent, out var logoutSession,
+                            out var logoutItems))
                         {
                             _invalidLogoutReplies++;
                             return;
                         }
 
                         _logoutReply = true;
+                        _events.TryWrite(new LogoutReplyReceivedEvent(logoutAgent, logoutSession,
+                            logoutAgent == login.Agent && logoutSession == login.Session, logoutItems));
                         _circuit.FlushAcks();
                         DrainOutput();
                         if (!_outbox.Writer.TryWrite(new Output(null)))
@@ -601,6 +617,9 @@ namespace LibFopSLop.Client
                     _supportsServerBake = handshake.SupportsServerBake;
                     _regionName = handshake.SimName;
                     _regionFlags = handshake.RegionFlagsExtended ?? handshake.RegionFlags;
+                    _regionSimAccess = handshake.SimAccess;
+                    _regionWaterHeight = handshake.WaterHeight;
+                    _regionBillableFactor = handshake.BillableFactor;
                     _regionId = handshake.RegionId;
                     Publish(ConnectionStage.RegionHandshakeReceived);
                     _handshake = _circuit.Send(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(login.Agent, login.Session), true, true, Now);
@@ -656,6 +675,9 @@ namespace LibFopSLop.Client
                 case MessageId.ObjectUpdateCached when _circuitConfirmed == true:
                     Objects.Observe(packet, login.RegionHandle);
                     break;
+                case MessageId.NameValuePair or MessageId.RemoveNameValuePair when _circuitConfirmed == true:
+                    ObserveNameValueMessage(packet);
+                    break;
                 case MessageId.KillObject when _circuitConfirmed && _closing == false:
                     Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
@@ -666,6 +688,7 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.TransferInfo or MessageId.TransferPacket or MessageId.TransferAbort when _ready == true && _closing == false:
                     ObserveInventoryAssetTransfer(packet);
+                    ObserveEstateAssetTransfer(packet);
                     break;
                 case MessageId.MapBlockReply when _ready == true && _closing == false:
                     ObserveMapRegions(packet);
@@ -691,6 +714,12 @@ namespace LibFopSLop.Client
                 case MessageId.DirPeopleReply or MessageId.DirGroupsReply or MessageId.DirPlacesReply or MessageId.DirEventsReply or MessageId.DirClassifiedReply when _ready == true && _closing == false:
                     ObserveDirectoryReply(packet, login);
                     break;
+                case MessageId.PlacesReply when _ready == true && _closing == false:
+                    ObservePlacesReply(packet);
+                    break;
+                case MessageId.LandStatReply when _ready == true && _closing == false:
+                    ObserveLandStatReply(packet);
+                    break;
                 case MessageId.OfferCallingCard when _ready == true && _closing == false:
                     ObserveCallingCardOffer(packet, login.RegionHandle);
                     break;
@@ -705,6 +734,9 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.UUIDNameReply when _circuitConfirmed == true:
                     ObserveAgentNames(packet);
+                    break;
+                case MessageId.AvatarPickerReply when _ready == true && _closing == false:
+                    ObserveLegacyPickerReply(packet);
                     break;
                 case MessageId.UUIDGroupNameReply when _circuitConfirmed == true:
                     ObserveGroupNames(packet);
@@ -723,6 +755,21 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.HealthMessage or MessageId.MeanCollisionAlert or MessageId.ViewerFrozenMessage when _circuitConfirmed == true:
                     ObserveSimAlerts(packet);
+                    break;
+                case MessageId.AssetUploadComplete when _circuitConfirmed == true:
+                    if (SimMessages.TryReadAssetUploadComplete(packet.Body, out var uploadedId, out var uploadedType, out var uploaded) == true)
+                    {
+                        _events.TryWrite(new AssetUploadCompletedEvent(uploadedId, uploadedType, uploaded));
+                    }
+
+                    break;
+                case MessageId.Error when _circuitConfirmed == true:
+                    if (SimMessages.TryReadError(packet.Body, login.Agent, out var simulatorError) == true)
+                    {
+                        _events.TryWrite(new SimulatorErrorEvent(simulatorError.Code, simulatorError.Token, simulatorError.Id,
+                            simulatorError.System, simulatorError.Message, simulatorError.Data));
+                    }
+
                     break;
                 case MessageId.TeleportProgress or MessageId.ScriptTeleportRequest when _ready == true && _closing == false:
                     ObserveTeleportExtras(packet, login);
@@ -743,8 +790,14 @@ namespace LibFopSLop.Client
                     }
 
                     break;
-                case MessageId.ParcelProperties or MessageId.ParcelDwellReply or MessageId.ParcelInfoReply when _circuitConfirmed == true:
-                    ObserveParcels(packet);
+                case MessageId.ParcelProperties or MessageId.ParcelDwellReply or MessageId.ParcelAccessListReply or MessageId.ParcelInfoReply when _circuitConfirmed == true:
+                    ObserveParcels(packet, login.RegionHandle);
+                    break;
+                case MessageId.ParcelOverlay when _circuitConfirmed == true:
+                    ObserveParcelOverlay(packet, login.RegionHandle);
+                    break;
+                case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply when _circuitConfirmed == true:
+                    ObserveParcels(packet, login.RegionHandle);
                     break;
                 case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _circuitConfirmed == true:
                     ObserveMuteListNotifications(packet);
@@ -771,7 +824,7 @@ namespace LibFopSLop.Client
                     ObserveGenericMessage(packet);
                     break;
                 case MessageId.GenericStreamingMessage when _circuitConfirmed == true:
-                    ObserveGenericStreamingMessage(packet);
+                    ObserveGenericStreamingMessage(packet, login.RegionHandle);
                     break;
                 case MessageId.PayPriceReply when _ready == true && _closing == false:
                     ObservePayPrice(packet);
@@ -813,6 +866,9 @@ namespace LibFopSLop.Client
                 case MessageId.SaveAssetIntoInventory or MessageId.RemoveInventoryFolder or MessageId.RemoveInventoryObjects or MessageId.DerezContainer when _ready == true && _closing == false:
                     ObserveInventoryNotifications(packet, login);
                     break;
+                case MessageId.MoveInventoryItem when _ready == true && _closing == false:
+                    ObserveInventoryMoves(packet, login.Agent);
+                    break;
                 case MessageId.RemoveInventoryItem when _ready == true && _closing == false:
                     PublishInventoryRemovals(packet, login.Agent, login.Session);
                     break;
@@ -822,13 +878,13 @@ namespace LibFopSLop.Client
                 case MessageId.DeRezAck when _ready == true && _closing == false:
                     ObserveObjectDerezAck(packet);
                     break;
-                case MessageId.OnlineNotification or MessageId.OfflineNotification or MessageId.TerminateFriendship or MessageId.ChangeUserRights when _ready && !_closing:
+                case MessageId.OnlineNotification or MessageId.OfflineNotification or MessageId.TerminateFriendship or MessageId.ChangeUserRights or MessageId.FindAgent when _ready && !_closing:
                     ObserveFriendshipPacket(packet);
                     break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent, login.RegionHandle);
                     break;
-                case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.LeaveGroupReply when _ready && !_closing:
+                case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.GroupMembersReply or MessageId.CreateGroupReply or MessageId.JoinGroupReply or MessageId.LeaveGroupReply when _ready && !_closing:
                     HandleGroupPacket(packet, login.Agent);
                     break;
                 case MessageId.GroupAccountSummaryReply or MessageId.GroupAccountDetailsReply or MessageId.GroupAccountTransactionsReply when _ready && !_closing:
@@ -854,7 +910,7 @@ namespace LibFopSLop.Client
                 Publish(ConnectionStage.MovementRequested);
             }
 
-            if (!_handshakeConfirmed || _movement is not { } movement)
+            if (_movement is not { } movement)
             {
                 return;
             }
@@ -870,6 +926,7 @@ namespace LibFopSLop.Client
             // The viewer requests its full group/agent data and current balance once region entry completes.
             _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
             _circuit.Send(MessageId.MoneyBalanceRequest, SimMessages.RequestMoneyBalance(login.Agent, login.Session), true, true, Now);
+            _circuit.Send(MessageId.AgentIsNowWearing, SimMessages.AgentIsNowWearing(login.Agent, login.Session), true, true, Now);
             DrainOutput();
             if (_outcome is not null)
             {
@@ -887,7 +944,8 @@ namespace LibFopSLop.Client
             InitializeOutfit();
             while (_startupChat.TryDequeue(out var chat))
             {
-                if (IsMuted(chat.SourceId) == false && IsMuted(chat.OwnerId) == false)
+                if (IsMuted(chat.SourceId, chat.SenderName, ObjectMuteFlags.DontMuteTextChat) == false
+                    && IsMuted(chat.OwnerId, null, ObjectMuteFlags.DontMuteTextChat) == false)
                 {
                     _events.TryWrite(chat);
                 }
@@ -903,7 +961,8 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (IsMuted(chat.SourceId) == true || IsMuted(chat.OwnerId) == true)
+            if (IsMuted(chat.SourceId, chat.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
+                || IsMuted(chat.OwnerId, null, ObjectMuteFlags.DontMuteTextChat) == true)
             {
                 return;
             }
@@ -1285,7 +1344,11 @@ namespace LibFopSLop.Client
         private sealed record UnroutedDatagram(byte[] Datagram, System.Net.IPEndPoint Source) : Input;
         private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
-        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel, CancellationToken Token, TaskCompletionSource Completion) : Input;
+        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel,
+            CancellationToken Token, TaskCompletionSource Completion) : Input
+        {
+            public bool Offline { get; init; }
+        }
         private sealed record ChangeMotion(
             MotionCommand Command,
             MovementControls Controls,

@@ -59,7 +59,15 @@ namespace LibFopSLop.Tests
                 Assert.Equal(768, BitConverter.ToUInt16(size.Body, 40));
                 Assert.Equal(1024, BitConverter.ToUInt16(size.Body, 42));
 
-                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Agent.SetFieldOfViewAsync(0f, token));
+                // A repeat is suppressed; out-of-range finite values clamp to the camera limits.
+                await client.Agent.SetFieldOfViewAsync(1.25f, token);
+                await client.Agent.SetFieldOfViewAsync(0f, token);
+                var clampedLow = await grid.Simulator.ExpectAsync(MessageId.AgentFOV, token);
+                Assert.Equal(0.1f, BitConverter.ToSingle(clampedLow.Body, 40), 5);
+                Assert.Equal(0.1f, client.Agent.FieldOfView!.Value, 5);
+                await client.Agent.SetFieldOfViewAsync(5f, token);
+                var clampedHigh = await grid.Simulator.ExpectAsync(MessageId.AgentFOV, token);
+                Assert.Equal(3.1f, BitConverter.ToSingle(clampedHigh.Body, 40), 5);
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Agent.SetFieldOfViewAsync(float.NaN, token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Agent.SetViewportSizeAsync(0, 1024, token));
             }

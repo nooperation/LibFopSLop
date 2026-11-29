@@ -90,6 +90,8 @@ namespace LibFopSLop.Protocol.Http
                 Inventory = ReadInventory(fields, "inventory-root", "inventory-skeleton"),
                 Library = ReadInventory(fields, "inventory-lib-root", "inventory-skel-lib"),
                 Benefits = ReadBenefits(fields),
+                AgentAccessMax = fields.ContainsKey("agent_access_max") ? RequireScalar(fields, "agent_access_max", "string") : string.Empty,
+                AgentRegionAccess = fields.ContainsKey("agent_region_access") ? RequireScalar(fields, "agent_region_access", "string") : string.Empty,
             };
         }
 

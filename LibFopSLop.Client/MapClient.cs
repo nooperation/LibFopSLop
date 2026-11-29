@@ -60,6 +60,24 @@ namespace LibFopSLop.Client
             var rows = await _client.GetConnectedSession().RequestMapItemsAsync(regionHandle, itemType, cancellationToken).ConfigureAwait(false);
             return rows.Select(row => new MapItem(row.X, row.Y, row.Id, row.Extra, row.Extra2, row.Name)).ToArray();
         }
+        /// <summary>Loads a world-map rectangle in region-width grid units through MapBlockRequest.</summary>
+        public Task<IReadOnlyList<MapRegion>> GetRegionsAsync(ushort minX, ushort minY, ushort maxX, ushort maxY,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetMapBlockAsync(minX, minY, maxX, maxY,
+                () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+        }
+
+        /// <summary>
+        /// Checks whether a region handle exists using the viewer's null-sim MapBlockRequest mode. Returns the row when
+        /// the region exists and null for an explicit null-sim or empty reply.
+        /// </summary>
+        public Task<MapRegion?> GetRegionByHandleAsync(ulong regionHandle, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetMapRegionByHandleAsync(regionHandle,
+                () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+        }
+
         /// <summary>Latest coarse map-avatar picture; it excludes you and your tracked target, and is empty until the first update.</summary>
         public CoarseLocations CoarseLocations => _client.GetConnectedSession().CoarseLocations;
         /// <summary>Resolves one plain-text region name through ordinary viewer map requests. Missing or unmatched responses are unconfirmed, not an invented not-found result.</summary>

@@ -37,6 +37,52 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task KillObjectIgnoresTheAgentsOwnAvatarRow()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            await using var reader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, Full(42, GridFixture.Agent, 47, 100));
+                await ExpectEventAsync<AvatarChangedEvent>(reader, update => update.Change == SceneChange.Added);
+                grid.Simulator.Send(MessageId.KillObject, 105, [1, 42, 0, 0, 0]);
+                var terse = new byte[74];
+                BinaryPrimitives.WriteUInt64LittleEndian(terse, GridFixture.RegionHandle);
+                terse[10] = 1;
+                terse[11] = 60;
+                terse[12] = 42;
+                terse[17] = 1;
+                BinaryPrimitives.WriteSingleLittleEndian(terse.AsSpan(34), 140);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106, terse);
+                var moved = await ExpectEventAsync<AvatarChangedEvent>(reader, update => update.Change == SceneChange.Moved);
+                Assert.Equal(new Vector3(140, 0, 0), moved.Entity.Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+
+            static byte[] Full(byte localId, Guid id, byte type, float x)
+            {
+                var avatar = type == 47;
+                var body = new byte[avatar ? 240 : 224];
+                BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
+                body[10] = 1;
+                body[11] = localId;
+                id.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+                body[36] = type;
+                body[51] = avatar ? (byte)76 : (byte)60;
+                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(avatar ? 68 : 52), x);
+                return body;
+            }
+        }
+
+        [Fact]
         public async Task IndependentSubscriptionsSeeSceneLifecycleAndInventoryRemoval()
         {
             using var deadline = Watchdog();

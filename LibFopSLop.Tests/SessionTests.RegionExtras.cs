@@ -165,6 +165,9 @@ namespace LibFopSLop.Tests
                 using var replies = client.Subscribe<RegionHandleReplyEvent>();
                 await using var reader = replies.ReadAllAsync(token).GetAsyncEnumerator(token);
 
+                // Null ids resolve to zero.
+                Assert.Equal(0UL, await client.Regions.GetHandleAsync(Guid.Empty, token));
+
                 var regionId = new Guid("12345678-1234-5678-9abc-123456789abc");
                 var resolving = client.Regions.GetHandleAsync(regionId, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.RegionHandleRequest, token);
@@ -180,6 +183,19 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.RegionIDAndHandleReply, 107, HandleBody(otherId, 42UL), PacketFlags.Reliable);
                 var unsolicited = await ExpectEventAsync<RegionHandleReplyEvent>(reader, item => item.RegionId == otherId);
                 Assert.Equal(42UL, unsolicited.RegionHandle);
+
+                // The reply and the unsolicited notification are cached, so neither read sends again.
+                Assert.Equal(1090715535008512UL, await client.Regions.GetHandleAsync(regionId, token));
+                Assert.Equal(42UL, await client.Regions.GetHandleAsync(otherId, token));
+
+                // Concurrent misses share one request and both callers receive its reply.
+                var sharedId = new Guid("11111111-2222-3333-4444-555555555555");
+                var firstWaiter = client.Regions.GetHandleAsync(sharedId, token);
+                var secondWaiter = client.Regions.GetHandleAsync(sharedId, token);
+                await grid.Simulator.ExpectAsync(MessageId.RegionHandleRequest, token);
+                grid.Simulator.Send(MessageId.RegionIDAndHandleReply, 108, HandleBody(sharedId, 77UL), PacketFlags.Reliable);
+                Assert.Equal(77UL, await firstWaiter);
+                Assert.Equal(77UL, await secondWaiter);
             }
             finally
             {
@@ -213,7 +229,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(53, request.Body.Length);
                 Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
                 Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
-                Assert.Equal(0u, BitConverter.ToUInt32(request.Body, 32));
+                Assert.Equal(2u, BitConverter.ToUInt32(request.Body, 32));
                 Assert.Equal(0u, BitConverter.ToUInt32(request.Body, 36));
                 Assert.Equal(0, request.Body[40]);
                 Assert.Equal(MapItemType.AgentLocations, BitConverter.ToUInt32(request.Body, 41));

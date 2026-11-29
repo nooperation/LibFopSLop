@@ -38,6 +38,9 @@ namespace LibFopSLop.Client
     /// <summary>The stored mute list was downloaded and parsed; entries are server state, not local filters.</summary>
     public sealed record MuteListDownloadedEvent(IReadOnlyList<ObjectMuteEntry> Entries) : ClientEvent;
 
+    /// <summary>The server said its mute list is empty through the emptymutelist generic method.</summary>
+    public sealed record MuteListClearedEvent : ClientEvent;
+
     public sealed class MuteListException : Exception
     {
         public MuteListException(string code) : base(code)
@@ -56,22 +59,51 @@ namespace LibFopSLop.Client
 
         internal IReadOnlyList<ObjectMuteEntry> ServerMutes => _serverMutes;
 
+        /// <summary>
+        /// Applies the viewer's emptymutelist dispatcher: server-backed mutes are cleared and the list is treated as a clean
+        /// server-empty state. Session-local mutes the caller explicitly applied remain until removed.
+        /// </summary>
+        internal void ApplyEmptyServerMuteList()
+        {
+            Volatile.Write(ref _serverMutes, Array.Empty<ObjectMuteEntry>());
+            _events.TryWrite(new MuteListClearedEvent());
+        }
+
         internal IReadOnlyList<ObjectMuteEntry> AppliedMutes => _appliedMutes.Values.ToArray();
 
-        /// <summary>Matches LLMuteList::isMuted: any active local or server-loaded mute suppresses the source.</summary>
-        private bool IsMuted(Guid id)
+        /// <summary>
+        /// Matches LLMuteList::isMuted: object ids resolve to their linkset root, a mute whose <paramref name="flags"/>
+        /// channel bit is set does not suppress that channel, and legacy by-name mutes match the supplied name.
+        /// </summary>
+        private bool IsMuted(Guid id, string? name = null, uint flags = 0)
         {
-            if (_isChatMuted(id) == true || _appliedMutes.ContainsKey(id) == true)
+            if (_isChatMuted(id) == true)
+            {
+                return true;
+            }
+
+            var target = id == Guid.Empty ? id : Objects.GetMuteTargetId(id);
+            if (_appliedMutes.TryGetValue(target, out var applied) == true && (flags & applied.Flags) == 0)
             {
                 return true;
             }
 
             foreach (var mute in _serverMutes)
             {
-                if (mute.Id == id)
+                var idMatches = mute.Id != Guid.Empty && mute.Id == target;
+                var nameMatches = mute.Id == Guid.Empty || mute.Type == ObjectMuteType.ByName;
+                if (idMatches == false
+                    && (nameMatches == false || string.IsNullOrEmpty(name) == true || string.Equals(mute.Name, name, StringComparison.Ordinal) == false))
                 {
-                    return true;
+                    continue;
                 }
+
+                if ((flags & mute.Flags) != 0)
+                {
+                    continue;
+                }
+
+                return true;
             }
 
             return false;
@@ -113,6 +145,25 @@ namespace LibFopSLop.Client
                 throw;
             }
         }
+        /// <summary>
+        /// Removes a legacy by-name (null-uuid) mute, sending RemoveMuteListEntry with an empty id as the viewer does.
+        /// </summary>
+        public async Task RemoveMuteByNameAsync(string name, CancellationToken token)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            var known = _serverMutes.Any(entry => entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal));
+            if (known == false)
+            {
+                throw new MuteListException("MuteListEntryNotApplied");
+            }
+
+            await Objects.SendAsync(MessageId.RemoveMuteListEntry,
+                SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, Guid.Empty, name), token).ConfigureAwait(false);
+            _serverMutes = _serverMutes.Where(entry => !(entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal)))
+                .ToArray();
+            _events.TryWrite(new MuteListEntryRemovedEvent(Guid.Empty));
+        }
+
         public async Task RemoveMuteAsync(Guid id, string name, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
@@ -128,6 +179,38 @@ namespace LibFopSLop.Client
             _appliedMutes.TryRemove(id, out _);
             _serverMutes = _serverMutes.Where(entry => entry.Id != id).ToArray();
             _events.TryWrite(new MuteListEntryRemovedEvent(id));
+        }
+
+        private async Task AutoRemovePayMuteAsync(Guid ownerId)
+        {
+            var server = _serverMutes.FirstOrDefault(entry => entry.Id == ownerId);
+            var hasApplied = _appliedMutes.TryRemove(ownerId, out var applied);
+            if (server is null && hasApplied == false)
+            {
+                return;
+            }
+
+            if (server is not null)
+            {
+                _serverMutes = _serverMutes.Where(entry => entry.Id != ownerId).ToArray();
+            }
+
+            _events.TryWrite(new MuteListEntryRemovedEvent(ownerId));
+            if (_login is not { } login)
+            {
+                return;
+            }
+
+            var name = server?.Name ?? applied?.Name ?? string.Empty;
+            try
+            {
+                await Objects.SendAsync(MessageId.RemoveMuteListEntry,
+                    SimMessages.RemoveMuteListEntry(login.Agent, login.Session, ownerId, name), CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)
+            {
+            }
         }
 
         private void ReplaceServerMute(ObjectMuteEntry entry)

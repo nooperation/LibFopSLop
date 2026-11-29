@@ -143,6 +143,28 @@ namespace LibFopSLop.Client
             _objectPackets.Add(_circuit.Send(kind, body, true, false, Now));
         }
 
+        /// <summary>Applies NameValuePair/RemoveNameValuePair to the observed object named by TaskData.ID.</summary>
+        private void ObserveNameValueMessage(Packet packet)
+        {
+            if (SimMessages.TryReadNameValuePairMessage(packet.Body, out var objectId, out var pairs) == false)
+            {
+                return;
+            }
+
+            Objects.ApplyNameValues(objectId, pairs, packet.Message == MessageId.RemoveNameValuePair);
+        }
+
+        internal Task<Guid> DeRezObjectsAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId,
+            CancellationToken token)
+        {
+            return Objects.DeRezAsync(objectIds, destination, _activeGroup?.GroupId ?? Guid.Empty, destinationId, token);
+        }
+
+        internal Task UndoObjectsAsync(IReadOnlyList<Guid> objectIds, bool redo, bool editLinkedParts, CancellationToken token)
+        {
+            return Objects.UndoAsync(objectIds, _activeGroup?.GroupId ?? Guid.Empty, redo, editLinkedParts, token);
+        }
+
         private sealed record ObjectPacket(MessageId Kind, byte[] Body, bool Reliable);
         private sealed record ObjectCommand(IReadOnlyList<ObjectPacket> Packets, CancellationToken Token, TaskCompletionSource Completion) : Input;
     }

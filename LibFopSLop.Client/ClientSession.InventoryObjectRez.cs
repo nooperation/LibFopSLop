@@ -28,6 +28,11 @@ namespace LibFopSLop.Client
                 {
                     throw new ObjectException("OwnedCopyablePersonalInventoryObjectRequired");
                 }
+                if (placement.RegionHandle != 0 && _neighbors.ContainsKey(placement.RegionHandle) == false
+                    && placement.RegionHandle != (_login?.RegionHandle ?? 0))
+                {
+                    throw new ObjectException("RezInventoryRegionUnavailable");
+                }
                 await ReadInventoryManagementFolderAsync(details.Item.ParentId, ct).ConfigureAwait(false);
                 var flags = unchecked((uint)RequireInventoryWireField(details.Item.Flags, "InventoryObjectRez", "Flags"));
                 if ((flags & CoalescedObjectFlag) != 0)

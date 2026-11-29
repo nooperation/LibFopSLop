@@ -49,6 +49,10 @@ namespace LibFopSLop.Client
         Character = 1 << 13,
         VolumeDetect = 1 << 14,
         IncludeInSearch = 1 << 15,
+        AllowInventoryDrop = 1 << 16,
+        CanTransfer = 1 << 17,
+        GroupOwned = 1 << 18,
+        OwnerModify = 1u << 28,
         Temporary = 1u << 29,
     }
 
@@ -62,7 +66,17 @@ namespace LibFopSLop.Client
         public Guid GroupId { get; init; }
         public ObjectPlacement Placement { get; init; } = ObjectPlacement.SurfacePoint;
         public Vector3? RayStart { get; init; }
+        /// <summary>Region that should receive ObjectAdd; zero means the active region.</summary>
+        public ulong RegionHandle { get; init; }
+        /// <summary>Object under the create ray, matching RayTargetID; empty lets the simulator raycast freely.</summary>
+        public Guid RayTargetId { get; init; }
     }
+
+    /// <summary>Published when the explicit multi-object selection changes, matching the viewer's selection set.</summary>
+    public sealed record ObjectSelectionChangedEvent(IReadOnlyList<Guid> SelectedIds) : ClientEvent;
+
+    /// <summary>One root in a batched MultipleObjectUpdate; the viewer packs up to 254 roots per region message.</summary>
+    public sealed record ObjectBatchTransform(Guid ObjectId, ObjectTransform Transform);
 
     public sealed record ObjectTransform(Vector3? Position = null, Quaternion? Rotation = null, Vector3? Scale = null)
     {
@@ -82,9 +96,20 @@ namespace LibFopSLop.Client
         public Guid GroupId { get; init; }
         public ObjectPlacement Placement { get; init; } = ObjectPlacement.SurfacePoint;
         public Vector3? RayStart { get; init; }
+        /// <summary>Region that should receive RezObject; zero means the active region.</summary>
+        public ulong RegionHandle { get; init; }
+        /// <summary>Object under the drop ray, matching RayTargetID; empty lets the simulator raycast freely.</summary>
+        public Guid RayTargetId { get; init; }
     }
 
     public sealed record InventoryObjectRezzedEvent(Guid ItemId, Guid ObjectId, bool InventoryReferenceMatched) : ClientEvent;
+
+    /// <summary>Script subtype flags carried by the inventory item; LSL is 0 and Lua is 1 in the viewer.</summary>
+    public enum ScriptLanguage : byte
+    {
+        Lsl = 0,
+        Lua = 1,
+    }
 
     public sealed record ObjectBehavior(bool? Physics = null, bool? Temporary = null, bool? Phantom = null);
     public sealed record ObjectLinksetSnapshot(WorldObjectSnapshot Root, IReadOnlyList<WorldObjectSnapshot> RequestedParts);
@@ -205,11 +230,46 @@ namespace LibFopSLop.Client
         public Vector3? AngularVelocity { get; init; }
         public ObjectClickAction? ClickAction { get; init; }
         public PrimitiveKind? Kind { get; init; }
+
+        /// <summary>The ObjectUpdate State byte the viewer stores as the attachment state.</summary>
+        public byte? AttachmentState { get; init; }
+
+        /// <summary>Script-visible name-value pairs last delivered by an object update.</summary>
+        public IReadOnlyDictionary<string, string>? NameValues { get; init; }
+
+        /// <summary>Names in <see cref="NameValues"/> that are read-only and cannot be replaced by NameValuePair.</summary>
+        public IReadOnlyCollection<string>? ReadOnlyNameValues { get; init; }
+
+        /// <summary>The raw legacy texture-entry blob from the last update that carried one, decoded by SimTextureEntries.</summary>
+        public byte[]? TextureEntry { get; init; }
         public ObjectShapeParameters? Shape { get; init; }
         public SimExtraParams? ExtraParams { get; init; }
     }
 
     public sealed record ObjectChangedEvent(SceneChange Change, WorldObjectSnapshot Object) : ClientEvent;
+
+    /// <summary>Published after Undo/Redo requests are queued for every object region.</summary>
+    public sealed record ObjectHistoryRequestedEvent(bool Redo, IReadOnlyList<Guid> ObjectIds) : ClientEvent;
+
+    /// <summary>The viewer EDeRezDestination values used by DeRezObject.</summary>
+    public enum ObjectDeRezDestination : byte
+    {
+        SaveIntoAgentInventory = 0,
+        AcquireToAgentInventory = 1,
+        SaveIntoTaskInventory = 2,
+        Attachment = 3,
+        TakeIntoAgentInventory = 4,
+        ForceToGodInventory = 5,
+        Trash = 6,
+        AttachmentToInventory = 7,
+        AttachmentExists = 8,
+        ReturnToOwner = 9,
+        ReturnToLastOwner = 10,
+    }
+
+    /// <summary>Published after one or more DeRezObject packets are queued for the object region.</summary>
+    public sealed record ObjectDeRezRequestedEvent(Guid TransactionId, ObjectDeRezDestination Destination,
+        IReadOnlyList<Guid> ObjectIds) : ClientEvent;
     public sealed record ObjectOperationUnconfirmedEvent(string Operation, Guid? ObjectId, string Code) : ClientEvent;
     public sealed record ObjectDraggedEvent(Guid ObjectId, Vector3 RequestedDestination, WorldObjectSnapshot Result) : ClientEvent;
 
@@ -236,6 +296,26 @@ namespace LibFopSLop.Client
         public IReadOnlyList<WorldObjectSnapshot> GetObserved()
         {
             return _client.GetConnectedSession().Objects.GetObserved();
+        }
+
+        /// <summary>
+        /// Returns the glTF material override the simulator last streamed for an observed object, or null when every face
+        /// was cleared. The viewer caches overrides per region and local id; this resolves the object's region first.
+        /// </summary>
+        public ObjectMaterialOverrideEvent? GetMaterialOverride(Guid objectId)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            var session = _client.GetConnectedSession();
+            return session.Objects.TryGetObserved(objectId, out var observed) == false
+                ? null
+                : session.GetMaterialOverride(observed.RegionHandle, observed.LocalId);
+        }
+
+        /// <summary>Returns the cached override for a region-local object id, as stored after the latest stream update.</summary>
+        public ObjectMaterialOverrideEvent? GetMaterialOverride(ulong regionHandle, uint localId)
+        {
+            ArgumentOutOfRangeException.ThrowIfZero(localId);
+            return _client.GetConnectedSession().GetMaterialOverride(regionHandle, localId);
         }
 
         /// <summary>Waits for a newly created, selected object and confirms its ownership with simulator properties.</summary>
@@ -288,6 +368,31 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.GetStateAsync(objectId, cancellationToken);
         }
 
+        /// <summary>
+        /// Sends Undo for the selected objects, grouped by region like LLSelectMgr::undo. By default only root objects
+        /// are sent; pass <paramref name="editLinkedParts"/> to send children first and then roots.
+        /// </summary>
+        public Task UndoAsync(IReadOnlyList<Guid> objectIds, bool editLinkedParts = false, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().UndoObjectsAsync(objectIds, redo: false, editLinkedParts, cancellationToken);
+        }
+
+        /// <summary>
+        /// DeRez root objects to the viewer destination, using one transaction id and packets of up to 250 roots. The
+        /// objects must be owned by this resident and in one region, as LLSelectMgr::confirmDelete requires.
+        /// </summary>
+        public Task<Guid> DeRezAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId = default,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().DeRezObjectsAsync(objectIds, destination, destinationId, cancellationToken);
+        }
+
+        /// <summary>Sends Redo with the same region grouping and root/child ordering rules as Undo.</summary>
+        public Task RedoAsync(IReadOnlyList<Guid> objectIds, bool editLinkedParts = false, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().UndoObjectsAsync(objectIds, redo: true, editLinkedParts, cancellationToken);
+        }
+
         public Task<ObjectProperties> SetPermissionsAsync(Guid objectId, ObjectPermissionChange change, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
@@ -312,7 +417,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(rootId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(childRootIds);
             Guid[] ids = [rootId, .. childRootIds];
-            ValidatePartIds(ids, minimum: 2);
+            ValidatePartIds(ids, minimum: 2, maximum: 256);
             return _client.GetConnectedSession().Objects.LinkAsync(ids, cancellationToken);
         }
 
@@ -331,16 +436,15 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(objectIds);
             var ids = objectIds.ToArray();
-            ValidatePartIds(ids, minimum: 1);
+            ValidatePartIds(ids, minimum: 1, maximum: 256);
             return _client.GetConnectedSession().Objects.UnlinkAsync(ids, cancellationToken);
         }
 
-        private static void ValidatePartIds(IReadOnlyList<Guid> ids, int minimum)
+        private static void ValidatePartIds(IReadOnlyList<Guid> ids, int minimum, int maximum = 254)
         {
-            const int MaximumPartsPerPacket = 254;
-            if (ids.Count < minimum || ids.Count > MaximumPartsPerPacket || ids.Contains(Guid.Empty) == true || ids.Distinct().Count() != ids.Count)
+            if (ids.Count < minimum || ids.Count > maximum || ids.Contains(Guid.Empty) == true || ids.Distinct().Count() != ids.Count)
             {
-                throw new ArgumentException($"Supply {minimum} to {MaximumPartsPerPacket} distinct nonempty object IDs.", nameof(ids));
+                throw new ArgumentException($"Supply {minimum} to {maximum} distinct nonempty object IDs.", nameof(ids));
             }
         }
 
@@ -381,6 +485,14 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             return _client.GetConnectedSession().CreateObjectGestureAsync(objectId, name, description, cancellationToken);
+        }
+
+        /// <summary>Creates an empty notecard item inside an owned modifiable world root through CreateTaskInventoryItem.</summary>
+        public Task<ObjectInventoryItem> CreateNotecardAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return _client.GetConnectedSession().CreateObjectNotecardAsync(objectId, name, description, cancellationToken);
         }
 
         /// <summary>Creates a material item inside an owned modifiable world root through CreateTaskInventoryItem.</summary>
@@ -504,6 +616,18 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().CopyObjectInventoryItemAsync(objectId, itemId, destinationFolderId, cancellationToken);
         }
 
+        /// <summary>
+        /// Moves a task-inventory item to a personal folder with the viewer's MoveTaskInventory request. Copyable items
+        /// are copied and retained; non-copyable items are removed from the object and must disappear from task inventory.
+        /// </summary>
+        public Task<InventoryItem> MoveInventoryItemAsync(Guid objectId, Guid itemId, Guid destinationFolderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            return _client.GetConnectedSession().MoveObjectInventoryItemAsync(objectId, itemId, destinationFolderId, cancellationToken);
+        }
+
         public Task<WorldObjectSnapshot> SetClickActionAsync(Guid objectId, ObjectClickAction action, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
@@ -537,7 +661,8 @@ namespace LibFopSLop.Client
 
             var snapshot = GetObserved().FirstOrDefault(item => item.Id == objectId)
                 ?? throw new ObjectException("ObjectNotObserved", objectId);
-            return await _client.GetConnectedSession().BuyObjectAsync(snapshot.LocalId, type.Value, price.Value, categoryId, cancellationToken).ConfigureAwait(false);
+            return await _client.GetConnectedSession().BuyObjectAsync(snapshot.RegionHandle, snapshot.LocalId, type.Value, price.Value, categoryId,
+                cancellationToken).ConfigureAwait(false);
         }
         public Task<ObjectProperties> SetSaleInfoAsync(Guid objectId, ObjectSale sale, CancellationToken cancellationToken = default)
         {
@@ -644,6 +769,17 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().GetObjectPropertiesFamilyAsync(objectId, cancellationToken);
         }
 
+        /// <summary>
+        /// Requests family metadata with the viewer's RequestFlags; use Pay to mirror the pay-object flow and its owner
+        /// auto-unmute, or ComplaintReport for the reporter pick.
+        /// </summary>
+        public Task<ObjectPropertiesFamily> GetPropertiesFamilyAsync(Guid objectId, uint requestFlags,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().GetObjectPropertiesFamilyAsync(objectId, requestFlags, cancellationToken);
+        }
+
         /// <summary>Sets the object's group association, or clears it with an empty ID.</summary>
         public Task<ObjectProperties> SetGroupAsync(Guid objectId, Guid groupId, CancellationToken cancellationToken = default)
         {
@@ -668,6 +804,18 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Applies one spin step; the simulator broadcasts the new rotation through object updates.</summary>
+        /// <summary>
+        /// Composes one spin-tool delta onto the rotation captured by StartSpinAsync: yaw around global up and pitch around
+        /// the caller-supplied camera-left axis. Returns the absolute rotation sent to the simulator.
+        /// </summary>
+        public Task<System.Numerics.Quaternion> SpinByAsync(Guid objectId, float yawRadians, float pitchRadians,
+            System.Numerics.Vector3 pitchAxis, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().SpinByAsync(objectId, yawRadians, pitchRadians, pitchAxis,
+                cancellationToken);
+        }
+
         public Task SpinToAsync(Guid objectId, System.Numerics.Quaternion rotation, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
@@ -725,10 +873,49 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetIncludeInSearchAsync(objectId, includeInSearch, cancellationToken);
         }
         /// <summary>Duplicates an owned copyable root with a region-local offset and returns the new owned root.</summary>
+        /// <summary>
+        /// Duplicates several roots with one ObjectDuplicate per region (254 roots per packet) and waits for every new owned
+        /// root. Offset duplicates are matched near each source plus the offset; ray duplicates are accepted as they arrive.
+        /// </summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> DuplicateObjectsAsync(IReadOnlyList<Guid> objectIds, Vector3 offset,
+            bool selectCopies = true, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            if (objectIds.Count == 0 || objectIds.Contains(Guid.Empty) == true || objectIds.Distinct().Count() != objectIds.Count)
+            {
+                throw new ArgumentException("Supply distinct nonempty object ids.", nameof(objectIds));
+            }
+
+            return _client.GetConnectedSession().DuplicateObjectsAsync(objectIds, offset, selectCopies,
+                cancellationToken);
+        }
+
+        /// <summary>Duplicates several roots along the create-tool ray, one region packet at a time, and waits for every copy.</summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> DuplicateObjectsOnRayAsync(IReadOnlyList<Guid> objectIds,
+            ObjectDuplicateRay ray, bool selectCopies = true, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            ArgumentNullException.ThrowIfNull(ray);
+            if (objectIds.Count == 0 || objectIds.Contains(Guid.Empty) == true || objectIds.Distinct().Count() != objectIds.Count)
+            {
+                throw new ArgumentException("Supply distinct nonempty object ids.", nameof(objectIds));
+            }
+
+            return _client.GetConnectedSession().DuplicateObjectsOnRayAsync(objectIds, ray, selectCopies,
+                cancellationToken);
+        }
+
         public Task<WorldObjectSnapshot> DuplicateAsync(Guid objectId, Vector3 offset, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().DuplicateObjectAsync(objectId, offset, cancellationToken);
+        }
+
+        public Task<WorldObjectSnapshot> DuplicateAsync(Guid objectId, Vector3 offset, bool selectCopy,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().DuplicateObjectAsync(objectId, offset, selectCopy, cancellationToken);
         }
 
         /// <summary>Duplicates an owned copyable root along the create tool's ray; the server decides the final placement.</summary>
@@ -737,6 +924,14 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(ray);
             return _client.GetConnectedSession().DuplicateObjectOnRayAsync(objectId, ray, cancellationToken);
+        }
+
+        public Task<WorldObjectSnapshot> DuplicateOnRayAsync(Guid objectId, ObjectDuplicateRay ray, bool selectCopy,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(ray);
+            return _client.GetConnectedSession().DuplicateObjectOnRayAsync(objectId, ray, selectCopy, cancellationToken);
         }
         /// <summary>Enables the object light extra parameter and confirms the packed values through full-update readback.</summary>
         public Task<WorldObjectSnapshot> SetLightAsync(Guid objectId, ObjectLight light, CancellationToken cancellationToken = default)
@@ -870,6 +1065,87 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetTransformAsync(objectId, transform, cancellationToken);
         }
 
+        /// <summary>Object ids explicitly selected through <see cref="SelectAsync"/> and not yet deselected or removed.</summary>
+        public IReadOnlyList<Guid> SelectedIds => _client.GetConnectedSession().Objects.SelectedIds;
+
+        /// <summary>
+        /// Sends ObjectSelect for every id, batched by region at the viewer's 254 objects per packet, and resolves with
+        /// each object's properties. The selection is retained until <see cref="DeselectAsync"/> or object removal.
+        /// </summary>
+        public Task<IReadOnlyList<ObjectProperties>> SelectAsync(IReadOnlyList<Guid> objectIds,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            if (objectIds.Count == 0)
+            {
+                throw new ArgumentException("At least one object is required.", nameof(objectIds));
+            }
+            if (objectIds.Distinct().Count() != objectIds.Count)
+            {
+                throw new ArgumentException("Duplicate object ids are not allowed.", nameof(objectIds));
+            }
+            foreach (var id in objectIds)
+            {
+                ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            }
+
+            return _client.GetConnectedSession().Objects.SelectAsync(objectIds, cancellationToken);
+        }
+
+        /// <summary>Deselects the given objects, or the whole explicit selection when ids is null, per region at 254 per packet.</summary>
+        public Task DeselectAsync(IReadOnlyList<Guid>? objectIds = null, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().Objects.DeselectAsync(objectIds, cancellationToken);
+        }
+
+        /// <summary>
+        /// Applies root transforms in one MultipleObjectUpdate per region, chunked at the viewer's 254-row limit, then
+        /// confirms every object's full state. Each root needs effective modify rights; linked-set application follows
+        /// <see cref="ObjectTransform.ApplyToLinkedSet"/>.
+        /// </summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> SetTransformsAsync(IReadOnlyList<ObjectBatchTransform> transforms,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(transforms);
+            if (transforms.Count == 0)
+            {
+                throw new ArgumentException("At least one transform is required.", nameof(transforms));
+            }
+            var seen = new HashSet<Guid>();
+            foreach (var item in transforms)
+            {
+                ArgumentNullException.ThrowIfNull(item);
+                ArgumentOutOfRangeException.ThrowIfEqual(item.ObjectId, Guid.Empty);
+                if (item.Transform is null)
+                {
+                    throw new ArgumentException("Every batch entry needs a transform.", nameof(transforms));
+                }
+                if (item.Transform.Position is null && item.Transform.Rotation is null && item.Transform.Scale is null)
+                {
+                    throw new ArgumentException("Every transform needs a position, rotation or scale.", nameof(transforms));
+                }
+                if (seen.Add(item.ObjectId) == false)
+                {
+                    throw new ArgumentException("Duplicate object ids are not allowed in one batch.", nameof(transforms));
+                }
+                if (item.Transform.Position is { } position)
+                {
+                    ValidatePosition(position);
+                }
+                if (item.Transform.Scale is { } scale)
+                {
+                    ValidateScale(scale);
+                }
+                if (item.Transform.Rotation is { } rotation)
+                {
+                    ValidateRotation(rotation);
+                }
+            }
+
+            return _client.GetConnectedSession().Objects.SetTransformsAsync(
+                transforms.Select(item => (item.ObjectId, item.Transform)).ToArray(), cancellationToken);
+        }
+
         /// <summary>Edits one linked child part relative to its root; the root itself uses SetTransformAsync.</summary>
         public Task<WorldObjectSnapshot> SetPartTransformAsync(Guid objectId, ObjectPartTransform transform, CancellationToken cancellationToken = default)
         {
@@ -923,10 +1199,30 @@ namespace LibFopSLop.Client
         /// <summary>Creates a default LSL script and confirms a new owned inventory item. Disabled by default; never automatically retries creation.</summary>
         public Task<ObjectInventoryItem> CreateScriptAsync(Guid objectId, string name, string description = "", bool enabled = false, CancellationToken cancellationToken = default)
         {
+            return CreateScriptAsync(objectId, name, description, enabled, ScriptLanguage.Lsl, null, cancellationToken);
+        }
+
+        /// <summary>
+        /// Creates a new script with the viewer subtype (LSL or Lua). The optional template item is only used by the legacy
+        /// RezScript fallback; the viewer overrides the new item's subtype with the template's subtype.
+        /// </summary>
+        public Task<ObjectInventoryItem> CreateScriptAsync(Guid objectId, string name, string description, bool enabled,
+            ScriptLanguage language, Guid? templateItemId = null, CancellationToken cancellationToken = default)
+        {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             InventoryClient.ValidateInventoryName(name);
             ValidateText(description, nameof(description), 127);
-            return _client.GetConnectedSession().CreateObjectScriptAsync(objectId, name, description, enabled, cancellationToken);
+            if (Enum.IsDefined(language) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(language));
+            }
+            if (templateItemId == Guid.Empty)
+            {
+                throw new ArgumentOutOfRangeException(nameof(templateItemId));
+            }
+
+            return _client.GetConnectedSession().CreateObjectScriptAsync(objectId, name, description, enabled, language,
+                templateItemId, cancellationToken);
         }
 
         public Task<ObjectScriptState> GetScriptStateAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
@@ -1022,6 +1318,13 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().Objects.DeleteAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Deletes an owned object with the viewer force-delete flag when <paramref name="force"/> is true.</summary>
+        public Task DeleteAsync(Guid objectId, bool force, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.DeleteAsync(objectId, force, cancellationToken);
         }
 
         internal static void ValidatePosition(Vector3 position)

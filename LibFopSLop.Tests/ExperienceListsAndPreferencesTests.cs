@@ -87,7 +87,7 @@ namespace LibFopSLop.Tests
         {
             var token = TestContext.Current.CancellationToken;
             var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["HomeLocation"] = new("https://example.invalid/home") });
-            var reply = "<llsd><map><key>success</key><string>true</string></map></llsd>";
+            var includeEcho = true;
             using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
             {
                 Assert.Equal(HttpMethod.Post, request.Method);
@@ -96,10 +96,16 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1, Assert.IsType<LlsdXml.Scalar<int>>(home.Entries["LocationId"]).Data);
                 var position = Assert.IsType<LlsdXml.Map>(home.Entries["LocationPos"]);
                 Assert.Equal(10.0, Assert.IsType<LlsdXml.Scalar<double>>(position.Entries["X"]).Data);
-                return GridFixture.Ok(reply);
+                return GridFixture.Ok(includeEcho
+                    ? "<llsd><map><key>success</key><string>true</string><key>HomeLocation</key><map><key>LocationPos</key><map><key>X</key><integer>11</integer><key>Y</key><integer>22</integer><key>Z</key><integer>33</integer></map></map></map></llsd>"
+                    : "<llsd><map><key>success</key><string>true</string></map></llsd>");
             }));
 
-            Assert.True(await http.SetHomeLocationAsync(grants, new System.Numerics.Vector3(10, 20, 30), new System.Numerics.Vector3(1, 0, 0), token));
+            var detailed = await http.SetHomeLocationDetailedAsync(grants, new System.Numerics.Vector3(10, 20, 30), new System.Numerics.Vector3(1, 0, 0), token);
+            Assert.True(detailed.Success);
+            Assert.Equal(new System.Numerics.Vector3(11, 22, 33), detailed.Position);
+            includeEcho = false;
+            Assert.False(await http.SetHomeLocationAsync(grants, new System.Numerics.Vector3(10, 20, 30), new System.Numerics.Vector3(1, 0, 0), token));
         }
     }
 }

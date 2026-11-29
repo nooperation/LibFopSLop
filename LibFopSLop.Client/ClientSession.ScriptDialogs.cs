@@ -33,7 +33,7 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptDialogDiagnosticEvent("MalformedScriptDialog"));
                 return;
             }
-            if (IsMuted(dialog.ObjectId) == true || dialog.OwnerIds.Any(IsMuted) == true)
+            if (IsMuted(dialog.ObjectId) == true || dialog.OwnerIds.Any(owner => IsMuted(owner)) == true)
             {
                 return;
             }
@@ -78,7 +78,7 @@ namespace LibFopSLop.Client
                 answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogRequestUnavailable"));
                 return;
             }
-            if (IsMuted(request.ObjectId) == true || request.OwnerIds.Any(IsMuted) == true)
+            if (IsMuted(request.ObjectId) == true || request.OwnerIds.Any(owner => IsMuted(owner)) == true)
             {
                 _scriptDialogs.Close(request.Id, "Muted");
                 answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogMuted"));

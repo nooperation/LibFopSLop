@@ -142,6 +142,44 @@ namespace LibFopSLop.Tests
             }, peer, time: clock);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ObjectTakeCopyAdmitsAnotherOwnersTransferableCopyableRoot(bool transfer)
+        {
+            var peer = new SimulatorFixture();
+            var owner = Guid.Parse("ffff1111-2222-3333-4444-555555555555");
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(ManagementOrdinaryFolder(request)), async (client, token) =>
+            {
+                using var changes = client.Subscribe<ObjectChangedEvent>();
+                await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+                peer.Send(MessageId.ObjectUpdate, 110, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanCopy));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var copying = client.Objects.TakeCopyAsync(s_objectId, s_managementFolder, token);
+                await peer.ExpectAsync(MessageId.ObjectSelect, token);
+                peer.Send(MessageId.ObjectProperties, 111,
+                    ObjectPropertiesBody(s_objectId, owner, "Fixture", ownerMask: transfer ? (uint)ObjectPermissionBits.Transfer : 0));
+                await peer.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                peer.Send(MessageId.ObjectUpdate, 112, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanCopy));
+                if (transfer == false)
+                {
+                    Assert.Equal("OwnedCopyableWorldRootRequired", (await Assert.ThrowsAsync<ObjectException>(() => copying)).Code);
+                    peer.Send(MessageId.StartPingCheck, 113, [42, 0, 0, 0, 0], PacketFlags.None);
+                    await peer.ExpectAsync(MessageId.CompletePingCheck, token);
+                    Assert.Null(await peer.TryExpectAsync(MessageId.DeRezObject, TimeSpan.FromMilliseconds(200), token));
+                    return;
+                }
+
+                var request = await peer.ExpectAsync(MessageId.DeRezObject, token);
+                Assert.Equal(1, request.Body[48]);
+                var transaction = new Guid(request.Body.AsSpan(65, 16), bigEndian: true);
+                var ack = new byte[17];
+                transaction.TryWriteBytes(ack, bigEndian: true, out _);
+                peer.Send(MessageId.DeRezAck, 114, ack, PacketFlags.Reliable);
+                Assert.Equal("ObjectInventoryCopyRejected", (await Assert.ThrowsAsync<ObjectException>(() => copying)).Code);
+            }, peer);
+        }
+
         [Fact]
         public async Task ObjectTakeCopyRejectsNoCopyRootBeforeDerez()
         {

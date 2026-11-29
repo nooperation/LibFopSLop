@@ -31,6 +31,7 @@ namespace LibFopSLop.Client
         public NamesClient Names { get; }
         public ObjectsClient Objects { get; }
         public ScriptsClient Scripts { get; }
+        public SoundClient Sounds { get; }
         public TeleportClient Teleport { get; }
         public UploadsClient Uploads { get; }
         public DiagnosticsClient Diagnostics { get; }
@@ -101,6 +102,7 @@ namespace LibFopSLop.Client
             Names = new NamesClient(this);
             Objects = new ObjectsClient(this);
             Scripts = new ScriptsClient(this);
+            Sounds = new SoundClient(this);
             Teleport = new TeleportClient(this);
             Uploads = new UploadsClient(this);
             Diagnostics = new DiagnosticsClient(this);

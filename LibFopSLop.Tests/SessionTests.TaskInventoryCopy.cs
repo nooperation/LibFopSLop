@@ -11,6 +11,7 @@ namespace LibFopSLop.Tests
         [InlineData("success")]
         [InlineData("opaque")]
         [InlineData("no-copy")]
+        [InlineData("move")]
         [InlineData("timeout")]
         [InlineData("cancel")]
         [InlineData("disappeared")]
@@ -27,7 +28,7 @@ namespace LibFopSLop.Tests
             {
                 source = source.Replace($"<uuid>{GridFixture.Session:D}</uuid>", $"<uuid>{Guid.Empty:D}</uuid>");
             }
-            if (outcome == "no-copy")
+            if (outcome is "no-copy" or "move")
             {
                 source = source.Replace("<binary>/////w==</binary>", "<integer>0</integer>");
             }
@@ -36,7 +37,7 @@ namespace LibFopSLop.Tests
                 var path = request.RequestUri!.AbsolutePath;
                 if (path == "/task-inventory")
                 {
-                    var contents = available == true && outcome == "disappeared" ? "" : source;
+                    var contents = available == true && outcome is "disappeared" or "move" ? "" : source;
                     return GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{contents}</array></map></llsd>");
                 }
                 if (path == ManagementItemPath(s_managementSpecial) || path == ManagementItemPath(s_managementLink))
@@ -75,7 +76,9 @@ namespace LibFopSLop.Tests
                 peer.Send(MessageId.ObjectUpdate, 110, ObjectFull(43, s_objectId, position, ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var copying = client.Objects.CopyInventoryItemAsync(s_objectId, sourceId, s_managementFolder, cancellation.Token);
+                var copying = outcome == "move"
+                    ? client.Objects.MoveInventoryItemAsync(s_objectId, sourceId, s_managementFolder, cancellation.Token)
+                    : client.Objects.CopyInventoryItemAsync(s_objectId, sourceId, s_managementFolder, cancellation.Token);
                 await peer.ExpectAsync(MessageId.ObjectSelect, token);
                 peer.Send(MessageId.ObjectProperties, 111, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
                 if (outcome == "no-copy")
@@ -135,7 +138,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal(s_managementSpecial, result.Id);
                 await using var receipts = completed.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var receipt = await ExpectEventAsync<ObjectInventoryItemCopiedEvent>(receipts, _ => true);
-                Assert.Equal(new ObjectInventoryItemCopiedEvent(s_objectId, sourceId, result, outcome == "opaque" ? null : GridFixture.Session, outcome != "opaque"), receipt);
+                Assert.Equal(new ObjectInventoryItemCopiedEvent(s_objectId, sourceId, result, outcome == "opaque" ? null : GridFixture.Session, outcome != "opaque")
+                {
+                    Moved = outcome == "move",
+                }, receipt);
             }, peer, time: clock, taskInventory: true);
         }
     }

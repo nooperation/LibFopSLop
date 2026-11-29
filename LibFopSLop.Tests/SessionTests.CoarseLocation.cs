@@ -6,7 +6,7 @@ namespace LibFopSLop.Tests
     public sealed partial class SessionTests
     {
         [Fact]
-        public async Task CoarseLocationsPublishTheWholePictureExcludingYouAndPrey()
+        public async Task CoarseLocationsPublishTheWholePictureIncludingTrackedPrey()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -23,12 +23,14 @@ namespace LibFopSLop.Tests
                 var body = CoarseLocationsBody([(10, 20, 5), (30, 40, 6), (50, 60, 7), (70, 80, 8)],
                     [GridFixture.Agent, first, prey, second], you: 0, preyIndex: 2);
                 grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105, body, PacketFlags.None);
-                var update = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 2);
+                var update = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 3);
                 Assert.Equal(0, update.Locations.YouIndex);
                 Assert.Equal(2, update.Locations.PreyIndex);
                 Assert.Equal(new CoarseAvatarLocation(first, 30, 40, 6), update.Locations.Avatars[0]);
-                Assert.Equal(new CoarseAvatarLocation(second, 70, 80, 8), update.Locations.Avatars[1]);
-                Assert.Equal(2, client.Map.CoarseLocations.Avatars.Count);
+                Assert.Equal(new CoarseAvatarLocation(prey, 50, 60, 7), update.Locations.Avatars[1]);
+                Assert.Equal(new CoarseAvatarLocation(second, 70, 80, 8), update.Locations.Avatars[2]);
+                Assert.Equal(new CoarseAvatarLocation(prey, 50, 60, 7), update.Locations.Prey);
+                Assert.Equal(3, client.Map.CoarseLocations.Avatars.Count);
             }
             finally
             {
@@ -57,15 +59,18 @@ namespace LibFopSLop.Tests
                 var replaced = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1 && item.Locations.Avatars[0].X == 9);
                 Assert.Equal(-1, replaced.Locations.YouIndex);
 
-                // A count/agent mismatch and an AgentData-less body never replace the last good picture.
+                // A count/agent mismatch never replaces the last good picture.
                 grid.Simulator.Send(MessageId.CoarseLocationUpdate, 107,
                     CoarseLocationsBody([(1, 1, 1), (2, 2, 2)], [other], you: -1, preyIndex: -1), PacketFlags.None);
+
+                // The legacy AgentData-less form is accepted and has no ids.
                 grid.Simulator.Send(MessageId.CoarseLocationUpdate, 108,
-                    CoarseLocationsBody([(3, 3, 3)], [], you: -1, preyIndex: -1), PacketFlags.None);
-                grid.Simulator.Send(MessageId.StartPingCheck, 109, [1, 0, 0, 0, 0], PacketFlags.None);
-                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                    CoarseLocationsBody([(3, 3, 3)], [], you: -1, preyIndex: 0), PacketFlags.None);
+                var legacy = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1 && item.Locations.Avatars[0].X == 3);
+                Assert.Equal(Guid.Empty, legacy.Locations.Avatars[0].AgentId);
+                Assert.Equal(new CoarseAvatarLocation(Guid.Empty, 3, 3, 3), legacy.Locations.Prey);
                 Assert.Equal(1, client.Map.CoarseLocations.Avatars.Count);
-                Assert.Equal(9, client.Map.CoarseLocations.Avatars[0].X);
+                Assert.Equal(3, client.Map.CoarseLocations.Avatars[0].X);
             }
             finally
             {
@@ -86,7 +91,8 @@ namespace LibFopSLop.Tests
 
         private static byte[] CoarseLocationsBody((byte X, byte Y, byte Z)[] locations, Guid[] agentIds, int you, int preyIndex)
         {
-            var body = new byte[1 + locations.Length * 3 + 4 + 1 + agentIds.Length * 16];
+            var hasAgentData = agentIds.Length > 0;
+            var body = new byte[1 + locations.Length * 3 + 4 + (hasAgentData ? 1 + agentIds.Length * 16 : 0)];
             body[0] = checked((byte)locations.Length);
             for (var index = 0; index < locations.Length; index++)
             {
@@ -99,10 +105,13 @@ namespace LibFopSLop.Tests
             var indexOffset = 1 + locations.Length * 3;
             System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(indexOffset), (short)you);
             System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(indexOffset + 2), (short)preyIndex);
-            body[indexOffset + 4] = checked((byte)agentIds.Length);
-            for (var index = 0; index < agentIds.Length; index++)
+            if (hasAgentData == true)
             {
-                agentIds[index].TryWriteBytes(body.AsSpan(indexOffset + 5 + index * 16), bigEndian: true, out _);
+                body[indexOffset + 4] = checked((byte)agentIds.Length);
+                for (var index = 0; index < agentIds.Length; index++)
+                {
+                    agentIds[index].TryWriteBytes(body.AsSpan(indexOffset + 5 + index * 16), bigEndian: true, out _);
+                }
             }
 
             return body;

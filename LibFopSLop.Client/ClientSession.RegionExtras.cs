@@ -62,42 +62,78 @@ namespace LibFopSLop.Client
 
         internal bool IsFrozen => _frozen;
 
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<ulong>> _regionHandles = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, RegionHandleRequest> _regionHandles = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, RegionHandleCacheEntry> _regionHandleCache = new();
 
         /// <summary>
-        /// Resolves a region UUID to its region handle with RegionHandleRequest, the message
-        /// <c>LLLandmark::requestRegionHandle</c> sends when a landmark names a region it does not know locally.
+        /// Resolves a region UUID to its region handle the way <c>LLLandmark::requestRegionHandle</c> does: a null id
+        /// returns zero, the active region and recently cached replies resolve locally, and concurrent misses share one
+        /// RegionHandleRequest. Replies are cached for ten minutes.
         /// </summary>
         public async Task<ulong> GetRegionHandleAsync(Guid regionId, CancellationToken token)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(regionId, Guid.Empty);
-            var received = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_regionHandles.TryAdd(regionId, received) == false)
+            if (regionId == Guid.Empty)
             {
-                throw new RegionException("RegionHandleRequestInProgress");
+                return 0;
             }
 
-            try
+            if (CurrentRegion is { } current && current.RegionId == regionId)
             {
-                await SendRawAsync(MessageId.RegionHandleRequest, SimMessages.RegionHandleRequest(regionId), true, false, token).ConfigureAwait(false);
-                var context = GetRegionContext();
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
-                using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
+                return current.Handle;
+            }
+
+            if (_regionHandleCache.TryGetValue(regionId, out var cached) == true)
+            {
+                if (cached.ExpiresAt > Now)
+                {
+                    return cached.Handle;
+                }
+
+                _regionHandleCache.TryRemove(regionId, out _);
+            }
+
+            var request = _regionHandles.GetOrAdd(regionId, static _ => new RegionHandleRequest());
+            if (request.TryStartSend() == true)
+            {
                 try
                 {
-                    return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+                    await SendRawAsync(MessageId.RegionHandleRequest, SimMessages.RegionHandleRequest(regionId), true, false, token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
+                catch (Exception error)
                 {
-                    throw new RegionException("RegionHandleTimeout");
+                    _regionHandles.TryRemove(regionId, out _);
+                    request.Completion.TrySetException(error);
+                    throw;
                 }
             }
-            finally
+
+            var context = GetRegionContext();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
+            try
             {
-                _regionHandles.TryRemove(regionId, out _);
+                return await request.Completion.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
+            {
+                throw new RegionException("RegionHandleTimeout");
             }
         }
+
+        private sealed class RegionHandleRequest
+        {
+            private int _started;
+
+            public TaskCompletionSource<ulong> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public bool TryStartSend()
+            {
+                return Interlocked.Exchange(ref _started, 1) == 0;
+            }
+        }
+
+        private sealed record RegionHandleCacheEntry(ulong Handle, TimeSpan ExpiresAt);
         private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, TaskCompletionSource<IReadOnlyList<SimMapItem>>> _mapItems = new();
 
         /// <summary>
@@ -116,8 +152,9 @@ namespace LibFopSLop.Client
             try
             {
                 const uint OrdinaryEstateId = 0;
+                const uint LayerFlag = 2;
                 await SendRawAsync(MessageId.MapItemRequest,
-                    SimMessages.MapItemRequest(login.Agent, login.Session, 0, OrdinaryEstateId, false, itemType, regionHandle),
+                    SimMessages.MapItemRequest(login.Agent, login.Session, LayerFlag, OrdinaryEstateId, false, itemType, regionHandle),
                     true, false, token).ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -144,9 +181,10 @@ namespace LibFopSLop.Client
                 case MessageId.RegionIDAndHandleReply:
                     if (SimMessages.TryReadRegionHandleReply(packet.Body, out var handleRegion, out var handle) == true)
                     {
-                        if (_regionHandles.TryGetValue(handleRegion, out var waiting) == true)
+                        _regionHandleCache[handleRegion] = new RegionHandleCacheEntry(handle, Now + TimeSpan.FromMinutes(10));
+                        if (_regionHandles.TryRemove(handleRegion, out var waiting) == true)
                         {
-                            waiting.TrySetResult(handle);
+                            waiting.Completion.TrySetResult(handle);
                         }
                         else
                         {

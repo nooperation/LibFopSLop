@@ -21,6 +21,39 @@ namespace LibFopSLop.Protocol.Wire
         public bool UsesBanList => (ParcelFlags & (1u << 10)) != 0;
         public bool UsesPassList => (ParcelFlags & (1u << 11)) != 0;
 
+        /// <summary>Extended media fields last applied from ParcelMediaUpdate; empty before one arrives.</summary>
+        public string MediaType { get; init; } = string.Empty;
+        public string MediaDescription { get; init; } = string.Empty;
+        public byte MediaAutoScale { get; init; }
+        public int MediaWidth { get; init; }
+        public int MediaHeight { get; init; }
+        public byte MediaLoop { get; init; }
+
+        /// <summary>ParcelData.SnapSelection as sent by the simulator.</summary>
+        public bool SnapSelection { get; init; }
+        public int SelfCount { get; init; }
+        public int OtherCount { get; init; }
+        public int PublicCount { get; init; }
+        public uint AuctionId { get; init; }
+        /// <summary>Parcel claim date as a Unix timestamp.</summary>
+        public int ClaimDate { get; init; }
+        public Vector3 AabbMin { get; init; }
+        public Vector3 AabbMax { get; init; }
+        /// <summary>Packed selection bitmap, one bit per parcel grid cell.</summary>
+        public byte[] Bitmap { get; init; } = [];
+        public int SimWideMaxPrims { get; init; }
+        public int SimWideTotalPrims { get; init; }
+        public int SelectedPrims { get; init; }
+        public Guid AuthBuyerId { get; init; }
+        public Guid SnapshotId { get; init; }
+        public Vector3 UserLocation { get; init; }
+        public Vector3 UserLookAt { get; init; }
+        /// <summary>AgeVerificationBlock: present only on simulators that send the later block.</summary>
+        public bool RegionDenyAgeUnverified { get; init; }
+        /// <summary>ParcelEnvironmentBlock version; zero when the block is absent.</summary>
+        public int ParcelEnvironmentVersion { get; init; }
+        public bool RegionAllowEnvironmentOverride { get; init; }
+
         public override string ToString()
         {
             return nameof(SimParcelProperties);
@@ -28,6 +61,19 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     public sealed record SimParcelDwell(int LocalId, Guid ParcelId, float Dwell);
+
+    /// <summary>Parcel media fields from ParcelMediaUpdate; the extended fields are empty when the block is absent.</summary>
+    public sealed record SimParcelMedia(string Url, Guid MediaId, byte AutoScale, string MediaType, string Description,
+        int Width, int Height, byte Loop);
+
+    /// <summary>ParcelMediaCommandMessage: raw command bits and the time argument.</summary>
+    public sealed record SimParcelMediaCommand(uint Flags, uint Command, float Time);
+
+    /// <summary>One ParcelAccessListReply row; for experience lists the Id is an experience key.</summary>
+    public sealed record SimParcelAccessEntry(Guid Id, int Time, uint Flags);
+
+    /// <summary>One ParcelObjectOwnersReply row.</summary>
+    public sealed record SimParcelObjectOwner(Guid OwnerId, bool IsGroupOwned, int Count, bool Online);
 
     public static partial class SimMessages
     {
@@ -43,6 +89,178 @@ namespace LibFopSLop.Protocol.Wire
             writer.Float32(north);
             writer.Bool(snapSelection);
             return body;
+        }
+
+        internal static bool TryReadParcelMediaUpdate(ReadOnlySpan<byte> body, out SimParcelMedia media)
+        {
+            media = default!;
+            var reader = new FieldReader(body);
+            if (reader.TryString8(out var url) == false
+                || reader.TryGuid(out var mediaId) == false
+                || reader.TryUInt8(out var autoScale) == false)
+            {
+                return false;
+            }
+
+            var mediaType = string.Empty;
+            var description = string.Empty;
+            var width = 0;
+            var height = 0;
+            byte loop = 0;
+            if (reader.AtEnd == false)
+            {
+                if (reader.TryString8(out mediaType) == false
+                    || reader.TryString8(out description) == false
+                    || reader.TryInt32(out width) == false
+                    || reader.TryInt32(out height) == false
+                    || reader.TryUInt8(out loop) == false)
+                {
+                    return false;
+                }
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            media = new SimParcelMedia(url, mediaId, autoScale, mediaType, description, width, height, loop);
+            return true;
+        }
+
+        internal static bool TryReadParcelMediaCommand(ReadOnlySpan<byte> body, out SimParcelMediaCommand command)
+        {
+            command = default!;
+            var reader = new FieldReader(body);
+            if (reader.TryUInt32(out var flags) == false
+                || reader.TryUInt32(out var kind) == false
+                || reader.TryFloat32(out var time) == false
+                || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            command = new SimParcelMediaCommand(flags, kind, time);
+            return true;
+        }
+
+        internal static bool TryReadParcelOverlay(ReadOnlySpan<byte> body, out int sequenceId, out byte[] data)
+        {
+            sequenceId = 0;
+            data = [];
+            var reader = new FieldReader(body);
+            if (reader.TryInt32(out var sequence) == false
+                || reader.TryBytes16(out var packed) == false
+                || reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            sequenceId = sequence;
+            data = packed;
+            return true;
+        }
+
+        internal static byte[] ParcelPropertiesRequestById(Guid agent, Guid session, int sequenceId, int localId)
+        {
+            var body = AgentBody(agent, session, 2 * sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(sequenceId);
+            writer.Int32(localId);
+            return body;
+        }
+
+        internal static byte[] ParcelObjectOwnersRequest(Guid agent, Guid session, int localId)
+        {
+            var body = AgentBody(agent, session, sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            return body;
+        }
+
+        internal static bool TryReadParcelObjectOwnersReply(ReadOnlySpan<byte> body,
+            out IReadOnlyList<SimParcelObjectOwner> owners)
+        {
+            owners = Array.Empty<SimParcelObjectOwner>();
+            var reader = new FieldReader(body);
+            if (reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimParcelObjectOwner[count];
+            for (var index = 0; index < rows.Length; index++)
+            {
+                if (reader.TryGuid(out var ownerId) == false
+                    || reader.TryBool(out var groupOwned) == false
+                    || reader.TryInt32(out var objectCount) == false
+                    || reader.TryBool(out var online) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = new SimParcelObjectOwner(ownerId, groupOwned, objectCount, online);
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            owners = Array.AsReadOnly(rows);
+            return true;
+        }
+
+        internal static byte[] ParcelAccessListRequest(Guid agent, Guid session, uint flags, int localId)
+        {
+            var body = AgentBody(agent, session, 3 * sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(0); // SequenceID
+            writer.UInt32(flags);
+            writer.Int32(localId);
+            return body;
+        }
+
+        internal static bool TryReadParcelAccessListReply(ReadOnlySpan<byte> body, out Guid agent, out uint flags,
+            out int localId, out SimParcelAccessEntry[] entries)
+        {
+            agent = Guid.Empty;
+            flags = 0;
+            localId = 0;
+            entries = [];
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var replyAgent) == false
+                || reader.TryInt32(out _) == false
+                || reader.TryUInt32(out var replyFlags) == false
+                || reader.TryInt32(out var replyLocalId) == false
+                || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimParcelAccessEntry[count];
+            for (var index = 0; index < rows.Length; index++)
+            {
+                if (reader.TryGuid(out var id) == false
+                    || reader.TryInt32(out var time) == false
+                    || reader.TryUInt32(out var rowFlags) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = new SimParcelAccessEntry(id, time, rowFlags);
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            agent = replyAgent;
+            flags = replyFlags;
+            localId = replyLocalId;
+            entries = rows;
+            return true;
         }
 
         internal static byte[] ParcelDwellRequest(Guid agent, Guid session, int localId)
@@ -77,31 +295,30 @@ namespace LibFopSLop.Protocol.Wire
             var reader = new FieldReader(body);
             if (reader.TryInt32(out var requestResult) == false
                 || reader.TryInt32(out var sequenceId) == false
-                || reader.TryUInt8(out _) == false
-                || reader.TryInt32(out _) == false
-                || reader.TryInt32(out _) == false
-                || reader.TryInt32(out _) == false
+                || reader.TryUInt8(out var snapSelection) == false
+                || reader.TryInt32(out var selfCount) == false
+                || reader.TryInt32(out var otherCount) == false
+                || reader.TryInt32(out var publicCount) == false
                 || reader.TryInt32(out var localId) == false
                 || reader.TryGuid(out var ownerId) == false
                 || reader.TryUInt8(out var isGroupOwned) == false
-                || reader.TryUInt32(out _) == false
-                || reader.TryInt32(out _) == false
+                || reader.TryUInt32(out var auctionId) == false
+                || reader.TryInt32(out var claimDate) == false
                 || reader.TryInt32(out var claimPrice) == false
                 || reader.TryInt32(out var rentPrice) == false
-                || reader.TryVector(out _) == false
-                || reader.TryVector(out _) == false
-                || reader.TryUInt16(out var bitmapSize) == false
-                || reader.TrySkip(bitmapSize) == false
+                || reader.TryVector(out var aabbMin) == false
+                || reader.TryVector(out var aabbMax) == false
+                || reader.TryBytes16(out var bitmap) == false
                 || reader.TryInt32(out var area) == false
                 || reader.TryUInt8(out var status) == false
-                || reader.TryInt32(out _) == false
-                || reader.TryInt32(out _) == false
+                || reader.TryInt32(out var simWideMaxPrims) == false
+                || reader.TryInt32(out var simWideTotalPrims) == false
                 || reader.TryInt32(out var maxPrims) == false
                 || reader.TryInt32(out var totalPrims) == false
                 || reader.TryInt32(out var ownerPrims) == false
                 || reader.TryInt32(out var groupPrims) == false
                 || reader.TryInt32(out var otherPrims) == false
-                || reader.TryInt32(out _) == false
+                || reader.TryInt32(out var selectedPrims) == false
                 || reader.TryFloat32(out var primBonus) == false
                 || reader.TryInt32(out var otherCleanTime) == false
                 || reader.TryUInt32(out var parcelFlags) == false
@@ -111,15 +328,15 @@ namespace LibFopSLop.Protocol.Wire
                 || reader.TryString8(out var musicUrl) == false
                 || reader.TryString8(out var mediaUrl) == false
                 || reader.TryGuid(out var mediaId) == false
-                || reader.TryUInt8(out _) == false
+                || reader.TryUInt8(out var mediaAutoScale) == false
                 || reader.TryGuid(out var groupId) == false
                 || reader.TryInt32(out var passPrice) == false
                 || reader.TryFloat32(out var passHours) == false
                 || reader.TryUInt8(out var category) == false
-                || reader.TryGuid(out _) == false
-                || reader.TryGuid(out _) == false
-                || reader.TryVector(out _) == false
-                || reader.TryVector(out _) == false
+                || reader.TryGuid(out var authBuyerId) == false
+                || reader.TryGuid(out var snapshotId) == false
+                || reader.TryVector(out var userLocation) == false
+                || reader.TryVector(out var userLookAt) == false
                 || reader.TryUInt8(out var landingType) == false
                 || reader.TryUInt8(out var regionPushOverride) == false
                 || reader.TryUInt8(out var denyAnonymous) == false
@@ -129,19 +346,54 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            // The trailing single blocks are optional in practice; each is read when present.
+            // The trailing single blocks were added later; each is read only when the simulator sent it.
+            var denyAgeUnverified = false;
+            if (reader.Remaining > 0 && reader.TryUInt8(out var ageDeny) == true)
+            {
+                denyAgeUnverified = ageDeny != 0;
+            }
             var allowAccess = false;
-            if (reader.Remaining > 0 && reader.TryUInt8(out var ageDeny) == true && reader.Remaining > 0 && reader.TryUInt8(out var access) == true)
+            if (reader.Remaining > 0 && reader.TryUInt8(out var access) == true)
             {
                 allowAccess = access != 0;
-                _ = ageDeny;
+            }
+            var environmentVersion = 0;
+            var allowEnvironmentOverride = false;
+            if (reader.Remaining >= sizeof(int) + sizeof(byte)
+                && reader.TryInt32(out var environment) == true
+                && reader.TryUInt8(out var environmentOverride) == true)
+            {
+                environmentVersion = environment;
+                allowEnvironmentOverride = environmentOverride != 0;
             }
 
             properties = new SimParcelProperties(requestResult, sequenceId, localId, ownerId, isGroupOwned != 0, groupId, area,
                 parcelFlags, salePrice, name, description, musicUrl, mediaUrl, mediaId, passPrice, passHours, category,
                 claimPrice, rentPrice, otherCleanTime, maxPrims, totalPrims, ownerPrims, groupPrims, otherPrims, primBonus,
                 landingType, regionPushOverride != 0, denyAnonymous != 0, denyIdentified != 0, denyTransacted != 0,
-                allowAccess, status);
+                allowAccess, status)
+            {
+                SnapSelection = snapSelection != 0,
+                SelfCount = selfCount,
+                OtherCount = otherCount,
+                PublicCount = publicCount,
+                AuctionId = auctionId,
+                ClaimDate = claimDate,
+                AabbMin = aabbMin,
+                AabbMax = aabbMax,
+                Bitmap = bitmap,
+                SimWideMaxPrims = simWideMaxPrims,
+                SimWideTotalPrims = simWideTotalPrims,
+                SelectedPrims = selectedPrims,
+                MediaAutoScale = mediaAutoScale,
+                AuthBuyerId = authBuyerId,
+                SnapshotId = snapshotId,
+                UserLocation = userLocation,
+                UserLookAt = userLookAt,
+                RegionDenyAgeUnverified = denyAgeUnverified,
+                ParcelEnvironmentVersion = environmentVersion,
+                RegionAllowEnvironmentOverride = allowEnvironmentOverride,
+            };
             return true;
         }
     }

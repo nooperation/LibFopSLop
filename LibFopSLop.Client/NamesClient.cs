@@ -30,6 +30,13 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetResidentNameAsync(agentId, cancellationToken);
         }
 
+        /// <summary>Searches names through the legacy AvatarPickerRequest path used when AvatarPickerSearch is absent.</summary>
+        public Task<IReadOnlyList<Protocol.Wire.SimAvatarPickerName>> SearchLegacyAsync(string query, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(query);
+            return GetConnectedSession().SearchResidentsLegacyAsync(query, cancellationToken);
+        }
+
         /// <summary>Reads several display names, batching ids under the viewer's 4096-character URL limit.</summary>
         public Task<IReadOnlyList<AvatarDisplayName>> GetManyAsync(IReadOnlyList<Guid> agentIds, CancellationToken cancellationToken = default)
         {

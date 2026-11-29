@@ -53,11 +53,11 @@ namespace LibFopSLop.Tests
                 Assert.Equal(createdId, (await create).Id);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
 
-                var delete = client.Objects.DeleteAsync(createdId, token);
+                var delete = client.Objects.DeleteAsync(createdId, force: true, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 109, ObjectPropertiesBody(createdId, GridFixture.Agent, "Object"));
                 var deletion = await grid.Simulator.ExpectAsync(MessageId.ObjectDelete, token);
-                Assert.Equal((byte)0, deletion.Body[32]);
+                Assert.Equal((byte)1, deletion.Body[32]);
                 Assert.Equal((byte)1, deletion.Body[33]);
                 Assert.Equal(45u, BinaryPrimitives.ReadUInt32LittleEndian(deletion.Body.AsSpan(34)));
                 grid.Simulator.Ack(110, deletion.Sequence);
@@ -73,6 +73,245 @@ namespace LibFopSLop.Tests
             }
             finally
             {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ExplicitSelectionBatchesByRegionPersistsAndDeselects()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            using var selections = client.Subscribe<ObjectSelectionChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var selectionReader = selections.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var activeId = Guid.NewGuid();
+            var neighbourId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 120, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
+                    ObjectFull(60, activeId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
+                    ObjectFull(61, neighbourId, new Vector3(10, 20, 25), ObjectFlags.CanModify, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == neighbourId);
+
+                var selecting = client.Objects.SelectAsync([activeId, neighbourId], token);
+                var activeSelect = await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                Assert.Equal(1, activeSelect.Body[32]);
+                Assert.Equal(60u, BinaryPrimitives.ReadUInt32LittleEndian(activeSelect.Body.AsSpan(33)));
+                var neighbourSelect = await grid.Neighbor.ExpectAsync(MessageId.ObjectSelect, token);
+                Assert.Equal(1, neighbourSelect.Body[32]);
+                Assert.Equal(61u, BinaryPrimitives.ReadUInt32LittleEndian(neighbourSelect.Body.AsSpan(33)));
+                grid.Simulator.Send(MessageId.ObjectProperties, 124, ObjectPropertiesBody(activeId, GridFixture.Agent, "Active"));
+                grid.Neighbor.Send(MessageId.ObjectProperties, 125,
+                    ObjectPropertiesBody(neighbourId, GridFixture.Agent, "Neighbour"), PacketFlags.Reliable);
+                var selected = await selecting;
+                Assert.Equal(2, selected.Count);
+                Assert.Equal("Active", selected[0].Name);
+                Assert.Equal("Neighbour", selected[1].Name);
+                Assert.Equal(2, client.Objects.SelectedIds.Count);
+                Assert.Contains(activeId, client.Objects.SelectedIds);
+                Assert.Contains(neighbourId, client.Objects.SelectedIds);
+                await ExpectEventAsync<ObjectSelectionChangedEvent>(selectionReader, item => item.SelectedIds.Count == 2);
+
+                // A property read on an explicitly selected object must not deselect it.
+                var reading = client.Objects.GetPropertiesAsync(activeId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 126, ObjectPropertiesBody(activeId, GridFixture.Agent, "Active"));
+                Assert.Equal("Active", (await reading).Name);
+                Assert.Equal(2, client.Objects.SelectedIds.Count);
+                Assert.Contains(activeId, client.Objects.SelectedIds);
+
+                var deselecting = client.Objects.DeselectAsync(cancellationToken: token);
+                var activeDeselect = await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
+                Assert.Equal(60u, BinaryPrimitives.ReadUInt32LittleEndian(activeDeselect.Body.AsSpan(33)));
+                var neighbourDeselect = await grid.Neighbor.ExpectAsync(MessageId.ObjectDeselect, token);
+                Assert.Equal(61u, BinaryPrimitives.ReadUInt32LittleEndian(neighbourDeselect.Body.AsSpan(33)));
+                await deselecting;
+                Assert.Empty(client.Objects.SelectedIds);
+                await ExpectEventAsync<ObjectSelectionChangedEvent>(selectionReader, item => item.SelectedIds.Count == 0);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task BatchTransformsPackEveryRootInOneRegionMessageAndConfirmEach()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var first = Guid.NewGuid();
+            var second = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var flags = ObjectFlags.CanModify | ObjectFlags.OwnedByYou;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(60, first, new Vector3(10, 20, 25), flags));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(61, second, new Vector3(30, 40, 25), flags));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == first);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == second);
+
+                var moving = client.Objects.SetTransformsAsync(new[]
+                {
+                    new ObjectBatchTransform(first, new ObjectTransform(Position: new Vector3(11, 20, 25))),
+                    new ObjectBatchTransform(second, new ObjectTransform(Scale: new Vector3(2)) { ApplyToLinkedSet = false }),
+                }, token);
+
+                var packet = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(2, packet.Body[32]);
+                Assert.Equal(60u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(33)));
+                Assert.Equal(9, packet.Body[37]);
+                Assert.Equal(12, packet.Body[38]);
+                Assert.Equal(11f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(39)));
+                Assert.Equal(20f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(43)));
+                Assert.Equal(25f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(47)));
+                Assert.Equal(61u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(51)));
+                Assert.Equal(4, packet.Body[55]);
+                Assert.Equal(12, packet.Body[56]);
+                Assert.Equal(2f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(57)));
+
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, first, new Vector3(11, 20, 25), flags));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 123, ObjectFull(61, second, new Vector3(30, 40, 25), flags, scale: new Vector3(2)));
+                var confirmed = await moving;
+                Assert.Equal(2, confirmed.Count);
+                Assert.Equal(new Vector3(11, 20, 25), confirmed[0].Position);
+                Assert.Equal(new Vector3(2), confirmed[1].Scale);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task BatchTransformsRouteEachRootToItsOwnRegion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var activeId = Guid.NewGuid();
+            var neighbourId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 120, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                var flags = ObjectFlags.CanModify | ObjectFlags.OwnedByYou;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, activeId, new Vector3(10, 20, 25), flags));
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
+                    ObjectFull(61, neighbourId, new Vector3(10, 20, 25), flags, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == neighbourId);
+
+                var moving = client.Objects.SetTransformsAsync(new[]
+                {
+                    new ObjectBatchTransform(activeId, new ObjectTransform(Position: new Vector3(12, 20, 25))),
+                    new ObjectBatchTransform(neighbourId, new ObjectTransform(Position: new Vector3(13, 20, 25))),
+                }, token);
+                var activePacket = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(1, activePacket.Body[32]);
+                Assert.Equal(60u, BinaryPrimitives.ReadUInt32LittleEndian(activePacket.Body.AsSpan(33)));
+                var neighbourPacket = await grid.Neighbor.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(1, neighbourPacket.Body[32]);
+                Assert.Equal(61u, BinaryPrimitives.ReadUInt32LittleEndian(neighbourPacket.Body.AsSpan(33)));
+
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 124, ObjectFull(60, activeId, new Vector3(12, 20, 25), flags));
+                await grid.Neighbor.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 125,
+                    ObjectFull(61, neighbourId, new Vector3(13, 20, 25), flags, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                Assert.Equal(2, (await moving).Count);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectCreationCanTargetANeighbourRegionAndARayTarget()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var rayTarget = Guid.NewGuid();
+            var activeDecoy = Guid.NewGuid();
+            var createdId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 120, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                var create = client.Objects.CreateAsync(new ObjectCreation(new Vector3(10, 20, 25))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = new Vector3(10, 20, 60),
+                    RegionHandle = NeighborHandle,
+                    RayTargetId = rayTarget,
+                }, token);
+                var add = await grid.Neighbor.ExpectAsync(MessageId.ObjectAdd, token);
+                var targetBytes = rayTarget.ToByteArray(bigEndian: true);
+                Assert.True(add.Body.AsSpan().IndexOf(targetBytes) >= 0);
+                Assert.Equal(60f, BinaryPrimitives.ReadSingleLittleEndian(add.Body.AsSpan(86)));
+                Assert.Equal(25f, BinaryPrimitives.ReadSingleLittleEndian(add.Body.AsSpan(98)));
+
+                // A same-position CreateSelected object on the active circuit must not satisfy the neighbour create.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
+                    ObjectFull(50, activeDecoy, new Vector3(10, 20, 25), ObjectFlags.CreateSelected));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeDecoy);
+                Assert.False(create.IsCompleted);
+
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
+                    ObjectFull(51, createdId, new Vector3(10, 20, 25), ObjectFlags.CreateSelected, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                var select = await grid.Neighbor.ExpectAsync(MessageId.ObjectSelect, token);
+                Assert.Equal(51u, BinaryPrimitives.ReadUInt32LittleEndian(select.Body.AsSpan(33)));
+                Assert.False(create.IsCompleted);
+                grid.Neighbor.Send(MessageId.ObjectProperties, 124, ObjectPropertiesBody(createdId, GridFixture.Agent, "Neighbor cube"),
+                    PacketFlags.Reliable);
+                Assert.Equal(createdId, (await create).Id);
+                await grid.Neighbor.ExpectAsync(MessageId.ObjectDeselect, token);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
                 grid.Simulator.ClosePeer();
             }
         }
@@ -272,6 +511,151 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task CompressedUpdateParsesTextureEntryExtraParamsShapeAndOmega()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var texture = Guid.Parse("eeee3333-4444-5555-6666-777777777777");
+                var faces = SimTextureEntries.Encode([new SimTextureFace(texture, 255, 255, 255, 255, 1, 1, 0, 0, 0, 0, 0, 0, Guid.Empty)]);
+                var fullShape = ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None)[120..143];
+                byte[] packedShape = [fullShape[0], .. fullShape[2..17], fullShape[1], .. fullShape[17..]];
+                Assert.True(SimMessages.TryReadPrimitiveShape(packedShape, packed: true, out var probedShape));
+                Assert.Equal((byte)0x10, probedShape!.PathCurve);
+                Assert.Equal((byte)1, probedShape.ProfileCurve);
+                var light = SimMessages.EncodeLight(new SimLightParams(255, 128, 0, 200, 20, 10, 0.75f));
+                var extra = new byte[1 + sizeof(ushort) + sizeof(uint) + light.Length];
+                extra[0] = 1;
+                BinaryPrimitives.WriteUInt16LittleEndian(extra.AsSpan(1), (ushort)SimExtraParamType.Light);
+                BinaryPrimitives.WriteUInt32LittleEndian(extra.AsSpan(3), (uint)light.Length);
+                light.CopyTo(extra, 7);
+
+                var compressedBody = CompressedObjectWithDetails(60, s_objectId, 0x20, 7, extra, packedShape, faces,
+                    omega: new Vector3(0, 0, 1.5f));
+                var compressedData = compressedBody[17..];
+                Assert.Equal(0xA0u, BinaryPrimitives.ReadUInt32LittleEndian(compressedData.AsSpan(64)));
+                Assert.Equal((byte)0x10, compressedData[100 + extra.Length]);
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 120, compressedBody);
+                var update = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                Assert.Equal((byte)7, update.Object.AttachmentState);
+                Assert.NotNull(update.Object.Shape);
+                Assert.Equal((byte)0x10, update.Object.Shape.PathCurve);
+                Assert.Equal((byte)1, update.Object.Shape.ProfileCurve);
+                Assert.NotNull(update.Object.ExtraParams?.Light);
+                Assert.Equal(20f, update.Object.ExtraParams.Light.Radius, 0.001f);
+                Assert.Equal(faces, update.Object.TextureEntry);
+                Assert.NotNull(update.Object.AngularVelocity);
+                Assert.Equal(1.5f, update.Object.AngularVelocity.Value.Z, 0.001f);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task CompressedNonPrimitivePcodesReachTheSceneTracker()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            using var objects = client.Subscribe<WorldObjectChangedEvent>();
+            await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var avatarId = Guid.Parse("aaaa3333-4444-5555-6666-777777777777");
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 120,
+                    CompressedNonPrimitive(70, avatarId, pcode: 47, new Vector3(11, 12, 13)));
+                var avatar = await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId);
+                Assert.Equal(70u, avatar.Entity.LocalId);
+                Assert.Equal(new Vector3(11, 12, 13), avatar.Entity.Position);
+
+                var treeId = Guid.Parse("aaaa4444-5555-6666-7777-888888888888");
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121,
+                    CompressedNonPrimitive(71, treeId, pcode: 1, new Vector3(21, 22, 23)));
+                var tree = await ExpectEventAsync<WorldObjectChangedEvent>(objectReader, item => item.Entity.Id == treeId);
+                Assert.Equal(new Vector3(21, 22, 23), tree.Entity.Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] CompressedNonPrimitive(byte localId, Guid id, byte pcode, Vector3 position,
+            ulong regionHandle = GridFixture.RegionHandle)
+        {
+            const int DataLength = 88;
+            var data = new byte[DataLength];
+            id.TryWriteBytes(data, bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(16), localId);
+            data[20] = pcode;
+            data[21] = 3;
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(28), 1f);
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(40), position.X);
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(44), position.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(48), position.Z);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(64), 0x20);
+            var body = new byte[17 + DataLength];
+            BinaryPrimitives.WriteUInt64LittleEndian(body, regionHandle);
+            body[10] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11), 0x20);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15), DataLength);
+            data.CopyTo(body, 17);
+            return body;
+        }
+
+        private static byte[] CompressedObjectWithDetails(byte localId, Guid id, uint flags, byte state, byte[] extraParams,
+            byte[] volumeParams, byte[] textureEntry, Vector3? omega = null)
+        {
+            var hasOmega = omega is not null;
+            var prefix = hasOmega ? 100 : 88;
+            var tail = new byte[extraParams.Length + volumeParams.Length + sizeof(uint) + textureEntry.Length];
+            extraParams.CopyTo(tail, 0);
+            volumeParams.CopyTo(tail, extraParams.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(tail.AsSpan(extraParams.Length + volumeParams.Length), (uint)textureEntry.Length);
+            textureEntry.CopyTo(tail, extraParams.Length + volumeParams.Length + sizeof(uint));
+            var data = new byte[prefix + tail.Length];
+            id.TryWriteBytes(data, bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(16), localId);
+            data[20] = 9;
+            data[21] = state;
+            data[26] = (byte)ObjectMaterial.Wood;
+            data[27] = (byte)ObjectClickAction.Touch;
+            BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(40), 125f);
+            flags |= 0x20;
+            if (hasOmega == true)
+            {
+                flags |= 0x80;
+                BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(84), omega!.Value.X);
+                BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(88), omega.Value.Y);
+                BinaryPrimitives.WriteSingleLittleEndian(data.AsSpan(92), omega.Value.Z);
+            }
+
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(64), flags);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(hasOmega ? 96 : 84), 0);
+            tail.CopyTo(data, prefix);
+            var dataLength = data.Length;
+            var body = new byte[17 + dataLength];
+            BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
+            body[10] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11), flags);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15), checked((ushort)dataLength));
+            data.CopyTo(body, 17);
+            return body;
+        }
+
         private static byte[] CompressedObject(byte localId, uint parent, Guid id, uint flags, float x = 0f,
             string? text = null, byte[]? textColor = null)
         {
@@ -302,7 +686,9 @@ namespace LibFopSLop.Tests
         private static byte[] ObjectFull(byte localId, Guid id, Vector3 position, ObjectFlags flags, Vector3? scale = null, Quaternion? rotation = null,
             ObjectMaterial material = ObjectMaterial.Wood, PrimitiveKind kind = PrimitiveKind.Cube, uint parentLocalId = 0, ObjectClickAction clickAction = ObjectClickAction.Touch,
             byte[]? textureEntry = null, string? mediaUrl = null, byte[]? shapeBytes = null, byte[]? extraParams = null,
-            string? text = null, byte[]? textColor = null, ulong regionHandle = GridFixture.RegionHandle)
+            string? text = null, byte[]? textColor = null, ulong regionHandle = GridFixture.RegionHandle,
+            Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
+            byte state = 0, string? nameValues = null, uint crc = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -310,7 +696,9 @@ namespace LibFopSLop.Tests
             BinaryPrimitives.WriteUInt64LittleEndian(fixedBody, regionHandle);
             fixedBody[10] = 1;
             fixedBody[11] = localId;
+            fixedBody[15] = state;
             id.TryWriteBytes(fixedBody.AsSpan(16), bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(32), crc);
             fixedBody[36] = 9;
             fixedBody[37] = (byte)material;
             fixedBody[38] = (byte)clickAction;
@@ -322,10 +710,22 @@ namespace LibFopSLop.Tests
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(52), position.X);
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(56), position.Y);
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(60), position.Z);
+            var linearVelocity = velocity ?? Vector3.Zero;
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(64), linearVelocity.X);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(68), linearVelocity.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(72), linearVelocity.Z);
+            var linearAcceleration = acceleration ?? Vector3.Zero;
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(76), linearAcceleration.X);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(80), linearAcceleration.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(84), linearAcceleration.Z);
             var orientation = rotation ?? Quaternion.Identity;
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(88), orientation.X);
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(92), orientation.Y);
             BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(96), orientation.Z);
+            var omega = angularVelocity ?? Vector3.Zero;
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(100), omega.X);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(104), omega.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(fixedBody.AsSpan(108), omega.Z);
             BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(116), (uint)flags);
             BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(112), parentLocalId);
             var shape = Convert.FromHexString("1001000000006464000000000000000000000000000000");
@@ -348,7 +748,16 @@ namespace LibFopSLop.Tests
             writer.Write(checked((ushort)faces.Length));
             writer.Write(faces);
             writer.Write((byte)0); // TextureAnim
-            writer.Write((ushort)0); // NameValue
+            if (nameValues is null)
+            {
+                writer.Write((ushort)0); // NameValue
+            }
+            else
+            {
+                var nameValueBytes = Encoding.UTF8.GetBytes(nameValues + "\0");
+                writer.Write((ushort)nameValueBytes.Length);
+                writer.Write(nameValueBytes);
+            }
             writer.Write((ushort)0); // Data
             WriteVariableString(writer, text ?? ""); // Text
             writer.Write(textColor ?? new byte[4]); // TextColor

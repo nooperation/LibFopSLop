@@ -18,7 +18,7 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var position = new Vector3(120, 130, 25);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None, crc: 0x1236));
                 grid.Simulator.Send(MessageId.ObjectUpdateCached, 105, CachedUpdate(50, 51, 43), PacketFlags.None);
                 var request = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal((byte)2, request.Body[32]);
@@ -28,7 +28,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(51u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(39)));
 
                 var resolved = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(50, resolved, position + Vector3.UnitX, ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(50, resolved, position + Vector3.UnitX, ObjectFlags.None, crc: 0x1234));
                 grid.Simulator.Send(MessageId.ObjectUpdateCached, 107, CachedUpdate(50, 51, 52), PacketFlags.None);
                 var second = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal((byte)1, second.Body[32]);
@@ -39,6 +39,47 @@ namespace LibFopSLop.Tests
                 var third = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal((byte)1, third.Body[32]);
                 Assert.Equal(52u, BinaryPrimitives.ReadUInt32LittleEndian(third.Body.AsSpan(34)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task CachedObjectUpdateAppliesFlagsOnCrcHitAndRequestsMismatchesAsTypeOne()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None, crc: 0xABCD));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+
+                grid.Simulator.Send(MessageId.ObjectUpdateCached, 105, CachedUpdateWith(43, 0xABCD, (uint)ObjectFlags.OwnedByYou),
+                    PacketFlags.None);
+                var hit = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
+                    && item.Object.Flags == ObjectFlags.OwnedByYou);
+
+                // A total miss for 44 must be the next request queued, proving the hit sent none.
+                grid.Simulator.Send(MessageId.ObjectUpdateCached, 106, CachedUpdateWith(44, 1, 0), PacketFlags.None);
+                var miss = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.Equal((byte)1, miss.Body[32]);
+                Assert.Equal((byte)0, miss.Body[33]);
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(miss.Body.AsSpan(34)));
+
+                grid.Simulator.Send(MessageId.ObjectUpdateCached, 107, CachedUpdateWith(43, 0xDEAD, 0), PacketFlags.None);
+                var mismatch = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.Equal((byte)1, mismatch.Body[32]);
+                Assert.Equal((byte)1, mismatch.Body[33]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(mismatch.Body.AsSpan(34)));
+                Assert.Equal(ObjectFlags.OwnedByYou, hit.Object.Flags);
             }
             finally
             {
@@ -114,11 +155,27 @@ namespace LibFopSLop.Tests
             return body;
         }
 
+        private static byte[] CachedUpdateWith(uint localId, uint crc, uint updateFlags)
+        {
+            var body = new byte[11 + 3 * sizeof(uint)];
+            BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
+            body[10] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11), localId);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(15), crc);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(19), updateFlags);
+            return body;
+        }
+
         private static byte[] CachedUpdate(params uint[] localIds)
+        {
+            return CachedUpdate(GridFixture.RegionHandle, localIds);
+        }
+
+        private static byte[] CachedUpdate(ulong regionHandle, params uint[] localIds)
         {
             const int CachedRowSize = 3 * sizeof(uint);
             var body = new byte[11 + localIds.Length * CachedRowSize];
-            BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
+            BinaryPrimitives.WriteUInt64LittleEndian(body, regionHandle);
             body[10] = checked((byte)localIds.Length);
             for (var index = 0; index < localIds.Length; index++)
             {

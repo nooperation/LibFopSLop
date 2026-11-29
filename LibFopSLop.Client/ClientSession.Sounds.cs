@@ -1,3 +1,4 @@
+using System.Numerics;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -10,8 +11,46 @@ namespace LibFopSLop.Client
 
     public sealed record SoundPreloadRequestedEvent(IReadOnlyList<SimPreloadSound> Sounds) : ClientEvent;
 
+    public sealed class SoundClient
+    {
+        private readonly SecondLifeClient _client;
+
+        internal SoundClient(SecondLifeClient client)
+        {
+            _client = client;
+        }
+
+        /// <summary>
+        /// Plays one sound at the avatar through the viewer's SoundTrigger message. This is audible to nearby
+        /// residents as the viewer's gesture/preview path is, so callers own that consequence.
+        /// </summary>
+        public Task TriggerAsync(Guid soundId, float gain = 1f, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SendSoundTriggerAsync(soundId, gain, cancellationToken);
+        }
+    }
+
     internal sealed partial class ClientSession
     {
+        internal Task SendSoundTriggerAsync(Guid soundId, float gain, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(soundId, Guid.Empty);
+            if (float.IsFinite(gain) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(gain), "Gain must be finite.");
+            }
+
+            var login = _login ?? throw new InvalidOperationException("Triggering a sound requires a ready session.");
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Triggering a sound requires a ready session.");
+            }
+
+            var position = _avatarPosition ?? Vector3.Zero;
+            return SendRawAsync(MessageId.SoundTrigger,
+                SimMessages.SoundTrigger(soundId, login.RegionHandle, position, gain), reliable: false, zeroCode: false, token);
+        }
+
         private const int MaximumPreloadedSounds = 64;
 
         private void ObserveSounds(Packet packet)

@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
+using System.Xml.Linq;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -327,6 +329,328 @@ namespace LibFopSLop.Tests
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+
+        [Fact]
+        public async Task CreateGroupValidatesTheViewerNameAndRefreshesOnSuccess()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var createdGroup = Guid.NewGuid();
+            var insignia = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var creating = client.Groups.CreateAsync(" Test Group ", "Rules", showInList: true, insigniaId: insignia,
+                    membershipFee: 25, openEnrollment: true, allowPublish: false, maturePublish: true, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.CreateGroupRequest, token);
+                Assert.Equal(76, request.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(11, request.Body[32]);
+                Assert.Equal("Test Group", System.Text.Encoding.UTF8.GetString(request.Body, 33, 10));
+                Assert.Equal(6, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(44)));
+                Assert.Equal("Rules", System.Text.Encoding.UTF8.GetString(request.Body, 46, 5));
+                Assert.Equal(1, request.Body[52]);
+                Assert.Equal(insignia, new Guid(request.Body.AsSpan(53, 16), bigEndian: true));
+                Assert.Equal(25, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(69)));
+                Assert.Equal(new byte[] { 1, 0, 1 }, request.Body[73..76]);
+
+                grid.Simulator.Send(MessageId.CreateGroupReply, 105, CreateGroupReplyBody(createdGroup, true, string.Empty));
+                var result = await creating;
+                Assert.True(result.Success);
+                Assert.Equal(createdGroup, result.GroupId);
+                var refresh = await grid.Simulator.ExpectAsync(MessageId.AgentDataUpdateRequest, token);
+                Assert.Equal(GridFixture.Agent, new Guid(refresh.Body.AsSpan(0, 16), bigEndian: true));
+
+                await Assert.ThrowsAsync<ArgumentException>(() =>
+                    client.Groups.CreateAsync("abc", cancellationToken: token));
+                await Assert.ThrowsAsync<ArgumentException>(() =>
+                    client.Groups.CreateAsync("Groupé", cancellationToken: token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task JoinGroupChecksTheLoginMembershipLimitBeforeSending()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot",
+                benefits: new ViewerBenefits { GroupMembershipLimit = 0 });
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var error = await Assert.ThrowsAsync<GroupException>(() => client.Groups.JoinAsync(Guid.NewGuid(), token));
+                Assert.Equal("GroupMembershipLimitReached", error.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task JoinGroupCorrelatesTheReplyAndRefreshesOnSuccess()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var group = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var joining = client.Groups.JoinAsync(group, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.JoinGroupRequest, token);
+                Assert.Equal(48, request.Body.Length);
+                Assert.Equal(group, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                grid.Simulator.Send(MessageId.JoinGroupReply, 105, JoinGroupReplyBody(Guid.NewGuid(), true));
+                grid.Simulator.Send(MessageId.StartPingCheck, 106, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.False(joining.IsCompleted);
+                grid.Simulator.Send(MessageId.JoinGroupReply, 107, JoinGroupReplyBody(group, true));
+                var result = await joining;
+                Assert.True(result.Success);
+                Assert.Equal(group, result.GroupId);
+                await grid.Simulator.ExpectAsync(MessageId.AgentDataUpdateRequest, token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] CreateGroupReplyBody(Guid group, bool success, string message)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(message + "\0");
+            var body = new byte[16 + 16 + 1 + 1 + bytes.Length];
+            GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
+            group.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+            body[32] = success ? (byte)1 : (byte)0;
+            body[33] = checked((byte)bytes.Length);
+            bytes.CopyTo(body, 34);
+            return body;
+        }
+
+        private static byte[] JoinGroupReplyBody(Guid group, bool success)
+        {
+            var body = new byte[33];
+            GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
+            group.TryWriteBytes(body.AsSpan(16), bigEndian: true, out _);
+            body[32] = success ? (byte)1 : (byte)0;
+            return body;
+        }
+
+        [Fact]
+        public async Task GroupBanListCarriesDatesAndBanUpdateRefreshes()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var group = Guid.NewGuid();
+            var datedId = Guid.NewGuid();
+            var undatedId = Guid.NewGuid();
+            var target = Guid.NewGuid();
+            var gets = 0;
+            XElement? postBody = null;
+            grid.GroupApiHandler = async (request, cancellationToken) =>
+            {
+                Assert.Equal($"?group_id={group:D}", request.RequestUri!.Query);
+                if (request.Method == HttpMethod.Get)
+                {
+                    Interlocked.Increment(ref gets);
+                }
+                else
+                {
+                    Assert.Equal(HttpMethod.Post, request.Method);
+                    postBody = XElement.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                }
+
+                return GridFixture.Ok($"""
+                    <llsd><map><key>group_id</key><uuid>{group:D}</uuid>
+                    <key>ban_list</key><map>
+                    <key>{datedId:D}</key><map><key>ban_date</key><date>2026-01-02T03:04:05Z</date></map>
+                    <key>{undatedId:D}</key><map/>
+                    </map></map></llsd>
+                    """);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var bans = await client.Groups.GetBanListAsync(group, token);
+                Assert.Equal(2, bans.Count);
+                var dated = bans.Single(ban => ban.AgentId == datedId);
+                Assert.Equal(2026, dated.BanDate?.Year);
+                Assert.Equal(1, dated.BanDate?.Month);
+                Assert.Equal(2, dated.BanDate?.Day);
+                Assert.Null(bans.Single(ban => ban.AgentId == undatedId).BanDate);
+
+                var applied = await client.Groups.SetBanAndReadAsync(group, target, true, refresh: true, token);
+                Assert.Equal(2, applied.Count);
+                Assert.Equal(2, gets);
+                var body = Assert.IsType<XElement>(postBody).Element("map")!;
+                string Field(string key) => body.Elements("key").Single(element => element.Value == key).ElementsAfterSelf().First().Value;
+                Assert.Equal("1", Field("ban_action"));
+                Assert.Contains(target, body.Descendants("uuid").Select(element => Guid.Parse(element.Value)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupMemberDataSendsSortSelectorAndAppliesViewerDefaults()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var group = Guid.NewGuid();
+            var ownerId = Guid.NewGuid();
+            var officerId = Guid.NewGuid();
+            XElement? requestBody = null;
+            grid.GroupMemberHandler = async (request, cancellationToken) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                requestBody = XElement.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                return GridFixture.Ok($"""
+                    <llsd><map><key>group_id</key><uuid>{group:D}</uuid>
+                    <key>titles</key><array><string>Member</string><string>Officer</string></array>
+                    <key>defaults</key><map><key>default_powers</key><string>0000000000000002</string></map>
+                    <key>members</key><map>
+                    <key>{ownerId:D}</key><map><key>donated_square_meters</key><integer>10</integer>
+                    <key>last_login</key><string>Online</string><key>owner</key><boolean>1</boolean></map>
+                    <key>{officerId:D}</key><map><key>title</key><integer>1</integer>
+                    <key>powers</key><string>0x8</string><key>donated_square_meters</key><integer>20</integer>
+                    <key>last_login</key><string>2026-11-28</string></map>
+                    </map></map></llsd>
+                    """);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var roster = await client.Groups.GetMembersAsync(group, "donated", true, token);
+                var body = Assert.IsType<XElement>(requestBody).Element("map")!;
+                string Field(string key) => body.Elements("key").Single(element => element.Value == key).ElementsAfterSelf().First().Value;
+                Assert.Equal(group.ToString("D"), Field("group_id"));
+                Assert.Equal("2", Field("sort_column"));
+                Assert.Equal("1", Field("sort_descending"));
+                Assert.DoesNotContain("page_start", body.Elements("key").Select(element => element.Value));
+
+                Assert.Equal(2, roster.Count);
+                var owner = roster.Single(member => member.AgentId == ownerId);
+                Assert.True(owner.IsOwner);
+                Assert.Equal("Member", owner.Title);
+                Assert.Equal(10, owner.Contribution);
+                Assert.Equal(2UL, owner.Powers);
+                Assert.Equal("Online", owner.OnlineStatus);
+                var officer = roster.Single(member => member.AgentId == officerId);
+                Assert.False(officer.IsOwner);
+                Assert.Equal("Officer", officer.Title);
+                Assert.Equal(20, officer.Contribution);
+                Assert.Equal(8UL, officer.Powers);
+                Assert.Equal("2026-11-28", officer.OnlineStatus);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupMembersLegacyUsesTheViewerWireLayoutAndWaitsForEveryDistinctMember()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var group = new Guid("00000000-0000-0000-0000-000000000042");
+            var first = new SimGroupMember(Guid.NewGuid(), 100, "Online", 0x8000000000000002UL, "Officer", false);
+            var second = new SimGroupMember(Guid.NewGuid(), 5, "12/25/2026", 0x1UL, "Member", true);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var lookup = client.Groups.GetMembersLegacyAsync(group, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.GroupMembersRequest, token);
+                Assert.Equal(64, request.Body.Length);
+                Assert.Equal(group, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                var requestId = new Guid(request.Body.AsSpan(48, 16), bigEndian: true);
+                Assert.NotEqual(Guid.Empty, requestId);
+
+                grid.Simulator.Send(MessageId.GroupMembersReply, 104,
+                    GroupMembersReplyBody(requestId, 2, first, new SimGroupMember(Guid.Empty, 0, string.Empty, 0, string.Empty, false)));
+                grid.Simulator.Send(MessageId.StartPingCheck, 105, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.False(lookup.IsCompleted);
+
+                grid.Simulator.Send(MessageId.GroupMembersReply, 106, GroupMembersReplyBody(requestId, 2, first, second));
+                var members = await lookup.WaitAsync(token);
+                Assert.Equal(2, members.Count);
+                Assert.Contains(first, members);
+                Assert.Contains(second, members);
+
+                // This fixture grants no GroupMemberData capability, so the viewer-compatible roster call falls back to UDP.
+                var fallback = client.Groups.GetMembersAsync(group, token);
+                var fallbackRequest = await grid.Simulator.ExpectAsync(MessageId.GroupMembersRequest, token);
+                var fallbackId = new Guid(fallbackRequest.Body.AsSpan(48, 16), bigEndian: true);
+                grid.Simulator.Send(MessageId.GroupMembersReply, 107,
+                    GroupMembersReplyBody(fallbackId, 0, new SimGroupMember(Guid.Empty, 0, string.Empty, 0, string.Empty, false)));
+                Assert.Empty(await fallback.WaitAsync(token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] GroupMembersReplyBody(Guid requestId, int total, params SimGroupMember[] rows)
+        {
+            var body = new List<byte>();
+            AddGroupGuid(body, GridFixture.Agent);
+            AddGroupGuid(body, new Guid("00000000-0000-0000-0000-000000000042"));
+            AddGroupGuid(body, requestId);
+            var count = new byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(count, total);
+            body.AddRange(count);
+            body.Add(checked((byte)rows.Length));
+            foreach (var row in rows)
+            {
+                AddGroupGuid(body, row.AgentId);
+                var contribution = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(contribution, row.Contribution);
+                body.AddRange(contribution);
+                AddGroupString8(body, row.OnlineStatus);
+                var powers = new byte[8];
+                BinaryPrimitives.WriteUInt64LittleEndian(powers, row.Powers);
+                body.AddRange(powers);
+                AddGroupString8(body, row.Title);
+                body.Add(row.IsOwner ? (byte)1 : (byte)0);
+            }
+
+            return body.ToArray();
+        }
+
+        private static void AddGroupGuid(List<byte> body, Guid value)
+        {
+            var bytes = new byte[16];
+            value.TryWriteBytes(bytes, bigEndian: true, out _);
+            body.AddRange(bytes);
+        }
+
+        private static void AddGroupString8(List<byte> body, string value)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(value + '\0');
+            body.Add(checked((byte)bytes.Length));
+            body.AddRange(bytes);
         }
 
         private static byte[] ActiveGroupBody(Guid group, string groupName, string groupTitle, ulong powers)

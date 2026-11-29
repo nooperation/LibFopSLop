@@ -98,11 +98,15 @@ namespace LibFopSLop.Protocol.Wire
         public const uint Events = 1u << 3;
         public const uint Groups = 1u << 4;
         public const uint DateEvents = 1u << 5;
+        public const uint AgentOwned = 1u << 6;
+        public const uint ForSale = 1u << 7;
+        public const uint GroupOwned = 1u << 8;
         public const uint SortAscending = 1u << 15;
         public const uint DwellSort = 1u << 10;
         public const uint PicturesOnly = 1u << 12;
         public const uint NameSort = 1u << 19;
         public const uint LimitByPrice = 1u << 20;
+        public const uint FilterMature = 1u << 22;
         public const uint LimitByArea = 1u << 21;
         public const uint IncludePg = 1u << 24;
         public const uint IncludeMature = 1u << 25;
@@ -116,7 +120,7 @@ namespace LibFopSLop.Protocol.Wire
         /// DirClassifiedQuery: the viewer's classifieds search (Zerocoded, Low 39). QueryFlags is one byte packed by
         /// <see cref="ClassifiedFlags.PackQuery"/>; Category is a U32 where zero means any category.
         /// </summary>
-        internal static byte[] DirClassifiedQuery(Guid agent, Guid session, Guid queryId, string queryText, byte queryFlags,
+        internal static byte[] DirClassifiedQuery(Guid agent, Guid session, Guid queryId, string queryText, uint queryFlags,
             uint category, int queryStart)
         {
             ArgumentNullException.ThrowIfNull(queryText);
@@ -126,11 +130,11 @@ namespace LibFopSLop.Protocol.Wire
                 throw new ArgumentException("The classified query text must fit in one byte length prefix.", nameof(queryText));
             }
 
-            var body = AgentBody(agent, session, GuidSize + 1 + textSize + sizeof(byte) + sizeof(uint) + sizeof(int));
+            var body = AgentBody(agent, session, GuidSize + 1 + textSize + sizeof(uint) + sizeof(uint) + sizeof(int));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(queryId);
             writer.String8(queryText);
-            writer.UInt8(queryFlags);
+            writer.UInt32(queryFlags);
             writer.UInt32(category);
             writer.Int32(queryStart);
             return body;
@@ -296,11 +300,12 @@ namespace LibFopSLop.Protocol.Wire
         /// DirPlacesReply: QueryData, QueryReplies and StatusData are all variable blocks, so rows pair with statuses by index.
         /// </summary>
         internal static bool TryReadDirEventsReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
-            out IReadOnlyList<SimDirEvent> events)
+            out IReadOnlyList<SimDirEvent> events, out IReadOnlyList<uint> statuses)
         {
             agentId = default;
             queryId = default;
             events = Array.Empty<SimDirEvent>();
+            statuses = Array.Empty<uint>();
             var reader = new FieldReader(body);
             if (reader.TryGuid(out var readAgent) == false
                 || reader.TryGuid(out var readQuery) == false
@@ -330,7 +335,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var statuses = new uint[statusCount];
+            var readStatuses = new uint[statusCount];
             for (var index = 0; index < statusCount; index++)
             {
                 if (reader.TryUInt32(out var status) == false)
@@ -338,7 +343,7 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                statuses[index] = status;
+                readStatuses[index] = status;
             }
 
             if (reader.AtEnd == false)
@@ -349,12 +354,13 @@ namespace LibFopSLop.Protocol.Wire
             var paired = new SimDirEvent[rows.Length];
             for (var index = 0; index < rows.Length; index++)
             {
-                paired[index] = rows[index] with { Status = index < statuses.Length ? statuses[index] : 0 };
+                paired[index] = rows[index] with { Status = index < readStatuses.Length ? readStatuses[index] : 0 };
             }
 
             agentId = readAgent;
             queryId = readQuery;
             events = Array.AsReadOnly(paired);
+            statuses = Array.AsReadOnly(readStatuses);
             return true;
         }
         internal static bool TryReadDirPlacesReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,

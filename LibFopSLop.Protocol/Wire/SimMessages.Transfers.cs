@@ -36,6 +36,29 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        /// <summary>
+        /// Estate-source transfer used by the covenant notecard: channel 2, source type 4 (LLTST_SIM_ESTATE), with the
+        /// agent/session and estate asset type (ET_Covenant = 0) parameters.
+        /// </summary>
+        public static byte[] RequestEstateAsset(Guid transferId, Guid agentId, Guid sessionId, int estateAssetType)
+        {
+            const int EstateSourceType = 4;
+            const float Priority = 101;
+            var packed = new byte[2 * GuidSize + sizeof(int)];
+            var writer = new FieldWriter(packed);
+            writer.Guid(agentId);
+            writer.Guid(sessionId);
+            writer.Int32(estateAssetType);
+            var body = new byte[GuidSize + 2 * sizeof(int) + sizeof(float) + sizeof(ushort) + packed.Length];
+            var packet = new FieldWriter(body);
+            packet.Guid(transferId);
+            packet.Int32(AssetTransferChannel);
+            packet.Int32(EstateSourceType);
+            packet.Float32(Priority);
+            packet.Binary16(packed);
+            return body;
+        }
+
         public static byte[] PackInventoryAssetParameters(SimInventoryAssetParameters parameters)
         {
             var body = new byte[6 * GuidSize + sizeof(int)];

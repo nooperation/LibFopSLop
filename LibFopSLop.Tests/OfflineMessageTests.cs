@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Tests
@@ -27,6 +28,8 @@ namespace LibFopSLop.Tests
             Assert.True(message.FromGroup);
             Assert.Equal(new Vector3(10, 20, 30), message.Position);
             Assert.Equal(4, message.BinaryBucketLength);
+            Assert.Equal(4, message.BinaryBucket.Length);
+            Assert.Equal(new Guid("11111111-2222-3333-4444-555555555555"), message.SessionId);
             Assert.Equal(1, message.Offline);
             Assert.Equal(77u, message.Timestamp);
 
@@ -35,6 +38,36 @@ namespace LibFopSLop.Tests
                 """);
             var mappedMessages = await mapped.GetOfflineMessagesAsync(TestGrants(), TestContext.Current.CancellationToken);
             Assert.False(Assert.Single(mappedMessages).FromGroup);
+        }
+
+        [Fact]
+        public async Task MissingBucketDefaultsToOneZeroAndTaskImUsesAssetAsSession()
+        {
+            var asset = new Guid("66666666-7777-8888-9999-aaaaaaaaaaaa");
+            var xml = $"""
+                <llsd><array><map>
+                <key>from_agent_id</key><uuid>00112233-4455-6677-8899-aabbccddeeff</uuid>
+                <key>to_agent_id</key><uuid>ffeeddcc-bbaa-9988-7766-554433221100</uuid>
+                <key>from_agent_name</key><string>Object</string>
+                <key>message</key><string>Task message</string>
+                <key>dialog</key><integer>19</integer>
+                <key>timestamp</key><integer>5</integer>
+                <key>transaction-id</key><uuid>00000000-0000-0000-0000-000000000000</uuid>
+                <key>asset_id</key><uuid>{asset:D}</uuid>
+                <key>region_id</key><uuid>bbbbbbbb-cccc-dddd-eeee-ffffffffffff</uuid>
+                <key>local_x</key><real>1</real><key>local_y</key><real>2</real><key>local_z</key><real>3</real>
+                <key>metadata</key><map><key>source</key><string>fixture</string></map>
+                </map></array></llsd>
+                """;
+            using var http = CreateHttp(xml);
+            var message = Assert.Single(await http.GetOfflineMessagesAsync(TestGrants(), TestContext.Current.CancellationToken));
+            Assert.Equal(asset, message.SessionId);
+            Assert.Equal(new byte[] { 0 }, message.BinaryBucket.ToArray());
+            Assert.Equal(1, message.BinaryBucketLength);
+            Assert.True(message.Metadata is LlsdXml.Map);
+
+            using var emptyMap = CreateHttp("<llsd><map></map></llsd>");
+            Assert.Empty(await emptyMap.GetOfflineMessagesAsync(TestGrants(), TestContext.Current.CancellationToken));
         }
 
         [Fact]

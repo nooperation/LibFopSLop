@@ -144,7 +144,7 @@ namespace LibFopSLop.Tests
                 if (outcome is "owner" or "modify")
                 {
                     var error = await Assert.ThrowsAsync<ObjectException>(() => drag);
-                    Assert.Equal(outcome == "owner" ? "ObjectNotOwned" : "ObjectNotModifiable", error.Code);
+                    Assert.Equal(outcome == "owner" ? "ObjectNotOwned" : "ObjectNotMovable", error.Code);
                     return;
                 }
 

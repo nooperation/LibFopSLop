@@ -3,16 +3,32 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record ObjectInventoryItemCopiedEvent(Guid ObjectId, Guid SourceItemId, InventoryItem Item, Guid? AssetId, bool AssetIdentityMatched) : ClientEvent;
+    public sealed record ObjectInventoryItemCopiedEvent(Guid ObjectId, Guid SourceItemId, InventoryItem Item, Guid? AssetId, bool AssetIdentityMatched) : ClientEvent
+    {
+        /// <summary>True when the source item was non-copyable and the server removed it from the task inventory.</summary>
+        public bool Moved { get; init; }
+    }
 
     internal sealed partial class ClientSession
     {
         public Task<InventoryItem> CopyObjectInventoryItemAsync(Guid objectId, Guid itemId, Guid folderId, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync(objectId, "CopyInventoryItem", ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "CopyInventoryItem",
+                ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, allowMove: false, ct), token);
         }
 
-        private async Task<InventoryItem> CopyObjectInventoryItemCoreAsync(Guid objectId, Guid itemId, Guid folderId, CancellationToken token)
+        /// <summary>
+        /// Sends the same MoveTaskInventory request the viewer uses when dragging task contents to inventory. A copyable
+        /// item is copied and retained; a non-copyable item is moved and must disappear from the task inventory.
+        /// </summary>
+        public Task<InventoryItem> MoveObjectInventoryItemAsync(Guid objectId, Guid itemId, Guid folderId, CancellationToken token)
+        {
+            return Objects.RunInventoryMutationAsync(objectId, "MoveInventoryItem",
+                ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, allowMove: true, ct), token);
+        }
+
+        private async Task<InventoryItem> CopyObjectInventoryItemCoreAsync(Guid objectId, Guid itemId, Guid folderId,
+            bool allowMove, CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -21,13 +37,28 @@ namespace LibFopSLop.Client
             try
             {
                 var folder = await ReadInventoryManagementFolderAsync(folderId, ct).ConfigureAwait(false);
-                await Objects.EnsureOwnedAsync(objectId, ct).ConfigureAwait(false);
+                if (allowMove == true)
+                {
+                    await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Objects.EnsureCanReadInventoryAsync(objectId, ct).ConfigureAwait(false);
+                }
                 var contents = await ReadObjectInventoryAsync(objectId, ct).ConfigureAwait(false);
                 var original = contents.Items.SingleOrDefault(item => item.Details.Item.Id == itemId)
                     ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
                 var source = original.Details;
-                if (source.OwnerId != AgentId || source.IsGroupOwned == true || source.OwnerMask is not { } mask
-                    || (mask & (uint)ObjectPermissionBits.Copy) == 0 || source.CreatorId is null || source.CreatorId == Guid.Empty)
+                var copyable = source.OwnerMask is { } ownerMask && (ownerMask & (uint)ObjectPermissionBits.Copy) != 0;
+                if (allowMove == true)
+                {
+                    if (source.CreatorId is null || source.CreatorId == Guid.Empty)
+                    {
+                        throw new ObjectException("TaskInventoryMoveItemCreatorUnavailable", objectId);
+                    }
+                }
+                else if (source.OwnerId != AgentId || source.IsGroupOwned == true || copyable == false
+                    || source.CreatorId is null || source.CreatorId == Guid.Empty)
                 {
                     throw new ObjectException("OwnedCopyableTaskInventoryItemRequired", objectId);
                 }
@@ -36,10 +67,6 @@ namespace LibFopSLop.Client
                     throw new ObjectException("TaskInventoryCopyTypeUnsupported", objectId);
                 }
                 var state = await Objects.GetStateAsync(objectId, ct).ConfigureAwait(false);
-                if (state.ParentLocalId != 0)
-                {
-                    throw new ObjectException("TaskInventoryCopyRequiresWorldRoot", objectId);
-                }
 
                 var operationId = Guid.NewGuid();
                 var pending = new PendingObjectInventoryCopy(folderId, folder.Items.Select(item => item.Id).ToHashSet());
@@ -50,7 +77,7 @@ namespace LibFopSLop.Client
                 try
                 {
                     var login = _login!;
-                    await QueueObjectPacketAsync(MessageId.MoveTaskInventory,
+                    await QueueObjectPacketToRegionAsync(objectId, MessageId.MoveTaskInventory,
                         SimMessages.CopyTaskInventoryItem(login.Agent, login.Session, folderId, state.LocalId, itemId), ct).ConfigureAwait(false);
                     using var timeout = new CancellationTokenSource(s_inventoryWriteTimeout, _services.Time);
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
@@ -106,13 +133,24 @@ namespace LibFopSLop.Client
                                 }
                                 var fresh = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
                                 var retained = fresh.Items.SingleOrDefault(item => item.Details.Item.Id == itemId);
-                                if (retained != original)
+                                var moved = allowMove == true && copyable == false;
+                                if (moved == true)
+                                {
+                                    if (retained is not null)
+                                    {
+                                        throw new ObjectException("TaskInventoryMoveSourceRemovalUnconfirmed", objectId);
+                                    }
+                                }
+                                else if (retained != original)
                                 {
                                     throw new ObjectException("TaskInventoryCopySourcePreservationUnconfirmed", objectId);
                                 }
                                 await Objects.GetStateAsync(objectId, stop.Token).ConfigureAwait(false);
                                 pending.ThrowIfFailed();
-                                _events.TryWrite(new ObjectInventoryItemCopiedEvent(objectId, itemId, match.Item, assetId, assetMatched));
+                                _events.TryWrite(new ObjectInventoryItemCopiedEvent(objectId, itemId, match.Item, assetId, assetMatched)
+                                {
+                                    Moved = moved,
+                                });
                                 return match.Item;
                             }
                             await Task.Delay(TimeSpan.FromMilliseconds(250), _services.Time, stop.Token).ConfigureAwait(false);

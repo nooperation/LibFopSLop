@@ -9,6 +9,7 @@ namespace LibFopSLop.LiveTests.Features
         {
             using var economies = owner.Subscribe<RegionEconomyEvent>();
             using var telehubs = owner.Subscribe<RegionTelehubEvent>();
+            using var simStatsEvents = owner.Subscribe<SimStatsReceivedEvent>();
             // Both messages are simulator-initiated, so this waits a bounded window instead of requesting them. A region may
             // legitimately never send either one, which is reported rather than treated as a failure.
             var economy = (await TryWaitAsync(economies, TimeSpan.FromSeconds(20), token))?.Economy ?? owner.Regions.Economy;
@@ -22,6 +23,26 @@ namespace LibFopSLop.LiveTests.Features
             catch (Exception error) when (error is ParcelException or TimeoutException)
             {
                 covenantCode = "EstateCovenantNotAnswered";
+            }
+
+            string covenantTextCode;
+            var covenantTextLength = 0;
+            if (covenant?.HasCovenant == true)
+            {
+                try
+                {
+                    var text = await owner.Parcels.GetCovenantTextAsync(token).WaitAsync(TimeSpan.FromSeconds(35), token);
+                    covenantTextCode = text is null ? "EstateCovenantTextUnavailable" : "EstateCovenantTextReceived";
+                    covenantTextLength = text?.Length ?? 0;
+                }
+                catch (Exception error) when (error is ParcelException or TimeoutException)
+                {
+                    covenantTextCode = "EstateCovenantTextNotAnswered:" + (error is ParcelException parcel ? parcel.Code : "Timeout");
+                }
+            }
+            else
+            {
+                covenantTextCode = "EstateHasNoCovenant";
             }
             var telehub = (await TryWaitAsync(telehubs, TimeSpan.FromSeconds(5), token))?.Telehub ?? owner.Regions.Telehub;
             // RegionHandleRequest is the viewer landmark path: ask for this region's own UUID and require our known handle.
@@ -44,6 +65,53 @@ namespace LibFopSLop.LiveTests.Features
                     handleCode = "RegionHandleNotAnswered";
                 }
             }
+            var statsEvent = await TryWaitAsync(simStatsEvents, TimeSpan.FromSeconds(20), token);
+            var stats = statsEvent?.Stats ?? owner.Diagnostics.LastSimStats;
+            var statsFlags = stats?.RegionFlagsExtended ?? stats?.RegionFlags;
+            string simStatsCode;
+            if (stats is null)
+            {
+                simStatsCode = "SimStatsNotOffered";
+            }
+            else if (owner.Regions.Current?.Flags != statsFlags || owner.Regions.Current?.ObjectCapacity != stats.ObjectCapacity)
+            {
+                throw new LiveCheckException("SimStatsRegionStateMismatch");
+            }
+            else
+            {
+                simStatsCode = "SimStatsRegionStateApplied";
+            }
+
+            var overlay = owner.Parcels.CurrentOverlay;
+            if (overlay is null || overlay.IsComplete == false)
+            {
+                throw new LiveCheckException(overlay is null ? "ParcelOverlayNotOffered" : "ParcelOverlayIncomplete");
+            }
+            var overlayCode = "ParcelOverlayComplete";
+            string? overlayOwnership = null;
+            var overlayHelpersCode = "ParcelOverlayHelpersUnavailable";
+            var overlayOwned = false;
+            var overlaySoundLocal = false;
+            var overlayOwnedRatio = overlay.OwnedRatio;
+            if (owner.Avatar.Location is { } avatarLocation)
+            {
+                var position = avatarLocation.Position;
+                var cell = overlay.OwnershipAt(position);
+                overlayOwnership = cell.ToString();
+                overlayOwned = overlay.IsOwned(position);
+                overlaySoundLocal = overlay.IsSoundLocal(position);
+                var box = (position, position);
+                var ownedCell = cell is ParcelOwnershipCell.Self or ParcelOwnershipCell.Group;
+                if (overlayOwned != (cell != ParcelOwnershipCell.Available)
+                    || overlay.EncroachesOwned([box]) != ownedCell
+                    || overlay.EncroachesOnUnowned([box]) != (cell != ParcelOwnershipCell.Self))
+                {
+                    throw new LiveCheckException("ParcelOverlayHelperMismatch");
+                }
+
+                overlayHelpersCode = "ParcelOverlayHelpersConfirmed";
+            }
+
             // MapItemRequest agent locations are the one layer where the region handle matters, so both bots should appear.
             string mapItemsCode;
             var agentLocations = -1;
@@ -78,6 +146,16 @@ namespace LibFopSLop.LiveTests.Features
                 telehubName = telehub?.Name,
                 spawnPoints = telehub?.SpawnPoints.Count,
                 mapItemsCode,
+                simStatsCode,
+                overlayCode,
+                overlayChunks = overlay?.ChunksReceived,
+                overlayOwnership,
+                overlayHelpersCode,
+                overlayOwned,
+                overlaySoundLocal,
+                overlayOwnedRatio,
+                regionFlags = owner.Regions.Current?.Flags,
+                simStatsObjectCapacity = owner.Regions.Current?.ObjectCapacity,
                 agentLocations,
                 botsFound,                regionId,
                 handleCode,
@@ -85,6 +163,8 @@ namespace LibFopSLop.LiveTests.Features
                 covenantId = covenant?.CovenantId,
                 estateName = covenant?.EstateName,
                 estateOwner = covenant?.EstateOwnerId,
+                covenantTextCode,
+                covenantTextLength,
             }));
         }
 

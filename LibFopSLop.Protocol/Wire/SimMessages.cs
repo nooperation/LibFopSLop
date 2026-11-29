@@ -101,8 +101,9 @@ namespace LibFopSLop.Protocol.Wire
 
         public static byte[] Throttle(uint code, Guid agent, Guid session)
         {
-            // Viewer 50 Kbps preset in Resend, Land, Wind, Cloud, Task, Texture, Asset order.
-            float[] rates = [5, 10, 3, 3, 10, 10, 9];
+            // The viewer's 3000 Kbps default (ThrottleBandwidthKBPS) in Resend, Land, Wind, Cloud, Task,
+            // Texture, Asset order. It is the 1000 Kbps preset extrapolated by four times the 500->1000 delta.
+            float[] rates = [300, 220, 44, 44, 1006, 1006, 380];
             return Throttle(code, agent, session, rates);
         }
 
@@ -348,7 +349,33 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool IsLogoutReply(ReadOnlySpan<byte> body, Guid agent, Guid session)
         {
-            return body.Length >= 33 && body.Length == 33 + body[32] * GuidSize && ReadGuid(body) == agent && ReadGuid(body[16..]) == session;
+            return TryReadLogoutReply(body, out var replyAgent, out var replySession, out _)
+                && replyAgent == agent
+                && replySession == session;
+        }
+
+        internal static bool TryReadLogoutReply(ReadOnlySpan<byte> body, out Guid agent, out Guid session,
+            out Guid[] itemIds)
+        {
+            agent = Guid.Empty;
+            session = Guid.Empty;
+            itemIds = [];
+            if (body.Length < 33 || body.Length != 33 + body[32] * GuidSize)
+            {
+                return false;
+            }
+
+            var count = body[32];
+            var items = new Guid[count];
+            for (var index = 0; index < count; index++)
+            {
+                items[index] = ReadGuid(body[(33 + index * GuidSize)..]);
+            }
+
+            agent = ReadGuid(body);
+            session = ReadGuid(body[16..]);
+            itemIds = items;
+            return true;
         }
 
         private static bool TryReadField(ref ReadOnlySpan<byte> body, int skip, int prefixSize, out ReadOnlySpan<byte> field)

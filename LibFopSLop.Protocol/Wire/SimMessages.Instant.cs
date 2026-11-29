@@ -1,3 +1,4 @@
+using System.Numerics;
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>EInstantMessage from llimprocessing.h; values and names follow the viewer.</summary>
@@ -99,7 +100,7 @@ namespace LibFopSLop.Protocol.Wire
             writer.UInt32(0); // ParentEstateID
             writer.Guid(Guid.Empty); // RegionID
             writer.Vector(default); // Position
-            writer.UInt8(OnlineInstantMessage);
+            writer.UInt8(message.IsOffline ? OfflineInstantMessage : OnlineInstantMessage);
             writer.UInt8((byte)message.Dialog);
             writer.Guid(message.Conversation);
             writer.UInt32(0); // Timestamp: assigned by the service
@@ -188,15 +189,74 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
+        /// <summary>Parsed lure binary bucket: global region origin, region-local position/look-at and content rating.</summary>
+        internal readonly record struct SimLureBucket(ulong RegionHandle, Vector3 Position, Vector3 LookAt, byte RegionAccess);
+
+        /// <summary>
+        /// Parses the viewer's lure bucket ("gx|gy|rx|ry|rz|lx|ly|lz|access"). Region access is 42 for "A", 21 for
+        /// "M", 13 for "PG" and SIM_ACCESS_MIN for an absent or unknown token.
+        /// </summary>
+        internal static bool TryReadLureBucket(ReadOnlySpan<byte> bucket, out SimLureBucket lure)
+        {
+            lure = default;
+            var text = System.Text.Encoding.UTF8.GetString(bucket).TrimEnd('\0');
+            var parts = text.Split('|');
+            if (parts.Length < 8)
+            {
+                return false;
+            }
+
+            Span<int> values = stackalloc int[8];
+            for (var index = 0; index < values.Length; index++)
+            {
+                if (int.TryParse(parts[index], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture,
+                        out values[index]) == false)
+                {
+                    return false;
+                }
+            }
+
+            var access = parts.Length > 8 ? parts[8].Trim() switch
+            {
+                "A" => (byte)42,
+                "M" => (byte)21,
+                "PG" => (byte)13,
+                _ => (byte)0,
+            } : (byte)0;
+            lure = new SimLureBucket(((ulong)(uint)values[0] << 32) | (uint)values[1],
+                new Vector3(values[2], values[3], values[4]), new Vector3(values[5], values[6], values[7]), access);
+            return true;
+        }
+
         internal static byte[] StartLure(Guid agent, Guid session, Guid target, string text)
         {
-            const int fixedFields = sizeof(byte) + sizeof(byte) + BlockCountSize + GuidSize;
+            return StartLure(agent, session, [target], text);
+        }
+
+        internal static byte[] StartLure(Guid agent, Guid session, IReadOnlyList<Guid> targets, string text)
+        {
+            ArgumentNullException.ThrowIfNull(targets);
+            ArgumentNullException.ThrowIfNull(text);
+            if (targets.Count is 0 or > 250)
+            {
+                throw new ArgumentOutOfRangeException(nameof(targets), "StartLure accepts 1-250 recipients.");
+            }
+            if (targets.Any(target => target == Guid.Empty))
+            {
+                throw new ArgumentException("StartLure recipients cannot be empty.", nameof(targets));
+            }
+
+            var fixedFields = sizeof(byte) + sizeof(byte) + BlockCountSize + targets.Count * GuidSize;
             var body = AgentBody(agent, session, fixedFields + StringPayloadSize(text));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.UInt8(NormalLure);
             writer.String8(text);
-            writer.BlockCount(1); // TargetData
-            writer.Guid(target);
+            writer.BlockCount(checked((byte)targets.Count)); // TargetData
+            foreach (var target in targets)
+            {
+                writer.Guid(target);
+            }
+
             return body;
         }
     }

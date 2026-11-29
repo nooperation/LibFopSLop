@@ -7,6 +7,27 @@ namespace LibFopSLop.Tests
     public sealed class GridHttpTests
     {
         [Fact]
+        public async Task ServerReleaseNotesRedirectExposesTheLocationHeader()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var target = new Uri("https://release.example.invalid/notes/2026");
+            using var http = new GridHttp(new StubHttpHandler((_, _) =>
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.Redirect);
+                response.Headers.Location = target;
+                return Task.FromResult(response);
+            }));
+            var grants = new RegionCapabilities(new Dictionary<string, Uri>
+            {
+                ["ServerReleaseNotes"] = new("https://example.invalid/release-notes"),
+            });
+            var reply = await http.SendCapabilityAsync(grants, "ServerReleaseNotes", HttpMethod.Get, token, null, null, null, allowRedirect: true);
+            Assert.Equal(302, reply.Status);
+            Assert.Equal(target, reply.Location);
+            Assert.Empty(reply.Body.ToArray());
+        }
+
+        [Fact]
         public async Task LoginBuildsLegacyRequestAndDecodesCircuitDetails()
         {
             using var grid = new GridHttp(new StubHttpHandler(async (request, token) =>

@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -19,6 +20,12 @@ namespace LibFopSLop.Client
 
         public string Code { get; }
         public string Detail { get; }
+
+        /// <summary>The AlertInfo message id supplied by the simulator, when one was present.</summary>
+        public string? AlertId { get; init; }
+
+        /// <summary>The REGION_NAME substituted into the reason, when the alert supplied it.</summary>
+        public string? RegionName { get; init; }
     }
 
     internal sealed partial class ClientSession
@@ -62,8 +69,8 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<RegionEnteredEvent> TeleportToLandmarkAsync(Guid landmarkId, CancellationToken token)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(landmarkId, Guid.Empty);
             var login = RequireTeleportSession();
+            // A null landmark id is the viewer's teleport-home form.
             // TeleportLandmarkRequest is Zerocoded in the template.
             return RunTeleportAsync(MessageId.TeleportLandmarkRequest,
                 () => SimMessages.TeleportByLandmark(login.Agent, login.Session, landmarkId), true, null, default, token);
@@ -94,9 +101,17 @@ namespace LibFopSLop.Client
         private async Task<RegionEnteredEvent> RunTeleportAsync(MessageId kind, Func<byte[]> buildBody, bool zeroCode,
             ulong? destinationHandle, Vector3 position, CancellationToken token)
         {
-            if (Interlocked.CompareExchange(ref _teleportPending, 1, 0) != 0)
+            if (Interlocked.CompareExchange(ref _teleportPending, 1, 0) != 0
+                || Volatile.Read(ref _teleportMoving) == true)
             {
+                Interlocked.Exchange(ref _teleportPending, 0);
                 throw new InvalidOperationException("A teleport is already in progress.");
+            }
+
+            if (_avatarParentId != 0)
+            {
+                // teleportCore stands a seated avatar up before sending any teleport request.
+                await QueueMotionAsync(MotionCommand.Stand, MovementControls.None, null, false, token).ConfigureAwait(false);
             }
 
             var entered = new TaskCompletionSource<RegionEnteredEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -179,7 +194,33 @@ namespace LibFopSLop.Client
             return completion.Task.WaitAsync(token);
         }
 
+        /// <summary>
+        /// Cancels any teleport in progress, including a simulator-initiated TeleportStart that no local request owns,
+        /// by sending the viewer TeleportCancel. A late TeleportFinish still promotes the new region as the viewer does.
+        /// </summary>
+        public async Task CancelPendingTeleportAsync(CancellationToken token)
+        {
+            if (_login is not { } login)
+            {
+                throw new InvalidOperationException("Teleport cancellation requires a ready session.");
+            }
+            if (Volatile.Read(ref _pendingTeleportCompletion) is null
+                && Interlocked.CompareExchange(ref _teleportPending, 0, 0) == 0
+                && Volatile.Read(ref _teleportMoving) == false)
+            {
+                throw new InvalidOperationException("No teleport is in progress.");
+            }
+
+            await SendTeleportCancelAsync(Volatile.Read(ref _pendingTeleportHandle), "TeleportCancelledByCaller", token).ConfigureAwait(false);
+            Volatile.Write(ref _teleportMoving, false);
+        }
+
         private async Task CancelTeleportAsync(ulong regionHandle, string code)
+        {
+            await SendTeleportCancelAsync(regionHandle, code, _stopToken).ConfigureAwait(false);
+        }
+
+        private async Task SendTeleportCancelAsync(ulong regionHandle, string code, CancellationToken token)
         {
             if (_login is not { } login)
             {
@@ -189,10 +230,10 @@ namespace LibFopSLop.Client
             try
             {
                 await SendRawAsync(MessageId.TeleportCancel,
-                    SimMessages.TeleportCancel(login.Agent, login.Session), true, false, _stopToken).ConfigureAwait(false);
+                    SimMessages.TeleportCancel(login.Agent, login.Session), true, false, token).ConfigureAwait(false);
                 _events.TryWrite(new RemoteTeleportCancelledEvent(regionHandle, code));
             }
-            catch (Exception error) when (error is ObjectException or InvalidOperationException)
+            catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)
             {
                 // A closed circuit leaves the teleport outcome unknown; the caller already sees the cancellation.
             }
@@ -218,12 +259,38 @@ namespace LibFopSLop.Client
                         && failure.AgentId == login.Agent)
                     {
                         _events.TryWrite(new RemoteTeleportCancelledEvent(handle, "TeleportFailed"));
+                        var alert = failure.Alerts.FirstOrDefault(item => item.Message.Length > 0);
+                        var regionName = alert is null ? null : TeleportAlertRegionName(alert.ExtraParameters);
+                        var detail = failure.Reason;
+                        if (regionName is not null)
+                        {
+                            detail = detail.Replace("[REGION_NAME]", regionName, StringComparison.Ordinal);
+                        }
+
                         Volatile.Read(ref _pendingTeleportCompletion)?.TrySetException(
-                            new RemoteTeleportException("RemoteTeleportFailed", failure.Reason));
+                            new RemoteTeleportException("RemoteTeleportFailed", detail)
+                            {
+                                AlertId = alert?.Message,
+                                RegionName = regionName,
+                            });
                     }
 
                     break;
             }
+        }
+
+        private static string? TeleportAlertRegionName(string extraParameters)
+        {
+            if (string.IsNullOrWhiteSpace(extraParameters)
+                || LlsdNotation.TryRead(extraParameters, out var value) == false
+                || value is not LlsdXml.Map map
+                || map.Entries.GetValueOrDefault("REGION_NAME") is not LlsdXml.Scalar<string> name
+                || string.IsNullOrEmpty(name.Data))
+            {
+                return null;
+            }
+
+            return name.Data;
         }
     }
 }

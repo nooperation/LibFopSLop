@@ -28,6 +28,12 @@ namespace LibFopSLop.Protocol.Http
         public LoginInventory? Library { get; init; }
         public ViewerBenefits? Benefits { get; init; }
 
+        /// <summary>The login response's agent_access_max ("A", "M", "PG" or empty): the actual content access.</summary>
+        public string AgentAccessMax { get; init; } = string.Empty;
+
+        /// <summary>The login response's agent_region_access, the resident's preferred maturity ("A", "M", "PG").</summary>
+        public string AgentRegionAccess { get; init; } = string.Empty;
+
         public override string ToString()
         {
             return nameof(LoginData);

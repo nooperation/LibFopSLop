@@ -110,6 +110,157 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task EmptyMuteListGenericMessageClearsServerMutesAndPublishes()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var downloading = client.Chat.DownloadServerMutesAsync("mutes.txt", token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+                var payload = Encoding.UTF8.GetBytes("1 dddd1111-1111-1111-1111-111111111111 Muted|0\n");
+                var data = new byte[sizeof(int) + payload.Length];
+                BinaryPrimitives.WriteInt32LittleEndian(data, payload.Length);
+                payload.CopyTo(data, sizeof(int));
+                SendXferBody(grid, id, 200, 0, true, data);
+                await grid.Simulator.ExpectAsync(MessageId.ConfirmXferPacket, token);
+                Assert.Single(await downloading);
+                Assert.Single(client.Chat.ServerMutes);
+
+                using var cleared = client.Subscribe<MuteListClearedEvent>();
+                await using var reader = cleared.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.GenericMessage, 201, GenericMessageBody("emptymutelist", []), PacketFlags.Reliable);
+                await ExpectEventAsync<MuteListClearedEvent>(reader, _ => true);
+                Assert.Empty(client.Chat.ServerMutes);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task DownloadedMuteFlagsAndLegacyNamesFilterTextChatLikeTheViewer()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var chats = client.Subscribe<NearbyChatEvent>();
+            await using var reader = chats.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var allowText = Guid.Parse("dddd1111-1111-1111-1111-111111111111");
+            var mutedSounds = Guid.Parse("dddd2222-2222-2222-2222-222222222222");
+            var legacyOwner = Guid.Parse("dddd3333-3333-3333-3333-333333333333");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var downloading = client.Chat.DownloadServerMutesAsync("mutes.txt", token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+                var payload = Encoding.UTF8.GetBytes($"1 {allowText:D} Allow Text|1\n1 {mutedSounds:D} Muted Sounds|8\n"
+                    + "0 00000000-0000-0000-0000-000000000000 Legacy Name|0\n");
+                var data = new byte[sizeof(int) + payload.Length];
+                BinaryPrimitives.WriteInt32LittleEndian(data, payload.Length);
+                payload.CopyTo(data, sizeof(int));
+                SendXferBody(grid, id, 200, 0, true, data);
+                await grid.Simulator.ExpectAsync(MessageId.ConfirmXferPacket, token);
+                var entries = await downloading;
+                Assert.Equal(3, entries.Count);
+
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 201,
+                    NearbyObjectChat(allowText, Guid.NewGuid(), "allow text", senderName: "Allow Text"), PacketFlags.None);
+                Assert.Equal("allow text", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 202,
+                    NearbyObjectChat(mutedSounds, Guid.NewGuid(), "muted sounds", senderName: "Muted Sounds"), PacketFlags.None);
+                await PingAsync(grid, 203, token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 204, NearbyObjectChat(allowText, Guid.NewGuid(), "after muted"),
+                    PacketFlags.None);
+                Assert.Equal("after muted", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 205,
+                    NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy", senderName: "Legacy Name"), PacketFlags.None);
+                await PingAsync(grid, 206, token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 207, NearbyObjectChat(allowText, Guid.NewGuid(), "after legacy"),
+                    PacketFlags.None);
+                Assert.Equal("after legacy", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+
+                await client.Chat.RemoveServerMuteAsync(mutedSounds, "Muted Sounds", token);
+                var remove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.Equal(mutedSounds, new Guid(remove.Body.AsSpan(32, 16), bigEndian: true));
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 208,
+                    NearbyObjectChat(mutedSounds, Guid.NewGuid(), "after removal", senderName: "Muted Sounds"), PacketFlags.None);
+                Assert.Equal("after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+
+                await client.Chat.RemoveServerMuteByNameAsync("Legacy Name", token);
+                var legacyRemove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.Equal(Guid.Empty, new Guid(legacyRemove.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal((byte)11, legacyRemove.Body[48]);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 209,
+                    NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy after removal", senderName: "Legacy Name"), PacketFlags.None);
+                Assert.Equal("legacy after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MutingAnObservedRootAlsoFiltersItsChildObjectChat()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var chats = client.Subscribe<NearbyChatEvent>();
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = chats.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var changeReader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var root = Guid.Parse("eeee1111-2222-3333-4444-555555555555");
+            var child = Guid.Parse("eeee6666-7777-8888-9999-aaaaaaaaaaaa");
+            var owner = Guid.Parse("eeeebbbb-cccc-dddd-eeee-ffffffffffff");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(10, root, new System.Numerics.Vector3(10, 10, 10), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
+                    ObjectFull(11, child, new System.Numerics.Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
+                await ExpectEventAsync<ObjectChangedEvent>(changeReader, item => item.Object.Id == child);
+
+                var applying = client.Chat.AddServerMuteAsync(root, "Root", ObjectMuteType.Object, 0, token);
+                await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                await applying;
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 122,
+                    NearbyObjectChat(owner, child, "child muted", senderName: "Child object"), PacketFlags.None);
+                await PingAsync(grid, 123, token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 124, NearbyObjectChat(owner, Guid.NewGuid(), "allowed after child"),
+                    PacketFlags.None);
+                Assert.Equal("allowed after child", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+
+                await client.Chat.RemoveServerMuteAsync(root, "Root", token);
+                await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 125,
+                    NearbyObjectChat(owner, child, "child after removal", senderName: "Child object"), PacketFlags.None);
+                Assert.Equal("child after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static async Task PingAsync(NameGrid grid, uint sequence, CancellationToken token)
+        {
+            grid.Simulator.Send(MessageId.StartPingCheck, sequence, [1, 0, 0, 0, 0], PacketFlags.None);
+            await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+        }
+
         private static byte[] MuteUpdateBody(Guid agentId, string fileName)
         {
             var name = Encoding.UTF8.GetBytes(fileName);

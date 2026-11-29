@@ -1,0 +1,54 @@
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    internal sealed partial class ClientSession
+    {
+        private static readonly Guid s_busyPresenceAnimation = new("efcf670c-2d18-8128-973a-034ebc806b67");
+        internal const string DefaultDoNotDisturbResponse = "This resident has turned on 'Do Not Disturb' and will see your message later.";
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _doNotDisturbReplies = new();
+        private volatile bool _doNotDisturb;
+        private volatile string _doNotDisturbResponse = DefaultDoNotDisturbResponse;
+
+        internal bool IsDoNotDisturb => _doNotDisturb;
+        internal string DoNotDisturbResponse => _doNotDisturbResponse;
+
+        internal async Task SetDoNotDisturbAsync(bool enabled, string? response, CancellationToken token)
+        {
+            if (response is not null)
+            {
+                ArgumentNullException.ThrowIfNull(response);
+                _doNotDisturbResponse = response;
+            }
+
+            var login = _login ?? throw new InvalidOperationException("Do Not Disturb requires a connected session.");
+            _doNotDisturb = enabled;
+            if (enabled == false)
+            {
+                _doNotDisturbReplies.Clear();
+            }
+
+            var body = SimMessages.SetAnimations(login.Agent, login.Session, [(s_busyPresenceAnimation, enabled)]);
+            await QueueObjectPacketAsync(MessageId.AgentAnimation, body, token).ConfigureAwait(false);
+        }
+
+        private void SendDoNotDisturbReply(SimInstantMessage message, Guid ownAgent, Guid sessionId, bool oncePerSession)
+        {
+            if (_doNotDisturb == false
+                || message.Sender == Guid.Empty
+                || message.Recipient != ownAgent
+                || (oncePerSession == true && sessionId == Guid.Empty)
+                || (oncePerSession == true && _doNotDisturbReplies.TryAdd(sessionId, 0) == false)
+                || _login is not { } login)
+            {
+                return;
+            }
+
+            var reply = new SimInstantMessage(ownAgent, message.Sender, sessionId, InstantDialog.DoNotDisturb,
+                _accountName, _doNotDisturbResponse, false);
+            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage,
+                SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now);
+            _chatInFlight.Add(sequence);
+        }
+    }
+}

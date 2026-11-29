@@ -13,7 +13,7 @@ namespace LibFopSLop.Client
 
         private async Task<ObjectInventoryItem> UpdateObjectInventoryMetadataCoreAsync(Guid objectId, Guid itemId, string? name, string? description, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token, requireModify: true).ConfigureAwait(false);
+            await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var original = inventory.Items.SingleOrDefault(item => item.Details.Item.Id == itemId)
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
@@ -39,7 +39,7 @@ namespace LibFopSLop.Client
             var expected = ToWireInventoryItem(details, "TaskInventoryMetadata") with { Name = newName, Description = newDescription };
             var state = await Objects.GetStateAsync(objectId, token).ConfigureAwait(false);
             var login = _login!;
-            await QueueObjectPacketAsync(MessageId.UpdateTaskInventory, SimMessages.UpdateTaskInventory(login.Agent, login.Session, state.LocalId, expected), token).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory, SimMessages.UpdateTaskInventory(login.Agent, login.Session, state.LocalId, expected), token).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             try

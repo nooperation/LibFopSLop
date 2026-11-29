@@ -27,6 +27,24 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        /// <summary>MapBlockRequest (Low 407): a world-map range or a single-region existence check.</summary>
+        internal static byte[] MapBlockRequest(Guid agent, Guid session, uint flags, ushort minX, ushort minY, ushort maxX, ushort maxY)
+        {
+            const uint OrdinaryEstateId = 0;
+            const bool Godlike = false;
+            var body = AgentBody(agent, session, 2 * sizeof(uint) + sizeof(byte) + 4 * sizeof(ushort));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt32(flags);
+            writer.UInt32(OrdinaryEstateId);
+            writer.Bool(Godlike);
+            // PositionData template order is MinX, MaxX, MinY, MaxY.
+            writer.UInt16(minX);
+            writer.UInt16(maxX);
+            writer.UInt16(minY);
+            writer.UInt16(maxY);
+            return body;
+        }
+
         public static bool TryReadMapRegions(ReadOnlySpan<byte> body, out Guid agentId, out uint flags, out SimMapRegion[] regions)
         {
             regions = [];

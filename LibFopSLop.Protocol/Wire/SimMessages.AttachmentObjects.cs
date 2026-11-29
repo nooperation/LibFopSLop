@@ -22,6 +22,21 @@ namespace LibFopSLop.Protocol.Wire
         /// <summary>True when this update carried the text field; compressed updates omit it unless FLAGS_TEXT is set.</summary>
         public bool HasText { get; init; }
         public SimExtraParams? ExtraParams { get; init; }
+        public Vector3? Velocity { get; init; }
+        public Vector3? Acceleration { get; init; }
+        public Vector3? AngularVelocity { get; init; }
+
+        /// <summary>The ObjectUpdate State byte; the viewer stores it as the attachment state.</summary>
+        public byte? AttachmentState { get; init; }
+
+        /// <summary>All name-value pairs from the update, null when the row carried no replacement list.</summary>
+        public IReadOnlyDictionary<string, string>? NameValues { get; init; }
+
+        /// <summary>Names in <see cref="NameValues"/> whose class is read-only; NameValuePair may not replace them.</summary>
+        public IReadOnlyCollection<string>? ReadOnlyNameValues { get; init; }
+
+        /// <summary>The object's CRC from a full or compressed update, used to probe ObjectUpdateCached rows.</summary>
+        public uint Crc { get; init; }
     }
 
     public static partial class SimMessages
@@ -66,9 +81,9 @@ namespace LibFopSLop.Protocol.Wire
 
                 var fields = new FieldReader(header);
                 if (fields.TryUInt32(out var localId) == false
-                    || fields.TryUInt8(out var ignoredState) == false
+                    || fields.TryUInt8(out var state) == false
                     || fields.TryGuid(out var objectId) == false
-                    || fields.TryUInt32(out var ignoredCrc) == false
+                    || fields.TryUInt32(out var crc) == false
                     || fields.TryUInt8(out var pcode) == false
                     || fields.TryUInt8(out var material) == false
                     || fields.TryUInt8(out var clickAction) == false
@@ -90,19 +105,27 @@ namespace LibFopSLop.Protocol.Wire
 
                 if (pcode is 9 or 47)
                 {
-                    var position = transform.Length switch
-                    {
-                        76 or 140 => FinitePosition(transform[16..]),
-                        60 or 124 => FinitePosition(transform),
-                        _ => null,
-                    };
-                    var rotationOffset = transform.Length is 76 or 140 ? 52 : 36;
-                    var rotation = transform.Length is 60 or 76 or 124 or 140 ? ReadObjectRotation(transform[rotationOffset..]) : null;
+                    // The viewer's full-precision ObjectData blob is sixty bytes (position, velocity, acceleration,
+                    // rotation vector, omega); the 76/140-byte avatar forms prefix a sixteen-byte collision plane.
+                    var motionOffset = transform.Length is 76 or 140 ? 16 : 0;
+                    var hasFullMotion = transform.Length is 60 or 76 or 124 or 140 && transform.Length >= motionOffset + 60;
+                    var position = hasFullMotion ? FinitePosition(transform[motionOffset..]) : null;
+                    var velocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 12)..]) : null;
+                    var acceleration = hasFullMotion ? FiniteVector(transform[(motionOffset + 24)..]) : null;
+                    var rotation = hasFullMotion ? ReadObjectRotation(transform[(motionOffset + 36)..]) : null;
+                    var angularVelocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 48)..]) : null;
                     entries.Add(new SimSceneObject(localId, parent, objectId,
                         AttachmentItemId(nameValues), pcode == 47, position)
                     {
                         Scale = IsFinitePosition(scale) == true ? scale : null,
                         Rotation = rotation,
+                        Velocity = velocity,
+                        Acceleration = acceleration,
+                        AngularVelocity = angularVelocity,
+                        AttachmentState = state,
+                        NameValues = ParseNameValueList(nameValues, out var fullReadOnly),
+                        ReadOnlyNameValues = fullReadOnly,
+                        Crc = crc,
                         UpdateFlags = updateFlags,
                         OwnerId = ownerId,
                         Material = material,
@@ -126,11 +149,11 @@ namespace LibFopSLop.Protocol.Wire
         {
             var fields = new FieldReader(body);
             if (fields.TryGuid(out var objectId) == false || fields.TryUInt32(out var localId) == false
-                || fields.TryUInt8(out var pcode) == false || fields.TryUInt8(out var ignoredState) == false)
+                || fields.TryUInt8(out var pcode) == false || fields.TryUInt8(out var state) == false)
             {
                 return false;
             }
-            if (pcode != 9)
+            if (pcode == 0)
             {
                 return true;
             }
@@ -138,7 +161,7 @@ namespace LibFopSLop.Protocol.Wire
             {
                 return false;
             }
-            if (fields.TryUInt32(out var ignoredCrc) == false
+            if (fields.TryUInt32(out var crc) == false
                 || fields.TryUInt8(out var material) == false
                 || fields.TryUInt8(out var clickAction) == false)
             {
@@ -164,7 +187,29 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape, out var text, out var textColor);
+            var omega = (flags & 0x80) != 0 ? FiniteVector(body[84..]) : null;
+            if (pcode != 9)
+            {
+                // Only primitives carry the volume/texture/extra-parameter tail. The common prefix still identifies
+                // avatars and other pcodes so the scene tracker can follow them, as the viewer's object list does.
+                entries.Add(new SimSceneObject(localId, parent, objectId, Guid.Empty, pcode == 47, FinitePosition(body[40..]))
+                {
+                    Scale = FinitePosition(body[28..]),
+                    Rotation = ReadObjectRotation(body[52..]),
+                    UpdateFlags = updateFlags,
+                    OwnerId = ReadGuid(body[68..]),
+                    Material = material,
+                    ClickAction = clickAction,
+                    AttachmentState = state,
+                    Acceleration = Vector3.Zero,
+                    AngularVelocity = omega,
+                    Crc = crc,
+                });
+                return true;
+            }
+
+            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape, out var text, out var textColor,
+                out var nameValues, out var readOnlyNameValues, out var extraParams, out var textureEntry);
             entries.Add(new SimSceneObject(localId, parent, objectId, item, false, FinitePosition(body[40..]))
             {
                 Scale = FinitePosition(body[28..]),
@@ -178,6 +223,15 @@ namespace LibFopSLop.Protocol.Wire
                 Text = text,
                 TextColor = textColor,
                 HasText = (flags & 4) != 0,
+                AttachmentState = state,
+                NameValues = nameValues,
+                ReadOnlyNameValues = readOnlyNameValues,
+                ExtraParams = extraParams,
+                TextureEntry = textureEntry,
+                Crc = crc,
+                // The viewer resets acceleration on every compressed full update and only replaces omega when present.
+                Acceleration = Vector3.Zero,
+                AngularVelocity = omega,
             });
             return true;
         }
@@ -186,6 +240,12 @@ namespace LibFopSLop.Protocol.Wire
         {
             var position = ReadVector(bytes);
             return IsFinitePosition(position) ? position : null;
+        }
+
+        private static Vector3? FiniteVector(ReadOnlySpan<byte> bytes)
+        {
+            var vector = ReadVector(bytes);
+            return IsFinitePosition(vector) ? vector : null;
         }
 
         /// <summary>One ImprovedTerseObjectUpdate row. Velocity, acceleration and angular velocity are in region units per second.</summary>
@@ -215,7 +275,7 @@ namespace LibFopSLop.Protocol.Wire
 
                 var fields = new FieldReader(transform);
                 if (fields.TryUInt32(out var localId) == false
-                    || fields.TryUInt8(out var ignoredState) == false
+                    || fields.TryUInt8(out var state) == false
                     || fields.TryBool(out var avatar) == false
                     || (avatar == true && fields.TrySkip(CollisionPlaneSize) == false)
                     || fields.TryVector(out var position) == false)
@@ -267,11 +327,16 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
         private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape,
-            out string? text, out byte[]? textColor)
+            out string? text, out byte[]? textColor, out IReadOnlyDictionary<string, string>? nameValues,
+            out IReadOnlyCollection<string>? readOnlyNameValues, out SimExtraParams extraParams, out ReadOnlyMemory<byte> textureEntry)
         {
             shape = null;
             text = null;
             textColor = null;
+            nameValues = null;
+            readOnlyNameValues = null;
+            extraParams = new SimExtraParams();
+            textureEntry = ReadOnlyMemory<byte>.Empty;
             if ((flags & 2) != 0)
             {
                 if (SkipBytes(ref tail, 1) == false)
@@ -305,10 +370,9 @@ namespace LibFopSLop.Protocol.Wire
                 return Guid.Empty;
             }
 
+            var extraStart = tail;
             var parameters = tail[0];
             tail = tail[1..];
-            const ushort SculptParameterType = 0x30;
-            var sculpted = false;
             for (var i = 0; i < parameters; i++)
             {
                 if (tail.Length < sizeof(ushort))
@@ -316,13 +380,20 @@ namespace LibFopSLop.Protocol.Wire
                     return Guid.Empty;
                 }
 
-                var parameterType = BinaryPrimitives.ReadUInt16LittleEndian(tail);
-                sculpted |= parameterType == SculptParameterType;
                 if (SkipBytes(ref tail, sizeof(ushort)) == false || SkipPackedBinary(ref tail) == false)
                 {
                     return Guid.Empty;
                 }
             }
+
+            var extraField = extraStart[..(extraStart.Length - tail.Length)];
+            if (TryReadExtraParams(extraField, out var parsedExtra) == false)
+            {
+                parsedExtra = new SimExtraParams();
+            }
+
+            var sculpted = parsedExtra.Sculpt is not null || HasSculptParameters(extraField);
+            extraParams = parsedExtra;
 
             if ((flags & 0x10) != 0 && SkipBytes(ref tail, 25) == false)
             {
@@ -332,18 +403,34 @@ namespace LibFopSLop.Protocol.Wire
             var itemId = Guid.Empty;
             if ((flags & 0x100) != 0)
             {
-                if (TryReadPackedString(ref tail, out var nameValues) == false)
+                if (TryReadPackedString(ref tail, out var nameValueField) == false)
                 {
                     return Guid.Empty;
                 }
 
-                itemId = AttachmentItemId(nameValues);
+                itemId = AttachmentItemId(nameValueField);
+                nameValues = ParseNameValueList(nameValueField, out var compressedReadOnly);
+                readOnlyNameValues = compressedReadOnly;
             }
 
+            // The derived volume handler unpacks the packed volume parameters and then the texture entry.
             const int PrimitiveShapeSize = 23;
-            if (sculpted == false && tail.Length >= PrimitiveShapeSize)
+            if (tail.Length >= PrimitiveShapeSize)
             {
-                TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
+                if (sculpted == false)
+                {
+                    TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
+                }
+
+                tail = tail[PrimitiveShapeSize..];
+                if (tail.Length >= sizeof(uint)
+                    && BinaryPrimitives.ReadInt32LittleEndian(tail) is var textureLength
+                    && textureLength >= 0
+                    && textureLength <= tail.Length - sizeof(uint))
+                {
+                    tail = tail[sizeof(uint)..];
+                    textureEntry = tail[..textureLength].ToArray();
+                }
             }
 
             return itemId;
@@ -484,6 +571,149 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             return reader.Remaining != 0;
+        }
+
+        /// <summary>
+        /// Parses the viewer's newline-separated name-value list ("Name Type [R|RW] [S|DS|SV|DSV] value"). A read-only
+        /// pair already present is not replaced, matching LLViewerObject::addNVPair.
+        /// </summary>
+        private static IReadOnlyDictionary<string, string>? ParseNameValueList(ReadOnlySpan<byte> blob,
+            out IReadOnlyCollection<string>? readOnlyNames)
+        {
+            readOnlyNames = null;
+            if (blob.IsEmpty == true)
+            {
+                return null;
+            }
+
+            var text = Encoding.UTF8.GetString(blob).TrimEnd('\0');
+            var pairs = new Dictionary<string, string>(StringComparer.Ordinal);
+            var readOnly = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var line in text.Split('\n'))
+            {
+                if (TryParseNameValuePair(line, out var name, out var value, out var isReadOnly) == false)
+                {
+                    continue;
+                }
+
+                if (pairs.ContainsKey(name) == true && readOnly.Contains(name) == true)
+                {
+                    continue;
+                }
+
+                pairs[name] = value;
+                if (isReadOnly == true)
+                {
+                    readOnly.Add(name);
+                }
+                else
+                {
+                    readOnly.Remove(name);
+                }
+            }
+
+            if (readOnly.Count > 0)
+            {
+                readOnlyNames = readOnly;
+            }
+
+            return pairs;
+        }
+
+        /// <summary>Parses one NameValueData.NVPair line: "Name Type [R|RW] [S|DS|SV|DSV] value".</summary>
+        internal static bool TryParseNameValuePair(ReadOnlySpan<char> line, out string name, out string value, out bool readOnly)
+        {
+            name = string.Empty;
+            value = string.Empty;
+            readOnly = false;
+            var remaining = line.Trim(" \t\r\0");
+            if (remaining.IsEmpty == true)
+            {
+                return false;
+            }
+
+            var nameText = ReadNameValueWord(ref remaining);
+            var type = ReadNameValueWord(ref remaining);
+            if (nameText.IsEmpty == true || type.IsEmpty == true)
+            {
+                return false;
+            }
+
+            var token = PeekNameValueWord(remaining);
+            readOnly = token.SequenceEqual("R");
+            if (readOnly == true || token.SequenceEqual("RW") == true)
+            {
+                ReadNameValueWord(ref remaining);
+            }
+
+            token = PeekNameValueWord(remaining);
+            if (token.SequenceEqual("S") == true || token.SequenceEqual("DS") == true
+                || token.SequenceEqual("SV") == true || token.SequenceEqual("DSV") == true)
+            {
+                ReadNameValueWord(ref remaining);
+            }
+
+            name = nameText.ToString();
+            value = remaining.TrimStart(" \t\r").ToString();
+            return true;
+        }
+
+        /// <summary>Reads NameValuePair/RemoveNameValuePair: TaskData.ID plus a variable list of NVPair strings.</summary>
+        internal static bool TryReadNameValuePairMessage(ReadOnlySpan<byte> body, out Guid objectId, out IReadOnlyList<string> pairs)
+        {
+            objectId = Guid.Empty;
+            pairs = Array.Empty<string>();
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var id) == false || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new string[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryString16(out var pair) == false)
+                {
+                    return false;
+                }
+
+                rows[index] = pair;
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            objectId = id;
+            pairs = Array.AsReadOnly(rows);
+            return true;
+        }
+
+        private static ReadOnlySpan<char> ReadNameValueWord(ref ReadOnlySpan<char> text)
+        {
+            text = text.TrimStart(" \t\r");
+            var end = 0;
+            while (end < text.Length && text[end] is not (' ' or '\t' or '\r'))
+            {
+                end++;
+            }
+
+            var word = text[..end];
+            text = text[end..];
+            return word;
+        }
+
+        private static ReadOnlySpan<char> PeekNameValueWord(ReadOnlySpan<char> text)
+        {
+            text = text.TrimStart(" \t\r");
+            var end = 0;
+            while (end < text.Length && text[end] is not (' ' or '\t' or '\r'))
+            {
+                end++;
+            }
+
+            return text[..end];
         }
 
         private static Guid AttachmentItemId(ReadOnlySpan<byte> nameValues)

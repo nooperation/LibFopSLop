@@ -18,6 +18,7 @@ namespace LibFopSLop.LiveTests.Features
                 using var notified = client.Subscribe<InventoryItemNotifiedEvent>();
                 await using var notifiedReader = notified.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var item = await client.Inventory.CreateNotecardAsync(folder.Id, name, "Temporary live notecard check", token);
+                Guid? copiedItem = null;
                 // The dataserver still sends UpdateCreateInventoryItem over UDP for a creation made through the legacy message.
                 string? notification = null;
                 using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
@@ -51,19 +52,40 @@ namespace LibFopSLop.LiveTests.Features
                             throw new LiveCheckException("NotecardContentReadbackMismatch");
                         }
                     }
-                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "inventory-notecards", code = "CreationSaveEditAndExactUnicodeDownloadConfirmed" }));
+                    var copiedName = name + " copy";
+                    var copy = await client.Inventory.CopyItemAsync(item.Id, folder.Id, InventorySource.Personal, copiedName, token);
+                    copiedItem = copy.Id;
+                    var copyDetails = await client.Inventory.FetchItemDetailsAsync(copy.Id, InventorySource.Personal, token);
+                    if (copyDetails.Item.Name != copiedName || copy.ParentId != folder.Id)
+                    {
+                        throw new LiveCheckException("CopyInventoryNewNameMismatch");
+                    }
+
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "inventory-notecards",
+                        code = "CreationSaveEditExactUnicodeDownloadAndRenameCopyConfirmed",
+                        copy = copy.Id,
+                        copyName = copyDetails.Item.Name,
+                    }));
                 }
                 finally
                 {
-                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                    if (copiedItem is { } copied)
+                    {
+                        await client.Inventory.TrashItemAsync(copied, cleanup.Token);
+                        await client.Inventory.DeleteTrashedItemAsync(copied, cleanup.Token);
+                    }
+
                     await client.Inventory.TrashItemAsync(item.Id, cleanup.Token);
                     await client.Inventory.DeleteTrashedItemAsync(item.Id, cleanup.Token);
                     var after = await client.Inventory.FetchFolderAsync(folder.Id, cancellationToken: cleanup.Token);
-                    if (after.Items.Any(child => child.Id == item.Id) == true)
+                    if (after.Items.Any(child => child.Id == item.Id || (copiedItem is { } copyId && child.Id == copyId)) == true)
                     {
                         throw new LiveCheckException("NotecardCleanupUnconfirmed");
                     }
-                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "inventory-notecards", code = "OnlyCreatedItemRemovedAndAbsenceConfirmed" }));
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "inventory-notecards", code = "OnlyCreatedItemsRemovedAndAbsenceConfirmed" }));
                 }
             }
         }

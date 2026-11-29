@@ -73,6 +73,12 @@ $implemented = @{
     'RegionHandshakeReply' = 'Replies with the supported self-appearance and empty-cache flags.'
     'CompleteAgentMovement' = 'Requests initial region entry after circuit confirmation.'
     'AgentMovementComplete' = 'Validates the initial agent, session, and region before readiness.'
+    'AgentIsNowWearing' = 'Sends the viewer compatibility shim with four fixed dummy wearable rows after region entry.'
+    'Error' = 'Reads the generic Error AgentData/Data fields and publishes code, token, id, system, message and binary data.'
+    'AvatarPickerRequest' = 'Sends the legacy picker query when the capability is absent and resolves the query id.'
+    'AvatarPickerReply' = 'Reads AgentID/QueryID plus id/first/last rows and completes the matching legacy picker search.'
+    'AssetUploadComplete' = 'Reads UUID/Type/Success and publishes the legacy upload result.'
+    'GrantUserRights' = 'Sends the viewer rights block for one related resident and applies the resulting ChangeUserRights push.'
     'AgentThrottle' = 'Sends the headless client throttle profile after entry.'
     'AgentHeightWidth' = 'Sends the world view size the viewer reports (height, then width) with the circuit code and a zero generation counter; replies nothing.'
     'AvatarPropertiesRequest' = 'Sends the legacy profile request (agent, session, avatar) reliably and unencoded, matching the reply by avatar id with a 20 s deadline.'
@@ -107,8 +113,8 @@ $implemented = @{
     'AgentPause' = 'Sends the viewer pause self-report with a shared increasing serial number to the active circuit and every open neighbour.'
     'AgentResume' = 'Sends the viewer resume self-report from the same counter; nothing replies, so only the return of object updates proves it.'
     'AgentFOV' = 'Sends the vertical field of view plus the circuit code and a zero generation counter, rejecting non-finite or out-of-range angles.'
-    'VelocityInterpolateOn' = 'Sends the administrative velocity-interpolation toggle to every connected simulator.'
-    'VelocityInterpolateOff' = 'Sends the administrative velocity-interpolation clear to every connected simulator.'
+    'VelocityInterpolateOn' = 'Sends the administrative velocity-interpolation toggle reliably and unencoded to the agent region host only, matching LLViewerControl and not broadcasting to neighbours. Offline-verified.'
+    'VelocityInterpolateOff' = 'Sends the administrative velocity-interpolation clear reliably and unencoded to the agent region host only, matching LLViewerControl and not broadcasting to neighbours. Offline-verified.'
     'SetAlwaysRun' = 'Toggles simulator walk/run state.'
     'LogoutRequest' = 'Starts bounded orderly logout.'
     'LogoutReply' = 'Validates peer-confirmed logout and flushes ACKs.'
@@ -128,14 +134,14 @@ $implemented = @{
     'ObjectDelete' = 'Deletes a freshly confirmed owned root with Force false; waits for simulator scene removal.'
     'ObjectName' = 'Changes an owned modifiable object name and verifies properties readback.'
     'ObjectDescription' = 'Changes an owned modifiable object description and verifies properties readback.'
-    'ObjectSelect' = 'Selects an observed local object for UUID-correlated property reads.'
-    'ObjectDeselect' = 'Releases selection after properties retrieval or bounded failure cleanup.'
+    'ObjectSelect' = 'Sends batched ObjectSelect to each owning region at 254 objects per packet, retains the explicit multi-object selection, and resolves every selected object''s properties; LIVE-VERIFIED selecting two roots, reading both property sets and deselecting both.'
+    'ObjectDeselect' = 'Sends batched ObjectDeselect to each owning region for explicit ids or the whole explicit selection and publishes selection changes; LIVE-VERIFIED alongside batched selection.'
     'ObjectProperties' = 'Reads all property fields, including permission/sale data, inventory serial, names, and binary texture UUIDs.'
-    'RequestMultipleObjects' = 'Requests full state for observed cache-miss local IDs (type zero), in bounded batches of 64 rows, from ObjectUpdateCached; waits for UUID-matched full/compressed state and dedupes pending rows.'
-    'ObjectUpdateCached' = 'Reads the cached local-ID/UUID/CRC rows and requests the full update for IDs with no known object, deduping pending requests and dropping entries on resolved, killed, or malformed rows; the client advertises an empty cache so a live simulator has no reason to send these.'
+    'RequestMultipleObjects' = 'Addresses each request to the object or cache-miss region, including neighbour circuits; ObjectUpdateCached probes keep per-object CRCs and send CacheMissType 1 for a stale row and 0 for a total miss, in bounded batches of 64; state reads wait for UUID-matched full/compressed rows. Offline-verified.'
+    'ObjectUpdateCached' = 'Keeps each observed row CRC and probes cached rows like LLViewerRegion::probeCache: a CRC hit applies UpdateFlags with no request, a mismatch requests CacheMissType 1 and an unknown id type 0; pending requests stay deduped and cleared on resolved or killed rows. Offline-verified.'
     'ObjectMaterial' = 'Changes an owned modifiable root legacy physical material with full-state readback and preservation of opaque upper material-byte flags.'
     'ObjectClickAction' = 'Edits owned modifiable root click-action metadata with fresh local identity and matching world-state readback; Buy requires existing sale state. Does not execute the action.'
-    'MoveTaskInventory' = 'Copies one owned copyable task item into ordinary personal inventory, requiring new-item notification/readback and unchanged source. No-copy moves, non-owned items and attachment/child sources are excluded.'
+    'MoveTaskInventory' = 'Copies or moves task content: a copyable item must retain its task source, a non-copyable item must disappear from it, and any observed object with effective modify rights can be addressed. Requires new-item notification, destination AIS readback and source-outcome confirmation. Offline-verified for both outcomes.'
     'ObjectPermissions' = 'Changes supported group/everyone/next-owner bits on an owned root with Override false, rights/policy validation and exact affected-mask properties readback.'
     'ObjectGrab' = 'Starts a menu touch or grab-driven drag with a zero center offset and explicit unknown-pick surface fields; drag completion requires observed movement, not ACK.'
     'ObjectGrabUpdate' = 'Streams grab-driven drag updates with the full object UUID, zero initial offset, region grab position and elapsed milliseconds; requires observed root movement.'
@@ -153,6 +159,14 @@ $implemented = @{
     'GroupRoleDataReply' = 'Reads paged role replies and completes at the reported total.'
     'GroupTitlesRequest' = 'Requests available group titles.'
     'GroupTitlesReply' = 'Reads request-correlated title replies.'
+    'FindAgent' = 'Sends the viewer hunter/prey request and reads LocationBlock replies into FriendLocationEvent.'
+    'TrackAgent' = 'Sends the prey id on TrackAsync and a null prey on UntrackAsync after the initial FindAgent request.'
+    'CreateGroupRequest' = 'Validates the viewer 4-35 printable ASCII name and sends the full group profile; the grid fee applies and live tests never create a group.'
+    'CreateGroupReply' = 'Reads the created group id, success and server message, completes the pending create and refreshes agent data on success.'
+    'JoinGroupRequest' = 'Checks the login membership cap and optional enrollment fee against balance, then sends the group id; live tests never join a group.'
+    'JoinGroupReply' = 'Correlates the group id and success, completes the pending join and refreshes agent data on success.'
+    'GroupMembersRequest' = 'Requests the legacy roster with request correlation; used when the GroupMemberData capability is absent.'
+    'GroupMembersReply' = 'Collects distinct member rows to the reported total and treats a zero count as a completed empty roster.'
     'LeaveGroupRequest' = 'Requests leaving a group.'
     'LeaveGroupReply' = 'Validates and reports the leave result.'
     'InviteGroupRequest' = 'Sends free group invitations with an optional role.'
@@ -172,10 +186,11 @@ $implemented = @{
     'GetScriptRunning' = 'Requests running/compiler state for an owned task script and waits for a matching EventQueueGet ScriptRunningReply; deprecated UDP reply is not implemented.'
     'SetScriptRunning' = 'Sets owned modifiable task-script running state and confirms a matching event-queue state readback; ACK alone is insufficient.'
     'ScriptReset' = 'Queues a reset request for an owned modifiable task script; no protocol reset-completion reply exists and execution must be observed separately.'
-    'RemoveTaskInventory' = 'Removes one item from an owned modifiable object and confirms absence through full RequestTaskInventory capability readback; no personal Trash mutation or ACK-only completion.'
+    'RemoveTaskInventory' = 'Removes one item from any observed object with effective personal or active-group modify rights, including linked children, and confirms absence through full RequestTaskInventory capability readback; no personal Trash mutation or ACK-only completion.'
 }
 
 $partial = @{
+    'AssetUploadRequest' = 'Legacy UDP upload sender and Xfer-serving path are not implemented; capability uploads cover current flows.'
     'SetGroupContribution' = 'Sends the viewer own weekly contribution for one group; the simulator sends no reply, and the live check could not run because the Bad Coders group UUID is not discoverable to a late subscriber (no membership list is cached and the directory does not index it).'
     'SetGroupAcceptNotices' = 'Sends the viewer notice subscription and list-in-profile flags for one group; no reply is expected, so verification is the same offline-only status as the contribution setter.'
     'ChangeInventoryItemFlags' = 'Sends the viewer landmark-visited flag write (LLTracker::setLandmarkVisited sends it unconditionally) with item/flag rows; AIS stays authoritative, so readback is required.'
@@ -192,6 +207,7 @@ $partial = @{
     'ScriptDialogReply' = 'Reliable zero-code-eligible original button label/index or explicit UTF-8 text, including empty submission; local Ignore sends nothing. Script listen observation proves delivery.'
     'ScriptQuestion' = 'Typed explicit consent prompts with optional experience metadata, stale/replaced request protection and bounded lifetime state. No automatic grants or experience/estate/land workflows.'
     'ScriptAnswerYes' = 'Reliable unencoded explicit ordinary permission subset or zero denial; experience-associated grants rejected. Queueing/ACK is not script-confirmed consent.'
+    'MapBlockRequest' = 'Requests world-map ranges with the layer flag and single-region existence checks with MAP_SIM_RETURN_NULL_SIMS in template field order; LIVE-VERIFIED in both modes.'
     'MapNameRequest' = 'Requests ordinary named-region metadata with layer 2, estate 0 and Godlike false; exact-name lookup with matched reply, no full prefix-search aggregation.'
     'MapBlockReply' = 'Reads typed immutable region rows, grid handles and raw metadata; handles named null terminators and exact-name confirmation. No map rendering/items or globally ordered cache.'
     'TransferRequest' = 'Requests owned script source or plain notecard bytes through inventory authorization on asset channel 2/source 3; no arbitrary file, estate or unowned transfers.'
@@ -201,20 +217,32 @@ $partial = @{
     'AgentRequestSit' = 'Requests a fresh observed root seat with explicit local offset; requires matching approval and self-parenting. Compound/moving seats and full navigation are absent.'
     'AvatarSitResponse' = 'Reads all typed sit/camera fields, handles already-seated AutoPilot replies, and confirms self-parenting. Headless camera directives are not applied.'
     'AgentSit' = 'Sends reliable unencoded sit confirmation only after observed approach arrival when not already seated; ordering is offline-verified, with no live approach claim.'
-    'RezScript' = 'Creates default LSL scripts or copies owned copyable modifiable personal scripts into owned world roots; verifies task metadata/source/runtime and retained personal originals. Templates and destructive no-copy drops are excluded.'
+    'RezScript' = 'Creates LSL or Lua scripts with the active group, viewer subtype flags and the optional NewScriptInfo template block, or copies personal scripts; verifies task metadata/source/runtime and retained personal originals. Destructive no-copy drops are excluded.'
     'CloseCircuit' = 'The transport validates the empty control body; the session otherwise treats socket closure as local teardown.'
     'AgentUpdate' = 'Implements headless movement, camera vectors, control flags, and FINISH_ANIM, not every viewer control/state field.'
     'AgentAnimation' = 'Starts/stops one animation with self signaled-state confirmation; preserves jump and removed-attachment cleanup. No batch control, arbitrary duration handling, or override reset.'
-    'ObjectAdd' = 'Creates cube/cylinder/sphere/torus volumes with surface-point or simulator-raycast placement and confirms selected creation plus ownership; advanced primitive/mesh shapes are absent.'
-    'DeRezObject' = 'Owned copyable world-root take-copy to ordinary personal inventory only. Requires a new matching item and world retention; no destructive take, return, task save, attachment, or god destinations.'
+    'ObjectAdd' = 'Creates cube/cylinder/sphere/torus volumes with explicit region routing, RayTargetID, surface-point or simulator-raycast placement, and confirms selected creation plus ownership; LIVE-VERIFIED with an explicit target that placed the new cube on the target''s top face and both bots read the same position. Prism/tube/ring/sculpt/mesh kinds are absent.'
+    'DeRezObject' = 'Supports all viewer destinations, active-group AgentBlock, one shared transaction id, up to 250 roots per packet and 254 packet numbers, routes to the object region, and permits transferable copyable roots owned by another resident; the single-object take-copy helper remains one root per request.'
     'DeRezAck' = 'Matching transaction failures reject pending take-copy. Success is not inventory creation confirmation; actual new item and AIS readback are required.'
-    'RezObject' = 'Rezzes owned copyable personal single-root inventory objects with viewer ray/metadata fields and original retention. Requires selected world-root/property readback; excludes no-copy, coalesced, Library/Trash/task/notecard sources.'
-    'UpdateTaskInventory' = 'Edits owned modifiable task-item name/description or inserts an owned copyable plain personal notecard into an owned modifiable world root using item key 0 and preserved wire metadata; insertions require exact authorized task/personal bytes and retained origins. No asset-key updates, group authority or permission edits.'
-    'MultipleObjectUpdate' = 'Edits owned modifiable root position/rotation/scale or one linked child part with parent-relative values, full-state confirmation, and uniform scale using a separate rotation packet; children omit the linked-set flag. Child shape/surface workflows are absent.'
+    'RezObject' = 'Rezzes owned copyable personal single-root inventory objects with explicit target-region routing, RayTargetID, viewer ray/metadata fields and original retention. Requires selected world-root/property readback; excludes no-copy, coalesced, Library/Trash/task/notecard sources and the viewer''s edit-mode RezSelected/RemoveItem variants.'
+    'UpdateTaskInventory' = 'Edits task-item name/description or inserts a notecard, gesture, material or settings item into any object with effective modify rights, using item key 0 and preserved wire metadata; insertions require exact authorized task/personal bytes and retained origins. No whole-item permission/sale edits or arbitrary asset insertion.'
+    'MultipleObjectUpdate' = 'Edits one root/child or batches up to 254 roots per region message with position/rotation/scale flags, linked-set and uniform-scale bits, per-root region routing and full-state confirmation; LIVE-VERIFIED moving two roots in one message with both bots reading the new positions. Single uniform scale plus rotation still uses the separate rotation packet.'
     'ObjectFlagUpdate' = 'Edits owned root behavior flags or ExtraPhysics shape/density/friction/restitution/gravity, preserving omitted state and confirming peer readback; child/attachment changes are excluded.'
-    'ParcelPropertiesRequest' = 'Requests the parcel covering a region-local rectangle with the selected sequence id; one pending request at a time and offline-verified only because the current grid no longer sends the reply over UDP.'
-    'ParcelProperties' = 'Parses name/owner/group/area/flags/prims/sale/media/access fields and typed flag helpers, matching only the selected sequence id; the template marks it UDPDeprecated and no live reply was observed, so the event-queue replacement is not implemented.'
+    'ParcelPropertiesRequest' = 'Sends the selected-parcel form to any observed region circuit and the viewer hover form (-50000, SnapSelection false) to the active region; hover replies are published without replacing the agent parcel. Offline-verified only because the current grid no longer sends this reply over UDP.'
+    'ParcelProperties' = 'Parses every ParcelData field (counts, auction/claim dates, AABB and bitmap, prim totals, media autoscale, buyer/snapshot ids, user location/look-at, age/access/environment blocks) with typed flag helpers; routes selected/hover/collision/agent sequence ids, drops NO_DATA and stale agent replies, and follows a selected reply with all access-list sections plus dwell. LIVE-BLOCKED: the template is UDPDeprecated and this grid never sent a reply.'
     'ParcelDwellRequest' = 'Requests the dwell counter for a parcel local id; offline-verified only because no live parcel path responded.'
+    'ParcelPropertiesRequestByID' = 'Reads a parcel by local id with the selected sequence id, routed to the owning region; offline-verified.'
+    'PlacesQuery' = 'Sends the viewer send_places_query shape (agent/session/query id, transaction id, query text, flags, category, sim name) to the active region and resolves the first reply by query id; LIVE-BLOCKED: this grid never answered the UDPDeprecated query.'
+    'PlacesReply' = 'Reads AgentData agent/query ids, the transaction id and every owner/name/description/area/flags/global-position/sim/snapshot/dwell/price row, resolves the pending query and publishes every page event.'
+    'LandStatRequest' = 'Sends the viewer LandStatRequest (AgentData plus ReportType, RequestFlags, Filter and ParcelLocalID 0) to the active region and resolves the next reply; LIVE-BLOCKED: this grid never answered the UDPDeprecated request.'
+    'LandStatReply' = 'Reads RequestData ReportType/RequestFlags/TotalObjectCount and every ReportData task local/id, location, score, name and owner row into a typed report and event.'
+    'ParcelAccessListRequest' = 'Requests one access, ban or experience section for a parcel local id, routed to the owning region.'
+    'ParcelAccessListReply' = 'Reads the echoed section flag and typed rows, filters null ids, dedupes by id and completes the matching pending section.'
+    'ParcelObjectOwnersRequest' = 'Sends the parcel local id to the owning region.'
+    'ParcelObjectOwnersReply' = 'Reads owner/group/count/online rows, filters null owner ids, completes the first page and publishes every page event.'
+    'ParcelMediaUpdate' = 'Parses the URL/id/autoscale block and optional extended fields, compares against the agent parcel, applies changed fields and publishes the state; no media playback.'
+    'ParcelOverlay' = 'Stores each validated 1 KiB chunk per region and exposes ownership, sound-local, west/south line flags, owned ratio and the viewer encroachment helpers for axis-aligned boxes. LIVE-VERIFIED: four chunks decoded on Sandbox Island, the avatar cell was Owned with sound-local set and ratio 1, and single-cell IsOwned/EncroachesOwned/EncroachesOnUnowned matched the raw overlay byte.'
+    'ParcelMediaCommandMessage' = 'Reads flags, command and time and applies the viewer command semantics (STOP, PAUSE, PLAY/LOOP resume, UNLOAD and TIME seek) to a typed ParcelMediaPlaybackState, publishing the agent parcel id and playback updates. Offline-verified.'
     'ParcelDwellReply' = 'Reads the parcel id and dwell value and resolves the matching pending request; offline-verified only.'
     'UpdateMuteListEntry' = 'Adds one agent/object/group mute entry with typed name/type/flags and applies it to local chat filtering; the stored list itself is only loaded through the unsupported legacy xfer download.'
     'RemoveMuteListEntry' = 'Removes only mute entries this client added in the session, refusing unrelated ids; no server readback.'
@@ -225,12 +253,12 @@ $partial = @{
     'RegionInfo' = 'Reads the core name/estate/flags/access/limits/sun fields and the optional product and extended-flag blocks, tolerating a truncated optional tail; no estate or god edits.'
     'SimulatorViewerTimeMessage' = 'Reads the world clock, day/year length, sun direction, phase and angular velocity into a typed event; no sky rendering.'
     'ObjectAnimation' = 'Reads the animated object id and its animation/sequence rows, replaces the per-object set, retains up to 1024 objects and publishes immutable events; observation only, with no control avatar, rendering or capability transport.'
-    'SoundTrigger' = 'Reads the positional sound asset, owner/object/parent ids, region handle, region-local position and gain and publishes an immutable event; no audio playback, attenuation or mute policy.'
+    'SoundTrigger' = 'Sends the viewer sound trigger (sound id and gain) for a headless preview and reads positional sound triggers, attached sounds, gain changes and preload rows into immutable events; no audio playback, attenuation or mute policy.'
     'AttachedSound' = 'Reads the object-attached sound asset, owner, gain and flags and publishes an event; no looping playback or volume policy.'
     'AttachedSoundGainChange' = 'Reads the object id and new gain and publishes an event; no audio engine.'
     'PreloadSound' = 'Reads bounded sound/object/owner triples (maximum 64 rows) and publishes them as a preload event without preloading or caching assets.'
     'CoarseLocationUpdate' = 'Replaces the coarse map-avatar picture with one-metre X/Y and four-metre Z rows, keeps you/prey indices, rejects mismatched agent-ID counts and oversized bodies, and publishes typed events; no precise positions, rendering, or HTTP delivery node.'
-    'RequestObjectPropertiesFamily' = 'Requests one object''s hover/pay identity with null request flags using the medium-frequency id and waits for the matching reply; no pay-price or buy flow.'
+    'RequestObjectPropertiesFamily' = 'Sends the request to the object region host, including neighbour circuits, with caller-selected RequestFlags (null, complaint report 0x02 or pay 0x04), and waits for the matching reply. Offline-verified.'
     'ObjectPropertiesFamily' = 'Reads the single owner/group/mask/sale/category/last-owner/name/description block, resolves only the matching pending object, publishes unsolicited replies as events, and ignores malformed or mismatched bodies.'
     'GenericMessage' = 'Sends the avatarclassifiedsrequest and pickinforequest generic methods with empty transaction/invoice ids and ordered string parameters; only these confirmed viewer methods are exposed, and incoming GenericMessage is not dispatched.'
     'AvatarClassifiedReply' = 'Reads the target avatar id and classified id/name rows, resolves only the matching pending classifieds request, publishes unsolicited replies as immutable events, and rejects truncated or trailing bodies.'
@@ -242,13 +270,13 @@ $partial = @{
     'GroupAccountSummaryRequest' = 'Requests the group money summary with a fresh request id and the viewer''s interval days/current-interval pair; the reply must echo both.'
     'GroupAccountSummaryReply' = 'Reads the balance, credit/debit totals, per-source tax current and estimate rows, non-exempt member count and tax dates, matching only the pending request id.'
     'GroupAccountDetailsRequest' = 'Requests the group money detail rows for the viewer''s interval with a fresh request id.'
-    'GroupAccountDetailsReply' = 'Reads the start date and Description/Amount rows, resolves only the pending request, and publishes unsolicited replies as typed events.'
+    'GroupAccountDetailsReply' = 'Reads the start date and Description/Amount rows, resolves the pending request, and publishes every later page carrying an open request id as a typed event so the caller sees multi-packet histories. Offline-verified.'
     'GroupAccountTransactionsRequest' = 'Requests the group money transaction rows for the viewer''s interval with a fresh request id.'
-    'GroupAccountTransactionsReply' = 'Reads the start date and Time/User/Type/Item/Amount rows, resolves only the pending request, and publishes unsolicited replies as typed events.'
+    'GroupAccountTransactionsReply' = 'Reads the start date and Time/User/Type/Item/Amount rows, resolves the pending request and accumulates every later page with an open request id into a cumulative typed event. Offline-verified.'
     'CrossedRegion' = 'Swaps the active transport and circuit for the announced destination, re-seeds capabilities from its seed URL, resets scene/object state and reruns the handshake/movement startup; verified offline with two fake simulators, not live.'
     'TeleportStart' = 'Publishes the simulator teleport flags as an immutable event while a remote teleport is pending.'
     'TeleportFinish' = 'Validates the agent id and promotes the destination simulator through the same region swap as CrossedRegion; the remote request, cancel and promotion are offline-verified, not live.'
-    'TeleportCancel' = 'Sent when a pending cross-region teleport is cancelled or times out; a closed circuit leaves the outcome unknown.'
+    'TeleportCancel' = 'Sent when a pending cross-region teleport is cancelled or times out and publicly exposed for simulator-initiated TeleportStart flows; a late TeleportFinish still promotes the region. Offline-verified.'
     'RequestPayPrice' = 'Sends the ObjectData-only body reliably and unencoded exactly like LLFloaterPay and resolves the matching PayPriceReply without moving money.'
     'PayPriceReply' = 'Reads the object id, default pay price and Variable quick-pay button rows, resolving only the pending request and publishing unsolicited replies as typed events.'
     'ObjectSpinStart' = 'Sends the viewer spin-tool start body (agent, session, object) reliably and publishes a typed started event; the simulator applies the spin.'
@@ -264,32 +292,36 @@ $partial = @{
     'EnableSimulator' = 'Opens a neighbour simulator circuit with the agent session circuit code, runs its RegionHandshake/RegionHandshakeReply and ping replies on a dedicated transport, and publishes immutable announced/ready/confirmed events; capabilities are seeded only when the region becomes active.'
     'DisableSimulator' = 'Closes every neighbour link and publishes a typed closed event; an empty body is required.'
     'ConfirmEnableSimulator' = 'Accepted only from a neighbour circuit and only for this agent and session, then published as a typed confirmation.'
-    'GenericStreamingMessage' = 'Reads the u16 method and its Variable 2 payload, decodes the 0x4175 glTF material override notation (object local id, face list, per-face tex/bc/ec/mf/rf) with a bounded LLSD notation parser, resolves the object id from observed scene state, and publishes immutable per-face events; unknown methods and malformed notation are ignored.'
+    'Undo' = 'Sends AgentData(agent, session, active group) plus ObjectData UUIDs reliably and unencoded, grouped per object region and chunked at 254 rows; the default sends roots only and Edit Linked Parts sends children first. LIVE-VERIFIED: moving a bot-owned cube and sending Undo returned it to the exact original position, and the observer bot read the same position.'
+    'Redo' = 'Sends Redo with the viewer region grouping, root-only default and children-first Edit Linked Parts ordering, reliably and unencoded. LIVE-VERIFIED: Redo restored the moved position on both bots after Undo.'
+    'NameValuePair' = 'Reads TaskData.ID and each NVPair string, applies additions and replacements to the observed object name-value map, honours read-only pairs, and publishes the updated object snapshot; unknown objects are ignored. Offline-verified.'
+    'RemoveNameValuePair' = 'Reads TaskData.ID and each NVPair string and removes the matching name from the observed object name-value map, publishing the updated snapshot; unknown objects are ignored. Offline-verified.'
+    'GenericStreamingMessage' = 'Reads the u16 method and its Variable 2 payload, decodes the 0x4175 glTF material override notation (object local id, face list, per-face tex/bc/ec/mf/rf/am/ac/ds and up to four ti texture transforms) with a bounded LLSD notation parser capped at the viewer''s 45 faces, keeps the latest full override list per region and local id (faces absent from te reset and an empty te clears it), resolves the object id in the sending region including neighbour circuits, and publishes immutable merged-state events with a region-aware readback; unknown methods and malformed notation are ignored.'
     'ObjectAttach' = 'Attaches one owned world root to a validated attachment point with the add flag and packed rotation, confirming a non-zero parent; no HUD layout, rendering or body-part work.'
     'ObjectDrop' = 'Drops one attachment back to a world root and confirms the parent clears while ownership stays.'
     'ObjectOwner' = 'Claims, deeds or releases one owned root with the viewer''s self/null-owner header combinations and confirms owner/group through properties readback; group-power and land authority stay server-enforced and no override bit is set.'
     'ObjectGroup' = 'Associates or clears one owned root''s group with group readback; root-only and ownership-required.'
     'ObjectIncludeInSearch' = 'Toggles one owned root''s search flag and confirms FLAGS_INCLUDE_IN_SEARCH from full-update readback; root-only.'
-    'ObjectDuplicate' = 'Duplicates one owned copyable root with a region-local offset and FLAGS_CREATE_SELECTED, then confirms a new owned root from observed additions; multi-root batches, attachments and god/estate modes are absent.'
-    'ObjectDuplicateOnRay' = 'Duplicates one owned copyable root along the create tool ray with bypass/intersection/copy-centers/copy-rotates flags and an optional target object; server final placement is accepted rather than assumed.'
+    'ObjectDuplicate' = 'Duplicates one owned copyable root with the active group, region-local offset, selectable FLAGS_CREATE_SELECTED and per-region routing, then confirms a new owned root from observed additions; multi-root batches, attachments and god/estate modes are absent.'
+    'ObjectDuplicateOnRay' = 'Duplicates one owned copyable root along the create tool ray with the active group, selectable flags, bypass/intersection/copy-centers/copy-rotates bits, an optional null target and per-region routing; server final placement is accepted rather than assumed. Multi-root batches remain absent.'
     'ObjectExtraParams' = 'Sets one light, flexible, sculpt or projector-light parameter on an owned modifiable root with sequential typed packing and full-update readback; clearing resends the last reported data with inUse false, and reflection-probe/render-material types are excluded.'
     'ObjectShape' = 'Edits an owned modifiable root full 23-byte viewer volume parameter block or converts between four presets with full-state confirmation; compressed-update sculpt/mesh merging is absent, and sculpt mapping travels through ObjectExtraParams.'
     'ObjectLink' = 'Links up to 254 owned modifiable roots with root-first framing and requested-part parent readback; larger batching is absent.'
     'ObjectDelink' = 'Extracts specified owned modifiable parts and confirms unparented state; unknown parents/attachments and advanced physics-shape normalization are excluded.'
-    'ObjectUpdate' = 'Reads avatar/volume identity, parent, position, scale/rotation/flags/material, full packed volume parameters, supported primitive presets, attachments, legacy texture-entry/media bytes, hover text and colour, and light/flexible/sculpt/projector extra parameters for root edits; compressed shape merging is absent.'
-    'ObjectUpdateCompressed' = 'Reads volume identity, parent, position, scale/rotation/flags/material, packed primitive presets, attachments, and hover text with its colour when the text flag is set, keeping the previous text otherwise; compressed texture entries are not retained for surface edits.'
-    'ImprovedTerseObjectUpdate' = 'Reads position deltas for known avatars/volumes, packed velocity, acceleration, XYZW volume rotation and angular velocity; merges full metadata without rolling back newer terse transforms and keeps the last motion across full updates.'
+    'ObjectUpdate' = 'Reads each ObjectData row through the viewer layout: full-precision 60/76/124/140-byte motion (position, velocity, acceleration, rotation vector, omega), State, complete name-value list, texture entry, text/color, media URL, shape and typed extra parameters. Offline-verified.'
+    'ObjectUpdateCompressed' = 'Decodes packed volume parameters as the primitive shape, TextureEntry, typed extra parameters (cleared when absent), SpecialCode omega with acceleration reset, State and the complete name-value list, and admits avatars and other nonzero pcodes to the scene tracker. Offline-verified.'
+    'ImprovedTerseObjectUpdate' = 'Reads the packed Data row (position, velocity, acceleration, rotation, omega), applies terse-versus-full ordering and ignores the template TextureEntry variable exactly as the viewer compressed terse handler does. Offline-verified.'
     'KillObject' = 'Retires tracked scene identities and attachments, publishes object removal, and completes pending owned-root removal waits.'
     'RemoveInventoryItem' = 'Publishes personal inventory removal notifications; not used to delete items.'
-    'AvatarAnimation' = 'Publishes immutable self/peer signaled snapshots with per-avatar packet ordering, bounded tracking, and available sources; preserves self jump/attachment handling. No rendering.'
-    'UpdateCreateInventoryItem' = 'Reads own-agent creation/copy rows, transaction and optional asset identity for personal item callbacks, owned-world take-copy and task-item copies; verifies inventory state. Not a full inventory sync engine.'
+    'AvatarAnimation' = 'Drops rows whose sender is not the self agent or a scene-tracked avatar object, then publishes immutable self/peer signaled snapshots with per-avatar packet ordering, bounded tracking, and available sources; preserves self jump/attachment handling. No rendering. Offline-verified.'
+    'UpdateCreateInventoryItem' = 'Reads the full legacy item payload, publishes the typed notification, and schedules the viewer AIS item refresh under the inventory lifecycle gate; the refreshed item is published as InventoryItemRefreshedEvent. Offline-verified against a mocked AIS item.'
     'BulkUpdateInventory' = 'Reads own-agent inventory creation/copy rows, transaction and optional asset identity for callbacks and owned-world take-copy; verifies actual inventory state. Not a full inventory sync engine.'
     'ChatFromViewer' = 'Sends channel-zero whisper, say, and shout only.'
     'ChatFromSimulator' = 'Publishes audible nearby chat; typing and not-audible traffic are filtered.'
     'RegionHandshake' = 'Reads the simulator name and fields required for startup and server-side appearance support.'
     'AvatarAppearance' = 'Reads the self appearance document: appearance and COF versions, flags, hover offset and attachment rows, exposing them through a typed event and reporting the COF version that confirms a bake; texture and visual-parameter state is not interpreted.'
     'KickUser' = 'Recognized for diagnostics but no typed reason/event is exposed.'
-    'ImprovedInstantMessage' = 'Direct IM and typing, conference and group text, group invites and notices, inventory and online friendship offers, object and DND events, and teleport request, offer, and decline. Resident inventory decisions act on delivered copies, not legacy reply IMs. See protocol notes for limits and live evidence.'
+    'ImprovedInstantMessage' = 'Filters muted senders and groups across direct messages, notices, invitations and inventory offers, force-declines muted and DND task offers with InventoryDeclined/TaskInventoryDeclined, parses lure buckets (region handle, position, look-at, rating) against login access flags, auto-declines inaccessible lures with the maturity-exceeded direct IM plus TeleportDeclined, reports maturity increases, and packs group-notice attachments as the viewer LLSD item/owner bucket. Resident inventory decisions act on delivered copies, not legacy reply IMs. Offline-verified.'
     'StartLure' = 'Sends a single-target normal teleport lure; teleport acceptance and region handoff are not implemented.'
     'RetrieveInstantMessages' = 'Sends the legacy AgentData-only request for grids without the ReadOfflineMsgs capability; replies arrive as ordinary ImprovedInstantMessage events, while capability retrieval parses typed offline records.'
     'AcceptFriendship' = 'Responds to a pending online offer; no offline capability or friends-list readback.'
@@ -332,8 +364,6 @@ $missingNotes = @{
     'ScriptRunningReply' = 'Deprecated UDP form not handled; typed running/compiler state replies are handled through EventQueueGet.'
     'AgentGroupDataUpdate' = 'Deprecated UDP form not handled; membership updates are handled through EventQueueGet.'
     'AgentDropGroup' = 'Deprecated UDP form not handled; membership removal is handled through EventQueueGet.'
-    'GroupMembersRequest' = 'Roster reads use the GroupMemberData capability instead of the legacy UDP request.'
-    'GroupMembersReply' = 'Roster reads use the GroupMemberData capability instead of the legacy UDP reply.'
     'GameControlInput' = 'The viewer sends GameControlData; mentions of GameControlInput in viewer UI comments are not packet sends.'
     'ObjectCategory' = 'No confirmed viewer path: LLSelectMgr::selectionSetObjectCategory has no caller in the current viewer, and a live probe left the category unchanged. ObjectProperties.Category stays read-only.'
     'SendPostcard' = 'The viewer uses the SendPostcard HTTP capability, not this LLUDP message.'
@@ -488,6 +518,13 @@ $legacyOutOfScope = @{
     'UserInfoRequest' = 'The viewer marks its own senders deprecated (llagent.cpp comments the pair as removable once the UserInfo capability propagates), so the capability path is authoritative and the UDP form stays out of scope.'
     'UserInfoReply' = 'Deprecated with the rest of the UDP UserInfo pair; the capability carries the answer.'
     'UpdateUserInfo' = 'Deprecated UDP directory-visibility edit; the capability path handles it.'
+    'AgentQuitCopy' = 'No viewer caller in the current checkout; LLWorld::disconnectRegions, the only sender, is unreachable. Neighbour links close without this legacy quit message.'
+    'EventGodDelete' = 'No viewer caller passes a non-zero event id and no handler is registered; the legacy god delete branch is unreachable.'
+    'ForceObjectSelect' = 'Selection/highlight UI only: the viewer highlights the named family without selecting it, so there is no headless state to expose.'
+    'StateSave' = 'God-only region state save from the god tools; there is no headless god workflow and no observable state for this client.'
+    'ObjectCategory' = 'LLSelectMgr::selectionSetObjectCategory has no caller in the current viewer and a live probe left the category unchanged; ObjectProperties.Category stays read-only.'
+    'GameControlData' = 'Physical game-controller axes/buttons for viewer UI input; this headless client has no game-control device or local consumer for the state.'
+    'LayerData' = 'Terrain layer pixels for the viewer renderer; there is no headless action or state to expose.'
 }
 
 # Capability names from the viewer seed list that have no code. Every name must appear here or in the source scan.
@@ -648,9 +685,20 @@ $rows = foreach ($message in $messages)
                 $notes = 'AUDIT PENDING: viewer/library parity not yet re-examined.'
             }
         }
-        elseif ($status -eq 'Not implemented' -and [string]::IsNullOrWhiteSpace($notes))
+        elseif ($status -eq 'Not implemented')
         {
-            $notes = 'NOT IMPLEMENTED: no message-specific library behavior; audit the viewer path and add the missing workflow.'
+            if ($deficiencyNotes.ContainsKey($message.Name))
+            {
+                $notes = $deficiencyNotes[$message.Name]
+                if ($notes -eq 'Fully implemented.')
+                {
+                    $status = 'Implemented'
+                }
+            }
+            elseif ([string]::IsNullOrWhiteSpace($notes))
+            {
+                $notes = 'NOT IMPLEMENTED: no message-specific library behavior; audit the viewer path and add the missing workflow.'
+            }
         }
     }
     elseif ($section -eq 'Deprecated' -and [string]::IsNullOrWhiteSpace($notes))
@@ -677,6 +725,10 @@ $rows = foreach ($message in $messages)
         $actionable = $false
     }
     elseif ($notes -eq 'Fully implemented.')
+    {
+        $actionable = $false
+    }
+    elseif ($notes.StartsWith('Out of scope', [System.StringComparison]::OrdinalIgnoreCase))
     {
         $actionable = $false
     }
@@ -894,8 +946,8 @@ foreach ($row in $todoCapabilities)
 [void] $todoBuilder.AppendLine()
 [void] $todoBuilder.AppendLine('## Cross-cutting')
 [void] $todoBuilder.AppendLine()
-[void] $todoBuilder.AppendLine('- [ ] Add target-region addressing for observed child/neighbour objects; many viewer sends use the object region host while the library uses the active circuit.')
-[void] $todoBuilder.AppendLine('- [ ] Apply downloaded server mute entries to the local chat/IM/object filters and support removing server-loaded entries, matching LLMuteList behavior.')
+[void] $todoBuilder.AppendLine('- [x] Object-addressed messages now use the owning object region host, including neighbour circuits, for reads, edits, selection, drag, task-inventory and deletion; scene observation keys local ids, update/terse sequences, cached misses and scene-tracker entities/kills by (region, local id) so equal ids in two regions stay distinct (offline-verified). Object creation ray/region selection remains tracked under ObjectAdd.')
+[void] $todoBuilder.AppendLine('- [x] Downloaded server mutes now filter chat, IM, notices, invitations, offers and lures with the viewer text-chat flag semantics and legacy by-name matching; server-loaded and legacy entries can be removed (offline-verified).')
 
 $todoDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($TodoPath))
 [System.IO.Directory]::CreateDirectory($todoDirectory) | Out-Null

@@ -29,7 +29,8 @@ namespace LibFopSLop.Protocol.Wire
     {
         private const int InventoryItemDataSize = 6 * GuidSize + 5 * sizeof(uint) + 6 * sizeof(byte) + sizeof(uint) + 3 * sizeof(int);
 
-        internal static byte[] RezInventoryObject(Guid agentId, Guid sessionId, Guid groupId, Vector3 rayStart, Vector3 rayEnd, bool bypassRaycast, SimInventoryItem item)
+        internal static byte[] RezInventoryObject(Guid agentId, Guid sessionId, Guid groupId, Vector3 rayStart, Vector3 rayEnd,
+            bool bypassRaycast, SimInventoryItem item, Guid rayTargetId = default)
         {
             const int RezDataSize = 2 * GuidSize + 2 * VectorSize + 4 * sizeof(byte) + 4 * sizeof(uint);
             var strings = StringPayloadSize(item.Name, terminateEmpty: true) + StringPayloadSize(item.Description, terminateEmpty: true);
@@ -41,7 +42,7 @@ namespace LibFopSLop.Protocol.Wire
             writer.Bool(bypassRaycast);
             writer.Vector(rayStart);
             writer.Vector(rayEnd);
-            writer.Guid(Guid.Empty); // No targeted scene object.
+            writer.Guid(rayTargetId);
             writer.Bool(false); // The viewer's inventory drop does not mark a precise intersection.
             writer.Bool(true); // RezSelected: track the incoming selected root.
             writer.Bool(false); // RemoveItem: retain the copyable inventory original.

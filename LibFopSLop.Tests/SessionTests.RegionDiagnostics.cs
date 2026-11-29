@@ -41,6 +41,12 @@ namespace LibFopSLop.Tests
                 Assert.Equal((0x5u, (byte)0, 0.5f, 1.5f, 2.5f, 3.5f), (info.CombatFlags, info.OnDeath, info.DamageThrottle,
                     info.RegenerationRate, info.InvulnerabilityTime, info.DamageLimit));
                 Assert.Equal("Sandbox Island", (await ExpectEventAsync<RegionInfoReceivedEvent>(reader, item => item.Info.SimName == "Sandbox Island")).Info.SimName);
+                var current = client.Regions.Current!;
+                Assert.Equal(info.SimName, current.Name);
+                Assert.Equal(info.RegionFlagsExtended ?? info.RegionFlags, current.Flags);
+                Assert.Equal(info.SimAccess, current.SimAccess);
+                Assert.Equal(info.WaterHeight, current.WaterHeight);
+                Assert.Equal(info.BillableFactor, current.BillableFactor);
             }
             finally
             {
@@ -69,6 +75,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(7, stats.Stats.Pid);
                 Assert.Equal(3UL, stats.Stats.RegionFlagsExtended);
                 Assert.Equal(45f, client.Diagnostics.LastSimStats!.Stats[0]);
+                Assert.Equal(3UL, client.Regions.Current!.Flags);
+                Assert.Equal(15000u, client.Regions.Current.ObjectCapacity);
 
                 using var timeEvents = client.Subscribe<WorldTimeReceivedEvent>();
                 await using var timeReader = timeEvents.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -78,6 +86,45 @@ namespace LibFopSLop.Tests
                 Assert.Equal(new Vector3(0, 0, 1), time.Time.SunDirection);
                 Assert.Equal(1.25f, time.Time.SunPhase);
                 Assert.Equal(3600u, client.Diagnostics.WorldTime!.SecPerDay);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SimStatsBlockFlyDropsAnAgentThatWasFlying()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            const uint FlyControl = 1u << 13;
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Movement.SetFlyingAsync(true, token);
+                while (true)
+                {
+                    var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                    if ((BitConverter.ToUInt32(update.Body, 109) & FlyControl) != 0)
+                    {
+                        break;
+                    }
+                }
+
+                grid.Simulator.Send(MessageId.SimStats, 106, SimStatsBody(extended: (1UL << 19) | 3UL), PacketFlags.None);
+                while (true)
+                {
+                    var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                    if ((BitConverter.ToUInt32(update.Body, 109) & FlyControl) == 0)
+                    {
+                        break;
+                    }
+                }
+
+                Assert.True((client.Regions.Current!.Flags & (1UL << 19)) != 0);
             }
             finally
             {
@@ -190,14 +237,14 @@ namespace LibFopSLop.Tests
             return stream.ToArray();
         }
 
-        private static byte[] SimStatsBody()
+        private static byte[] SimStatsBody(ulong extended = 3UL, uint objectCapacity = 15000u)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
             writer.Write(1024u);
             writer.Write(2048u);
             writer.Write(0x2u);
-            writer.Write(15000u);
+            writer.Write(objectCapacity);
             writer.Write((byte)2);
             writer.Write(0u);
             writer.Write(45f);
@@ -205,7 +252,7 @@ namespace LibFopSLop.Tests
             writer.Write(30f);
             writer.Write(7);
             writer.Write((byte)1);
-            writer.Write(3UL);
+            writer.Write(extended);
             return stream.ToArray();
         }
 

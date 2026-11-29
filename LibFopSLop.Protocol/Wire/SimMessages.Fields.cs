@@ -309,6 +309,13 @@ namespace LibFopSLop.Protocol.Wire
                 return read;
             }
 
+            public bool TryBytes16(out byte[] value)
+            {
+                var read = TryReadField(ref _remaining, 0, sizeof(ushort), out var field);
+                value = read ? field.ToArray() : Array.Empty<byte>();
+                return read;
+            }
+
             public bool TryBinary8(out ReadOnlySpan<byte> value)
             {
                 value = default;

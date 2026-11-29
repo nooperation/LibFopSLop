@@ -9,7 +9,12 @@ namespace LibFopSLop.Client
         private readonly SemaphoreSlim _inventoryOfferResponses = new(1, 1);
         private readonly ConcurrentDictionary<Guid, FriendshipOfferEvent> _friendshipOffers = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _recentPeople = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Buddy> _buddies = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _pendingBuddyStatus = new();
+        private Guid _trackedFriend;
         internal IReadOnlyList<Guid> RecentPeople => _recentPeople.Keys.ToArray();
+        internal IReadOnlyList<Buddy> Buddies => _buddies.Values.ToArray();
+        internal Guid TrackedFriend => _trackedFriend;
 
         public async Task<Guid> OfferInventoryItemAsync(Guid recipient, Guid itemId, CancellationToken token)
         {
@@ -90,12 +95,28 @@ namespace LibFopSLop.Client
         public async Task RespondToFriendshipOfferAsync(Guid id, bool accept, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            Guid? folder = accept ? CallingCardFolder() : null;
-            if (_friendshipOffers.TryRemove(id, out var offer) == false)
+            if (_friendshipOffers.TryGetValue(id, out var offer) == false)
             {
-                throw new InvalidOperationException("The online friendship offer is not pending.");
+                throw new InvalidOperationException("The friendship offer is not pending.");
             }
 
+            if (offer.IsOffline == true)
+            {
+                if (accept == true)
+                {
+                    await AcceptOfflineFriendshipAsync(offer.SenderId, _accountName, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await DeclineOfflineFriendshipAsync(offer.SenderId, token).ConfigureAwait(false);
+                }
+
+                _friendshipOffers.TryRemove(id, out _);
+                return;
+            }
+
+            Guid? folder = accept ? CallingCardFolder() : null;
+            _friendshipOffers.TryRemove(id, out _);
             var login = _login!;
             var kind = accept ? MessageId.AcceptFriendship : MessageId.DeclineFriendship;
             await QueuePacketToRegionAsync(offer.SourceRegionHandle, kind, SimMessages.FriendshipResponse(login.Agent, login.Session, id, folder), reliable: true, token: token)
@@ -103,6 +124,7 @@ namespace LibFopSLop.Client
             if (accept == true)
             {
                 _recentPeople[offer.SenderId] = 0;
+                FormFriendship(offer.SenderId);
             }
         }
 
@@ -146,12 +168,16 @@ namespace LibFopSLop.Client
 
         private void PublishFriendshipOffer(SimInstantMessage message, ulong regionHandle)
         {
-            if (message.IsOffline || message.Conversation == Guid.Empty || _friendshipOffers.Count >= 128)
+            if (message.Conversation == Guid.Empty || _friendshipOffers.Count >= 128)
             {
                 return;
             }
 
-            var offer = new FriendshipOfferEvent(message.Sender, message.SenderName, message.Conversation, message.Text) { SourceRegionHandle = regionHandle };
+            var offer = new FriendshipOfferEvent(message.Sender, message.SenderName, message.Conversation, message.Text)
+            {
+                SourceRegionHandle = regionHandle,
+                IsOffline = message.IsOffline,
+            };
             if (_friendshipOffers.TryAdd(offer.TransactionId, offer))
             {
                 _events.TryWrite(offer);
@@ -175,6 +201,7 @@ namespace LibFopSLop.Client
             }
 
             _recentPeople[fromAgentId] = 0;
+            FormFriendship(fromAgentId);
         }
 
         /// <summary>Declines an offline friendship offer through the DeclineFriendship capability.</summary>
@@ -189,10 +216,48 @@ namespace LibFopSLop.Client
                 throw new RegionException("FriendshipOfferDeclineRejected");
             }
         }
+        public Task GrantFriendRightsAsync(Guid other, int rights, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(other, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(other, AgentId);
+            if (rights is < 0 or > 7)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rights));
+            }
+
+            var login = _login!;
+            return QueueGroupPacketAsync(MessageId.GrantUserRights, SimMessages.GrantUserRights(login.Agent, login.Session, other, rights), token);
+        }
+
+        public async Task TrackFriendAsync(Guid avatar, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatar, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(avatar, AgentId);
+            var login = _login!;
+            _trackedFriend = avatar;
+            await QueueGroupPacketAsync(MessageId.FindAgent, SimMessages.FindAgent(login.Agent, avatar), token).ConfigureAwait(false);
+            await QueueGroupPacketAsync(MessageId.TrackAgent, SimMessages.TrackAgent(login.Agent, login.Session, avatar), token).ConfigureAwait(false);
+        }
+
+        public async Task UntrackFriendAsync(CancellationToken token)
+        {
+            var login = _login!;
+            _trackedFriend = Guid.Empty;
+            await QueueGroupPacketAsync(MessageId.TrackAgent, SimMessages.TrackAgent(login.Agent, login.Session, Guid.Empty), token)
+                .ConfigureAwait(false);
+        }
+
         public Task TerminateFriendshipAsync(Guid other, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(other, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(other, AgentId);
+            if (_buddies.TryRemove(other, out _) == false)
+            {
+                // LLAvatarTracker::terminateBuddy returns without sending when the resident is not a tracked buddy.
+                return Task.CompletedTask;
+            }
+
+            _events.TryWrite(new FriendshipTerminatedEvent(other));
             var login = _login!;
             return QueueGroupPacketAsync(MessageId.TerminateFriendship, SimMessages.TerminateFriendship(login.Agent, login.Session, other), token);
         }
@@ -228,7 +293,20 @@ namespace LibFopSLop.Client
                         return;
                     }
 
-                    _events.TryWrite(packet.Message == MessageId.OnlineNotification ? new FriendOnlineEvent(ids) : new FriendOfflineEvent(ids));
+                    var online = packet.Message == MessageId.OnlineNotification;
+                    foreach (var id in ids)
+                    {
+                        if (_buddies.TryGetValue(id, out var buddy) == true)
+                        {
+                            _buddies[id] = buddy with { Online = online };
+                        }
+                        else if (_pendingBuddyStatus.Count < 256)
+                        {
+                            _pendingBuddyStatus[id] = online;
+                        }
+                    }
+
+                    _events.TryWrite(online ? new FriendOnlineEvent(ids) : new FriendOfflineEvent(ids));
                     return;
                 case MessageId.TerminateFriendship:
                     if (SimMessages.TryReadTerminateFriendship(packet.Body, out var other) == false)
@@ -236,7 +314,16 @@ namespace LibFopSLop.Client
                         return;
                     }
 
+                    _buddies.TryRemove(other, out _);
                     _events.TryWrite(new FriendshipTerminatedEvent(other));
+                    return;
+                case MessageId.FindAgent:
+                    if (SimMessages.TryReadAgentLocation(packet.Body, out var location)
+                        && location.Hunter == AgentId && location.Prey != Guid.Empty)
+                    {
+                        _events.TryWrite(new FriendLocationEvent(location.Prey, location.GlobalX, location.GlobalY));
+                    }
+
                     return;
                 case MessageId.ChangeUserRights:
                     if (SimMessages.TryReadChangeUserRights(packet.Body, out var agent, out var rights) == false)
@@ -244,9 +331,36 @@ namespace LibFopSLop.Client
                         return;
                     }
 
+                    foreach (var right in rights)
+                    {
+                        if (agent == AgentId)
+                        {
+                            FormFriendship(right.RelatedId);
+                            if (_buddies.TryGetValue(right.RelatedId, out var buddy) == true)
+                            {
+                                _buddies[right.RelatedId] = buddy with { RightsTo = right.Rights };
+                            }
+                        }
+                        else if (_buddies.TryGetValue(agent, out var buddy) == true)
+                        {
+                            _buddies[agent] = buddy with { RightsFrom = right.Rights };
+                        }
+                    }
+
                     _events.TryWrite(new FriendRightsChangedEvent(agent, rights));
                     return;
             }
+        }
+
+        private void FormFriendship(Guid agent)
+        {
+            if (agent == Guid.Empty)
+            {
+                return;
+            }
+
+            var online = _pendingBuddyStatus.TryRemove(agent, out var pending) && pending;
+            _buddies.TryAdd(agent, new Buddy(agent, online, 0x1, 0x1));
         }
     }
 }

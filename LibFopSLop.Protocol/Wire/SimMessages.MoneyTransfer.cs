@@ -4,6 +4,8 @@ namespace LibFopSLop.Protocol.Wire
     {
         /// <summary>Transaction type for a resident gift transfer (`lltransactiontypes.h` <c>TRANS_GIFT</c>).</summary>
         public const int GiftTransactionType = 5001;
+        public const int PayObjectTransactionType = 5008;
+        public const int UploadChargeTransactionType = 1101;
 
         /// <summary>
         /// MoneyTransferRequest (Low 311, Zerocoded): the viewer's <c>give_money</c> body. Flags packs the recipient group bit and

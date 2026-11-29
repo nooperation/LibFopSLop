@@ -98,11 +98,29 @@ namespace LibFopSLop.Client
             }
         }
 
+        private const ulong BlockFlyFlag = 1UL << 19;
+
+        private async Task DropBlockedFlightAsync()
+        {
+            try
+            {
+                await QueueMotionAsync(MotionCommand.Fly, MovementControls.None, null, false, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
         private void ObserveRegionDiagnostics(Packet packet)
         {
             switch (packet.Message)
             {
                 case MessageId.RegionInfo when SimMessages.TryReadRegionInfo(packet.Body, out var info):
+                    _regionName = info.SimName;
+                    _regionFlags = info.RegionFlagsExtended ?? info.RegionFlags;
+                    _regionSimAccess = info.SimAccess;
+                    _regionWaterHeight = info.WaterHeight;
+                    _regionBillableFactor = info.BillableFactor;
                     _events.TryWrite(new RegionInfoReceivedEvent(info));
                     lock (_diagnosticsGate)
                     {
@@ -112,7 +130,16 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.SimStats when SimMessages.TryReadSimStats(packet.Body, MaximumSimStats, out var stats):
                     Volatile.Write(ref _simStats, stats);
+                    var regionFlags = stats.RegionFlagsExtended ?? stats.RegionFlags;
+                    var wasFlying = _motion.Flying;
+                    _regionFlags = regionFlags;
+                    _regionObjectCapacity = stats.ObjectCapacity;
                     _events.TryWrite(new SimStatsReceivedEvent(stats));
+                    if (wasFlying && (regionFlags & BlockFlyFlag) != 0)
+                    {
+                        _ = DropBlockedFlightAsync();
+                    }
+
                     break;
                 case MessageId.SimulatorViewerTimeMessage when SimMessages.TryReadSimWorldTime(packet.Body, out var time):
                     Volatile.Write(ref _worldTime, time);

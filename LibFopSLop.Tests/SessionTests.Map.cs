@@ -69,6 +69,72 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task MapBlockRequestUsesTemplateFieldOrderAndResolvesHandleExistence()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var range = client.Map.GetRegionsAsync(1000, 1100, 1001, 1101, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.MapBlockRequest, token);
+                Assert.Equal(49, request.Body.Length);
+                Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(36)));
+                Assert.Equal(0, request.Body[40]);
+                Assert.Equal(1000, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(41)));
+                Assert.Equal(1001, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(43)));
+                Assert.Equal(1100, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(45)));
+                Assert.Equal(1101, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(47)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 105,
+                    MapBlockReplyBody(0x2u, ("Fixture One", 1000, 1100, (byte)13), ("Fixture Two", 1001, 1101, (byte)13)));
+                var rows = await range;
+                Assert.Equal(2, rows.Count);
+                Assert.Equal("Fixture One", rows[0].Name);
+                Assert.Equal("Fixture Two", rows[1].Name);
+
+                var handle = ((ulong)1001 * 256 << 32) | ((ulong)1101 * 256);
+                var existence = client.Map.GetRegionByHandleAsync(handle, token);
+                var existsRequest = await grid.Simulator.ExpectAsync(MessageId.MapBlockRequest, token);
+                Assert.Equal(0x00010000u, BinaryPrimitives.ReadUInt32LittleEndian(existsRequest.Body.AsSpan(32)));
+                Assert.Equal(1001, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(41)));
+                Assert.Equal(1001, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(43)));
+                Assert.Equal(1101, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(45)));
+                Assert.Equal(1101, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(47)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 106,
+                    MapBlockReplyBody(0x00010000u, ("Fixture Two", 1001, 1101, (byte)13)));
+                Assert.Equal(handle, (await existence)?.RegionHandle);
+
+                var missing = client.Map.GetRegionByHandleAsync(handle, token);
+                await grid.Simulator.ExpectAsync(MessageId.MapBlockRequest, token);
+                grid.Simulator.Send(MessageId.MapBlockReply, 107,
+                    MapBlockReplyBody(0x00010000u, (string.Empty, 1001, 1101, byte.MaxValue)));
+                Assert.Null(await missing);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] MapBlockReplyBody(uint flags, params (string Name, ushort X, ushort Y, byte Access)[] regions)
+        {
+            using var body = new MemoryStream();
+            using var writer = new BinaryWriter(body);
+            writer.Write(GridFixture.Agent.ToByteArray(bigEndian: true));
+            writer.Write(flags);
+            writer.Write(checked((byte)regions.Length));
+            foreach (var region in regions)
+            {
+                WriteMapRegion(writer, region.Name, region.X, region.Y, region.Access);
+            }
+
+            return body.ToArray();
+        }
+
         [Theory]
         [InlineData("")]
         [InlineData("Region\nname")]

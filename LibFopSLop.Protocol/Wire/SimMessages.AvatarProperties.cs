@@ -3,7 +3,8 @@ namespace LibFopSLop.Protocol.Wire
     public static partial class SimMessages
     {
         /// <summary>GenericMessage request used by the viewer for avatarclassifiedsrequest and pickinforequest.</summary>
-        internal static byte[] GenericMessage(Guid agent, Guid session, string method, IReadOnlyList<string> parameters)
+        internal static byte[] GenericMessage(Guid agent, Guid session, string method, IReadOnlyList<string> parameters,
+            Guid invoice = default)
         {
             ArgumentNullException.ThrowIfNull(method);
             ArgumentNullException.ThrowIfNull(parameters);
@@ -14,17 +15,29 @@ namespace LibFopSLop.Protocol.Wire
                 parameterBytes += StringPayloadSize(parameter) + sizeof(byte);
             }
 
-            var rowCount = checked((byte)parameters.Count);
+            if (parameters.Count == 0)
+            {
+                // The viewer emits one ParamList block containing a null parameter when the list is empty.
+                parameterBytes = sizeof(byte);
+            }
+
+            var rowCount = parameters.Count == 0 ? (byte)1 : checked((byte)parameters.Count);
             var body = AgentBody(agent, session, 2 * GuidSize + sizeof(byte) + methodBytes + sizeof(byte) + parameterBytes);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
-            // The viewer leaves TransactionID and Invoice empty; the method name identifies the request.
-            writer.Guid(Guid.Empty);
+            writer.Guid(Guid.Empty); // TransactionID, unused by the viewer sender
             writer.String8(method);
-            writer.Guid(Guid.Empty);
+            writer.Guid(invoice);
             writer.BlockCount(rowCount);
-            foreach (var parameter in parameters)
+            if (parameters.Count == 0)
             {
-                writer.String8(parameter);
+                writer.String8(string.Empty);
+            }
+            else
+            {
+                foreach (var parameter in parameters)
+                {
+                    writer.String8(parameter);
+                }
             }
 
             return body;

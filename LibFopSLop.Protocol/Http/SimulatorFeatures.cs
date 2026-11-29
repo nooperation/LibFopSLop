@@ -18,6 +18,15 @@ namespace LibFopSLop.Protocol.Http
         public int MaxMaterialsPerTransaction { get; init; } = 50;
         public string? HostName { get; init; }
         public string? VoiceServerType { get; init; }
+
+        /// <summary>LSLSyntaxId: the syntax file UUID scripts fetch for highlighting.</summary>
+        public Guid? LslSyntaxId { get; init; }
+
+        /// <summary>LuaScriptsEnabled: whether the region accepts Lua scripts.</summary>
+        public bool LuaScriptsEnabled { get; init; }
+
+        /// <summary>AnimatedObjects.AnimatedObjectMaxTris: the viewer animated-object triangle limit.</summary>
+        public int? AnimatedObjectMaxTris { get; init; }
         public IReadOnlyList<string> PhysicsShapeTypes { get; init; } = Array.Empty<string>();
         public bool PhysicsShapeTypesReported { get; init; }
 
@@ -39,6 +48,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var (shapeTypes, shapesReported) = ReadShapeTypes(map, "PhysicsShapeTypes");
+            var animatedObjects = map.Entries.GetValueOrDefault("AnimatedObjects") as LlsdXml.Map;
             var textureResolution = ReadInt(map, "MaxTextureResolution") ?? 1024;
             var materialsRate = ReadReal(map, "RenderMaterialsCapability") ?? 1;
             var materialsPerTransaction = ReadInt(map, "MaxMaterialsPerTransaction") ?? 50;
@@ -59,6 +69,9 @@ namespace LibFopSLop.Protocol.Http
                 MaxMaterialsPerTransaction = materialsPerTransaction > 0 ? materialsPerTransaction : 50,
                 HostName = ReadText(map, "HostName"),
                 VoiceServerType = ReadText(map, "VoiceServerType"),
+                LslSyntaxId = map.Entries.GetValueOrDefault("LSLSyntaxId") is LlsdXml.Scalar<Guid> syntax ? syntax.Data : null,
+                LuaScriptsEnabled = ReadBool(map, "LuaScriptsEnabled"),
+                AnimatedObjectMaxTris = animatedObjects is null ? null : ReadInt(animatedObjects, "AnimatedObjectMaxTris"),
                 PhysicsShapeTypes = shapeTypes,
                 PhysicsShapeTypesReported = shapesReported,
             };

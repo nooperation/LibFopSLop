@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 
 namespace LibFopSLop.Protocol.Wire
@@ -14,6 +15,22 @@ namespace LibFopSLop.Protocol.Wire
 
     public static partial class SimMessages
     {
+        /// <summary>
+        /// SoundTrigger as send_sound_trigger packs it: the sound id, null owner/object/parent (the simulator fills them
+        /// from the sender), the agent region handle and position, and gain. Unencoded and unreliable.
+        /// </summary>
+        internal static byte[] SoundTrigger(Guid soundId, ulong regionHandle, Vector3 position, float gain)
+        {
+            var body = new byte[4 * GuidSize + sizeof(ulong) + VectorSize + sizeof(float)];
+            soundId.TryWriteBytes(body, bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(4 * GuidSize), regionHandle);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(4 * GuidSize + sizeof(ulong)), position.X);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(4 * GuidSize + sizeof(ulong) + 4), position.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(4 * GuidSize + sizeof(ulong) + 8), position.Z);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(4 * GuidSize + sizeof(ulong) + VectorSize), gain);
+            return body;
+        }
+
         internal static bool TryReadSoundTrigger(ReadOnlySpan<byte> body, out SimSoundTrigger trigger)
         {
             trigger = default;
@@ -77,9 +94,9 @@ namespace LibFopSLop.Protocol.Wire
             var results = new SimPreloadSound[count];
             for (var index = 0; index < count; index++)
             {
-                if (reader.TryGuid(out var soundId) == false
-                    || reader.TryGuid(out var objectId) == false
-                    || reader.TryGuid(out var ownerId) == false)
+                if (reader.TryGuid(out var objectId) == false
+                    || reader.TryGuid(out var ownerId) == false
+                    || reader.TryGuid(out var soundId) == false)
                 {
                     return false;
                 }

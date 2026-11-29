@@ -62,6 +62,40 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ScriptAnswerOptionsMuteTheObjectAfterTheReply()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var questions = client.Subscribe<ScriptPermissionRequestEvent>();
+            await using var reader = questions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var objectId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 105,
+                    ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                var request = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
+                await client.Scripts.AnswerPermissionsAsync(request.Id, ScriptPermissions.TriggerAnimation,
+                    new ScriptPermissionAnswerOptions(MuteObject: true), token);
+                var answer = await grid.Simulator.ExpectAsync(MessageId.ScriptAnswerYes, token);
+                Assert.Equal(objectId, new Guid(answer.Body.AsSpan(32, 16), bigEndian: true));
+                var mute = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(objectId, new Guid(mute.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(mute.Body.AsSpan(32 + 16 + 1 + "Fixture script object".Length)));
+                var entry = Assert.Single(client.Chat.AppliedServerMutes);
+                Assert.Equal(objectId, entry.Id);
+                Assert.Equal(ObjectMuteType.Object, entry.Type);
+                Assert.Equal("Fixture script object", entry.Name);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptPermissionReplacementRejectsStalePromptsAndAllowsExperienceGrants()
         {
             using var deadline = Watchdog();

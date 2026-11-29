@@ -1,4 +1,6 @@
+using System.Numerics;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -47,6 +49,197 @@ namespace LibFopSLop.Tests
             {
                 var message = new SimInstantMessage(sender, GridFixture.Agent, id, (InstantDialog)dialog, name, text, false);
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence, SimMessages.InstantMessage(sender, Guid.Empty, message));
+            }
+        }
+
+        [Fact]
+        public async Task FriendshipAcceptanceSendsTheOnlineNotificationGenericMessage()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var accepted = client.Subscribe<FriendshipAcceptedEvent>();
+            await using var reader = accepted.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var sender = Guid.NewGuid();
+            var transaction = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var message = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipAccepted,
+                    "Peer", string.Empty, false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty, message));
+                var observed = await ExpectEventAsync<FriendshipAcceptedEvent>(reader, item => item.SenderId == sender);
+                Assert.Equal("Peer", observed.SenderName);
+                var notification = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
+                Assert.True(SimMessages.TryReadGenericMessage(notification.Body, out var generic));
+                Assert.Equal(GridFixture.Agent, generic.AgentId);
+                Assert.Equal("requestonlinenotification", generic.Method);
+                Assert.Equal([sender.ToString("D")], generic.Parameters);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void GenericMessageEmptyParametersUseTheViewerNullPlaceholder()
+        {
+            var body = SimMessages.GenericMessage(GridFixture.Agent, GridFixture.Session, "emptymutelist", []);
+            Assert.True(SimMessages.TryReadGenericMessage(body, out var generic));
+            Assert.Equal(GridFixture.Agent, generic.AgentId);
+            Assert.Equal("emptymutelist", generic.Method);
+            Assert.Equal([string.Empty], generic.Parameters);
+        }
+
+        [Fact]
+        public async Task OfflineDirectMessageUsesTheViewerOfflineFlag()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var recipient = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Chat.SendDirectAsync(recipient, "Stored for later", offline: true, token);
+                var packet = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out var message, out _));
+                Assert.Equal(InstantDialog.Direct, message.Dialog);
+                Assert.Equal(recipient, message.Recipient);
+                Assert.True(message.IsOffline);
+                Assert.Equal("Stored for later", message.Text);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SystemGodAndNoticeDialogsPublishTypedEvents()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            await using var events = client.ReadEventsAsync().GetAsyncEnumerator(token);
+            var sender = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var system = new SimInstantMessage(Guid.Empty, GridFixture.Agent, Guid.Empty, InstantDialog.Direct,
+                    string.Empty, "System notice", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104,
+                    SimMessages.InstantMessage(Guid.Empty, Guid.Empty, system));
+                Assert.Equal(new SystemInstantMessageEvent(Guid.Empty, string.Empty, "System notice", InstantDialog.Direct, false),
+                    await ExpectEventAsync<SystemInstantMessageEvent>(events, item => item.IsGodBroadcast == false));
+
+                var broadcast = new SimInstantMessage(sender, Guid.Empty, Guid.Empty, InstantDialog.Direct,
+                    "Godlike", "Broadcast", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105,
+                    SimMessages.InstantMessage(sender, Guid.Empty, broadcast));
+                Assert.Equal(new SystemInstantMessageEvent(sender, "Godlike", "Broadcast", InstantDialog.Direct, true),
+                    await ExpectEventAsync<SystemInstantMessageEvent>(events, item => item.IsGodBroadcast == true));
+
+                var conversation = Guid.NewGuid();
+                var url = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.GotoUrl,
+                    "Peer", "Visit this", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 106,
+                    SimMessages.InstantMessage(sender, Guid.Empty, url, System.Text.Encoding.UTF8.GetBytes("https://example.invalid/page ")));
+                Assert.Equal(new InstantMessageNoticeEvent(sender, "Peer", conversation, InstantDialog.GotoUrl,
+                    "Visit this", "https://example.invalid/page"),
+                    await ExpectEventAsync<InstantMessageNoticeEvent>(events, item => item.Dialog == InstantDialog.GotoUrl));
+
+                var box = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.MessageBox,
+                    "Peer", "Box text", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 107,
+                    SimMessages.InstantMessage(sender, Guid.Empty, box));
+                Assert.Equal(new InstantMessageNoticeEvent(sender, "Peer", conversation, InstantDialog.MessageBox,
+                    "Box text", string.Empty),
+                    await ExpectEventAsync<InstantMessageNoticeEvent>(events, item => item.Dialog == InstantDialog.MessageBox));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task DoNotDisturbAnswersAFriendshipOfferWithoutASession()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var events = client.Subscribe<FriendshipOfferEvent>();
+            await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var sender = Guid.NewGuid();
+            var transaction = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Agent.SetDoNotDisturbAsync(true, "Busy now", token);
+                var offer = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipOffered,
+                    "Peer", "Friendship offer", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty, offer));
+                var received = await ExpectEventAsync<FriendshipOfferEvent>(reader, item => item.SenderId == sender);
+                Assert.False(received.IsOffline);
+                var reply = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(reply.Body, out var dnd, out _));
+                Assert.Equal(InstantDialog.DoNotDisturb, dnd.Dialog);
+                Assert.Equal(sender, dnd.Recipient);
+                Assert.Equal(Guid.Empty, dnd.Conversation);
+                Assert.Equal("Busy now", dnd.Text);
+
+                await client.Friends.RespondToOfferAsync(transaction, false, token);
+                var decline = await grid.Simulator.ExpectAsync(MessageId.DeclineFriendship, token);
+                Assert.Equal(transaction, new Guid(decline.Body.AsSpan(32, 16), bigEndian: true));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task OfflineFriendshipOfferIsPublishedAndAcceptedThroughTheCapability()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var offers = client.Subscribe<FriendshipOfferEvent>();
+            await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var sender = Guid.NewGuid();
+            var transaction = Guid.NewGuid();
+            var requests = new List<HttpRequestMessage>();
+            grid.FriendshipHandler = async (request, cancellationToken) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Contains("from=" + sender.ToString("D"), request.RequestUri!.Query);
+                requests.Add(request);
+                await Task.CompletedTask;
+                return GridFixture.Ok("<llsd><map><key>success</key><boolean>1</boolean></map></llsd>");
+            };
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var offer = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipOffered,
+                    "Peer", "Offline offer", false) { IsOffline = true };
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty, offer));
+                var received = await ExpectEventAsync<FriendshipOfferEvent>(reader, item => item.SenderId == sender);
+                Assert.True(received.IsOffline);
+                await client.Friends.RespondToOfferAsync(transaction, true, token);
+                Assert.Single(requests);
+                Assert.Contains(sender, client.Friends.Buddies.Select(buddy => buddy.AgentId));
+                Assert.Contains(sender, client.Friends.RecentPeople);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
             }
         }
 
@@ -176,5 +369,109 @@ namespace LibFopSLop.Tests
                 grid.Simulator.ClosePeer();
             }
         }
+        [Fact]
+        public async Task MatureAccessResidentAutoDeclinesAdultLuresAndReportsLureRegionData()
+        {
+            var peer = new SimulatorFixture();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(GridFixture.Ok("<llsd><map/></llsd>")), async (client, token) =>
+            {
+                using var offers = client.Subscribe<TeleportMessageEvent>();
+                using var blocked = client.Subscribe<TeleportLureBlockedEvent>();
+                await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var blockedReader = blocked.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var sender = Guid.Parse("aaaa5555-6666-7777-8888-999999999999");
+                var adultTransaction = Guid.NewGuid();
+                peer.Send(MessageId.ImprovedInstantMessage, 120, LureMessage(sender, adultTransaction,
+                    "1024|2048|10|20|30|40|50|60|A"));
+                var declined = await ExpectEventAsync<TeleportLureBlockedEvent>(blockedReader, _ => true);
+                Assert.Equal(adultTransaction, declined.TransactionId);
+                Assert.Equal((byte)42, declined.RegionAccess);
+                Assert.Equal(((ulong)1024 << 32) | 2048, declined.RegionHandle);
+
+                var notice = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(notice.Body, out var textReply, out _));
+                Assert.Equal(InstantDialog.Direct, textReply.Dialog);
+                Assert.Equal(adultTransaction, textReply.Conversation);
+                Assert.Equal("The Resident cannot visit this region.", textReply.Text);
+                var decline = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(decline.Body, out var declineReply, out var emptyBucket));
+                Assert.Equal(InstantDialog.TeleportDeclined, declineReply.Dialog);
+                Assert.Equal(adultTransaction, declineReply.Conversation);
+                Assert.Equal(string.Empty, declineReply.Text);
+                Assert.Equal(new byte[] { 0 }, emptyBucket.ToArray());
+
+                var pgTransaction = Guid.NewGuid();
+                peer.Send(MessageId.ImprovedInstantMessage, 123, LureMessage(sender, pgTransaction,
+                    "1024|2048|11|21|31|41|51|61|PG"));
+                var offer = await ExpectEventAsync<TeleportMessageEvent>(offerReader, _ => true);
+                Assert.Equal(pgTransaction, offer.TransactionId);
+                Assert.Equal(((ulong)1024 << 32) | 2048, offer.RegionHandle);
+                Assert.Equal(new Vector3(11, 21, 31), offer.RegionPosition);
+                Assert.Equal(new Vector3(41, 51, 61), offer.LookAt);
+                Assert.Equal((byte)13, offer.RegionAccess);
+                Assert.False(offer.RequiresMaturityIncrease);
+            }, peer, LureLogin("M", "M"));
+        }
+
+        [Fact]
+        public async Task AdultWithLowerPreferenceSeesAdultLuresRequireAMaturityIncrease()
+        {
+            var peer = new SimulatorFixture();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(GridFixture.Ok("<llsd><map/></llsd>")), async (client, token) =>
+            {
+                using var offers = client.Subscribe<TeleportMessageEvent>();
+                await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var sender = Guid.Parse("bbbb5555-6666-7777-8888-999999999999");
+                var mature = Guid.NewGuid();
+                peer.Send(MessageId.ImprovedInstantMessage, 120, LureMessage(sender, mature,
+                    "1024|2048|10|20|30|40|50|60|M"));
+                var matureOffer = await ExpectEventAsync<TeleportMessageEvent>(offerReader, item => item.TransactionId == mature);
+                Assert.Equal((byte)21, matureOffer.RegionAccess);
+                Assert.False(matureOffer.RequiresMaturityIncrease);
+
+                var adult = Guid.NewGuid();
+                peer.Send(MessageId.ImprovedInstantMessage, 121, LureMessage(sender, adult,
+                    "1024|2048|10|20|30|40|50|60|A"));
+                var adultOffer = await ExpectEventAsync<TeleportMessageEvent>(offerReader, item => item.TransactionId == adult);
+                Assert.Equal((byte)42, adultOffer.RegionAccess);
+                Assert.True(adultOffer.RequiresMaturityIncrease);
+            }, peer, LureLogin("A", "M"));
+        }
+
+        private static LoginData LureLogin(string accessMax, string preferred)
+        {
+            var baseline = OfferLogin();
+            return new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle,
+                GridFixture.Seed)
+            {
+                Inventory = baseline.Inventory,
+                Library = baseline.Library,
+                Benefits = baseline.Benefits,
+                AgentAccessMax = accessMax,
+                AgentRegionAccess = preferred,
+            };
+        }
+
+        private static byte[] LureMessage(Guid sender, Guid transaction, string lure)
+        {
+            var message = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.TeleportOffer, "Sender", "Join me", false);
+            var bucket = System.Text.Encoding.UTF8.GetBytes(lure + "\0");
+            return SimMessages.InstantMessage(sender, Guid.Empty, message, bucket);
+        }
+
+        [Fact]
+        public void LureBucketParsesRegionAccessAndRejectsMalformedFields()
+        {
+            Assert.True(SimMessages.TryReadLureBucket(System.Text.Encoding.UTF8.GetBytes("1024|2048|1|2|3|4|5|6|A"), out var adult));
+            Assert.Equal(((ulong)1024 << 32) | 2048, adult.RegionHandle);
+            Assert.Equal(new Vector3(1, 2, 3), adult.Position);
+            Assert.Equal(new Vector3(4, 5, 6), adult.LookAt);
+            Assert.Equal((byte)42, adult.RegionAccess);
+            Assert.True(SimMessages.TryReadLureBucket(System.Text.Encoding.UTF8.GetBytes("0|0|1|2|3|4|5|6"), out var none));
+            Assert.Equal((byte)0, none.RegionAccess);
+            Assert.False(SimMessages.TryReadLureBucket(System.Text.Encoding.UTF8.GetBytes("1|2|3"), out _));
+            Assert.False(SimMessages.TryReadLureBucket(System.Text.Encoding.UTF8.GetBytes("1|2|3|4|5|6|7|x|A"), out _));
+        }
+
     }
 }

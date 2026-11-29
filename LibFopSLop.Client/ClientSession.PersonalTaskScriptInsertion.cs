@@ -25,7 +25,7 @@ namespace LibFopSLop.Client
             await _inventoryLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Objects.EnsureOwnedAsync(objectId, ct, requireModify: true).ConfigureAwait(false);
+                await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
                 var before = await ReadOwnedPersonalScriptAsync(itemId, ct).ConfigureAwait(false);
                 await ReadInventoryManagementFolderAsync(before.Item.ParentId, ct).ConfigureAwait(false);
                 if (ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Name, isName: true) == false
@@ -47,7 +47,7 @@ namespace LibFopSLop.Client
                     throw new ObjectException("PersonalScriptInsertionRequiresWorldRoot", objectId);
                 }
                 var login = _login!;
-                await QueueObjectPacketAsync(MessageId.RezScript, SimMessages.RezScript(login.Agent, login.Session, world.LocalId, running, wire), ct).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.RezScript, SimMessages.RezScript(login.Agent, login.Session, _activeGroup?.GroupId ?? Guid.Empty, world.LocalId, running, wire), ct).ConfigureAwait(false);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
                 try

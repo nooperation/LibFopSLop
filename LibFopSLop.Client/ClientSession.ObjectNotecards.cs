@@ -97,7 +97,7 @@ namespace LibFopSLop.Client
             await _inventoryLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Objects.EnsureOwnedAsync(objectId, ct, requireModify: true).ConfigureAwait(false);
+                await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
                 var before = await ReadPersonalNotecardAsync(itemId, false, ct).ConfigureAwait(false);
                 if (ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Name, isName: true) == false
                     || ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Description, isName: false) == false)
@@ -125,7 +125,7 @@ namespace LibFopSLop.Client
                     throw new ObjectException("PersonalNotecardInsertionRequiresWorldRoot", objectId);
                 }
                 var login = _login!;
-                await QueueObjectPacketAsync(MessageId.UpdateTaskInventory, SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire), ct).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory, SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire), ct).ConfigureAwait(false);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
                 try

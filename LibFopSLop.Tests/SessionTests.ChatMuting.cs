@@ -1,4 +1,5 @@
 using System.Text;
+using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
@@ -109,12 +110,132 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task MutedGroupsAndSendersSuppressNoticesInvitationsAndAutoDeclineOffers()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var invitations = client.Subscribe<GroupInvitationEvent>();
+            using var notices = client.Subscribe<GroupNoticeEvent>();
+            using var offers = client.Subscribe<InventoryOfferEvent>();
+            await using var invitationReader = invitations.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var mutedGroup = Guid.Parse("11112222-3333-4444-5555-666666666666");
+            var allowedGroup = Guid.Parse("77778888-9999-aaaa-bbbb-cccccccccccc");
+            var mutedSender = Guid.Parse("dddd1111-2222-3333-4444-555555555555");
+            var allowedSender = Guid.Parse("dddd6666-7777-8888-9999-aaaaaaaaaaaa");
+            client.Chat.Mute(mutedGroup);
+            client.Chat.Mute(mutedSender);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var sequence = 120u;
+                SendInvitation(mutedGroup, mutedGroup);
+                SendInvitation(allowedGroup, allowedGroup);
+                var invitation = await ExpectEventAsync<GroupInvitationEvent>(invitationReader, _ => true);
+                Assert.Equal(allowedGroup, invitation.GroupId);
+
+                SendNotice(mutedGroup, mutedGroup);
+                SendNotice(allowedGroup, allowedGroup);
+                var notice = await ExpectEventAsync<GroupNoticeEvent>(noticeReader, _ => true);
+                Assert.Equal(allowedGroup, notice.GroupId);
+
+                SendResidentOffer(mutedSender, Guid.NewGuid());
+                var decline = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(decline.Body, out var declined, out var bucket));
+                Assert.Equal(InstantDialog.InventoryDeclined, declined.Dialog);
+                Assert.Equal(mutedSender, declined.Recipient);
+                Assert.Equal(new byte[] { 0 }, bucket.ToArray());
+
+                SendResidentOffer(allowedSender, Guid.NewGuid());
+                var resident = await ExpectEventAsync<InventoryOfferEvent>(offerReader, _ => true);
+                Assert.Equal(allowedSender, resident.SenderId);
+
+                SendTaskOffer(mutedSender, Guid.NewGuid());
+                decline = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(decline.Body, out declined, out bucket));
+                Assert.Equal(InstantDialog.TaskInventoryDeclined, declined.Dialog);
+
+                await client.Agent.SetDoNotDisturbAsync(true, cancellationToken: token);
+                SendTaskOffer(allowedSender, Guid.NewGuid());
+                decline = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(decline.Body, out declined, out bucket));
+                Assert.Equal(InstantDialog.TaskInventoryDeclined, declined.Dialog);
+
+                void SendInvitation(Guid group, Guid invitation)
+                {
+                    var inviteBucket = new byte[20];
+                    group.TryWriteBytes(inviteBucket.AsSpan(4), bigEndian: true, out _);
+                    var message = new SimInstantMessage(group, GridFixture.Agent, invitation, InstantDialog.GroupInvitation, "Group Sender", "Join us", true);
+                    var incoming = SimMessages.InstantMessage(group, Guid.Empty, message, inviteBucket);
+                    incoming[32] = 1; // inbound FromGroup flag
+                    grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence++, incoming);
+                }
+
+                void SendNotice(Guid group, Guid senderGroup)
+                {
+                    var noticeBucket = new byte[19];
+                    group.TryWriteBytes(noticeBucket.AsSpan(2), bigEndian: true, out _);
+                    var message = new SimInstantMessage(senderGroup, GridFixture.Agent, Guid.Empty, InstantDialog.GroupNotice, "Notice Sender", "Subject|Text", true);
+                    var incoming = SimMessages.InstantMessage(senderGroup, Guid.Empty, message, noticeBucket);
+                    incoming[32] = 1; // inbound FromGroup flag
+                    grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence++, incoming);
+                }
+
+                void SendResidentOffer(Guid sender, Guid transaction)
+                {
+                    var offerBucket = new byte[17];
+                    offerBucket[0] = 7;
+                    Guid.NewGuid().TryWriteBytes(offerBucket.AsSpan(1), bigEndian: true, out _);
+                    var message = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.InventoryOffered, "Sender", "Offer", false);
+                    grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence++, SimMessages.InstantMessage(sender, Guid.Empty, message, offerBucket));
+                }
+
+                void SendTaskOffer(Guid sender, Guid transaction)
+                {
+                    var message = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.TaskInventoryOffered, "Object", "Offer", false);
+                    grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence++, SimMessages.InstantMessage(sender, Guid.Empty, message, [7]));
+                }
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupNoticeAttachmentPacksItemAndOwnerInTheViewerBucket()
+        {
+            var peer = new SimulatorFixture();
+            var group = Guid.Parse("00000000-0000-0000-0000-000000000042");
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem)
+                    ? NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF, Guid.NewGuid())
+                    : ManagementOrdinaryFolder(request)), async (client, token) =>
+            {
+                await client.Groups.SendNoticeAsync(group, "Subject", "Text", s_managementItem, token);
+                var packet = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out var message, out var bucket));
+                Assert.Equal(InstantDialog.GroupNotice, message.Dialog);
+                Assert.Equal(group, message.Recipient);
+                Assert.Equal("Subject|Text", message.Text);
+                Assert.Equal(0, bucket[^1]);
+                var xml = XDocument.Parse(System.Text.Encoding.UTF8.GetString(bucket[..^1]));
+                var values = xml.Descendants().Where(element => element.Name == "uuid").Select(element => element.Value).ToArray();
+                Assert.Contains(s_managementItem.ToString("D"), values);
+                Assert.Contains(GridFixture.Agent.ToString("D"), values);
+            }, peer, OfferLogin());
+        }
+
         private static byte[] NearbyObjectChat(Guid owner, Guid objectId, string text, byte chatType = (byte)NearbyChatKind.Normal,
-            byte audible = (byte)ChatAudibility.Fully)
+            byte audible = (byte)ChatAudibility.Fully, string senderName = "Fixture object")
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-            var name = Encoding.UTF8.GetBytes("Fixture object\0");
+            var name = Encoding.UTF8.GetBytes(senderName + "\0");
             writer.Write(checked((byte)name.Length));
             writer.Write(name);
             writer.Write(objectId.ToByteArray(bigEndian: true));

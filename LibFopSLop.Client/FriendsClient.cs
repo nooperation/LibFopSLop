@@ -17,6 +17,9 @@ namespace LibFopSLop.Client
         /// <summary>Residents this session accepted as friends, matching the viewer's recent-people list.</summary>
         public IReadOnlyList<Guid> RecentPeople => GetConnectedSession().RecentPeople;
 
+        /// <summary>The buddy roster applied from rights and presence pushes; online flags and rights are read back here.</summary>
+        public IReadOnlyList<Buddy> Buddies => GetConnectedSession().Buddies;
+
         public Task OfferAsync(Guid recipient, string text, CancellationToken cancellationToken = default)
         {
             ChatClient.ValidateResidentMessage(recipient, text, 1023);
@@ -40,6 +43,28 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(fromAgentId, Guid.Empty);
             return GetConnectedSession().DeclineOfflineFriendshipAsync(fromAgentId, cancellationToken);
         }
+        /// <summary>The resident currently tracked through TrackAgent, or an empty id.</summary>
+        public Guid TrackedFriend => GetConnectedSession().TrackedFriend;
+
+        /// <summary>Sends the viewer's FindAgent and TrackAgent pair for one friend.</summary>
+        public Task TrackAsync(Guid avatarId, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().TrackFriendAsync(avatarId, cancellationToken);
+        }
+
+        /// <summary>Stops tracking with a null-prey TrackAgent.</summary>
+        public Task UntrackAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().UntrackFriendAsync(cancellationToken);
+        }
+
+        /// <summary>Grants or clears a friend's rights mask (online status 1, map location 2, modify objects 4).</summary>
+        public Task GrantRightsAsync(Guid other, int rights, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(other, Guid.Empty);
+            return GetConnectedSession().GrantFriendRightsAsync(other, rights, cancellationToken);
+        }
+
         /// <summary>Ends a friendship for both sides with TerminateFriendship (Low 300).</summary>
         public Task TerminateAsync(Guid other, CancellationToken cancellationToken = default)
         {

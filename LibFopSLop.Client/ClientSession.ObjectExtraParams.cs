@@ -114,15 +114,11 @@ namespace LibFopSLop.Client
             {
                 var context = GetRegionContext();
                 using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
-                await Objects.EnsureOwnedAsync(objectId, regionStop.Token, requireModify: true).ConfigureAwait(false);
+                await Objects.EnsureCanModifyAsync(objectId, regionStop.Token).ConfigureAwait(false);
                 var observed = Objects.GetStateSnapshot(objectId) ?? throw new ObjectException("ObjectNotObserved", objectId);
-                if (observed.ParentLocalId != 0)
-                {
-                    throw new ObjectException("ObjectExtraParamsRequiresRootObject", objectId);
-                }
 
                 var login = _login!;
-                await Objects.SendAsync(MessageId.ObjectExtraParams,
+                await Objects.SendToObjectRegionAsync(objectId, MessageId.ObjectExtraParams,
                     SimMessages.ObjectExtraParams(login.Agent, login.Session, observed.LocalId, type, inUse, data), regionStop.Token).ConfigureAwait(false);
                 var confirmed = await Objects.ConfirmExtraParamsAsync(objectId, matches, regionStop.Token).ConfigureAwait(false);
                 _events.TryWrite(new ObjectExtraParamsUpdatedEvent(objectId, type, confirmed));

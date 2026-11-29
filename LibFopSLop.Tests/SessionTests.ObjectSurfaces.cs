@@ -109,7 +109,8 @@ namespace LibFopSLop.Tests
 
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == target);
                 var face = outcome == "face" ? CubeFaceCount : 0;
-                var edit = client.Objects.SetSurfaceTextureAsync(target, face, Guid.NewGuid(), token);
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var edit = client.Objects.SetSurfaceTextureAsync(target, face, Guid.NewGuid(), cancellation.Token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(target, GridFixture.Agent, "Object", ownerMask: outcome == "modify" ? 0u : uint.MaxValue,
                     textureIds: ids));
@@ -135,9 +136,16 @@ namespace LibFopSLop.Tests
                     ? ObjectFull(44, target, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43, textureEntry: stateEntry)
                     : ObjectFull(47, target, position, ObjectFlags.None, textureEntry: stateEntry);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 107, update);
+                if (outcome == "child")
+                {
+                    var image = await grid.Simulator.ExpectAsync(MessageId.ObjectImage, token);
+                    Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(image.Body.AsSpan(33)));
+                    cancellation.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => edit);
+                    return;
+                }
                 var expected = outcome switch
                 {
-                    "child" => "SurfaceTextureRequiresRootObject",
                     "missing-entry" => "SurfaceTextureEntryUnavailable",
                     _ => "TextureEntryMalformed",
                 };

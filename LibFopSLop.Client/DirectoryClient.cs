@@ -12,6 +12,12 @@ namespace LibFopSLop.Client
     /// <summary>One legacy directory group row.</summary>
     public sealed record DirectoryGroup(Guid GroupId, string Name, int Members, float SearchOrder);
 
+    public enum DirectoryQueryKind { People, Groups, Events, Places, Classifieds }
+
+    /// <summary>Published for reply status blocks, including zero-row banned-word answers.</summary>
+    public sealed record DirectoryQueryStatusEvent(DirectoryQueryKind Kind, Guid QueryId,
+        IReadOnlyList<uint> Statuses) : ClientEvent;
+
     /// <summary>One legacy directory event row; <see cref="Status"/> is the paired DirEventsReply status flags.</summary>
     public sealed record DirectoryEvent(Guid OwnerId, string Name, uint EventId, string Date, uint UnixTime, uint EventFlags, uint Status);
 
@@ -44,30 +50,56 @@ namespace LibFopSLop.Client
         public async Task<IReadOnlyList<DirectoryPerson>> FindPeopleAsync(string query, int start = 0,
             bool onlineOnly = false, CancellationToken cancellationToken = default)
         {
-            var flags = DirFindFlags.People | DirFindFlags.IncludeNewViewer | (onlineOnly == true ? DirFindFlags.Online : 0u);
+            var flags = DirFindFlags.People | (onlineOnly == true ? DirFindFlags.Online : 0u);
             var rows = await _client.GetConnectedSession().QueryDirectoryPeopleAsync(query, flags, start, cancellationToken).ConfigureAwait(false);
-            return rows.Select(row => new DirectoryPerson(row.AgentId, row.FirstName, row.LastName, row.Group, row.Online, row.Reputation)).ToArray();
+            return rows.Where(row => row.AgentId != Guid.Empty)
+                .Select(row => new DirectoryPerson(row.AgentId, row.FirstName, row.LastName, row.Group, row.Online, row.Reputation)).ToArray();
         }
 
         /// <summary>
         /// Searches events through the legacy directory (DirFindQuery with the event flag). The viewer prefixes its text with
         /// a category id and a pipe; pass that through unchanged when mirroring the legacy floater.
         /// </summary>
-        public async Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(string query, int start = 0,
+        public Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(string query, int start = 0,
             CancellationToken cancellationToken = default)
         {
-            var flags = DirFindFlags.Events | DirFindFlags.IncludeNewViewer;
+            return FindEventsAsync(query, DirFindFlags.DateEvents | DirFindFlags.IncludePg, start, cancellationToken);
+        }
+
+        public async Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(string query, uint flags, int start = 0,
+            CancellationToken cancellationToken = default)
+        {
             var rows = await _client.GetConnectedSession().QueryDirectoryEventsAsync(query, flags, start, cancellationToken).ConfigureAwait(false);
-            return rows.Select(row => new DirectoryEvent(row.OwnerId, row.Name, row.EventId, row.Date, row.UnixTime, row.EventFlags, row.Status)).ToArray();
+            return rows.Where(row => row.OwnerId != Guid.Empty)
+                .Select(row => new DirectoryEvent(row.OwnerId, row.Name, row.EventId, row.Date, row.UnixTime, row.EventFlags, row.Status)).ToArray();
+        }
+
+        /// <summary>
+        /// Searches events with the viewer's "date|category|text" query form. Pass "u" for the current date, or the
+        /// viewer's day number; flags select the event scope and maturity bits.
+        /// </summary>
+        public Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(string query, string date, uint category,
+            uint flags = DirFindFlags.DateEvents | DirFindFlags.IncludePg, int start = 0,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(query);
+            ArgumentNullException.ThrowIfNull(date);
+            if (date.Contains('|') == true)
+            {
+                throw new ArgumentException("The event date cannot contain a pipe.", nameof(date));
+            }
+
+            return FindEventsAsync($"{date}|{category}|{query}", flags, start, cancellationToken);
         }
 
         /// <summary>Searches groups by name through the legacy directory (DirFindQuery with the group flag).</summary>
         public async Task<IReadOnlyList<DirectoryGroup>> FindGroupsAsync(string query, int start = 0,
             CancellationToken cancellationToken = default)
         {
-            var flags = DirFindFlags.Groups | DirFindFlags.NameSort | DirFindFlags.IncludeNewViewer;
+            var flags = DirFindFlags.Groups | DirFindFlags.FilterMature;
             var rows = await _client.GetConnectedSession().QueryDirectoryGroupsAsync(query, flags, start, cancellationToken).ConfigureAwait(false);
-            return rows.Select(row => new DirectoryGroup(row.GroupId, row.Name, row.Members, row.SearchOrder)).ToArray();
+            return rows.Where(row => row.GroupId != Guid.Empty)
+                .Select(row => new DirectoryGroup(row.GroupId, row.Name, row.Members, row.SearchOrder)).ToArray();
         }
 
         /// <summary>
@@ -92,12 +124,12 @@ namespace LibFopSLop.Client
         /// the status flags report a banned word or an empty result set, so check them before treating a reply as "no matches".
         /// </summary>
         public async Task<IReadOnlyList<DirectoryClassified>> FindClassifiedsAsync(string query, int start = 0, uint category = 0,
-            bool includeMature = true, bool includeAdult = true, CancellationToken cancellationToken = default)
+            bool includeMature = false, bool includeAdult = false, CancellationToken cancellationToken = default)
         {
             var flags = Protocol.Wire.ClassifiedFlags.PackQuery(includePg: true, includeMature, includeAdult, autoRenew: false);
             var rows = await _client.GetConnectedSession()
                 .QueryDirectoryClassifiedsAsync(query, flags, category, start, cancellationToken).ConfigureAwait(false);
-            return rows.Select(row => new DirectoryClassified(row.ClassifiedId, row.Name, row.ClassifiedFlags,
+            return rows.Where(row => row.ClassifiedId != Guid.Empty).Select(row => new DirectoryClassified(row.ClassifiedId, row.Name, row.ClassifiedFlags,
                 DateTimeOffset.FromUnixTimeSeconds(row.CreationDate), DateTimeOffset.FromUnixTimeSeconds(row.ExpirationDate),
                 row.PriceForListing, row.Status)).ToArray();
         }
@@ -106,12 +138,19 @@ namespace LibFopSLop.Client
         /// Searches places through the legacy directory (DirPlacesQuery). The viewer documents that region-name filtering is
         /// gone, so the region name is always empty; category -1 means "any".
         /// </summary>
-        public async Task<IReadOnlyList<DirectoryPlace>> FindPlacesAsync(string query, int start = 0, sbyte category = -1,
+        public Task<IReadOnlyList<DirectoryPlace>> FindPlacesAsync(string query, int start = 0, sbyte category = -1,
             CancellationToken cancellationToken = default)
         {
-            var flags = DirFindFlags.IncludePg | DirFindFlags.IncludeMature | DirFindFlags.DwellSort;
+            return FindPlacesAsync(query, DirFindFlags.IncludePg | DirFindFlags.DwellSort, start, category, cancellationToken);
+        }
+
+        /// <summary>Searches places with caller-selected maturity flags; the viewer adds mature/adult bits when allowed.</summary>
+        public async Task<IReadOnlyList<DirectoryPlace>> FindPlacesAsync(string query, uint flags, int start = 0,
+            sbyte category = -1, CancellationToken cancellationToken = default)
+        {
             var rows = await _client.GetConnectedSession().QueryDirectoryPlacesAsync(query, flags, category, start, cancellationToken).ConfigureAwait(false);
-            return rows.Select(row => new DirectoryPlace(row.ParcelId, row.Name, row.ForSale, row.Auction, row.Dwell, row.Status)).ToArray();
+            return rows.Where(row => row.ParcelId != Guid.Empty)
+                .Select(row => new DirectoryPlace(row.ParcelId, row.Name, row.ForSale, row.Auction, row.Dwell, row.Status)).ToArray();
         }
     }
 
@@ -261,30 +300,39 @@ internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAs
 
                     break;
                 case MessageId.DirPlacesReply:
-                    if (SimMessages.TryReadDirPlacesReply(packet.Body, out var placesAgent, out var placesQuery, out var places, out _) == true
-                        && placesAgent == login.Agent
-                        && _directoryPlaces.TryGetValue(placesQuery, out var waitingPlaces) == true)
+                    if (SimMessages.TryReadDirPlacesReply(packet.Body, out var placesAgent, out var placesQuery, out var places,
+                            out var placeStatuses) == true && placesAgent == login.Agent)
                     {
-                        waitingPlaces.TrySetResult(places);
+                        _events.TryWrite(new DirectoryQueryStatusEvent(DirectoryQueryKind.Places, placesQuery, placeStatuses));
+                        if (_directoryPlaces.TryGetValue(placesQuery, out var waitingPlaces) == true)
+                        {
+                            waitingPlaces.TrySetResult(places);
+                        }
                     }
 
                     break;
                 case MessageId.DirEventsReply:
-                    if (SimMessages.TryReadDirEventsReply(packet.Body, out var eventsAgent, out var eventsQuery, out var events) == true
-                        && eventsAgent == login.Agent
-                        && _directoryEvents.TryGetValue(eventsQuery, out var waitingEvents) == true)
+                    if (SimMessages.TryReadDirEventsReply(packet.Body, out var eventsAgent, out var eventsQuery, out var events,
+                            out var eventStatuses) == true && eventsAgent == login.Agent)
                     {
-                        waitingEvents.TrySetResult(events);
+                        _events.TryWrite(new DirectoryQueryStatusEvent(DirectoryQueryKind.Events, eventsQuery, eventStatuses));
+                        if (_directoryEvents.TryGetValue(eventsQuery, out var waitingEvents) == true)
+                        {
+                            waitingEvents.TrySetResult(events);
+                        }
                     }
 
                     break;
 case MessageId.DirClassifiedReply:
                     if (SimMessages.TryReadDirClassifiedReply(packet.Body, out var classifiedAgent, out var classifiedQuery,
-                            out var classifieds, out _) == true
-                        && classifiedAgent == login.Agent
-                        && _directoryClassifieds.TryGetValue(classifiedQuery, out var waitingClassifieds) == true)
+                            out var classifieds, out var classifiedStatuses) == true && classifiedAgent == login.Agent)
                     {
-                        waitingClassifieds.TrySetResult(classifieds);
+                        _events.TryWrite(new DirectoryQueryStatusEvent(DirectoryQueryKind.Classifieds, classifiedQuery,
+                            classifiedStatuses));
+                        if (_directoryClassifieds.TryGetValue(classifiedQuery, out var waitingClassifieds) == true)
+                        {
+                            waitingClassifieds.TrySetResult(classifieds);
+                        }
                     }
 
                     break;

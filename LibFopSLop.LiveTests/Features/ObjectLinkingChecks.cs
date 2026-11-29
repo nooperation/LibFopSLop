@@ -78,6 +78,22 @@ namespace LibFopSLop.LiveTests.Features
                 }
 
                 Write("LinkedPartTransformConfirmedByBothBots", child.Id);
+                var rootBeforeMaterial = await first.Objects.GetStateAsync(rootId, token);
+                var childMaterial = await first.Objects.SetMaterialAsync(child.Id, ObjectMaterial.Metal, token);
+                if (childMaterial.Material != ObjectMaterial.Metal)
+                {
+                    throw new LiveCheckException("LinkedChildMaterialReadbackMismatch");
+                }
+
+                var observerChildMaterial = await observer.Objects.GetStateAsync(child.Id, token);
+                var observerRootMaterial = await observer.Objects.GetStateAsync(rootId, token);
+                if (observerChildMaterial.Material != ObjectMaterial.Metal
+                    || observerRootMaterial.Material != rootBeforeMaterial.Material)
+                {
+                    throw new LiveCheckException("LinkedChildMaterialObserverMismatch");
+                }
+
+                Write("LinkedChildMaterialConfirmedByBothBots", child.Id);
                 await first.Objects.UnlinkAsync([child.Id], token);
                 await ObserveHierarchyAsync(observer, rootId, child.Id, linked: false, partWorld, token);
                 Write("UnlinkParentAndWorldPositionConfirmedByBothBots", child.Id);

@@ -62,6 +62,33 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
             return _client.GetConnectedSession().GiveMoneyAsync(resident, amount, description ?? string.Empty, cancellationToken);
         }
+        /// <summary>Gives L$ to a group with the viewer's destination-group transaction flag.</summary>
+        public Task<MoneyBalance> GiveToGroupAsync(Guid group, int amount, string description = "",
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(group, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            return _client.GetConnectedSession().GiveMoneyAsync(group, amount, description ?? string.Empty, true,
+                cancellationToken);
+        }
+
+        /// <summary>Pays an object with TRANS_PAY_OBJECT and returns the sender's matching balance reply.</summary>
+        public Task<MoneyBalance> PayObjectAsync(Guid objectId, int amount, string description = "",
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            return _client.GetConnectedSession().PayObjectAsync(objectId, amount, description ?? string.Empty,
+                cancellationToken);
+        }
+
+        /// <summary>Sends the viewer's TRANS_UPLOAD_CHARGE with a null destination.</summary>
+        public Task<MoneyBalance> PayUploadChargeAsync(int amount, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            return _client.GetConnectedSession().PayUploadChargeAsync(amount, cancellationToken);
+        }
+
         public Task<MoneyBalance> GetBalanceAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetMoneyBalanceAsync(() => _client.Subscribe<MoneyBalanceUpdatedEvent>(), cancellationToken);

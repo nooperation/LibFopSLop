@@ -57,7 +57,7 @@ namespace LibFopSLop.Client
 
         private async Task<ObjectInventoryItem> EnsureObjectScriptEditableAsync(Guid objectId, Guid itemId, CancellationToken token, bool sourceOnly = false)
         {
-            await Objects.EnsureOwnedAsync(objectId, token, requireModify: true).ConfigureAwait(false);
+            await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var item = inventory.Items.SingleOrDefault(entry => entry.Details.Item.Id == itemId);
             if (item is null || item.Details.Item.AssetType is not (10 or 11) || (sourceOnly == true && item.Details.Item.AssetType != 10) || item.Details.OwnerId != _login!.Agent)

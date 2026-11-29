@@ -11,7 +11,11 @@ namespace LibFopSLop.Client
     public sealed record CapabilityProductInfo(string Sku, string Name, string Description);
 
     /// <summary>The ServerReleaseNotes capability answer: the HTTP status (3xx is expected) and any body served.</summary>
-    public sealed record ServerReleaseNotes(int Status, string Body);
+    public sealed record ServerReleaseNotes(int Status, string Body)
+    {
+        /// <summary>The redirect target the viewer opens when ServerReleaseNotes answers with a Location header.</summary>
+        public Uri? Location { get; init; }
+    }
     /// <summary>The account's directory settings from the UserInfo capability.</summary>
     public sealed record AccountUserInfo(bool ImViaEmail, string DirectoryVisibility, string Email);
 
@@ -75,7 +79,7 @@ namespace LibFopSLop.Client
         {
             var reply = await SendCapabilityAsync("ServerReleaseNotes", HttpMethod.Get, token, null, null, null, allowRedirect: true)
                 .ConfigureAwait(false);
-            return new ServerReleaseNotes(reply.Status, reply.ReadText());
+            return new ServerReleaseNotes(reply.Status, reply.ReadText()) { Location = reply.Location };
         }
 
         /// <summary>Reads the account directory settings through the UserInfo capability.</summary>

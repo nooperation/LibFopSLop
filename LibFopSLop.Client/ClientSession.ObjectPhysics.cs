@@ -41,12 +41,8 @@ namespace LibFopSLop.Client
 
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var ct = regionStop.Token;
-            await Objects.EnsureOwnedAsync(objectId, ct, requireModify: true).ConfigureAwait(false);
+            await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
             var state = await Objects.GetStateAsync(objectId, ct).ConfigureAwait(false);
-            if (state.ParentLocalId != 0)
-            {
-                throw new ObjectException("WorldRootPhysicsRequired", objectId);
-            }
             var baseline = await ReadObjectPhysicsAsync(objectId, ct).ConfigureAwait(false);
             var expected = baseline with
             {
@@ -60,7 +56,7 @@ namespace LibFopSLop.Client
             {
                 throw new ObjectException("ObjectPhysicsMaterialFieldsUnavailable", objectId);
             }
-            if (expected.ShapeType == ObjectPhysicsShapeType.None)
+            if (expected.ShapeType == ObjectPhysicsShapeType.None && state.ParentLocalId == 0)
             {
                 throw new ObjectException("WorldRootCannotUseNoneShape", objectId);
             }
@@ -75,7 +71,7 @@ namespace LibFopSLop.Client
             var login = _login!;
             var body = SimMessages.ObjectPhysics(login.Agent, login.Session, state.LocalId, physics, temporary, phantom,
                 (byte)expected.ShapeType, density, friction, restitution, gravity);
-            await QueueObjectPacketAsync(MessageId.ObjectFlagUpdate, body, ct).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectFlagUpdate, body, ct).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
             try
@@ -150,7 +146,7 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new EventQueueDiagnosticEvent("MalformedObjectPhysicsProperties"));
                     continue;
                 }
-                var root = Objects.GetByLocalId(localId);
+                var root = Objects.GetByLocalId(_login!.RegionHandle, localId);
                 if (root is null)
                 {
                     continue;

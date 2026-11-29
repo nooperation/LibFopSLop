@@ -8,7 +8,8 @@ namespace LibFopSLop.LiveTests.Features
         public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, CancellationToken token)
         {
             using var events = owner.Subscribe<OfflineMessageReceivedEvent>();
-            var messages = await owner.Chat.FetchOfflineMessagesAsync(token);
+            var retrieval = await owner.Chat.RetrieveOfflineMessagesAsync(cancellationToken: token);
+            var messages = retrieval.Messages;
             foreach (var message in messages)
             {
                 if (message.FromAgentId == Guid.Empty || message.ToAgentId != owner.Avatar.Id || message.Message.Length == 0)
@@ -28,7 +29,9 @@ namespace LibFopSLop.LiveTests.Features
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "offline-messages",
-                code = "CapabilityReadAndLegacyRequestAccepted",
+                code = "OfflineRequestChosenAndLegacyRequestAccepted",
+                retrievalMethod = retrieval.Method,
+                fallbackReason = retrieval.FallbackReason,
                 ownerMessages = messages.Count,
                 peerMessages = peer.Count,
                 sampleDialog = messages.Count > 0 ? messages[0].Dialog : (int?)null,

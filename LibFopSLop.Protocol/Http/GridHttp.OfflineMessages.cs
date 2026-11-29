@@ -7,6 +7,15 @@ namespace LibFopSLop.Protocol.Http
         int Dialog, uint Timestamp, int Offline, bool FromGroup, Guid TransactionId, Guid AssetId, Guid RegionId,
         Vector3 Position, int ParentEstateId, int BinaryBucketLength)
     {
+        /// <summary>The raw binary_bucket bytes; the viewer substitutes one zero byte when the key is absent.</summary>
+        public ReadOnlyMemory<byte> BinaryBucket { get; init; }
+
+        /// <summary>The optional LLSD metadata map, passed through unmodified like the viewer does.</summary>
+        public LlsdXml.Value? Metadata { get; init; }
+
+        /// <summary>transaction-id, or asset_id when transaction-id is null and dialog is IM_FROM_TASK (19).</summary>
+        public Guid SessionId { get; init; }
+
         public override string ToString()
         {
             return nameof(OfflineMessage);
@@ -35,18 +44,18 @@ namespace LibFopSLop.Protocol.Http
         {
             // The simulator returns an empty array, a nested array (older shim), an array of messages, or a map with
             // a "messages" array; each is accepted and anything else is rejected.
+            if (contents is LlsdXml.Undefined or LlsdXml.Array { Items.Count: 0 } or LlsdXml.Map { Entries.Count: 0 })
+            {
+                return Array.Empty<OfflineMessage>();
+            }
+
             LlsdXml.Array? array = contents switch
             {
-                LlsdXml.Array { Items.Count: 0 } => null,
                 LlsdXml.Array { Items: [LlsdXml.Array inner, ..] } => inner,
                 LlsdXml.Array direct => direct,
                 LlsdXml.Map map when map.Entries.TryGetValue("messages", out var messages) => messages as LlsdXml.Array,
                 _ => null,
             };
-            if (contents is LlsdXml.Array { Items.Count: 0 })
-            {
-                return Array.Empty<OfflineMessage>();
-            }
 
             if (array is null)
             {
@@ -80,23 +89,34 @@ namespace LibFopSLop.Protocol.Http
                 _ => false,
             };
             var bucket = message.Entries.TryGetValue("binary_bucket", out var binary) && binary is LlsdXml.Scalar<ReadOnlyMemory<byte>> bytes
-                ? bytes.Data.Length
-                : 0;
+                ? bytes.Data.ToArray()
+                : [0];
+            var dialog = ReadInteger(Required(message, "dialog", status), status);
+            var transactionId = message.Entries.TryGetValue("transaction-id", out var transaction)
+                ? ReadUuid(transaction, status)
+                : Guid.Empty;
+            var assetId = message.Entries.TryGetValue("asset_id", out var asset) ? ReadUuid(asset, status) : Guid.Empty;
+            var metadata = message.Entries.TryGetValue("metadata", out var metadataValue) ? metadataValue : null;
             return new OfflineMessage(
                 ReadUuid(Required(message, "from_agent_id", status), status),
                 ReadUuid(Required(message, "to_agent_id", status), status),
                 ReadText(Required(message, "from_agent_name", status), status),
                 ReadText(Required(message, "message", status), status),
-                ReadInteger(Required(message, "dialog", status), status),
+                dialog,
                 (uint)ReadInteger(Required(message, "timestamp", status), status),
                 message.Entries.TryGetValue("offline", out var offline) ? ReadInteger(offline, status) : 1,
                 fromGroup,
-                message.Entries.TryGetValue("transaction-id", out var transaction) ? ReadUuid(transaction, status) : Guid.Empty,
-                message.Entries.TryGetValue("asset_id", out var asset) ? ReadUuid(asset, status) : Guid.Empty,
+                transactionId,
+                assetId,
                 message.Entries.TryGetValue("region_id", out var region) ? ReadUuid(region, status) : Guid.Empty,
                 position,
                 message.Entries.TryGetValue("parent_estate_id", out var estate) ? ReadInteger(estate, status) : 1,
-                bucket);
+                bucket.Length)
+            {
+                BinaryBucket = bucket,
+                Metadata = metadata,
+                SessionId = transactionId == Guid.Empty && dialog == 19 ? assetId : transactionId,
+            };
         }
 
         private static LlsdXml.Value Required(LlsdXml.Map map, string key, int status)

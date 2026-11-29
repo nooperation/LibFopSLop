@@ -80,8 +80,43 @@ namespace LibFopSLop.Tests
             var preload = PreloadBody([(GridFixture.Agent, s_objectId, GridFixture.Session), (GridFixture.Session, s_objectId, GridFixture.Agent)]);
             Assert.True(SimMessages.TryReadPreloadSound(preload, 64, out var rows));
             Assert.Equal(2, rows.Length);
+            Assert.Equal(GridFixture.Agent, rows[0].SoundId);
+            Assert.Equal(s_objectId, rows[0].ObjectId);
+            Assert.Equal(GridFixture.Session, rows[0].OwnerId);
             Assert.False(SimMessages.TryReadPreloadSound(preload, 1, out _));
             Assert.False(SimMessages.TryReadPreloadSound(new byte[] { 0 }, 64, out _));
+        }
+
+        [Fact]
+        public async Task SoundClientSendsTheViewerTriggerWithNullObjectFields()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var soundId = Guid.Parse("eeee9999-1111-2222-3333-444444444444");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Sounds.TriggerAsync(soundId, 0.75f, token);
+                var packet = await grid.Simulator.ExpectAsync(MessageId.SoundTrigger, token);
+                Assert.Equal(88, packet.Body.Length);
+                Assert.True((packet.Flags & (PacketFlags.Reliable | PacketFlags.ZeroCoded)) == 0);
+                Assert.Equal(soundId, new Guid(packet.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(Guid.Empty, new Guid(packet.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(Guid.Empty, new Guid(packet.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(Guid.Empty, new Guid(packet.Body.AsSpan(48, 16), bigEndian: true));
+                var handle = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(packet.Body.AsSpan(64));
+                var gain = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(84));
+                Assert.Equal(GridFixture.RegionHandle, handle);
+                Assert.Equal(0.75f, gain);
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Sounds.TriggerAsync(Guid.Empty, cancellationToken: token));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Sounds.TriggerAsync(soundId, float.NaN, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
         }
 
         private static byte[] SoundTriggerBody(Guid soundId, Guid ownerId, Guid objectId, Guid parentId, ulong regionHandle,
@@ -126,9 +161,9 @@ namespace LibFopSLop.Tests
             for (var index = 0; index < rows.Length; index++)
             {
                 var offset = 1 + index * 48;
-                rows[index].SoundId.TryWriteBytes(body.AsSpan(offset), bigEndian: true, out _);
-                rows[index].ObjectId.TryWriteBytes(body.AsSpan(offset + 16), bigEndian: true, out _);
-                rows[index].OwnerId.TryWriteBytes(body.AsSpan(offset + 32), bigEndian: true, out _);
+                rows[index].ObjectId.TryWriteBytes(body.AsSpan(offset), bigEndian: true, out _);
+                rows[index].OwnerId.TryWriteBytes(body.AsSpan(offset + 16), bigEndian: true, out _);
+                rows[index].SoundId.TryWriteBytes(body.AsSpan(offset + 32), bigEndian: true, out _);
             }
 
             return body;

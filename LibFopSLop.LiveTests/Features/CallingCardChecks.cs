@@ -8,7 +8,9 @@ namespace LibFopSLop.LiveTests.Features
         public static async Task RunAsync(SecondLifeClient offerer, SecondLifeClient recipient, CancellationToken token)
         {
             var skeleton = recipient.Inventory.GetSkeleton() ?? throw new LiveCheckException("PersonalInventorySkeletonMissing");
-            var folder = skeleton.Folders.FirstOrDefault(item => item.PreferredType == 2)
+            // LLFolderType::FT_CALLINGCARD folders include nested "Friends" and "All" views; the
+            // acceptance target is the unique calling-card folder directly under the inventory root.
+            var folder = skeleton.Folders.SingleOrDefault(item => item.PreferredType == 2 && item.ParentId == skeleton.RootId)
                 ?? throw new LiveCheckException("CallingCardFolderMissing");
             var before = await recipient.Inventory.FetchFolderAsync(folder.Id, cancellationToken: token);
             var existing = before.Items.Select(item => item.Id).ToHashSet();
@@ -50,7 +52,7 @@ namespace LibFopSLop.LiveTests.Features
                 folder = folder.Name,
             }));
 
-            await recipient.CallingCards.AcceptAsync(transactionId, folder.Id, token);
+            await recipient.CallingCards.AcceptAsync(transactionId, token);
 
             // The accepted card must appear in the recipient's calling-card folder; nothing else may change.
             Guid? cardId = null;

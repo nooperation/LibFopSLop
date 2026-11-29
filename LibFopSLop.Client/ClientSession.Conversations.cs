@@ -27,8 +27,42 @@ namespace LibFopSLop.Client
 
         public Task OfferTeleportAsync(Guid target, string text, CancellationToken token)
         {
+            return OfferTeleportAsync([target], text, appendSlurl: true, token);
+        }
+
+        public Task OfferTeleportAsync(IReadOnlyList<Guid> targets, string text, bool appendSlurl, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(targets);
+            ArgumentNullException.ThrowIfNull(text);
+            var fullText = text;
+            if (appendSlurl == true)
+            {
+                var slurl = CurrentLocationSlurl();
+                if (slurl.Length > 0)
+                {
+                    fullText = text + "\r\n" + slurl;
+                }
+            }
+            if (fullText.Contains('\0') == true || System.Text.Encoding.UTF8.GetByteCount(fullText) > 254)
+            {
+                throw new ArgumentException("The lure text plus SLURL must contain no NUL and fit the one-byte message field.", nameof(text));
+            }
+
             var login = _login!;
-            return QueueGroupPacketAsync(MessageId.StartLure, SimMessages.StartLure(login.Agent, login.Session, target, text), token);
+            return QueueGroupPacketAsync(MessageId.StartLure, SimMessages.StartLure(login.Agent, login.Session, targets, fullText), token);
+        }
+
+        private string CurrentLocationSlurl()
+        {
+            if (_login is null || _avatarPosition is not { } position || _regionName.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var x = Math.Clamp((int)MathF.Floor(position.X), 0, 255);
+            var y = Math.Clamp((int)MathF.Floor(position.Y), 0, 255);
+            var z = Math.Max(0, (int)MathF.Floor(position.Z));
+            return $"secondlife://{Uri.EscapeDataString(_regionName)}/{x}/{y}/{z}";
         }
 
         public async Task DeclineTeleportOfferAsync(Guid id, CancellationToken token)
@@ -142,27 +176,54 @@ namespace LibFopSLop.Client
             }
 
             var name = Encoding.UTF8.GetByteCount(_accountName) < byte.MaxValue ? _accountName : string.Empty;
-            var message = new SimInstantMessage(login.Agent, target, conversation, dialog, name, request.Text, false);
+            var message = new SimInstantMessage(login.Agent, target, conversation, dialog, name, request.Text, false)
+            {
+                IsOffline = request.Offline,
+            };
             return _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message), true, true, Now);
         }
 
         private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle)
         {
-            if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket) || message.Sender == Guid.Empty)
+            if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket))
             {
+                return;
+            }
+
+            if (message.Sender == Guid.Empty)
+            {
+                if (message.Recipient == ownAgent
+                    && message.Dialog is InstantDialog.Direct or InstantDialog.MessageBox or InstantDialog.ConsoleAndChatHistory or InstantDialog.GotoUrl)
+                {
+                    _events.TryWrite(new SystemInstantMessageEvent(Guid.Empty, message.SenderName, message.Text, message.Dialog, false));
+                }
+
+                return;
+            }
+            if (message.Recipient == Guid.Empty && message.FromGroup == false
+                && message.Dialog is InstantDialog.Direct or InstantDialog.MessageBox or InstantDialog.ConsoleAndChatHistory or InstantDialog.GotoUrl)
+            {
+                _events.TryWrite(new SystemInstantMessageEvent(message.Sender, message.SenderName, message.Text, message.Dialog, true));
                 return;
             }
 
             var objectMessage = message.Dialog is InstantDialog.ObjectMessage or InstantDialog.ObjectAlert;
             var textMessage = objectMessage || message.Dialog is InstantDialog.Direct or InstantDialog.SessionMessage or InstantDialog.TypingStart or InstantDialog.TypingStop;
-            if (textMessage == true && (IsMuted(message.Sender) == true || (objectMessage == true && IsMuted(message.Conversation) == true)))
+            if (textMessage == true
+                && (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
+                    || (objectMessage == true && IsMuted(message.Conversation, null, ObjectMuteFlags.DontMuteTextChat) == true)))
             {
                 return;
             }
 
             if (message.Dialog == InstantDialog.GroupInvitation)
             {
-                PublishGroupInvitation(message, bucket, ownAgent);
+                SendDoNotDisturbReply(message, ownAgent, Guid.Empty, false);
+                // The viewer suppresses invitations from muted groups or senders after sending any DND auto-response.
+                if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == false)
+                {
+                    PublishGroupInvitation(message, bucket, ownAgent);
+                }
             }
             else if (message.Dialog is InstantDialog.GroupNotice or InstantDialog.GroupNoticeRequested)
             {
@@ -170,6 +231,11 @@ namespace LibFopSLop.Client
             }
             else if (message.Dialog == InstantDialog.Direct && !message.FromGroup && message.Recipient == ownAgent)
             {
+                if (message.IsOffline == false)
+                {
+                    SendDoNotDisturbReply(message, ownAgent, message.Conversation, true);
+                }
+
                 _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text) { IsOffline = message.IsOffline, SentAt = message.SentAt });
             }
             else if (message.Dialog is InstantDialog.SessionInvite or InstantDialog.SessionConferenceStart)
@@ -194,23 +260,111 @@ namespace LibFopSLop.Client
             }
         }
 
+        private void SendOnlineNotification(Guid fromAgent)
+        {
+            if (_login is not { } login || _ready == false || _closing == true || fromAgent == Guid.Empty)
+            {
+                return;
+            }
+
+            var body = SimMessages.GenericMessage(login.Agent, login.Session, "requestonlinenotification",
+                [fromAgent.ToString("D")]);
+            var sequence = _circuit.Send(MessageId.GenericMessage, body, reliable: true, zeroCode: true, Now);
+            _chatInFlight.Add(sequence);
+        }
+
+        /// <summary>
+        /// Sends the viewer's forced offer decline: a one-byte empty bucket and the paired declined dialog to the sender.
+        /// </summary>
+        private void DeclineInventoryOffer(SimInstantMessage message, InstantDialog dialog)
+        {
+            if (_login is not { } login || message.Sender == Guid.Empty || message.Conversation == Guid.Empty)
+            {
+                return;
+            }
+
+            var reply = new SimInstantMessage(login.Agent, message.Sender, message.Conversation, dialog, _accountName, string.Empty, false);
+            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true,
+                zeroCode: true, Now);
+            _chatInFlight.Add(sequence);
+        }
+
+        /// <summary>
+        /// Applies the viewer's lure access rules to the login access max and preferred maturity. A blocked region is
+        /// auto-declined; a lower preference than the destination rating is reported for the caller to raise.
+        /// </summary>
+        private (bool Blocked, bool RequiresMaturityIncrease) EvaluateLureAccess(byte regionAccess)
+        {
+            var accessMax = MaturityValue(_login?.AgentAccessMax);
+            var preferred = MaturityValue(_login?.AgentRegionAccess);
+            var isTeen = accessMax < 21;
+            var isAdult = accessMax >= 42;
+            return regionAccess switch
+            {
+                21 => (isTeen, isTeen == false && preferred < 21),
+                42 => (isAdult == false, isAdult && preferred < 42),
+                _ => (false, false),
+            };
+        }
+
+        private static int MaturityValue(string? access)
+        {
+            return access is { Length: > 0 } text ? text[0] switch
+            {
+                'A' => 42,
+                'M' => 21,
+                'P' => 13,
+                _ => 0,
+            } : 0;
+        }
+
+        private void SendLureReply(SimInstantMessage message, InstantDialog dialog, string text)
+        {
+            if (_login is not { } login || message.Sender == Guid.Empty || message.Conversation == Guid.Empty)
+            {
+                return;
+            }
+
+            var reply = new SimInstantMessage(login.Agent, message.Sender, message.Conversation, dialog, _accountName, text, false);
+            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true,
+                zeroCode: true, Now);
+            _chatInFlight.Add(sequence);
+        }
+
         private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket, ulong regionHandle)
         {
             switch (message.Dialog)
             {
                 case InstantDialog.InventoryOffered when bucket.Length == 17:
+                    if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true)
+                    {
+                        DeclineInventoryOffer(message, InstantDialog.InventoryDeclined);
+                        break;
+                    }
+                    SendDoNotDisturbReply(message, AgentId, Guid.Empty, false);
                     PublishInventoryOffer(message, bucket[0], new Guid(bucket[1..], bigEndian: true), message.Text);
                     break;
                 case InstantDialog.TaskInventoryOffered when bucket.Length == 1:
+                    // Muted senders and objects, and Do Not Disturb, force the viewer's task-offer decline.
+                    if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
+                        || IsMuted(message.Conversation, null, ObjectMuteFlags.DontMuteTextChat) == true || _doNotDisturb == true)
+                    {
+                        DeclineInventoryOffer(message, InstantDialog.TaskInventoryDeclined);
+                        break;
+                    }
+                    SendDoNotDisturbReply(message, AgentId, Guid.Empty, false);
                     PublishInventoryOffer(message, bucket[0], null, message.Text);
                     break;
                 case InstantDialog.InventoryAccepted or InstantDialog.InventoryDeclined when message.Conversation != Guid.Empty:
                     _events.TryWrite(new InventoryOfferResponseEvent(message.Sender, message.Conversation, message.Dialog == InstantDialog.InventoryAccepted));
                     break;
                 case InstantDialog.FriendshipOffered when message.FromGroup == false:
+                    SendDoNotDisturbReply(message, AgentId, Guid.Empty, false);
                     PublishFriendshipOffer(message, regionHandle);
                     break;
                 case InstantDialog.FriendshipAccepted when message.FromGroup == false:
+                    FormFriendship(message.Sender);
+                    SendOnlineNotification(message.Sender);
                     _events.TryWrite(new FriendshipAcceptedEvent(message.Sender, message.SenderName));
                     break;
                 case InstantDialog.FriendshipDeclinedDeprecated when message.FromGroup == false:
@@ -232,14 +386,51 @@ namespace LibFopSLop.Client
                 case InstantDialog.DoNotDisturb:
                     _events.TryWrite(new DoNotDisturbMessageEvent(message.Sender, message.SenderName, message.Text));
                     break;
+                case InstantDialog.MessageBox or InstantDialog.ConsoleAndChatHistory:
+                    _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation,
+                        message.Dialog, message.Text, string.Empty));
+                    break;
+                case InstantDialog.GotoUrl:
+                    var urlBytes = bucket.Length > 0 && bucket[^1] == 0 ? bucket[..^1] : bucket;
+                    var url = System.Text.Encoding.UTF8.GetString(urlBytes);
+                    _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation,
+                        message.Dialog, message.Text, url));
+                    break;
                 case InstantDialog.TeleportOffer when message.Conversation != Guid.Empty && _teleportOffers.Count < 128:
+                    if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true)
+                    {
+                        break;
+                    }
+                    SendDoNotDisturbReply(message, AgentId, Guid.Empty, false);
+                    var hasLure = SimMessages.TryReadLureBucket(bucket, out var lure);
+                    var (blocked, maturityIncrease) = hasLure ? EvaluateLureAccess(lure.RegionAccess) : (false, false);
+                    if (blocked == true)
+                    {
+                        SendLureReply(message, InstantDialog.Direct, "The Resident cannot visit this region.");
+                        SendLureReply(message, InstantDialog.TeleportDeclined, string.Empty);
+                        _events.TryWrite(new TeleportLureBlockedEvent(message.Sender, message.SenderName, message.Conversation, lure.RegionHandle,
+                            lure.RegionAccess));
+                        break;
+                    }
                     if (_teleportOffers.TryAdd(message.Conversation, message.Sender))
                     {
-                        _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Offer, message.Text));
+                        _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Offer, message.Text)
+                        {
+                            RegionHandle = hasLure ? lure.RegionHandle : 0,
+                            RegionPosition = hasLure ? lure.Position : null,
+                            LookAt = hasLure ? lure.LookAt : null,
+                            RegionAccess = hasLure ? lure.RegionAccess : null,
+                            RequiresMaturityIncrease = maturityIncrease,
+                        });
                     }
 
                     break;
                 case InstantDialog.TeleportRequest:
+                    if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true)
+                    {
+                        break;
+                    }
+                    SendDoNotDisturbReply(message, AgentId, Guid.Empty, false);
                     _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Request, message.Text));
                     break;
                 case InstantDialog.TeleportDeclined:

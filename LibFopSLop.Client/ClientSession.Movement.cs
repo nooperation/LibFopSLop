@@ -23,6 +23,8 @@ namespace LibFopSLop.Client
 
             private MovementControls _heldControls;
             private bool _flying;
+
+            public bool Flying => _flying;
             private bool _repeatNeutral;
             private TimeSpan? _controlsExpire;
             private TimeSpan _headingUpdated;

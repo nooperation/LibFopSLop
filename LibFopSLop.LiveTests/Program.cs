@@ -104,6 +104,7 @@ namespace LibFopSLop.LiveTests
         ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
         ["--feature", "object-buy"] or ["--bots", "2", "--feature", "object-buy"] => (2, "object-buy"),
                 ["--feature", "parcel-read"] or ["--bots", "2", "--feature", "parcel-read"] => (2, "parcel-read"),
+                ["--feature", "land-query"] or ["--bots", "2", "--feature", "land-query"] => (2, "land-query"),
                 ["--feature", "parcel-info"] or ["--bots", "2", "--feature", "parcel-info"] => (2, "parcel-info"),
                 ["--feature", "offline-messages"] or ["--bots", "2", "--feature", "offline-messages"] => (2, "offline-messages"),
                 ["--feature", "asset-upload"] or ["--bots", "2", "--feature", "asset-upload"] => (2, "asset-upload"),
@@ -116,7 +117,10 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "teleport-remote"] or ["--bots", "2", "--feature", "teleport-remote"] => (2, "teleport-remote"),
                 ["--feature", "object-pay-price"] or ["--bots", "2", "--feature", "object-pay-price"] => (2, "object-pay-price"),
                 ["--feature", "object-camera"] or ["--bots", "2", "--feature", "object-camera"] => (2, "object-camera"),
+                ["--feature", "object-undo"] or ["--bots", "2", "--feature", "object-undo"] => (2, "object-undo"),
+                ["--feature", "object-create-ray"] or ["--bots", "2", "--feature", "object-create-ray"] => (2, "object-create-ray"),
                 ["--feature", "smoke-simulators"] or ["--bots", "2", "--feature", "smoke-simulators"] => (2, "smoke-simulators"),
+                ["--feature", "parity-audit"] or ["--bots", "2", "--feature", "parity-audit"] => (2, "parity-audit"),
                 ["--feature", "object-physics"] or ["--bots", "2", "--feature", "object-physics"] => (2, "object-physics"),
                 ["--feature", "object-click-action"] or ["--bots", "2", "--feature", "object-click-action"] => (2, "object-click-action"),
                 ["--feature", "task-inventory-copy"] or ["--bots", "2", "--feature", "task-inventory-copy"] => (2, "task-inventory-copy"),
@@ -147,8 +151,8 @@ namespace LibFopSLop.LiveTests
                 || (locationOverride is not null && string.IsNullOrWhiteSpace(locationOverride) == true))
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
-                    + "|object-inventory-removal|object-touch|object-seating|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance"
+                    + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -221,7 +225,7 @@ namespace LibFopSLop.LiveTests
             }
 
             // Nearby chat is off by default to keep logs quiet; the chat-sensitive features opt back in.
-    var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat";
+    var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit";
     var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: receiveChat)).ToArray();
             if (mutedId is { } muted)
             {
@@ -257,7 +261,7 @@ namespace LibFopSLop.LiveTests
                     or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
                     or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "object-inventory-metadata"
                     or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload" or "personal-task-script" or "personal-task-notecard" or "object-sale-info" or "object-buy"
-                    or "object-drag" or "object-surface" or "object-shape-parameters" or "object-extra-params" or "object-duplicate" or "object-ownership" or "object-properties-family" or "sound-observation" or "object-attach-drop" or "object-media" or "pbr-material" or "object-pay-price" or "object-camera")
+                    or "object-drag" or "object-surface" or "object-shape-parameters" or "object-extra-params" or "object-duplicate" or "object-ownership" or "object-properties-family" or "sound-observation" or "object-attach-drop" or "object-media" or "pbr-material" or "object-pay-price" or "object-camera" or "object-undo" or "object-create-ray")
                 {
                     if (feature is "object-scripts" or "object-script-upload" or "object-script-control" or "object-touch" or "object-seating" or "script-permissions" or "script-dialogs"
                         or "script-permission-revoke" or "script-controls" or "personal-task-script" or "personal-task-notecard" or "sound-observation" or "object-camera")
@@ -277,6 +281,8 @@ namespace LibFopSLop.LiveTests
                     Func<Guid, CancellationToken, Task>? experiment = feature switch
                     {
                         "object-editing" => (id, cancellationToken) => ObjectEditingChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-undo" => (id, cancellationToken) => ObjectUndoChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-create-ray" => (id, cancellationToken) => ObjectCreateRayChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-linking" => (id, cancellationToken) => ObjectLinkingChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-inventory" => (id, cancellationToken) => ObjectInventoryChecks.RunAsync(clients[0], id, cancellationToken),
                         "object-take-copy" => (id, cancellationToken) => ObjectInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
@@ -323,6 +329,10 @@ namespace LibFopSLop.LiveTests
                 {
                     await FeaturesChecks.RunAsync(clients[0], clients[1], token);
                 }
+                else if (feature == "parity-audit")
+                {
+                    await ParityAuditChecks.RunAsync(clients[0], clients[1], token);
+                }
                 else if (feature == "offline-messages")
                 {
                     await OfflineMessageChecks.RunAsync(clients[0], clients[1], token);
@@ -333,6 +343,10 @@ namespace LibFopSLop.LiveTests
                 }                else if (feature == "parcel-read")
                 {
                     await ParcelReadChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "land-query")
+                {
+                    await LandQueryChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "capability-extras")
             {

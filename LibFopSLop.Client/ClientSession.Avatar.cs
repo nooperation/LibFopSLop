@@ -6,12 +6,43 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
+    public sealed record HoverHeightUpdatedEvent(float HoverHeight) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         private uint _avatarLocalId;
         private uint _avatarParentId;
         private uint? _avatarSequence;
         private Vector3? _avatarPosition;
+        private float _hoverHeight;
+
+        internal float HoverHeight => _hoverHeight;
+
+        /// <summary>
+        /// Posts the avatar hover offset through AgentPreferences, matching LLVOAvatarSelf::sendHoverHeight. The
+        /// simulator has no reply body to confirm, so the locally applied value is published after the POST succeeds.
+        /// </summary>
+        public async Task SetHoverHeightAsync(float height, CancellationToken token)
+        {
+            if (float.IsFinite(height) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(height), "Hover height must be finite.");
+            }
+
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["hover_height"] = new LlsdXml.Scalar<double>(height),
+            })));
+            var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+            await WithCapabilityRefreshAsync(context,
+                (grants, ct) => http.SendCapabilityAsync(grants, "AgentPreferences", HttpMethod.Post, ct, body, LlsdXml.MediaType),
+                stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            _hoverHeight = height;
+            _events.TryWrite(new HoverHeightUpdatedEvent(height));
+        }
 
         private void ObserveAvatar(Packet packet, LoginData login)
         {

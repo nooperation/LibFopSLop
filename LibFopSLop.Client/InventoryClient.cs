@@ -302,12 +302,30 @@ namespace LibFopSLop.Client
             return GetConnectedSession().FetchInventoryItemDetailsAsync(itemId, source, cancellationToken);
         }
 
+        /// <summary>Creates an arbitrary asset/inventory type pair, optionally with a transaction id, next-owner mask and inventory subtype.</summary>
+        public Task<InventoryItem> CreateItemAsync(Guid folderId, string name, string description, byte assetType, byte inventoryType,
+            Guid? transactionId = null, uint nextOwnerMask = 0x7FFFFFFF, byte inventorySubtype = 0, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(description);
+            return GetConnectedSession().CreateGenericInventoryItemAsync(folderId, name, description, assetType, inventoryType,
+                transactionId, nextOwnerMask, inventorySubtype, cancellationToken);
+        }
+
         /// <summary>Copies a base item into ordinary personal inventory and returns the new item after simulator and AIS confirmation.</summary>
         public Task<InventoryItem> CopyItemAsync(Guid itemId, Guid destinationFolderId, InventorySource source = InventorySource.Personal, CancellationToken cancellationToken = default)
         {
+            return GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, cancellationToken);
+        }
+
+        /// <summary>Copies a base item with a caller-supplied NewName, matching the viewer's rename-on-copy.</summary>
+        public Task<InventoryItem> CopyItemAsync(Guid itemId, Guid destinationFolderId, InventorySource source, string newName, CancellationToken cancellationToken = default)
+        {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
-            return GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, cancellationToken);
+            ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+            return GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, newName, cancellationToken);
         }
 
         /// <summary>Moves a personal base item and verifies its updated parent. Can restore a trashed item into ordinary personal inventory.</summary>
@@ -316,6 +334,16 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
             return GetConnectedSession().MoveInventoryItemAsync(itemId, destinationFolderId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends one batched MoveInventoryItem with optional per-row renames. The simulator echoes accepted rows as
+        /// InventoryItemsMovedEvent; use MoveItemAsync when an AIS parent read-back is required.
+        /// </summary>
+        public Task MoveItemsAsync(IReadOnlyList<InventoryMovedItem> moves, bool stamp = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(moves);
+            return GetConnectedSession().MoveInventoryItemsAsync(moves, stamp, cancellationToken);
         }
 
         /// <summary>Moves a personal base item into Trash without deleting the item or links to it.</summary>

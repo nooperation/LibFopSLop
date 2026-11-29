@@ -51,6 +51,21 @@ namespace LibFopSLop.Tests
             }
         }
 
+        /// <summary>Waits for one message, returning null when the bounded wait expires without it.</summary>
+        public async Task<Packet?> TryExpectAsync(MessageId message, TimeSpan wait, CancellationToken token)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(wait);
+            try
+            {
+                return await ExpectAsync(message, timeout.Token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == false)
+            {
+                return null;
+            }
+        }
+
         public void Dispose()
         {
             _incoming.Writer.TryComplete();
@@ -162,7 +177,7 @@ namespace LibFopSLop.Tests
                 return () => callback(state);
             }
 
-            public void Dispose()
+        public void Dispose()
             {
                 lock (clock._gate)
                 {

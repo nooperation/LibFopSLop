@@ -7,7 +7,7 @@ namespace LibFopSLop.Protocol.Wire
         {
             message = default;
             var reader = new FieldReader(body);
-            if (reader.TryGuid(out _) == false
+            if (reader.TryGuid(out var agentId) == false
                 || reader.TryGuid(out _) == false
                 || reader.TryGuid(out var transactionId) == false
                 || reader.TryString8(out var method) == false
@@ -33,10 +33,11 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            message = new SimGenericMessage(transactionId, method, invoice, Array.AsReadOnly(parameters));
+            message = new SimGenericMessage(agentId, transactionId, method, invoice, Array.AsReadOnly(parameters));
             return true;
         }
     }
 
-    internal readonly record struct SimGenericMessage(Guid TransactionId, string Method, Guid Invoice, IReadOnlyList<string> Parameters);
+    internal readonly record struct SimGenericMessage(Guid AgentId, Guid TransactionId, string Method, Guid Invoice,
+        IReadOnlyList<string> Parameters);
 }

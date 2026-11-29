@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using System.Xml.Linq;
 using LibFopSLop.Client;
@@ -68,7 +69,7 @@ namespace LibFopSLop.Tests
                 using var events = client.Subscribe<ObjectMaterialOverrideEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var texture = Guid.Parse("eeee1111-2222-3333-4444-555555555555");
-                var notation = $$"""{id:i9,te:[i0,i3],od:[{bc:[r1,r0.5,r0.25,r1],mf:r0.75,rf:r0.5,tex:[u"{{texture:D}}"]},{ec:[r0,r1,r0,r1]}]}""";
+                var notation = $$"""{id:i9,te:[i0,i3],od:[{bc:[r1,r0.5,r0.25,r1],mf:r0.75,rf:r0.5,tex:[u"{{texture:D}}"],am:i2,ac:r0.4,ds:true,ti:[{o:[r0.1,r0.2],s:[r2,r3],r:r1.5},!]},{ec:[r0,r1,r0,r1]}]}""";
                 grid.Simulator.Send(MessageId.GenericStreamingMessage, 105,
                     StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, notation), PacketFlags.None);
                 var update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(reader, item => item.LocalId == 9);
@@ -77,8 +78,19 @@ namespace LibFopSLop.Tests
                 Assert.Equal(texture, Assert.Single(update.Faces[0].Textures));
                 Assert.Equal(new[] { 1d, 0.5, 0.25, 1 }, update.Faces[0].BaseColor);
                 Assert.Equal(0.75, update.Faces[0].MetallicFactor);
+                Assert.Equal(2, update.Faces[0].AlphaMode);
+                Assert.Equal(0.4, update.Faces[0].AlphaCutoff);
+                Assert.True(update.Faces[0].DoubleSided);
+                Assert.Equal(2, update.Faces[0].TextureTransforms.Count);
+                Assert.Equal(new[] { 0.1, 0.2 }, update.Faces[0].TextureTransforms[0].Offset);
+                Assert.Equal(new[] { 2d, 3 }, update.Faces[0].TextureTransforms[0].Scale);
+                Assert.Equal(1.5, update.Faces[0].TextureTransforms[0].Rotation);
+                Assert.Empty(update.Faces[0].TextureTransforms[1].Offset);
+                Assert.Null(update.Faces[0].TextureTransforms[1].Rotation);
                 Assert.Equal(3, update.Faces[1].Face);
                 Assert.Null(update.Faces[1].MetallicFactor);
+                Assert.Null(update.Faces[1].AlphaMode);
+                Assert.Null(update.Faces[1].DoubleSided);
 
                 // An unknown streaming method and a malformed notation payload are ignored.
                 grid.Simulator.Send(MessageId.GenericStreamingMessage, 106, StreamingBody(0x1234, notation), PacketFlags.None);
@@ -89,6 +101,78 @@ namespace LibFopSLop.Tests
             }
             finally
             {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MaterialOverrideStateReplacesEveryFaceAndIsRegionScoped()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var objects = client.Subscribe<ObjectChangedEvent>();
+                using var events = client.Subscribe<ObjectMaterialOverrideEvent>();
+                await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var eventReader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
+                    ObjectFull(9, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.LocalId == 9);
+
+                var first = $$"""{id:i9,te:[i0,i1],od:[{mf:r0.2},{rf:r0.8}]}""";
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 121,
+                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, first), PacketFlags.None);
+                var update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 9);
+                Assert.Equal(s_objectId, update.ObjectId);
+                Assert.Equal(GridFixture.RegionHandle, update.RegionHandle);
+                Assert.Equal(new[] { 0, 1 }, update.Faces.Select(face => face.Face));
+                var cached = client.Objects.GetMaterialOverride(s_objectId);
+                Assert.NotNull(cached);
+                Assert.Equal(2, cached.Faces.Count);
+
+                // The viewer replaces the whole override list: faces absent from "te" are reset.
+                var replacement = $$"""{id:i9,te:[i3],od:[{ec:[r0,r0.5,r1,r1]}]}""";
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 122,
+                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, replacement), PacketFlags.None);
+                update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 9);
+                Assert.Equal(3, Assert.Single(update.Faces).Face);
+                cached = client.Objects.GetMaterialOverride(GridFixture.RegionHandle, 9);
+                Assert.NotNull(cached);
+                Assert.Equal(3, Assert.Single(cached.Faces).Face);
+
+                // An empty "te" array is the viewer's full clear and removes the cached entry.
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 123,
+                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i9,te:[],od:[]}"""), PacketFlags.None);
+                update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 9);
+                Assert.Empty(update.Faces);
+                Assert.Null(client.Objects.GetMaterialOverride(s_objectId));
+
+                // A child region's override is keyed by its own handle and resolves its own object id.
+                grid.Simulator.Send(MessageId.EnableSimulator, 124, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var neighborObject = Guid.Parse("12345678-1234-5678-1234-123456789abd");
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 125,
+                    ObjectFull(9, neighborObject, new Vector3(4, 5, 6), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == neighborObject);
+                grid.Neighbor.Send(MessageId.GenericStreamingMessage, 126,
+                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i9,te:[i2],od:[{am:i1}]}"""), PacketFlags.None);
+                update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal(neighborObject, update.ObjectId);
+                Assert.Equal(2, Assert.Single(update.Faces).Face);
+                Assert.Equal(1, Assert.Single(update.Faces).AlphaMode);
+                Assert.Equal(neighborObject, client.Objects.GetMaterialOverride(update.RegionHandle, 9)?.ObjectId);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
                 grid.Simulator.ClosePeer();
             }
         }

@@ -34,6 +34,11 @@ namespace LibFopSLop.Client
             }
 
             var reservedSelfSlot = _avatarAnimationPackets.ContainsKey(login.Agent) == true ? 0 : 1;
+            // LLViewerMessage::process_avatar_animation drops updates whose sender has no known avatar object.
+            if (avatarId != login.Agent && _scene.IsKnownAvatar(avatarId) == false)
+            {
+                return;
+            }
             if (avatarId != login.Agent
                 && _avatarAnimationPackets.ContainsKey(avatarId) == false
                 && _avatarAnimationPackets.Count >= AnimationAvatarCapacity - reservedSelfSlot)

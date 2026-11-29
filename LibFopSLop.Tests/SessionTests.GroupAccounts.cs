@@ -39,6 +39,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(3, summary.NonExemptMembers);
                 Assert.Equal("2026-01-01", summary.StartDate);
                 Assert.Equal("2026-02-01", summary.LastTaxDate);
+                Assert.Equal(GridFixture.Agent, summary.AgentId);
             }
             finally
             {
@@ -47,7 +48,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task GroupAccountDetailsRejectAnotherIntervalAndPublishUnsolicitedReplies()
+        public async Task GroupAccountDetailsRejectAnotherIntervalAndIgnoreUnsolicitedReplies()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -57,21 +58,20 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                using var events = client.Subscribe<GroupAccountDetailsReceivedEvent>();
-                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var requesting = client.Groups.GetAccountDetailsAsync(group, 1, 1, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.GroupAccountDetailsRequest, token);
                 Assert.Equal(1, BitConverter.ToInt32(request.Body, 64));
                 Assert.Equal(1, BitConverter.ToInt32(request.Body, 68));
                 var requestId = new Guid(request.Body.AsSpan(48, 16), bigEndian: true);
 
-                // An unsolicited reply for the same group publishes an event and leaves the pending read alone.
+                // The viewer keys replies by pending request ID and drops a reply for another request, even for the same group.
                 grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 105,
                     GroupAccountDetailsBody(group, Guid.NewGuid(), 1, 1, [("Other", 5)]));
-                var observed = await ExpectEventAsync<GroupAccountDetailsReceivedEvent>(reader, item => item.Details.GroupId == group);
-                Assert.Equal(5, observed.Details.Total);
+                grid.Simulator.Send(MessageId.StartPingCheck, 106, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.False(requesting.IsCompleted);
 
-                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 106,
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 107,
                     GroupAccountDetailsBody(group, requestId, 1, 1, [("Tier payment", -100), ("Land use fee", -25)]));
                 var details = await requesting;
                 Assert.Equal(-125, details.Total);
@@ -158,7 +158,56 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Groups.GetAccountSummaryAsync(Guid.Empty, 7, 0, token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Groups.GetAccountSummaryAsync(GridFixture.Agent, 2, 0, token));
-                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Groups.GetAccountDetailsAsync(GridFixture.Agent, 7, 2, token));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Groups.GetAccountDetailsAsync(GridFixture.Agent, 7, 9, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupAccountLaterPagesArePublishedAfterTheFirstAwaitCompletes()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var group = Guid.Parse("55555555-2222-3333-4444-888888888888");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var detailsEvents = client.Subscribe<GroupAccountDetailsReceivedEvent>();
+            using var transactionEvents = client.Subscribe<GroupAccountTransactionsReceivedEvent>();
+            await using var detailReader = detailsEvents.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var transactionReader = transactionEvents.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var transactions = client.Groups.GetAccountTransactionsAsync(group, 30, 0, token);
+                var transactionRequest = await grid.Simulator.ExpectAsync(MessageId.GroupAccountTransactionsRequest, token);
+                var transactionId = new Guid(transactionRequest.Body.AsSpan(48, 16), bigEndian: true);
+                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105,
+                    GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T1", "User", 1, "First", 10)]));
+                Assert.Single((await transactions).Rows);
+                await ExpectEventAsync<GroupAccountTransactionsReceivedEvent>(transactionReader, _ => true);
+                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 106,
+                    GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T2", "User", 1, "Second", 20)]));
+                var secondPage = await ExpectEventAsync<GroupAccountTransactionsReceivedEvent>(transactionReader, item => item.Transactions.Rows.Count == 2);
+                Assert.Equal(2, secondPage.Transactions.Rows.Count);
+                Assert.Equal("Second", secondPage.Transactions.Rows[1].Item);
+
+                var details = client.Groups.GetAccountDetailsAsync(group, 30, 0, token);
+                var detailRequest = await grid.Simulator.ExpectAsync(MessageId.GroupAccountDetailsRequest, token);
+                var detailId = new Guid(detailRequest.Body.AsSpan(48, 16), bigEndian: true);
+                var firstDetails = GroupAccountDetailsBody(group, detailId, 30, 0, [("First page", 5)]);
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 107, firstDetails);
+                Assert.Single((await details).Rows);
+                await ExpectEventAsync<GroupAccountDetailsReceivedEvent>(detailReader, _ => true);
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 108,
+                    GroupAccountDetailsBody(group, Guid.NewGuid(), 30, 0, [("Wrong request", 99)]));
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 109,
+                    GroupAccountDetailsBody(group, detailId, 30, 0, [("Second page", 7)]));
+                var detailPage = await ExpectEventAsync<GroupAccountDetailsReceivedEvent>(detailReader,
+                    item => item.Details.Rows.Any(row => row.Description == "Second page"));
+                Assert.Equal(detailId, detailPage.Details.RequestId);
             }
             finally
             {

@@ -24,12 +24,13 @@ namespace LibFopSLop.Client
             try
             {
                 var before = await ReadInventoryManagementFolderAsync(folderId, ct).ConfigureAwait(false);
-                var properties = await Objects.EnsureOwnedAsync(objectId, ct).ConfigureAwait(false);
+                // LLPermissions::allowTransferTo plus the object effective permCopy gate, which also admits a
+                // transferable and copyable object owned by another resident.
+                var properties = await Objects.GetPropertiesAsync(objectId, ct).ConfigureAwait(false);
                 var state = await Objects.GetStateAsync(objectId, ct).ConfigureAwait(false);
                 if (state.ParentLocalId != 0
-                    || state.RegionHandle != context.Movement.RegionHandle
                     || (state.Flags & ObjectFlags.CanCopy) == 0
-                    || (properties.OwnerMask & (uint)ObjectPermissionBits.Copy) == 0)
+                    || (properties.OwnerId != AgentId && (properties.OwnerMask & (uint)ObjectPermissionBits.Transfer) == 0))
                 {
                     throw new ObjectException("OwnedCopyableWorldRootRequired", objectId);
                 }
@@ -44,7 +45,7 @@ namespace LibFopSLop.Client
                 {
                     var login = _login!;
                     var body = SimMessages.TakeObjectCopy(login.Agent, login.Session, Guid.Empty, state.LocalId, folderId, transactionId);
-                    await QueueObjectPacketAsync(MessageId.DeRezObject, body, ct).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(objectId, MessageId.DeRezObject, body, ct).ConfigureAwait(false);
                     using var timeout = new CancellationTokenSource(s_inventoryWriteTimeout, _services.Time);
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
                     try

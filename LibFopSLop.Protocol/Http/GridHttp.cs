@@ -212,7 +212,7 @@ namespace LibFopSLop.Protocol.Http
             }
         }
 
-        private async Task<(byte[] Body, int Status, string? MediaType)> SendAsync(HttpRequestMessage request, string? accept,
+        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location)> SendAsync(HttpRequestMessage request, string? accept,
             CancellationToken ct, bool headersOnly = false, bool allowRedirect = false)
         {
             if (accept is not null)
@@ -239,7 +239,7 @@ namespace LibFopSLop.Protocol.Http
                     if (allowRedirect == true)
                     {
                         // Some capabilities redirect to a page the viewer reads through the Location header.
-                        return ([], status, null);
+                        return ([], status, null, response.Headers.Location);
                     }
 
                     throw new GridException(GridErrorCode.RedirectNotSupported, httpStatus: status);
@@ -253,12 +253,12 @@ namespace LibFopSLop.Protocol.Http
                 var mediaType = response.Content.Headers.ContentType?.MediaType;
                 if (headersOnly)
                 {
-                    return ([], status, mediaType);
+                    return ([], status, mediaType, response.Headers.Location);
                 }
 
                 await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token).ConfigureAwait(false);
                 var body = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
-                return (body, status, mediaType);
+                return (body, status, mediaType, response.Headers.Location);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

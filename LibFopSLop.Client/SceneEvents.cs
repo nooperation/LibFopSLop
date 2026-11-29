@@ -20,11 +20,13 @@ namespace LibFopSLop.Client
     /// <summary>Every tracked entity was dropped because the agent changed region.</summary>
     public sealed record SceneClearedEvent(ulong RegionHandle) : ClientEvent;
 
-    internal sealed class SceneTracker(Action<ClientEvent> publish)
+    internal sealed class SceneTracker(Func<Guid> getSelfAgent, Action<ClientEvent> publish)
     {
         private const int Capacity = 32768;
-        private readonly Dictionary<uint, TrackedEntity> _entities = [];
-        private readonly Dictionary<uint, uint> _killed = [];
+        // Local ids are unique only within one simulator, so each tracked row is keyed with its region handle.
+        private readonly Dictionary<(ulong Region, uint LocalId), TrackedEntity> _entities = [];
+        private readonly Dictionary<(ulong Region, uint LocalId), uint> _killed = [];
+        private readonly Dictionary<Guid, (ulong Region, uint LocalId)> _avatars = [];
         private bool _reportedLimit;
 
         /// <summary>Drops every tracked entity when the agent moves to another region.</summary>
@@ -32,6 +34,7 @@ namespace LibFopSLop.Client
         {
             _entities.Clear();
             _killed.Clear();
+            _avatars.Clear();
             _reportedLimit = false;
             publish(new SceneClearedEvent(region));
         }
@@ -54,7 +57,8 @@ namespace LibFopSLop.Client
                     {
                         foreach (var delta in deltas)
                         {
-                            if (_entities.TryGetValue(delta.Id, out var prior) && prior.IsAvatar == delta.IsAvatar && IsNewer(packet.Sequence, prior.Sequence))
+                            if (_entities.TryGetValue((region, delta.Id), out var prior) && prior.IsAvatar == delta.IsAvatar
+                                && IsNewer(packet.Sequence, prior.Sequence))
                             {
                                 Apply(prior, prior.Entity with { Position = delta.Position }, delta.IsAvatar, packet.Sequence, full: false);
                             }
@@ -63,19 +67,20 @@ namespace LibFopSLop.Client
 
                     break;
                 case MessageId.KillObject:
-                    ObserveKills(packet);
+                    ObserveKills(packet, region);
                     break;
             }
         }
 
         private void ObserveFull(ulong region, uint sequence, SimSceneObject entry)
         {
-            if (entry.Id == Guid.Empty || entry.LocalId == 0 || (_killed.TryGetValue(entry.LocalId, out var killed) && IsNewer(sequence, killed) == false))
+            var key = (region, entry.LocalId);
+            if (entry.Id == Guid.Empty || entry.LocalId == 0 || (_killed.TryGetValue(key, out var killed) && IsNewer(sequence, killed) == false))
             {
                 return;
             }
 
-            _entities.TryGetValue(entry.LocalId, out var previous);
+            _entities.TryGetValue(key, out var previous);
             if (previous is not null && IsNewer(sequence, previous.Sequence) == false)
             {
                 return;
@@ -83,11 +88,12 @@ namespace LibFopSLop.Client
 
             if (previous is not null && previous.Entity.Id != entry.Id)
             {
+                _avatars.Remove(previous.Entity.Id);
                 Publish(SceneChange.Removed, previous.Entity, null, previous.IsAvatar);
                 previous = null;
             }
 
-            if (previous is null && _entities.ContainsKey(entry.LocalId) == false && _entities.Count >= Capacity)
+            if (previous is null && _entities.ContainsKey(key) == false && _entities.Count >= Capacity)
             {
                 if (_reportedLimit == false)
                 {
@@ -98,7 +104,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _killed.Remove(entry.LocalId);
+            _killed.Remove(key);
             var position = entry.Position;
             if (position is null && previous?.Entity.ParentLocalId == entry.ParentId)
             {
@@ -110,7 +116,15 @@ namespace LibFopSLop.Client
 
         private void Apply(TrackedEntity? previous, SceneEntity entity, bool avatar, uint sequence, bool full)
         {
-            _entities[entity.LocalId] = new TrackedEntity(entity, avatar, sequence);
+            _entities[(entity.RegionHandle, entity.LocalId)] = new TrackedEntity(entity, avatar, sequence);
+            if (avatar == true && entity.Id != Guid.Empty)
+            {
+                _avatars[entity.Id] = (entity.RegionHandle, entity.LocalId);
+            }
+            else
+            {
+                _avatars.Remove(entity.Id);
+            }
             if (previous is null)
             {
                 Publish(SceneChange.Added, entity, null, avatar);
@@ -128,7 +142,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void ObserveKills(Packet packet)
+        private void ObserveKills(Packet packet, ulong region)
         {
             var body = packet.Body.AsSpan();
             if (body.IsEmpty || body.Length != 1 + body[0] * sizeof(uint))
@@ -139,27 +153,42 @@ namespace LibFopSLop.Client
             for (var offset = 1; offset < body.Length; offset += sizeof(uint))
             {
                 var localId = BinaryPrimitives.ReadUInt32LittleEndian(body[offset..]);
-                if (_entities.TryGetValue(localId, out var prior) && IsNewer(packet.Sequence, prior.Sequence) == false)
+                var key = (region, localId);
+                if (_entities.TryGetValue(key, out var self) && self.IsAvatar == true
+                    && self.Entity.Id == getSelfAgent() && self.Entity.Id != Guid.Empty)
+                {
+                    // LLViewerObjectList::killObject ignores the agent's own avatar row.
+                    continue;
+                }
+
+                if (_entities.TryGetValue(key, out var prior) && IsNewer(packet.Sequence, prior.Sequence) == false)
                 {
                     continue;
                 }
 
-                if (_killed.TryGetValue(localId, out var previousKill) && IsNewer(packet.Sequence, previousKill) == false)
+                if (_killed.TryGetValue(key, out var previousKill) && IsNewer(packet.Sequence, previousKill) == false)
                 {
                     continue;
                 }
 
-                if (_killed.Count >= Capacity && _killed.ContainsKey(localId) == false)
+                if (_killed.Count >= Capacity && _killed.ContainsKey(key) == false)
                 {
                     _killed.Remove(_killed.Keys.First());
                 }
 
-                _killed[localId] = packet.Sequence;
-                if (_entities.Remove(localId, out var removed))
+                _killed[key] = packet.Sequence;
+                if (_entities.Remove(key, out var removed))
                 {
+                    _avatars.Remove(removed.Entity.Id);
                     Publish(SceneChange.Removed, removed.Entity, null, removed.IsAvatar);
                 }
             }
+        }
+
+        /// <summary>True when the scene tracker has observed an avatar row for this agent id.</summary>
+        public bool IsKnownAvatar(Guid id)
+        {
+            return id != Guid.Empty && _avatars.ContainsKey(id);
         }
 
         private void Publish(SceneChange change, SceneEntity entity, SceneEntity? previous, bool avatar)

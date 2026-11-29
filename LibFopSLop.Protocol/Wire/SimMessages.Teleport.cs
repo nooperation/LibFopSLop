@@ -3,8 +3,12 @@ using System.Numerics;
 namespace LibFopSLop.Protocol.Wire
 {
     public sealed record SimLocalTeleport(Guid AgentId, uint LocationId, Vector3 Position, Vector3 LookAt, uint Flags);
+    public sealed record SimTeleportAlert(string Message, string ExtraParameters);
+
     public sealed record SimTeleportFailure(Guid AgentId, string Reason)
     {
+        public IReadOnlyList<SimTeleportAlert> Alerts { get; init; } = Array.Empty<SimTeleportAlert>();
+
         public override string ToString()
         {
             return nameof(SimTeleportFailure);
@@ -45,6 +49,7 @@ namespace LibFopSLop.Protocol.Wire
             {
                 return false;
             }
+            var alertRows = new List<SimTeleportAlert>();
             if (reader.AtEnd == false)
             {
                 if (reader.TryBlockCount(out var alerts) == false)
@@ -53,17 +58,19 @@ namespace LibFopSLop.Protocol.Wire
                 }
                 for (var index = 0; index < alerts; index++)
                 {
-                    if (reader.TryString8(out var ignoredMessageId) == false || reader.TryString8(out var ignoredExtraParameters) == false)
+                    if (reader.TryString8(out var messageId) == false || reader.TryString8(out var extraParameters) == false)
                     {
                         return false;
                     }
+
+                    alertRows.Add(new SimTeleportAlert(messageId, extraParameters));
                 }
             }
             if (reader.AtEnd == false)
             {
                 return false;
             }
-            failure = new SimTeleportFailure(agent, reason);
+            failure = new SimTeleportFailure(agent, reason) { Alerts = alertRows.AsReadOnly() };
             return true;
         }
     }

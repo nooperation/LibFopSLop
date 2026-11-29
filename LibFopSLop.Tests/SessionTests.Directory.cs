@@ -28,7 +28,7 @@ namespace LibFopSLop.Tests
                 var flags = BitConverter.ToUInt32(request.Body, 49 + textSize);
                 Assert.True((flags & DirFindFlags.People) != 0);
                 Assert.True((flags & DirFindFlags.Online) != 0);
-                Assert.Equal(DirFindFlags.IncludeNewViewer, flags & DirFindFlags.IncludeNewViewer);
+                Assert.Equal(0u, flags & DirFindFlags.IncludeNewViewer);
                 Assert.Equal(10, BitConverter.ToInt32(request.Body, 53 + textSize));
 
                 var personId = new Guid("77777777-6666-5555-4444-333333333333");
@@ -142,6 +142,64 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task DirEventsQueryBuildsTheViewerDateCategoryPrefix()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var flags = DirFindFlags.DateEvents | DirFindFlags.IncludePg | DirFindFlags.IncludeMature;
+                var searching = client.Directory.FindEventsAsync("music", "u", 3, flags, cancellationToken: token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.DirFindQuery, token);
+                var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
+                var textSize = request.Body[48];
+                Assert.Equal("u|3|music", System.Text.Encoding.UTF8.GetString(request.Body, 49, textSize - 1));
+                Assert.Equal(flags, BitConverter.ToUInt32(request.Body, 49 + textSize));
+                grid.Simulator.Send(MessageId.DirEventsReply, 106,
+                    EventsReplyBody(GridFixture.Agent, queryId, [], [0x2u]));
+                Assert.Empty(await searching);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task DirPlacesStatusOnlyReplyIsPublishedAndMaturityFlagsAreAccepted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var statuses = client.Subscribe<DirectoryQueryStatusEvent>();
+            await using var reader = statuses.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var flags = DirFindFlags.IncludePg | DirFindFlags.IncludeMature | DirFindFlags.IncludeAdult | DirFindFlags.DwellSort;
+                var searching = client.Directory.FindPlacesAsync("banned", flags, cancellationToken: token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.DirPlacesQuery, token);
+                var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
+                var textSize = request.Body[48];
+                Assert.Equal(flags, BitConverter.ToUInt32(request.Body, 49 + textSize));
+                grid.Simulator.Send(MessageId.DirPlacesReply, 106,
+                    PlacesReplyBody(GridFixture.Agent, queryId, [], [0x2u]), PacketFlags.Reliable);
+                var status = await ExpectEventAsync<DirectoryQueryStatusEvent>(reader,
+                    item => item.QueryId == queryId && item.Kind == DirectoryQueryKind.Places);
+                Assert.Equal([0x2u], status.Statuses);
+                Assert.Empty(await searching);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task DirClassifiedQuerySendsPackedFlagsAndPairsRowsWithStatuses()
         {
             using var deadline = Watchdog();
@@ -159,10 +217,10 @@ namespace LibFopSLop.Tests
                 var textSize = request.Body[48];
                 Assert.Equal("music", System.Text.Encoding.UTF8.GetString(request.Body, 49, textSize - 1));
                 var offset = 49 + textSize;
-                Assert.Equal((byte)(ClassifiedFlags.QueryIncludePg | ClassifiedFlags.QueryIncludeAdult | ClassifiedFlags.Mature),
-                    request.Body[offset]);
-                Assert.Equal(7u, BitConverter.ToUInt32(request.Body, offset + 1));
-                Assert.Equal(0, BitConverter.ToInt32(request.Body, offset + 5));
+                Assert.Equal((uint)(ClassifiedFlags.QueryIncludePg | ClassifiedFlags.QueryIncludeAdult | ClassifiedFlags.Mature),
+                    BitConverter.ToUInt32(request.Body, offset));
+                Assert.Equal(7u, BitConverter.ToUInt32(request.Body, offset + 4));
+                Assert.Equal(0, BitConverter.ToInt32(request.Body, offset + 8));
 
                 grid.Simulator.Send(MessageId.DirClassifiedReply, 107, ClassifiedReplyBody(GridFixture.Agent, queryId,
                     [("Live Music", 0x20, 1_700_000_000u, 1_700_086_400u, 50)], [0x8u]), PacketFlags.Reliable);

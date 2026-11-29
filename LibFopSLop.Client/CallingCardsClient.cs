@@ -35,6 +35,13 @@ namespace LibFopSLop.Client
             return Task.FromResult(transaction);
         }
 
+        /// <summary>Accepts an observed offer into the resolved calling-card folder (folder type 2), like the viewer.</summary>
+        public Task AcceptAsync(Guid transactionId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(transactionId, Guid.Empty);
+            return _client.GetConnectedSession().AcceptCallingCardAsync(transactionId, null, regionHandle: 0, cancellationToken);
+        }
+
         /// <summary>Accepts an observed offer into the given calling-card folder (folder type 2).</summary>
         public Task AcceptAsync(Guid transactionId, Guid folderId, CancellationToken cancellationToken = default)
         {
@@ -65,6 +72,8 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Guid> _callingCardSources = new();
+
         internal void OfferCallingCard(Guid resident, Guid transactionId, CancellationToken token)
         {
             var login = _login!;
@@ -72,24 +81,33 @@ namespace LibFopSLop.Client
                 SimMessages.OfferCallingCard(login.Agent, login.Session, resident, transactionId), true, false, token);
         }
 
-        internal Task AcceptCallingCardAsync(Guid transactionId, Guid folderId, ulong regionHandle, CancellationToken token)
+        internal Task AcceptCallingCardAsync(Guid transactionId, Guid? folderId, ulong regionHandle, CancellationToken token)
         {
             var login = _login!;
-            var body = SimMessages.AcceptCallingCard(login.Agent, login.Session, transactionId, folderId);
+            var folder = folderId ?? CallingCardFolder();
+            var body = SimMessages.AcceptCallingCard(login.Agent, login.Session, transactionId, folder);
             return QueuePacketToRegionAsync(regionHandle, MessageId.AcceptCallingCard, body, reliable: true, token: token);
         }
 
-        internal Task DeclineCallingCardAsync(Guid transactionId, ulong regionHandle, CancellationToken token)
+        internal async Task DeclineCallingCardAsync(Guid transactionId, ulong regionHandle, CancellationToken token)
         {
             var login = _login!;
             var body = SimMessages.DeclineCallingCard(login.Agent, login.Session, transactionId);
-            return QueuePacketToRegionAsync(regionHandle, MessageId.DeclineCallingCard, body, reliable: true, token: token);
+            await QueuePacketToRegionAsync(regionHandle, MessageId.DeclineCallingCard, body, reliable: true, token: token).ConfigureAwait(false);
+            if (_doNotDisturb == true && _callingCardSources.TryRemove(transactionId, out var source) == true && source != Guid.Empty)
+            {
+                var reply = new SimInstantMessage(login.Agent, source, SimMessages.DirectConversation(login.Agent, source),
+                    InstantDialog.DoNotDisturb, _accountName, _doNotDisturbResponse, false);
+                _chatInFlight.Add(_circuit.Send(MessageId.ImprovedInstantMessage,
+                    SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now));
+            }
         }
 
         private void ObserveCallingCardOffer(Packet packet, ulong regionHandle)
         {
             if (SimMessages.TryReadOfferCallingCard(packet.Body, out var offer) == true)
             {
+                _callingCardSources[offer.TransactionId] = offer.SourceId;
                 _events.TryWrite(new CallingCardOfferedEvent(offer.SourceId, offer.TransactionId) { SourceRegionHandle = regionHandle });
             }
         }

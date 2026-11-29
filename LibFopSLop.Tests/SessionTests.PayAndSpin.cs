@@ -87,6 +87,47 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task SpinDeltasComposeOntoTheCapturedRootRotation()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+
+                await client.Objects.StartSpinAsync(s_objectId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSpinStart, token);
+                var first = await client.Objects.SpinByAsync(s_objectId, MathF.PI / 2, 0, Vector3.UnitX, token);
+                var yawUpdate = await grid.Simulator.ExpectAsync(MessageId.ObjectSpinUpdate, token);
+                Assert.Equal(0.7071f, BitConverter.ToSingle(yawUpdate.Body, 56), 3);
+                Assert.Equal(0.7071f, first.W, 3);
+
+                var second = await client.Objects.SpinByAsync(s_objectId, 0, MathF.PI / 2, Vector3.UnitX, token);
+                var pitchUpdate = await grid.Simulator.ExpectAsync(MessageId.ObjectSpinUpdate, token);
+                Assert.Equal(0.5f, BitConverter.ToSingle(pitchUpdate.Body, 48), 3);
+                Assert.Equal(0.5f, BitConverter.ToSingle(pitchUpdate.Body, 52), 3);
+                Assert.Equal(0.5f, BitConverter.ToSingle(pitchUpdate.Body, 56), 3);
+                Assert.Equal(0.5f, second.W, 3);
+
+                await client.Objects.StopSpinAsync(s_objectId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSpinStop, token);
+                await Assert.ThrowsAsync<ObjectException>(() => client.Objects.SpinByAsync(s_objectId, 0.1f, 0,
+                    Vector3.UnitX, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task CameraFollowPropertiesAndConstraintAreTracked()
         {
             using var deadline = Watchdog();

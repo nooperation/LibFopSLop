@@ -8,6 +8,103 @@ namespace LibFopSLop.Tests
     public sealed partial class SessionTests
     {
         [Fact]
+        public async Task DefaultObjectPermissionsPostViewerMasksAndRetryAfterFiveSeconds()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var permissionAttempts = 0;
+            var masks = new List<(int Group, int Everyone, int NextOwner)>();
+            grid.PreferencesHandler = async (request, ct) =>
+            {
+                var document = System.Xml.Linq.XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
+                if (document.Descendants("key").Any(key => key.Value == "hover_height") == true)
+                {
+                    return GridFixture.Ok("");
+                }
+
+                permissionAttempts++;
+                if (permissionAttempts == 1)
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError);
+                }
+
+                var values = document.Descendants("integer").Select(element => int.Parse(element.Value)).ToArray();
+                masks.Add((values[0], values[1], values[2]));
+                return GridFixture.Ok("");
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updated = client.Subscribe<DefaultObjectPermissionsUpdatedEvent>();
+            await using var reader = updated.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var setting = client.Agent.SetDefaultObjectPermissionsAsync(ObjectPermissionBits.Copy,
+                    ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer, ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer, token);
+                while (grid.Clock.HasOneShotTimer(TimeSpan.FromSeconds(5)) == false)
+                {
+                    token.ThrowIfCancellationRequested();
+                    await Task.Yield();
+                }
+                grid.Clock.Advance(TimeSpan.FromSeconds(5));
+                await setting;
+                Assert.Equal(2, permissionAttempts);
+                var posted = Assert.Single(masks);
+                Assert.Equal((int)ObjectPermissionBits.Copy, posted.Group);
+                Assert.Equal((int)(ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer), posted.Everyone);
+                Assert.Equal((int)(ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer), posted.NextOwner);
+                var result = await ExpectEventAsync<DefaultObjectPermissionsUpdatedEvent>(reader, _ => true);
+                Assert.Equal(ObjectPermissionBits.Copy, result.Group);
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Agent.SetDefaultObjectPermissionsAsync(
+                    ObjectPermissionBits.Move, ObjectPermissionBits.None, ObjectPermissionBits.Copy, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task HoverHeightSetterPostsTheViewerBodyAndPublishesTheAppliedValue()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var posted = new System.Collections.Concurrent.ConcurrentQueue<double>();
+            grid.PreferencesHandler = async (request, ct) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal("/preferences", request.RequestUri!.AbsolutePath);
+                var document = System.Xml.Linq.XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
+                var real = document.Descendants("real").Single().Value;
+                posted.Enqueue(double.Parse(real, System.Globalization.CultureInfo.InvariantCulture));
+                return GridFixture.Ok("");
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var hover = client.Subscribe<HoverHeightUpdatedEvent>();
+            await using var events = client.ReadEventsAsync(token).GetAsyncEnumerator();
+            await using var hoverReader = hover.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await ExpectEventAsync<AvatarHoverInitializationEvent>(events, _ => true);
+                Assert.Equal(0f, client.Agent.HoverHeight);
+
+                await client.Agent.SetHoverHeightAsync(1.25f, token);
+                var updated = await ExpectEventAsync<HoverHeightUpdatedEvent>(hoverReader, _ => true);
+                Assert.Equal(1.25f, updated.HoverHeight);
+                Assert.Equal(1.25f, client.Agent.HoverHeight);
+                Assert.Contains(0d, posted);
+                Assert.Contains(1.25d, posted);
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Agent.SetHoverHeightAsync(float.NaN, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task AvatarStartupSendsViewportAndWalkModeAndUsesTheLatestSimulatorPosition()
         {
             using var deadline = Watchdog();

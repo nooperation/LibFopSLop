@@ -163,21 +163,78 @@ namespace LibFopSLop.Client
         /// Sends the viewer's <c>give_money</c> body (MoneyTransferRequest, gift type) and waits for the matching successful
         /// MoneyBalanceReply. The peer's balance update is the completion evidence; this call reports the sender's reply.
         /// </summary>
-        public async Task<MoneyBalance> GiveMoneyAsync(Guid destination, int amount, string description, CancellationToken token)
+        public Task<MoneyBalance> GiveMoneyAsync(Guid destination, int amount, string description, CancellationToken token)
+        {
+            return GiveMoneyAsync(destination, amount, description, destinationIsGroup: false, token);
+        }
+
+        public async Task<MoneyBalance> GiveMoneyAsync(Guid destination, int amount, string description,
+            bool destinationIsGroup, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(destination, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
             ArgumentNullException.ThrowIfNull(description);
+            CheckAffordability(amount);
             var login = _login!;
+            var body = SimMessages.MoneyTransferRequest(login.Agent, login.Session, login.Agent, destination,
+                destinationIsGroup ? (byte)0x2 : (byte)0x0, amount, 0, 0, SimMessages.GiftTransactionType, description);
+            return await TransferAndAwaitAsync(
+                () => SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token),
+                SimMessages.GiftTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
+        }
+
+        public async Task<MoneyBalance> PayObjectAsync(Guid objectId, int amount, string description, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            ArgumentNullException.ThrowIfNull(description);
+            CheckAffordability(amount);
+            var login = _login!;
+            var body = SimMessages.MoneyTransferRequest(login.Agent, login.Session, login.Agent, objectId, 0, amount,
+                0, 0, SimMessages.PayObjectTransactionType, description);
+            return await TransferAndAwaitAsync(async () =>
+            {
+                if (Objects.TryGetObserved(objectId, out _) == true)
+                {
+                    await QueueObjectPacketToRegionAsync(objectId, MessageId.MoneyTransferRequest, body, token)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token).ConfigureAwait(false);
+                }
+            }, SimMessages.PayObjectTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
+        }
+
+        public async Task<MoneyBalance> PayUploadChargeAsync(int amount, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            CheckAffordability(amount);
+            var login = _login!;
+            var body = SimMessages.MoneyTransferRequest(login.Agent, login.Session, login.Agent, Guid.Empty, 0, amount,
+                0, 0, SimMessages.UploadChargeTransactionType, string.Empty);
+            return await TransferAndAwaitAsync(
+                () => SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token),
+                SimMessages.UploadChargeTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
+        }
+
+        private void CheckAffordability(int amount)
+        {
+            if (GetObservedMoneyBalance() is { } balance && balance.Amount < amount)
+            {
+                throw new MoneyException("InsufficientFunds");
+            }
+        }
+
+        private async Task<MoneyBalance> TransferAndAwaitAsync(Func<Task> send, int transactionType, int amount,
+            string timeoutCode, CancellationToken token)
+        {
             using var subscription = _events.Subscribe<MoneyBalanceUpdatedEvent>(16);
             using var pumpStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
-            var match = PumpGiftReplyAsync(subscription, amount, pumpStop.Token);
+            var match = PumpTransactionReplyAsync(subscription, transactionType, amount, pumpStop.Token);
             try
             {
-                // pack_transaction_flags(false, false) is 0, and both aggregate permission fields are AP_EMPTY.
-                await SendRawAsync(MessageId.MoneyTransferRequest,
-                    SimMessages.MoneyTransferRequest(login.Agent, login.Session, login.Agent, destination, 0, amount, 0, 0,
-                        SimMessages.GiftTransactionType, description), true, true, token).ConfigureAwait(false);
+                await send().ConfigureAwait(false);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
                 try
@@ -186,7 +243,7 @@ namespace LibFopSLop.Client
                 }
                 catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
                 {
-                    throw new MoneyException("MoneyTransferTimeout");
+                    throw new MoneyException(timeoutCode);
                 }
             }
             finally
@@ -199,31 +256,40 @@ namespace LibFopSLop.Client
                 catch (OperationCanceledException)
                 {
                 }
+                catch (MoneyException)
+                {
+                }
             }
         }
 
-        private static async Task<MoneyBalance> PumpGiftReplyAsync(EventSubscription<MoneyBalanceUpdatedEvent> subscription,
-            int amount, CancellationToken token)
+        private static async Task<MoneyBalance> PumpTransactionReplyAsync(EventSubscription<MoneyBalanceUpdatedEvent> subscription,
+            int transactionType, int amount, CancellationToken token)
         {
             await foreach (var update in subscription.ReadAllAsync(token).ConfigureAwait(false))
             {
                 var balance = update.Balance;
-                if (balance.Success == true
-                    && balance.Transaction is { } transaction
-                    && transaction.Type == SimMessages.GiftTransactionType
+                if (balance.Transaction is { } transaction
+                    && transaction.Type == transactionType
                     && transaction.Amount == amount)
                 {
-                    return balance;
+                    if (balance.Success == true)
+                    {
+                        return balance;
+                    }
+
+                    throw new MoneyException("MoneyTransferFailed");
                 }
             }
 
             throw new MoneyException("MoneyTransferClosed");
         }
+
         /// <summary>
         /// Buys one object with the viewer's ObjectBuy body. The sale type and price come from the caller because the viewer
         /// packs the values it read back. Returns the buyer's successful MoneyBalanceReply; ownership must still be re-read.
         /// </summary>
-        public async Task<MoneyBalance> BuyObjectAsync(uint localId, ObjectSaleType saleType, int salePrice, Guid categoryId, CancellationToken token)
+        public async Task<MoneyBalance> BuyObjectAsync(ulong regionHandle, uint localId, ObjectSaleType saleType, int salePrice, Guid categoryId,
+            CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfZero(localId);
             ArgumentOutOfRangeException.ThrowIfNegative(salePrice);
@@ -233,16 +299,9 @@ namespace LibFopSLop.Client
             var match = PumpPurchaseReplyAsync(subscription, pumpStop.Token);
             try
             {
-                var body = SimMessages.ObjectBuy(login.Agent, login.Session, Guid.Empty, categoryId,
+                var body = SimMessages.ObjectBuy(login.Agent, login.Session, _activeGroup?.GroupId ?? Guid.Empty, categoryId,
                     [(localId, (byte)saleType, salePrice)]);
-                if (Objects.TryGetObjectByLocalId(localId, out var target) == true)
-                {
-                    await QueueObjectPacketToRegionAsync(target.Id, MessageId.ObjectBuy, body, token).ConfigureAwait(false);
-                }
-                else
-                {
-                    await SendRawAsync(MessageId.ObjectBuy, body, true, true, token).ConfigureAwait(false);
-                }
+                await QueuePacketToRegionAsync(regionHandle, MessageId.ObjectBuy, body, reliable: true, token).ConfigureAwait(false);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
                 try

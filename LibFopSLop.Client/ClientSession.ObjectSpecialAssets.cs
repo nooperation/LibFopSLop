@@ -17,6 +17,8 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private const byte TaskGestureInventoryType = 20;
+        private const byte NotecardAssetType = 7;
+        private const byte TaskNotecardInventoryType = 7;
         private const byte TaskMaterialInventoryType = 26;
         private const byte TaskSettingsInventoryType = 25;
 
@@ -27,6 +29,13 @@ namespace LibFopSLop.Client
         public Task<ObjectInventoryItem> CreateObjectGestureAsync(Guid objectId, string name, string description, CancellationToken token)
         {
             return CreateObjectSpecialItemAsync(objectId, GestureAssetType, TaskGestureInventoryType, name, description, "ObjectGestureCreation", token);
+        }
+
+        /// <summary>Creates an empty task notecard through CreateTaskInventoryItem; the editor fills the asset later.</summary>
+        public Task<ObjectInventoryItem> CreateObjectNotecardAsync(Guid objectId, string name, string description, CancellationToken token)
+        {
+            return CreateObjectSpecialItemAsync(objectId, NotecardAssetType, TaskNotecardInventoryType, name, description,
+                "ObjectNotecardCreation", token);
         }
 
         /// <summary>Creates a material item inside an owned world root through CreateTaskInventoryItem.</summary>
@@ -120,7 +129,7 @@ namespace LibFopSLop.Client
                 await _inventoryLifecycleGate.WaitAsync(stopToken).ConfigureAwait(false);
                 try
                 {
-                    await Objects.EnsureOwnedAsync(objectId, stopToken, requireModify: true).ConfigureAwait(false);
+                    await Objects.EnsureCanModifyAsync(objectId, stopToken).ConfigureAwait(false);
                     var before = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, stopToken).ConfigureAwait(false);
                     if (before.Item.AssetType != assetType || before.Item.InventoryType != inventoryType
                         || before.OwnerId != AgentId || before.AssetId is not { } personalAssetId || personalAssetId == Guid.Empty)
@@ -158,7 +167,7 @@ namespace LibFopSLop.Client
                         throw new ObjectException(prefix + "InsertionRequiresWorldRoot", objectId);
                     }
 
-                    await QueueObjectPacketAsync(MessageId.UpdateTaskInventory,
+                    await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
                         SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire), stopToken).ConfigureAwait(false);
                     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(stopToken, deadline.Token);
@@ -225,7 +234,7 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(description);
             return await Objects.RunInventoryMutationAsync(objectId, operation, async ct =>
             {
-                await Objects.EnsureOwnedAsync(objectId, ct, requireModify: true).ConfigureAwait(false);
+                await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
                 var baseline = await ReadObjectInventoryAsync(objectId, ct).ConfigureAwait(false);
                 var existing = baseline.Items.Select(item => item.Details.Item.Id).ToHashSet();
                 var request = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>

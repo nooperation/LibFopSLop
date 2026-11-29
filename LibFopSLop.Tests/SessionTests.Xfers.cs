@@ -33,7 +33,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(Guid.Empty, new Guid(request.Body.AsSpan(filePathOffset + 3, 16), bigEndian: true));
                 Assert.Equal((ushort)0xFFFF, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(filePathOffset + 19)));
 
-                var payload = Encoding.UTF8.GetBytes("1 11111111-2222-3333-4444-555555555555 Muted Resident|15\n2 22222222-2222-3333-4444-555555555555 Object Name|0\n");
+                var payload = Encoding.UTF8.GetBytes("1 11111111-2222-3333-4444-555555555555 Muted Resident|8\n2 22222222-2222-3333-4444-555555555555 Object Name|0\n");
                 SendXfer(grid, id, packet: 0, last: false, payload.Length, payload[..40]);
                 var confirmOne = await grid.Simulator.ExpectAsync(MessageId.ConfirmXferPacket, token);
                 Assert.Equal(id, BinaryPrimitives.ReadUInt64LittleEndian(confirmOne.Body));
@@ -48,7 +48,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(Guid.Parse("11111111-2222-3333-4444-555555555555"), entries[0].Id);
                 Assert.Equal("Muted Resident", entries[0].Name);
                 Assert.Equal(ObjectMuteType.Agent, entries[0].Type);
-                Assert.Equal(15u, entries[0].Flags);
+                Assert.Equal(8u, entries[0].Flags);
                 Assert.Equal(ObjectMuteType.Object, entries[1].Type);
                 Assert.Equal(entries, client.Chat.ServerMutes);
 

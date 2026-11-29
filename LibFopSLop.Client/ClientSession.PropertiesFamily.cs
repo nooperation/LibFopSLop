@@ -4,11 +4,20 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>RequestObjectPropertiesFamily flag values from llfloaterreporter.h.</summary>
+    public static class ObjectRequestFlags
+    {
+        public const uint ComplaintReport = 0x01 << 1;
+        public const uint Pay = 0x01 << 2;
+    }
+
     /// <summary>Hover/pay identity from ObjectPropertiesFamily: owner, group, masks, sale data and names without task inventory.</summary>
     public sealed record ObjectPropertiesFamily(Guid ObjectId, Guid OwnerId, Guid GroupId, uint BaseMask, uint OwnerMask,
         uint GroupMask, uint EveryoneMask, uint NextOwnerMask, int OwnershipCost, byte SaleType, int SalePrice,
         uint Category, Guid LastOwnerId, string Name, string Description)
     {
+        public uint RequestFlags { get; init; }
+
         public override string ToString()
         {
             return nameof(ObjectPropertiesFamily);
@@ -21,7 +30,13 @@ namespace LibFopSLop.Client
     {
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<ObjectPropertiesFamily>> _familyRequests = new();
 
-        public async Task<ObjectPropertiesFamily> GetObjectPropertiesFamilyAsync(Guid objectId, CancellationToken token)
+        public Task<ObjectPropertiesFamily> GetObjectPropertiesFamilyAsync(Guid objectId, CancellationToken token)
+        {
+            return GetObjectPropertiesFamilyAsync(objectId, 0, token);
+        }
+
+        public async Task<ObjectPropertiesFamily> GetObjectPropertiesFamilyAsync(Guid objectId, uint requestFlags,
+            CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -36,8 +51,9 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await Objects.SendAsync(MessageId.RequestObjectPropertiesFamily,
-                    SimMessages.RequestObjectPropertiesFamily(login.Agent, login.Session, objectId, 0), stop.Token).ConfigureAwait(false);
+                await Objects.SendToObjectRegionAsync(objectId, MessageId.RequestObjectPropertiesFamily,
+                    SimMessages.RequestObjectPropertiesFamily(login.Agent, login.Session, objectId, requestFlags), stop.Token)
+                    .ConfigureAwait(false);
                 return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
@@ -58,19 +74,24 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            if ((family.RequestFlags & ObjectRequestFlags.Pay) != 0)
+            {
+                _ = AutoRemovePayMuteAsync(family.OwnerId);
+            }
+
             if (_familyRequests.TryGetValue(family.ObjectId, out var waiting) == true)
             {
                 waiting.TrySetResult(new ObjectPropertiesFamily(family.ObjectId, family.OwnerId, family.GroupId,
                     family.BaseMask, family.OwnerMask, family.GroupMask, family.EveryoneMask, family.NextOwnerMask,
                     family.OwnershipCost, family.SaleType, family.SalePrice, family.Category, family.LastOwnerId,
-                    family.Name, family.Description));
+                    family.Name, family.Description) { RequestFlags = family.RequestFlags });
                 return;
             }
 
             _events.TryWrite(new ObjectPropertiesFamilyReceivedEvent(new ObjectPropertiesFamily(family.ObjectId, family.OwnerId,
                 family.GroupId, family.BaseMask, family.OwnerMask, family.GroupMask, family.EveryoneMask, family.NextOwnerMask,
                 family.OwnershipCost, family.SaleType, family.SalePrice, family.Category, family.LastOwnerId, family.Name,
-                family.Description)));
+                family.Description) { RequestFlags = family.RequestFlags }));
         }
     }
 }

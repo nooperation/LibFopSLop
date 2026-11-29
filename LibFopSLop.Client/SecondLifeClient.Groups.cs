@@ -27,7 +27,26 @@ namespace LibFopSLop.Client
         public string GroupName { get; init; } = string.Empty;
     }
 
-    public sealed record GroupMember(Guid AgentId, bool IsOwner, string Title);
+    /// <summary>One group-ban entry; BanDate is null when the service omitted it.</summary>
+    public sealed record GroupBan(Guid AgentId, DateTimeOffset? BanDate);
+
+    /// <summary>CreateGroupReply: GroupId is the new group on success, and Message is the server's rejection text.</summary>
+    public sealed record GroupCreationResult(Guid GroupId, bool Success, string Message);
+
+    /// <summary>JoinGroupReply: Success is false when the service rejected the join.</summary>
+    public sealed record GroupJoinResult(Guid GroupId, bool Success);
+
+    public sealed record GroupMember(Guid AgentId, bool IsOwner, string Title)
+    {
+        /// <summary>Donated square metres from the GroupMemberData capability or the legacy Contribution field.</summary>
+        public int Contribution { get; init; }
+
+        /// <summary>Effective member powers, including defaults.default_powers when the member row omits them.</summary>
+        public ulong Powers { get; init; }
+
+        /// <summary>Raw last-login value ("Online" or a date) from the capability, or the legacy OnlineStatus string.</summary>
+        public string OnlineStatus { get; init; } = string.Empty;
+    }
 
     public sealed class GroupException(string code) : Exception(code)
     {

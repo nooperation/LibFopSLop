@@ -8,18 +8,27 @@ namespace LibFopSLop.Client
         string StartDate, int Balance, int TotalCredits, int TotalDebits, int ObjectTaxCurrent, int LightTaxCurrent,
         int LandTaxCurrent, int GroupTaxCurrent, int ParcelDirectoryFeeCurrent, int ObjectTaxEstimate,
         int LightTaxEstimate, int LandTaxEstimate, int GroupTaxEstimate, int ParcelDirectoryFeeEstimate,
-        int NonExemptMembers, string LastTaxDate, string TaxDate);
+        int NonExemptMembers, string LastTaxDate, string TaxDate)
+    {
+        public Guid AgentId { get; init; }
+    }
 
     public sealed record GroupAccountDetail(string Description, int Amount);
 
     public sealed record GroupAccountDetails(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval,
-        string StartDate, IReadOnlyList<GroupAccountDetail> Rows, int Total);
+        string StartDate, IReadOnlyList<GroupAccountDetail> Rows, int Total)
+    {
+        public Guid AgentId { get; init; }
+    }
 
     /// <summary>One money transaction row; Type keeps the grid's numeric code.</summary>
     public sealed record GroupAccountTransaction(string Time, string User, int Type, string Item, int Amount);
 
     public sealed record GroupAccountTransactions(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval,
-        string StartDate, IReadOnlyList<GroupAccountTransaction> Rows);
+        string StartDate, IReadOnlyList<GroupAccountTransaction> Rows)
+    {
+        public Guid AgentId { get; init; }
+    }
 
     public sealed record GroupAccountSummaryReceivedEvent(GroupAccountSummary Summary) : ClientEvent;
 
@@ -29,7 +38,9 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        private readonly ConcurrentDictionary<Guid, TaskCompletionSource<object>> _groupAccountRequests = new();
+        private readonly ConcurrentDictionary<Guid, GroupAccountPending> _groupAccountRequests = new();
+        private readonly ConcurrentDictionary<Guid, List<GroupAccountTransaction>> _groupAccountTransactionPages = new();
+        private readonly ConcurrentDictionary<Guid, byte> _groupAccountOpenRequests = new();
 
         public Task<GroupAccountSummary> GetGroupAccountSummaryAsync(Guid groupId, int intervalDays, int currentInterval, CancellationToken token)
         {
@@ -57,10 +68,15 @@ namespace LibFopSLop.Client
             var login = _login!;
             var requestId = Guid.NewGuid();
             var completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_groupAccountRequests.Count >= 64 || _groupAccountRequests.TryAdd(requestId, completion) == false)
+            if (_groupAccountRequests.Count >= 64 || _groupAccountRequests.TryAdd(requestId, new GroupAccountPending(groupId, completion)) == false)
             {
                 throw new GroupException("GroupAccountRequestInProgress");
             }
+            if (_groupAccountOpenRequests.Count >= 64)
+            {
+                _groupAccountOpenRequests.TryRemove(_groupAccountOpenRequests.Keys.First(), out _);
+            }
+            _groupAccountOpenRequests[requestId] = 0;
 
             try
             {
@@ -114,8 +130,11 @@ namespace LibFopSLop.Client
                         summary.TotalDebits, summary.ObjectTaxCurrent, summary.LightTaxCurrent, summary.LandTaxCurrent,
                         summary.GroupTaxCurrent, summary.ParcelDirFeeCurrent, summary.ObjectTaxEstimate,
                         summary.LightTaxEstimate, summary.LandTaxEstimate, summary.GroupTaxEstimate,
-                        summary.ParcelDirFeeEstimate, summary.NonExemptMembers, summary.LastTaxDate, summary.TaxDate);
-                    if (CompleteGroupAccount(summary.RequestId, summaryRecord) == false)
+                        summary.ParcelDirFeeEstimate, summary.NonExemptMembers, summary.LastTaxDate, summary.TaxDate)
+                    {
+                        AgentId = summary.AgentId,
+                    };
+                    if (CompleteGroupAccount(summary.RequestId, summary.AgentId, summary.GroupId, summaryRecord) == true)
                     {
                         _events.TryWrite(new GroupAccountSummaryReceivedEvent(summaryRecord));
                     }
@@ -129,8 +148,14 @@ namespace LibFopSLop.Client
 
                     var detailRows = details.Rows.Select(row => new GroupAccountDetail(row.Description, row.Amount)).ToArray();
                     var detailRecord = new GroupAccountDetails(details.GroupId, details.RequestId, details.IntervalDays,
-                        details.CurrentInterval, details.StartDate, Array.AsReadOnly(detailRows), detailRows.Sum(row => row.Amount));
-                    if (CompleteGroupAccount(details.RequestId, detailRecord) == false)
+                        details.CurrentInterval, details.StartDate, Array.AsReadOnly(detailRows), detailRows.Sum(row => row.Amount))
+                    {
+                        AgentId = details.AgentId,
+                    };
+                    CompleteGroupAccount(details.RequestId, details.AgentId, details.GroupId, detailRecord);
+                    // The viewer replaces the details panel for every reply carrying the open request id.
+                    if (details.AgentId == AgentId && details.GroupId != Guid.Empty
+                        && _groupAccountOpenRequests.ContainsKey(details.RequestId) == true)
                     {
                         _events.TryWrite(new GroupAccountDetailsReceivedEvent(detailRecord));
                     }
@@ -147,20 +172,44 @@ namespace LibFopSLop.Client
                         .ToArray();
                     var transactionRecord = new GroupAccountTransactions(transactions.GroupId, transactions.RequestId,
                         transactions.IntervalDays, transactions.CurrentInterval, transactions.StartDate,
-                        Array.AsReadOnly(transactionRows));
-                    if (CompleteGroupAccount(transactions.RequestId, transactionRecord) == false)
+                        Array.AsReadOnly(transactionRows))
                     {
-                        _events.TryWrite(new GroupAccountTransactionsReceivedEvent(transactionRecord));
+                        AgentId = transactions.AgentId,
+                    };
+                    CompleteGroupAccount(transactions.RequestId, transactions.AgentId, transactions.GroupId, transactionRecord);
+                    if (transactions.AgentId == AgentId && transactions.GroupId != Guid.Empty
+                        && _groupAccountOpenRequests.ContainsKey(transactions.RequestId) == true)
+                    {
+                        if (_groupAccountTransactionPages.Count >= 64 && _groupAccountTransactionPages.ContainsKey(transactions.RequestId) == false)
+                        {
+                            _groupAccountTransactionPages.TryRemove(_groupAccountTransactionPages.Keys.First(), out _);
+                        }
+                        var accumulated = _groupAccountTransactionPages.GetOrAdd(transactions.RequestId, static _ => []);
+                        lock (accumulated)
+                        {
+                            accumulated.AddRange(transactionRows);
+                            _events.TryWrite(new GroupAccountTransactionsReceivedEvent(transactionRecord with
+                            {
+                                Rows = Array.AsReadOnly(accumulated.ToArray()),
+                            }));
+                        }
                     }
 
                     break;
             }
         }
 
-        private bool CompleteGroupAccount(Guid requestId, object reply)
+        private bool CompleteGroupAccount(Guid requestId, Guid agentId, Guid groupId, object reply)
         {
-            return _groupAccountRequests.TryGetValue(requestId, out var completion) == true && completion.TrySetResult(reply);
+            if (agentId != AgentId || _groupAccountRequests.TryGetValue(requestId, out var pending) == false || pending.GroupId != groupId)
+            {
+                return false;
+            }
+
+            return pending.Completion.TrySetResult(reply);
         }
+
+        private sealed record GroupAccountPending(Guid GroupId, TaskCompletionSource<object> Completion);
 
         private static void ValidateGroupAccountReply(object reply, int intervalDays, int currentInterval)
         {
@@ -186,9 +235,9 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(intervalDays), "Use the viewer's 0, 1, 7 or 30 day interval.");
             }
 
-            if (currentInterval is not (0 or 1))
+            if (currentInterval is < 0 or > 8)
             {
-                throw new ArgumentOutOfRangeException(nameof(currentInterval), "Use 0 for this period or 1 for the previous one.");
+                throw new ArgumentOutOfRangeException(nameof(currentInterval), "Use the viewer's 0-8 period selector.");
             }
         }
     }

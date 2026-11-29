@@ -20,19 +20,130 @@ namespace LibFopSLop.Client
 
     /// <summary>
     /// Published when the dataserver notifies this agent about an item it created or moved over the legacy UDP path
-    /// (UpdateCreateInventoryItem) or in bulk (BulkUpdateInventory). The viewer uses these to add and highlight new items.
+    /// (UpdateCreateInventoryItem) or in bulk (BulkUpdateInventory). The viewer applies the full item payload.
     /// </summary>
     public sealed record InventoryItemNotifiedEvent(Guid ItemId, Guid FolderId, Guid AssetId, uint Callback,
+        Guid TransactionId, bool Bulk) : ClientEvent
+    {
+        public bool SimApproved { get; init; } = true;
+        public Guid CreatorId { get; init; }
+        public Guid OwnerId { get; init; }
+        public Guid GroupId { get; init; }
+        public uint BaseMask { get; init; }
+        public uint OwnerMask { get; init; }
+        public uint GroupMask { get; init; }
+        public uint EveryoneMask { get; init; }
+        public uint NextOwnerMask { get; init; }
+        public bool GroupOwned { get; init; }
+        public int AssetType { get; init; }
+        public int InventoryType { get; init; }
+        public uint Flags { get; init; }
+        public int SaleType { get; init; }
+        public int SalePrice { get; init; }
+        public string Name { get; init; } = string.Empty;
+        public string Description { get; init; } = string.Empty;
+        public DateTimeOffset? CreationDate { get; init; }
+        public uint Checksum { get; init; }
+    }
+
+    /// <summary>Published for each folder row carried by BulkUpdateInventory.</summary>
+    public sealed record InventoryFolderNotifiedEvent(Guid FolderId, Guid ParentId, int PreferredType, string Name,
         Guid TransactionId, bool Bulk) : ClientEvent;
+
+    /// <summary>One row of a server-pushed MoveInventoryItem; NewName is empty when the name is unchanged.</summary>
+    public sealed record InventoryMovedItem(Guid ItemId, Guid FolderId, string NewName);
+
+    /// <summary>Published when the dataserver pushes item moves or renames through MoveInventoryItem.</summary>
+    public sealed record InventoryItemsMovedEvent(IReadOnlyList<InventoryMovedItem> Moves) : ClientEvent;
+
+    /// <summary>
+    /// Published after an UpdateCreateInventoryItem notification triggers the viewer-equivalent AIS item fetch, which
+    /// carries fields the legacy template omits (for example thumbnails and newer item properties).
+    /// </summary>
+    public sealed record InventoryItemRefreshedEvent(InventoryItemDetails Item) : ClientEvent;
 
     internal sealed partial class ClientSession
     {
-        private void PublishInventoryNotifications(bool bulk, Guid transactionId, InventoryCopyReply[] replies)
+        private void ObserveInventoryMoves(Packet packet, Guid agent)
         {
-            foreach (var reply in replies)
+            if (SimMessages.TryReadMoveInventoryItems(packet.Body, agent, out var moves) == false || moves.Length == 0)
+            {
+                return;
+            }
+
+            var rows = moves.Where(move => move.ItemId != Guid.Empty)
+                .Select(move => new InventoryMovedItem(move.ItemId, move.FolderId, move.NewName))
+                .ToArray();
+            if (rows.Length > 0)
+            {
+                _events.TryWrite(new InventoryItemsMovedEvent(Array.AsReadOnly(rows)));
+            }
+        }
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _inventoryItemRefreshes = new();
+
+        private void PublishInventoryNotifications(bool bulk, InventoryCopyBatch batch)
+        {
+            foreach (var folder in batch.Folders)
+            {
+                _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType,
+                    folder.Name, batch.TransactionId, bulk));
+            }
+
+            foreach (var reply in batch.Items)
             {
                 _events.TryWrite(new InventoryItemNotifiedEvent(reply.ItemId, reply.FolderId, reply.AssetId, reply.Callback,
-                    transactionId, bulk));
+                    batch.TransactionId, bulk)
+                {
+                    SimApproved = batch.SimApproved,
+                    CreatorId = reply.CreatorId,
+                    OwnerId = reply.OwnerId,
+                    GroupId = reply.GroupId,
+                    BaseMask = reply.BaseMask,
+                    OwnerMask = reply.OwnerMask,
+                    GroupMask = reply.GroupMask,
+                    EveryoneMask = reply.EveryoneMask,
+                    NextOwnerMask = reply.NextOwnerMask,
+                    GroupOwned = reply.GroupOwned,
+                    AssetType = reply.AssetType,
+                    InventoryType = reply.InventoryType,
+                    Flags = reply.Flags,
+                    SaleType = reply.SaleType,
+                    SalePrice = reply.SalePrice,
+                    Name = reply.Name,
+                    Description = reply.Description,
+                    CreationDate = reply.CreationDate == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(reply.CreationDate),
+                    Checksum = reply.Checksum,
+                });
+                if (bulk == false && _inventoryItemRefreshes.Count < 256 && _inventoryItemRefreshes.TryAdd(reply.ItemId, 0) == true)
+                {
+                    _ = RefreshNotifiedInventoryItemAsync(reply.ItemId);
+                }
+            }
+        }
+
+        /// <summary>Fetches the AIS item after a legacy create notification, as LLInventoryModelBackgroundFetch does.</summary>
+        private async Task RefreshNotifiedInventoryItemAsync(Guid itemId)
+        {
+            var entered = false;
+            try
+            {
+                // The viewer background fetch waits for local inventory operations; the gate keeps a refresh from
+                // racing a caller's own readback for the same item.
+                await _inventoryLifecycleGate.WaitAsync(_stopToken).ConfigureAwait(false);
+                entered = true;
+                var details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, _stopToken).ConfigureAwait(false);
+                _events.TryWrite(new InventoryItemRefreshedEvent(details));
+            }
+            catch (Exception error) when (error is GridException or ObjectException or OperationCanceledException or InvalidOperationException)
+            {
+            }
+            finally
+            {
+                if (entered == true)
+                {
+                    _inventoryLifecycleGate.Release();
+                }
+                _inventoryItemRefreshes.TryRemove(itemId, out _);
             }
         }
         private void ObserveInventoryNotifications(Packet packet, LoginData login)

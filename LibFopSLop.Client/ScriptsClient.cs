@@ -40,6 +40,12 @@ namespace LibFopSLop.Client
         }
     }
 
+    /// <summary>
+    /// Optional follow-ups the viewer applies after answering a script permission prompt: mute the object, block the
+    /// prompting experience, or both. The answer itself is queued first; a follow-up failure is surfaced to the caller.
+    /// </summary>
+    public sealed record ScriptPermissionAnswerOptions(bool MuteObject = false, bool BlockExperience = false);
+
     public sealed record ScriptPermissionRequestEvent(ScriptPermissionRequest Request) : ClientEvent;
     public sealed record ScriptPermissionRequestClosedEvent(Guid RequestId, string Code) : ClientEvent;
     public sealed record ScriptPermissionDiagnosticEvent(string Code) : ClientEvent;
@@ -172,6 +178,16 @@ namespace LibFopSLop.Client
         /// <summary>Explicitly grants a requested subset, or denies with None. Completion means reliable reply queued, not script-confirmed consent.</summary>
         public Task AnswerPermissionsAsync(Guid requestId, ScriptPermissions permissions, CancellationToken cancellationToken = default)
         {
+            return AnswerPermissionsAsync(requestId, permissions, new ScriptPermissionAnswerOptions(), cancellationToken);
+        }
+
+        /// <summary>
+        /// Answers a permission prompt and then applies the viewer's optional Mute/BlockExperience follow-ups. The mute is
+        /// written to the grid mute list as an object mute; BlockExperience writes the experience preference "Block".
+        /// </summary>
+        public async Task AnswerPermissionsAsync(Guid requestId, ScriptPermissions permissions,
+            ScriptPermissionAnswerOptions options, CancellationToken cancellationToken = default)
+        {
             if (requestId == Guid.Empty)
             {
                 throw new ArgumentException("A pending request ID is required.", nameof(requestId));
@@ -180,8 +196,27 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(permissions), "Only supported ordinary script permissions may be granted.");
             }
-
-            return _client.GetConnectedSession().AnswerScriptPermissionsAsync(requestId, permissions, cancellationToken);
+            ArgumentNullException.ThrowIfNull(options);
+            var request = PendingPermissions.SingleOrDefault(item => item.Id == requestId);
+            await _client.GetConnectedSession().AnswerScriptPermissionsAsync(requestId, permissions, cancellationToken)
+                .ConfigureAwait(false);
+            if (options.MuteObject == true || options.BlockExperience == true)
+            {
+                if (request is null)
+                {
+                    throw new ScriptPermissionException("ScriptPermissionRequestDetailsUnavailable");
+                }
+                if (options.MuteObject == true)
+                {
+                    await _client.Chat.AddServerMuteAsync(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                if (options.BlockExperience == true && request.ExperienceId != Guid.Empty)
+                {
+                    await _client.Experiences.SetPreferenceAsync(request.ExperienceId, "Block", cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
         }
     }
 }

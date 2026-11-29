@@ -42,6 +42,43 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task SimulatorInitiatedTeleportCanBeCancelled()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var started = client.Subscribe<RemoteTeleportStartedEvent>();
+            using var cancelled = client.Subscribe<RemoteTeleportCancelledEvent>();
+            await using var startedReader = started.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var cancelledReader = cancelled.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Teleport.CancelAsync(token));
+
+                var startBody = new byte[4];
+                BitConverter.TryWriteBytes(startBody, 0x20u);
+                grid.Simulator.Send(MessageId.TeleportStart, 105, startBody, PacketFlags.Reliable);
+                await ExpectEventAsync<RemoteTeleportStartedEvent>(startedReader, _ => true);
+
+                var cancel = client.Teleport.CancelAsync(token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.TeleportCancel, token);
+                Assert.Equal(32, request.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
+                await cancel;
+                var cancelledEvent = await ExpectEventAsync<RemoteTeleportCancelledEvent>(cancelledReader, _ => true);
+                Assert.Equal("TeleportCancelledByCaller", cancelledEvent.Code);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Teleport.CancelAsync(token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task RemoteTeleportFinishesByPromotingTheDestinationSimulator()
         {
             using var deadline = Watchdog();

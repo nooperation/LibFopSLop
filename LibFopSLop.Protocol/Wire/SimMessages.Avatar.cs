@@ -29,6 +29,28 @@ namespace LibFopSLop.Protocol.Wire
             return SetAnimation(agent, session, animation, false);
         }
 
+        /// <summary>The viewer's compatibility shim: four dummy wearable rows with fixed item ids.</summary>
+        public static byte[] AgentIsNowWearing(Guid agent, Guid session)
+        {
+            (Guid Item, byte Type)[] rows =
+            [
+                (new Guid("db5a4e5f-9da3-44c8-992d-1181c5795498"), 1),
+                (new Guid("6969c7cc-f72f-4a76-a19b-c293cce8ce4f"), 2),
+                (new Guid("7999702b-b291-48f9-8903-c91dfb828408"), 3),
+                (new Guid("566cb59e-ef60-41d7-bfa6-e0f293fbea40"), 4),
+            ];
+            var body = AgentBody(agent, session, BlockCountSize + rows.Length * (GuidSize + sizeof(byte)));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.BlockCount((byte)rows.Length);
+            foreach (var row in rows)
+            {
+                writer.Guid(row.Item);
+                writer.UInt8(row.Type);
+            }
+
+            return body;
+        }
+
         public static byte[] SetAnimation(Guid agent, Guid session, Guid animation, bool playing)
         {
             return SetAnimations(agent, session, [(animation, playing)]);

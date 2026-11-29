@@ -38,6 +38,9 @@ namespace LibFopSLop.LiveTests.Features
                 maxMaterialsPerTransaction = ownerFeatures.MaxMaterialsPerTransaction,
                 physicsShapeTypes = ownerFeatures.PhysicsShapeTypes,
                 voiceServerType = ownerFeatures.VoiceServerType,
+                lslSyntaxId = ownerFeatures.LslSyntaxId,
+                luaScriptsEnabled = ownerFeatures.LuaScriptsEnabled,
+                animatedObjectMaxTris = ownerFeatures.AnimatedObjectMaxTris,
             }));
         }
     }

@@ -62,8 +62,14 @@ namespace LibFopSLop.Client
 
         private void ObserveGenericMessage(Packet packet)
         {
-            if (SimMessages.TryReadGenericMessage(packet.Body, out var message) == false)
+            if (SimMessages.TryReadGenericMessage(packet.Body, out var message) == false || message.AgentId != AgentId)
             {
+                return;
+            }
+
+            if (string.Equals(message.Method, "emptymutelist", StringComparison.Ordinal) == true)
+            {
+                ApplyEmptyServerMuteList();
                 return;
             }
 

@@ -167,25 +167,103 @@ namespace LibFopSLop.Tests
             }
         }
         [Fact]
+        public async Task GroupGiftAndObjectPayUseTheirViewerFlagsAndFailuresSurface()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var group = Guid.NewGuid();
+            var recipient = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var giving = client.Money.GiveToGroupAsync(group, 17, "group gift", token);
+                var groupRequest = await grid.Simulator.ExpectAsync(MessageId.MoneyTransferRequest, token);
+                Assert.Equal(group, new Guid(groupRequest.Body.AsSpan(48, 16), bigEndian: true));
+                Assert.Equal(2, groupRequest.Body[64]);
+                Assert.Equal(5001, BitConverter.ToInt32(groupRequest.Body, 71));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 105,
+                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 17, transactionType: 5001));
+                Assert.True((await giving).Success);
+
+                using var changes = client.Subscribe<ObjectChangedEvent>();
+                await using var changeReader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106,
+                    ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(changeReader, _ => true);
+                var paying = client.Money.PayObjectAsync(s_objectId, 7, "object pay", token);
+                var objectRequest = await grid.Simulator.ExpectAsync(MessageId.MoneyTransferRequest, token);
+                Assert.Equal(s_objectId, new Guid(objectRequest.Body.AsSpan(48, 16), bigEndian: true));
+                Assert.Equal(0, objectRequest.Body[64]);
+                Assert.Equal(5008, BitConverter.ToInt32(objectRequest.Body, 71));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 107,
+                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, transactionType: 5008, transactionAmount: 7));
+                Assert.True((await paying).Success);
+
+                var failing = client.Money.GiveAsync(recipient, 7, "rejected gift", token);
+                await grid.Simulator.ExpectAsync(MessageId.MoneyTransferRequest, token);
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 108,
+                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: false, transactionType: 5001,
+                        transactionAmount: 7));
+                var failure = await Assert.ThrowsAsync<MoneyException>(() => failing);
+                Assert.Equal("MoneyTransferFailed", failure.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GiftAffordabilityUsesTheObservedBalanceBeforeSending()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updates = client.Subscribe<MoneyBalanceUpdatedEvent>();
+            await using var reader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 105, MoneyReplyBody(GridFixture.Agent, Guid.Empty, 5));
+                await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, _ => true);
+                var failure = await Assert.ThrowsAsync<MoneyException>(() =>
+                    client.Money.GiveAsync(Guid.NewGuid(), 17, "too much", token));
+                Assert.Equal("InsufficientFunds", failure.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ObjectBuySendsTheViewerBodyWithThePublishedSaleValues()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             await using var client = grid.CreateClient(enableDisplayNames: false);
+            var group = Guid.NewGuid();
             try
             {
                 await grid.ConnectAsync(client, token);
+                using var active = client.Subscribe<ActiveGroupEvent>();
+                await using var activeReader = active.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.AgentDataUpdate, 104, ActiveGroupBody(group, "Fixture Group", "Member", 0));
+                await ExpectEventAsync<ActiveGroupEvent>(activeReader, _ => true);
                 using var changes = client.Subscribe<ObjectChangedEvent>();
                 await using var changeReader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(changeReader, _ => true);
                 var buying = client.Objects.BuyAsync(s_objectId, ObjectSaleType.Original, 7, cancellationToken: token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.ObjectBuy, token);
                 Assert.True((request.Flags & PacketFlags.Reliable) != 0);
                 Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
                 Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
-                Assert.Equal(Guid.Empty, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(group, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal(Guid.Empty, new Guid(request.Body.AsSpan(48, 16), bigEndian: true));
                 Assert.Equal(1, request.Body[64]);
                 Assert.Equal(74, request.Body.Length);
@@ -204,7 +282,8 @@ namespace LibFopSLop.Tests
                 grid.Simulator.ClosePeer();
             }
         }
-        private static byte[] MoneyReplyBody(Guid agentId, Guid transactionId, int amount, bool success = true, bool extended = true, int transactionType = 0)
+        private static byte[] MoneyReplyBody(Guid agentId, Guid transactionId, int amount, bool success = true, bool extended = true,
+            int transactionType = 0, int transactionAmount = 17)
         {
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);
@@ -222,7 +301,7 @@ namespace LibFopSLop.Tests
                 writer.Write(true);
                 writer.Write(GridFixture.Session.ToByteArray(bigEndian: true));
                 writer.Write(false);
-                writer.Write(17);
+                writer.Write(transactionAmount);
                 WriteMoneyString(writer, "Private item description");
             }
             return body.ToArray();

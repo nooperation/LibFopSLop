@@ -13,7 +13,7 @@ namespace LibFopSLop.Client
 
         private async Task<ObjectInventorySnapshot> RemoveObjectInventoryItemCoreAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token, requireModify: true).ConfigureAwait(false);
+            await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var baseline = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             if (baseline.Items.Any(item => item.Details.Item.Id == itemId) == false)
             {
@@ -22,7 +22,7 @@ namespace LibFopSLop.Client
 
             var state = await Objects.GetStateAsync(objectId, token).ConfigureAwait(false);
             var login = _login!;
-            await QueueObjectPacketAsync(MessageId.RemoveTaskInventory, SimMessages.RemoveTaskInventory(login.Agent, login.Session, state.LocalId, itemId), token).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.RemoveTaskInventory, SimMessages.RemoveTaskInventory(login.Agent, login.Session, state.LocalId, itemId), token).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             try

@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -15,6 +16,7 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<ObjectPayPrice>> _payPrices = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Quaternion> _spinRotations = new();
 
         /// <summary>Reads the object's pay price through RequestPayPrice; no money moves.</summary>
         public async Task<ObjectPayPrice> GetPayPriceAsync(Guid objectId, CancellationToken token)
@@ -72,9 +74,10 @@ namespace LibFopSLop.Client
             var login = _login!;
             await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStart,
                 SimMessages.ObjectSpinStart(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
-            var baseline = Objects.TryGetObserved(objectId, out var observed) == true && observed.Rotation is { } rotation
+            var baseline = Objects.TryGetRoot(objectId, out var root) == true && root.Rotation is { } rotation
                 ? rotation
                 : Quaternion.Identity;
+            _spinRotations[objectId] = baseline;
             _events.TryWrite(new ObjectSpinStartedEvent(objectId, baseline));
         }
 
@@ -91,12 +94,53 @@ namespace LibFopSLop.Client
                 SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, normalized), token, reliable: false);
         }
 
+        /// <summary>
+        /// Composes the viewer spin tool's mouse deltas onto the rotation captured by StartSpinAsync: yaw around global up,
+        /// then pitch around the supplied camera-left axis, both multiplied onto the current root rotation. Returns the
+        /// absolute rotation sent in ObjectSpinUpdate.
+        /// </summary>
+        public Task<Quaternion> SpinByAsync(Guid objectId, float yawRadians, float pitchRadians, Vector3 pitchAxis,
+            CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (float.IsFinite(yawRadians) == false || float.IsFinite(pitchRadians) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(yawRadians), "Spin deltas must be finite.");
+            }
+            if (float.IsFinite(pitchAxis.X) == false || float.IsFinite(pitchAxis.Y) == false
+                || float.IsFinite(pitchAxis.Z) == false || pitchAxis.LengthSquared() < 1e-12f)
+            {
+                throw new ArgumentOutOfRangeException(nameof(pitchAxis), "The pitch axis must be a finite nonzero vector.");
+            }
+            if (_spinRotations.TryGetValue(objectId, out var current) == false)
+            {
+                throw new ObjectException("ObjectSpinNotStarted", objectId);
+            }
+
+            var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yawRadians);
+            var pitch = Quaternion.CreateFromAxisAngle(Vector3.Normalize(pitchAxis), pitchRadians);
+            var next = Quaternion.Normalize(current * yaw * pitch);
+            _spinRotations[objectId] = next;
+            var login = _login!;
+            return SendSpinAndReturnAsync(login, objectId, next, token);
+        }
+
+        private async Task<Quaternion> SendSpinAndReturnAsync(LoginData login, Guid objectId, Quaternion rotation,
+            CancellationToken token)
+        {
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinUpdate,
+                SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, rotation), token, reliable: false)
+                .ConfigureAwait(false);
+            return rotation;
+        }
+
         public async Task StopSpinAsync(Guid objectId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
             await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStop,
                 SimMessages.ObjectSpinStop(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
+            _spinRotations.TryRemove(objectId, out _);
             _events.TryWrite(new ObjectSpinStoppedEvent(objectId));
         }
 

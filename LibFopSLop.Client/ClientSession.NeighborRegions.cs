@@ -21,7 +21,14 @@ namespace LibFopSLop.Client
                     return null;
                 }
 
-                return new CurrentRegion(login.RegionHandle, _regionName, _regionFlags) { RegionId = _regionId };
+                return new CurrentRegion(login.RegionHandle, _regionName, _regionFlags)
+                {
+                    RegionId = _regionId,
+                    ObjectCapacity = _regionObjectCapacity,
+                    SimAccess = _regionSimAccess,
+                    WaterHeight = _regionWaterHeight,
+                    BillableFactor = _regionBillableFactor,
+                };
             }
         }
 
@@ -121,6 +128,9 @@ namespace LibFopSLop.Client
                 case MessageId.ObjectProperties:
                     Objects.Observe(packet, regionHandle);
                     break;
+                case MessageId.NameValuePair or MessageId.RemoveNameValuePair:
+                    ObserveNameValueMessage(packet);
+                    break;
                 case MessageId.ObjectPropertiesFamily:
                     ObserveObjectPropertiesFamily(packet);
                     break;
@@ -145,12 +155,28 @@ namespace LibFopSLop.Client
                 case MessageId.PayPriceReply when _ready == true && _closing == false:
                     ObservePayPrice(packet);
                     break;
+                case MessageId.ParcelProperties or MessageId.ParcelDwellReply or MessageId.ParcelAccessListReply when _ready == true && _closing == false:
+                    ObserveParcels(packet, regionHandle);
+                    break;
+                case MessageId.ParcelOverlay when _ready == true && _closing == false:
+                    ObserveParcelOverlay(packet, regionHandle);
+                    break;
+                case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply when _ready == true && _closing == false:
+                    ObserveParcels(packet, regionHandle);
+                    break;
                 case MessageId.ChatFromSimulator when _receiveNearbyChat == true && _ready == true:
                     PublishChat(packet.Body);
                     break;
                 case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound
                     when _ready == true && _closing == false:
                     ObserveSounds(packet);
+                    break;
+                case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound
+                    when _ready == true && _closing == false:
+                    ObserveSounds(packet);
+                    break;
+                case MessageId.GenericStreamingMessage when _ready == true && _closing == false:
+                    ObserveGenericStreamingMessage(packet, regionHandle);
                     break;
                 case MessageId.LoadURL when _ready == true && _closing == false:
                     ObserveLoadUrl(packet);

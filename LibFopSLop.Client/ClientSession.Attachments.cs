@@ -6,6 +6,7 @@ namespace LibFopSLop.Client
     /// <summary>Viewer attachment points from avatar_lad.xml; HUD points 31-38 and the body points share the numbering.</summary>
     public enum AttachmentPoint : byte
     {
+        Default = 0,
         Chest = 1,
         Skull = 2,
         LeftShoulder = 3,
@@ -81,8 +82,9 @@ namespace LibFopSLop.Client
 
                 var attachmentPoint = (byte)((byte)point | (addToExisting == true ? AttachmentAddFlag : 0));
                 var login = _login!;
-                await Objects.SendAsync(MessageId.ObjectAttach,
-                    SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, observed.LocalId, direction), regionStop.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectAttach,
+                    SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, observed.LocalId, direction), regionStop.Token)
+                    .ConfigureAwait(false);
                 return await Objects.ConfirmObservedStateAsync(objectId, "Attach", snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false);
             }, token);
         }
@@ -95,7 +97,8 @@ namespace LibFopSLop.Client
                 using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
                 var observed = Objects.GetStateSnapshot(objectId);
                 var login = _login!;
-                await Objects.SendAsync(MessageId.ObjectDrop, SimMessages.ObjectDrop(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectDrop,
+                    SimMessages.ObjectDrop(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
                 return await Objects.ConfirmObservedStateAsync(objectId, "DropAttachment", snapshot => snapshot.ParentLocalId == 0, regionStop.Token).ConfigureAwait(false);
             }, token);
         }
@@ -108,7 +111,8 @@ namespace LibFopSLop.Client
                 using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
                 var observed = Objects.GetStateSnapshot(objectId);
                 var login = _login!;
-                await Objects.SendAsync(MessageId.ObjectDetach, SimMessages.DetachObject(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectDetach,
+                    SimMessages.DetachObject(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
                 return true;
             }, token);
         }

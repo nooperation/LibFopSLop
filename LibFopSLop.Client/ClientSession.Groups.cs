@@ -12,7 +12,10 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<Guid>> _groupStarts = new();
         private readonly ConcurrentDictionary<Guid, Guid> _groupChats = new();
         private readonly ConcurrentDictionary<Guid, GroupRead> _groupReads = new();
+        private readonly ConcurrentDictionary<Guid, GroupMemberRead> _groupMemberReads = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupLeaves = new();
+        private readonly ConcurrentDictionary<Guid, TaskCompletionSource<SimJoinGroupReply>> _groupJoins = new();
+        private TaskCompletionSource<SimCreateGroupReply>? _groupCreate;
         private readonly ConcurrentDictionary<Guid, GroupMembershipEvent> _groupMemberships = new();
         private volatile ActiveGroupEvent? _activeGroup;
 
@@ -47,29 +50,147 @@ namespace LibFopSLop.Client
             }
         }
 
+        public async Task<GroupCreationResult> CreateGroupAsync(string name, string charter, bool showInList,
+            Guid insignia, int membershipFee, bool openEnrollment, bool allowPublish, bool maturePublish,
+            CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(charter);
+            name = name.Trim();
+            if (name.Length is < 4 or > 35 || name.Any(character => character is < (char)0x20 or > (char)0x7e))
+            {
+                throw new ArgumentException("Group names are 4-35 printable ASCII characters; use the trimmed viewer name.", nameof(name));
+            }
+            if (charter.Contains((char)0) == true || System.Text.Encoding.UTF8.GetByteCount(charter) > ushort.MaxValue - 1)
+            {
+                throw new ArgumentException("The group charter must contain no NUL and fit its variable-2 field.", nameof(charter));
+            }
+            ArgumentOutOfRangeException.ThrowIfNegative(membershipFee);
+
+            var pending = new TaskCompletionSource<SimCreateGroupReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (Interlocked.CompareExchange(ref _groupCreate, pending, null) is not null)
+            {
+                throw new GroupException("GroupCreationInProgress");
+            }
+
+            try
+            {
+                var login = _login!;
+                await QueueGroupPacketAsync(MessageId.CreateGroupRequest,
+                    SimMessages.CreateGroupRequest(login.Agent, login.Session, name, charter, showInList, insignia,
+                        membershipFee, openEnrollment, allowPublish, maturePublish), token).ConfigureAwait(false);
+                var reply = await AwaitGroupCreateReplyAsync(pending, token).ConfigureAwait(false);
+                if (reply.Success == true)
+                {
+                    await QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, token).ConfigureAwait(false);
+                }
+
+                return new GroupCreationResult(reply.GroupId, reply.Success, reply.Message);
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _groupCreate, null, pending);
+            }
+        }
+
+        public async Task<GroupJoinResult> JoinGroupAsync(Guid group, int membershipFee, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(group, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(membershipFee);
+            if (_login?.Benefits?.GroupMembershipLimit is { } limit && _groupMemberships.Count >= limit)
+            {
+                throw new GroupException("GroupMembershipLimitReached");
+            }
+            if (membershipFee > 0 && GetObservedMoneyBalance() is { } balance && balance.Amount < membershipFee)
+            {
+                throw new GroupException("GroupJoinInsufficientFunds");
+            }
+
+            var pending = new TaskCompletionSource<SimJoinGroupReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_groupJoins.Count >= 64 || _groupJoins.TryAdd(group, pending) == false)
+            {
+                throw new GroupException("GroupJoinInProgress");
+            }
+
+            try
+            {
+                await QueueGroupCommandAsync(MessageId.JoinGroupRequest, group, default, token).ConfigureAwait(false);
+                var reply = await AwaitGroupJoinReplyAsync(pending, token).ConfigureAwait(false);
+                if (reply.Success == true)
+                {
+                    await QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, token).ConfigureAwait(false);
+                }
+
+                return new GroupJoinResult(reply.GroupId, reply.Success);
+            }
+            finally
+            {
+                _groupJoins.TryRemove(group, out _);
+            }
+        }
+
+        private async Task<SimCreateGroupReply> AwaitGroupCreateReplyAsync(TaskCompletionSource<SimCreateGroupReply> pending,
+            CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
+            try
+            {
+                return await pending.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
+            {
+                throw new GroupException("GroupCreationTimeout");
+            }
+        }
+
+        private async Task<SimJoinGroupReply> AwaitGroupJoinReplyAsync(TaskCompletionSource<SimJoinGroupReply> pending,
+            CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
+            try
+            {
+                return await pending.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
+            {
+                throw new GroupException("GroupJoinTimeout");
+            }
+        }
+
         public async Task<IReadOnlyList<Guid>> GetGroupBansAsync(Guid group, CancellationToken token)
         {
+            var bans = await GetGroupBanListAsync(group, token).ConfigureAwait(false);
+            return Array.AsReadOnly(bans.Select(ban => ban.AgentId).ToArray());
+        }
+
+        public async Task<IReadOnlyList<GroupBan>> GetGroupBanListAsync(Guid group, CancellationToken token)
+        {
             var reply = await SendCapabilityAsync("GroupAPIv1", HttpMethod.Get, token, null, null, $"?group_id={group:D}").ConfigureAwait(false);
-            if (reply.ReadLlsdXml() is not LlsdXml.Map data || ConversationId(data, "group_id") != group || data.Entries.GetValueOrDefault("ban_list") is not LlsdXml.Map bans)
+            if (reply.ReadLlsdXml() is not LlsdXml.Map data || ConversationId(data, "group_id") != group)
             {
                 throw new GroupException("InvalidGroupBanList");
             }
 
-            var ids = new List<Guid>(bans.Entries.Count);
-            foreach (var entry in bans.Entries)
-            {
-                if (!Guid.TryParse(entry.Key, out var id) || id == Guid.Empty || entry.Value is not LlsdXml.Map)
-                {
-                    throw new GroupException("InvalidGroupBanEntry");
-                }
-
-                ids.Add(id);
-            }
-
-            return ids.AsReadOnly();
+            return ReadGroupBanList(data, group);
         }
 
-        public async Task SetGroupBanAsync(Guid group, Guid agent, bool banned, CancellationToken token)
+        public Task SetGroupBanAsync(Guid group, Guid agent, bool banned, CancellationToken token)
+        {
+            return SetGroupBanAndReadAsync(group, agent, banned, false, token);
+        }
+
+        /// <summary>
+        /// Applies a ban change and returns the ban entries echoed by the service. When <paramref name="refresh"/> is true
+        /// the method performs the viewer's BAN_UPDATE follow-up GET and returns the refreshed list.
+        /// </summary>
+        public async Task<IReadOnlyList<GroupBan>> SetGroupBanAndReadAsync(Guid group, Guid agent, bool banned, bool refresh,
+            CancellationToken token)
         {
             var fields = new Dictionary<string, LlsdXml.Value>
             {
@@ -77,7 +198,44 @@ namespace LibFopSLop.Client
                 ["ban_ids"] = new LlsdXml.Array([new LlsdXml.Scalar<Guid>(agent)]),
             };
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
-            await SendCapabilityAsync("GroupAPIv1", HttpMethod.Post, token, body, LlsdXml.MediaType, $"?group_id={group:D}").ConfigureAwait(false);
+            var reply = await SendCapabilityAsync("GroupAPIv1", HttpMethod.Post, token, body, LlsdXml.MediaType, $"?group_id={group:D}")
+                .ConfigureAwait(false);
+            var bans = reply.ReadLlsdXml() is LlsdXml.Map data && data.Entries.ContainsKey("ban_list")
+                ? ReadGroupBanList(data, group)
+                : Array.Empty<GroupBan>();
+            if (refresh == true)
+            {
+                return await GetGroupBanListAsync(group, token).ConfigureAwait(false);
+            }
+
+            return bans;
+        }
+
+        private static IReadOnlyList<GroupBan> ReadGroupBanList(LlsdXml.Map data, Guid group)
+        {
+            if (ConversationId(data, "group_id") != group || data.Entries.GetValueOrDefault("ban_list") is not LlsdXml.Map entries)
+            {
+                throw new GroupException("InvalidGroupBanList");
+            }
+
+            var bans = new List<GroupBan>(entries.Entries.Count);
+            foreach (var entry in entries.Entries)
+            {
+                if (!Guid.TryParse(entry.Key, out var id) || id == Guid.Empty || entry.Value is not LlsdXml.Map details)
+                {
+                    throw new GroupException("InvalidGroupBanEntry");
+                }
+
+                var date = details.Entries.GetValueOrDefault("ban_date") switch
+                {
+                    LlsdXml.Scalar<DateTimeOffset> value => value.Data,
+                    LlsdXml.Scalar<string> text when DateTimeOffset.TryParse(text.Data, out var parsed) => parsed,
+                    _ => (DateTimeOffset?)null,
+                };
+                bans.Add(new GroupBan(id, date));
+            }
+
+            return bans.AsReadOnly();
         }
 
         public Task SendGroupNoticeAsync(Guid group, string text, CancellationToken token)
@@ -85,11 +243,41 @@ namespace LibFopSLop.Client
             return QueueGroupInstantAsync(group, Guid.Empty, InstantDialog.GroupNotice, _accountName, text, token);
         }
 
+        /// <summary>
+        /// Sends a group notice carrying an owned inventory item. The viewer packs the item's id and owner as LLSD XML
+        /// in the binary bucket so recipients can fetch it as a group-notice offer.
+        /// </summary>
+        public async Task SendGroupNoticeAsync(Guid group, string text, Guid attachmentItemId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(attachmentItemId, Guid.Empty);
+            var details = await FetchInventoryItemDetailsAsync(attachmentItemId, InventorySource.Personal, token).ConfigureAwait(false);
+            if (details.Item.Id != attachmentItemId || details.OwnerId is not { } ownerId || ownerId != AgentId)
+            {
+                throw new InvalidOperationException("Only an owned personal inventory item can be attached to a group notice.");
+            }
+
+            var item = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+            {
+                ["item_id"] = new LlsdXml.Scalar<Guid>(attachmentItemId),
+                ["owner_id"] = new LlsdXml.Scalar<Guid>(ownerId),
+            });
+            var xml = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(item));
+            var bucket = new byte[xml.Length + 1];
+            xml.CopyTo(bucket, 0);
+            await QueueGroupInstantAsync(group, Guid.Empty, InstantDialog.GroupNotice, _accountName, text, bucket, token).ConfigureAwait(false);
+        }
+
         private void PublishGroupNotice(SimInstantMessage message, ReadOnlySpan<byte> bucket)
         {
             var separator = message.Text.IndexOf('|');
             if (separator >= 0 && SimMessages.TryReadGroupNotice(bucket, out var group, out var attachment))
             {
+                // The viewer drops notices from muted groups and from muted resident senders before publishing.
+                if (IsMuted(group, null, ObjectMuteFlags.DontMuteTextChat) == true
+                    || (message.Sender != Guid.Empty && IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true))
+                {
+                    return;
+                }
                 var notice = new GroupNoticeEvent(group, message.SenderName, message.Text[..separator], message.Text[(separator + 1)..], attachment);
                 _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
                 if (attachment == true)
@@ -159,13 +347,32 @@ namespace LibFopSLop.Client
             }
         }
 
-        public async Task<IReadOnlyList<GroupMember>> GetGroupMembersAsync(Guid group, CancellationToken token)
+        public Task<IReadOnlyList<GroupMember>> GetGroupMembersAsync(Guid group, CancellationToken token)
         {
+            return GetGroupMembersAsync(group, null, false, token);
+        }
+
+        public async Task<IReadOnlyList<GroupMember>> GetGroupMembersAsync(Guid group, string? sortColumn, bool sortDescending, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(group, Guid.Empty);
+            var column = GroupMemberSortColumn(sortColumn);
+            if (GetRegionContext().Grants.Contains("GroupMemberData") == false)
+            {
+                var legacy = await GetGroupMembersLegacyAsync(group, token).ConfigureAwait(false);
+                return Array.AsReadOnly(legacy.Where(member => member.AgentId != Guid.Empty)
+                    .Select(member => new GroupMember(member.AgentId, member.IsOwner, member.Title)
+                    {
+                        Contribution = member.Contribution,
+                        Powers = member.Powers,
+                        OnlineStatus = member.OnlineStatus,
+                    }).ToArray());
+            }
+
             const int pageSize = 100;
             var members = new Dictionary<Guid, GroupMember>();
             for (var offset = 0; offset < 10000; offset += pageSize)
             {
-                var page = await ReadGroupMembersPageAsync(group, offset, pageSize, token).ConfigureAwait(false);
+                var page = await ReadGroupMembersPageAsync(group, offset, pageSize, column, sortDescending, token).ConfigureAwait(false);
                 foreach (var member in page)
                 {
                     if (!members.TryAdd(member.AgentId, member))
@@ -183,7 +390,32 @@ namespace LibFopSLop.Client
             throw new GroupException("GroupRosterPaginationLimit");
         }
 
-        private async Task<IReadOnlyList<GroupMember>> ReadGroupMembersPageAsync(Guid group, int offset, int pageSize, CancellationToken token)
+        public async Task<IReadOnlyList<SimGroupMember>> GetGroupMembersLegacyAsync(Guid group, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(group, Guid.Empty);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(GetRegionContext().Token, token);
+            var login = _login!;
+            var request = Guid.NewGuid();
+            var read = new GroupMemberRead(group);
+            if (_groupMemberReads.TryAdd(request, read) == false)
+            {
+                throw new GroupException("GroupMemberRequestInProgress");
+            }
+
+            try
+            {
+                await QueueGroupPacketAsync(MessageId.GroupMembersRequest, SimMessages.GroupMembersRequest(login.Agent, login.Session, group, request), stop.Token)
+                    .ConfigureAwait(false);
+                return await read.Reply.Task.WaitAsync(TimeSpan.FromSeconds(15), stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _groupMemberReads.TryRemove(request, out _);
+            }
+        }
+
+        private async Task<IReadOnlyList<GroupMember>> ReadGroupMembersPageAsync(Guid group, int offset, int pageSize,
+            uint sortColumn, bool sortDescending, CancellationToken token)
         {
             var fields = new Dictionary<string, LlsdXml.Value>
             {
@@ -195,6 +427,15 @@ namespace LibFopSLop.Client
                 fields["page_start"] = new LlsdXml.Scalar<int>(offset);
             }
 
+            if (sortColumn != 0)
+            {
+                fields["sort_column"] = new LlsdXml.Scalar<int>(checked((int)sortColumn));
+                if (sortDescending == true)
+                {
+                    fields["sort_descending"] = new LlsdXml.Scalar<int>(1);
+                }
+            }
+
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
             var reply = await SendCapabilityAsync("GroupMemberData", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
             if (reply.ReadLlsdXml() is not LlsdXml.Map response || ConversationId(response, "group_id") != group || response.Entries.GetValueOrDefault("members") is not LlsdXml.Map members)
@@ -203,6 +444,11 @@ namespace LibFopSLop.Client
             }
 
             var titles = response.Entries.GetValueOrDefault("titles") as LlsdXml.Array;
+            var defaultTitle = titles is { Items.Count: > 0 } && titles.Items[0] is LlsdXml.Scalar<string> titleText
+                ? titleText.Data
+                : string.Empty;
+            var defaults = response.Entries.GetValueOrDefault("defaults") as LlsdXml.Map;
+            var defaultPowers = GroupMemberPowers(defaults?.Entries.GetValueOrDefault("default_powers"), 0);
             var result = new List<GroupMember>(members.Entries.Count);
             foreach (var entry in members.Entries)
             {
@@ -211,17 +457,72 @@ namespace LibFopSLop.Client
                     throw new GroupException("InvalidGroupRosterMember");
                 }
 
-                var index = (member.Entries.GetValueOrDefault("title") as LlsdXml.Scalar<int>)?.Data ?? 0;
-                var title = string.Empty;
-                if (titles is not null && index >= 0 && index < titles.Items.Count && titles.Items[index] is LlsdXml.Scalar<string> value)
+                var title = defaultTitle;
+                if (member.Entries.TryGetValue("title", out var titleValue) == true)
                 {
-                    title = value.Data;
+                    if (titleValue is not LlsdXml.Scalar<int> index || titles is null || index.Data < 0
+                        || index.Data >= titles.Items.Count || titles.Items[index.Data] is not LlsdXml.Scalar<string> selected)
+                    {
+                        throw new GroupException("InvalidGroupRosterTitle");
+                    }
+
+                    title = selected.Data;
                 }
 
-                result.Add(new GroupMember(id, member.Entries.ContainsKey("owner"), title));
+                var contribution = member.Entries.GetValueOrDefault("donated_square_meters") is LlsdXml.Scalar<int> donation
+                    ? donation.Data
+                    : 0;
+                var powers = GroupMemberPowers(member.Entries.GetValueOrDefault("powers"), defaultPowers);
+                var online = member.Entries.GetValueOrDefault("last_login") switch
+                {
+                    LlsdXml.Scalar<string> lastLogin => lastLogin.Data,
+                    LlsdXml.Scalar<DateTimeOffset> lastLogin => lastLogin.Data.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                    _ => "unknown",
+                };
+                result.Add(new GroupMember(id, member.Entries.ContainsKey("owner"), title)
+                {
+                    Contribution = contribution,
+                    Powers = powers,
+                    OnlineStatus = online,
+                });
             }
 
             return result.AsReadOnly();
+        }
+
+        private static uint GroupMemberSortColumn(string? name)
+        {
+            return name switch
+            {
+                null or "" => 0,
+                "name" => 1,
+                "donated" => 2,
+                "online" => 3,
+                "title" => 4,
+                _ => 0,
+            };
+        }
+
+        private static ulong GroupMemberPowers(LlsdXml.Value? value, ulong fallback)
+        {
+            switch (value)
+            {
+                case LlsdXml.Scalar<string> text:
+                    var digits = text.Data.Trim();
+                    if (digits.StartsWith("0x", StringComparison.OrdinalIgnoreCase) == true)
+                    {
+                        digits = digits[2..];
+                    }
+
+                    return ulong.TryParse(digits, System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
+                case LlsdXml.Scalar<int> signed when signed.Data >= 0:
+                    return (ulong)signed.Data;
+                case LlsdXml.Scalar<uint> unsigned:
+                    return unsigned.Data;
+                default:
+                    return fallback;
+            }
         }
 
         public async Task<IReadOnlyList<SimGroupRole>> GetGroupRolesAsync(Guid group, CancellationToken token)
@@ -265,9 +566,16 @@ namespace LibFopSLop.Client
 
         private Task QueueGroupInstantAsync(Guid group, Guid id, InstantDialog dialog, string name, string text, CancellationToken token)
         {
+            return QueueGroupInstantAsync(group, id, dialog, name, text, [0], token);
+        }
+
+        private Task QueueGroupInstantAsync(Guid group, Guid id, InstantDialog dialog, string name, string text, byte[] bucket,
+            CancellationToken token)
+        {
             var login = _login!;
             var message = new SimInstantMessage(login.Agent, group, id, dialog, name, text, false);
-            return QueueGroupPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message), token);
+            return QueueGroupPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message, bucket),
+                token);
         }
 
         private Task QueueGroupPacketAsync(MessageId kind, byte[] body, CancellationToken token)
@@ -311,6 +619,28 @@ namespace LibFopSLop.Client
 
         private void HandleGroupPacket(Packet packet, Guid agent)
         {
+            if (packet.Message == MessageId.CreateGroupReply)
+            {
+                if (SimMessages.TryReadCreateGroupReply(packet.Body, out var created) && created.AgentId == agent)
+                {
+                    Interlocked.Exchange(ref _groupCreate, null)?.TrySetResult(created);
+                }
+
+                return;
+            }
+
+            if (packet.Message == MessageId.JoinGroupReply)
+            {
+                if (SimMessages.TryReadJoinGroupReply(packet.Body, out var joined)
+                    && joined.AgentId == agent
+                    && _groupJoins.TryGetValue(joined.GroupId, out var pendingJoin))
+                {
+                    pendingJoin.TrySetResult(joined);
+                }
+
+                return;
+            }
+
             if (packet.Message == MessageId.LeaveGroupReply)
             {
                 if (SimMessages.TryReadLeaveGroupReply(packet.Body, agent, out var group, out var success))
@@ -354,6 +684,18 @@ namespace LibFopSLop.Client
                     };
                     _activeGroup = group.GroupId == Guid.Empty ? null : update;
                     _events.TryWrite(update);
+                }
+
+                return;
+            }
+
+            if (packet.Message == MessageId.GroupMembersReply && packet.Body.Length >= 49)
+            {
+                var memberRequest = new Guid(packet.Body.AsSpan(32, 16), bigEndian: true);
+                if (_groupMemberReads.TryGetValue(memberRequest, out var memberRead)
+                    && SimMessages.TryReadGroupMembersReply(packet.Body, agent, memberRead.Group, memberRequest, out var memberTotal, out var members))
+                {
+                    memberRead.AddPage(memberTotal, members);
                 }
 
                 return;
@@ -527,6 +869,38 @@ namespace LibFopSLop.Client
             public Dictionary<Guid, SimGroupRole> RoleRows { get; } = [];
             public IReadOnlyList<SimGroupRole> Roles { get; set; } = [];
             public IReadOnlyList<SimGroupTitle> Titles { get; set; } = [];
+        }
+
+        private sealed class GroupMemberRead(Guid group)
+        {
+            private readonly Dictionary<Guid, SimGroupMember> _rows = [];
+            private int _total;
+
+            public Guid Group { get; } = group;
+
+            public TaskCompletionSource<IReadOnlyList<SimGroupMember>> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public void AddPage(int total, IReadOnlyList<SimGroupMember> members)
+            {
+                if (Reply.Task.IsCompleted == true)
+                {
+                    return;
+                }
+
+                _total = total;
+                foreach (var member in members)
+                {
+                    if (member.AgentId != Guid.Empty)
+                    {
+                        _rows[member.AgentId] = member;
+                    }
+                }
+
+                if (_rows.Count == _total)
+                {
+                    Reply.TrySetResult(Array.AsReadOnly(_rows.Values.ToArray()));
+                }
+            }
         }
     }
 }

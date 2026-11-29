@@ -172,10 +172,52 @@ namespace LibFopSLop.Client
             return GetConnectedSession().LeaveGroupAsync(groupId, cancellationToken);
         }
 
+        /// <summary>
+        /// Creates a group with the viewer's 4-35 printable ASCII name rule and sends CreateGroupRequest. The server charges
+        /// its group-creation fee; this call performs no balance or benefit precheck, and LiveTests never invoke it.
+        /// </summary>
+        public Task<GroupCreationResult> CreateAsync(string name, string charter = "", bool showInList = true,
+            Guid? insigniaId = null, int membershipFee = 0, bool openEnrollment = false, bool allowPublish = false,
+            bool maturePublish = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(charter);
+            return GetConnectedSession().CreateGroupAsync(name, charter, showInList, insigniaId ?? Guid.Empty,
+                membershipFee, openEnrollment, allowPublish, maturePublish, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends JoinGroupRequest and waits for JoinGroupReply. Membership and fee policy are enforced by the service; this
+        /// call performs no local balance or benefit precheck, and LiveTests never invoke it.
+        /// </summary>
+        public Task<GroupJoinResult> JoinAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().JoinGroupAsync(groupId, 0, cancellationToken);
+        }
+
+        /// <summary>
+        /// Joins a group with the viewer's prechecks when the caller knows the group's enrollment fee: the login membership
+        /// cap and the last observed balance are checked before JoinGroupRequest is sent.
+        /// </summary>
+        public Task<GroupJoinResult> JoinAsync(Guid groupId, int membershipFee, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(membershipFee);
+            return GetConnectedSession().JoinGroupAsync(groupId, membershipFee, cancellationToken);
+        }
+
         public Task<IReadOnlyList<Guid>> GetBansAsync(Guid groupId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
             return GetConnectedSession().GetGroupBansAsync(groupId, cancellationToken);
+        }
+
+        /// <summary>Reads ban entries with their ban dates; entries without a date keep a null BanDate.</summary>
+        public Task<IReadOnlyList<GroupBan>> GetBanListAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().GetGroupBanListAsync(groupId, cancellationToken);
         }
 
         public Task SetBanAsync(Guid groupId, Guid agentId, bool banned, CancellationToken cancellationToken = default)
@@ -183,6 +225,18 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
             return GetConnectedSession().SetGroupBanAsync(groupId, agentId, banned, cancellationToken);
+        }
+
+        /// <summary>
+        /// Applies a ban change and returns the service's ban list. Pass <paramref name="refresh"/> to mirror the viewer's
+        /// BAN_UPDATE follow-up GET.
+        /// </summary>
+        public Task<IReadOnlyList<GroupBan>> SetBanAndReadAsync(Guid groupId, Guid agentId, bool banned, bool refresh = false,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
+            return GetConnectedSession().SetGroupBanAndReadAsync(groupId, agentId, banned, refresh, cancellationToken);
         }
 
         public Task SendNoticeAsync(Guid groupId, string subject, string text, CancellationToken cancellationToken = default)
@@ -196,6 +250,22 @@ namespace LibFopSLop.Client
             }
 
             return GetConnectedSession().SendGroupNoticeAsync(groupId, $"{subject}|{text}", cancellationToken);
+        }
+
+        /// <summary>Sends a group notice with an owned personal inventory item attachment, using the viewer's LLSD bucket.</summary>
+        public Task SendNoticeAsync(Guid groupId, string subject, string text, Guid attachmentItemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(attachmentItemId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(subject);
+            ArgumentNullException.ThrowIfNull(text);
+            if (subject.Contains('|') || subject.Contains('\0') || text.Contains('\0')
+                || Encoding.UTF8.GetByteCount(subject) + Encoding.UTF8.GetByteCount(text) + 1 > SimMessages.MaxChatUtf8Bytes)
+            {
+                throw new ArgumentException("Use a subject without a pipe and a notice that fits in the text field without NULs.");
+            }
+
+            return GetConnectedSession().SendGroupNoticeAsync(groupId, $"{subject}|{text}", attachmentItemId, cancellationToken);
         }
 
         public Task InviteAsync(Guid groupId, Guid invitee, Guid roleId = default, CancellationToken cancellationToken = default)
@@ -243,6 +313,27 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetGroupMembersAsync(groupId, cancellationToken);
         }
 
+        /// <summary>
+        /// Reads a roster page with the viewer's sort selector. The accepted column names are name, donated, online and
+        /// title; any other value sends no sort_column, matching the viewer's warning-and-continue behavior.
+        /// </summary>
+        public Task<IReadOnlyList<GroupMember>> GetMembersAsync(Guid groupId, string? sortColumn, bool sortDescending,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().GetGroupMembersAsync(groupId, sortColumn, sortDescending, cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads group members through the legacy GroupMembersRequest fallback, including contribution, powers,
+        /// online status and title. The viewer uses this path when the region lacks the GroupMemberData capability.
+        /// </summary>
+        public Task<IReadOnlyList<SimGroupMember>> GetMembersLegacyAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().GetGroupMembersLegacyAsync(groupId, cancellationToken);
+        }
+
         public Task<IReadOnlyList<SimGroupRole>> GetRolesAsync(Guid groupId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
@@ -260,6 +351,12 @@ namespace LibFopSLop.Client
 
         /// <summary>Rows last applied from the AgentGroupDataUpdate event queue; AgentDropGroup removes them.</summary>
         public IReadOnlyList<GroupMembershipEvent> Memberships => GetConnectedSession().GroupMemberships;
+
+        /// <summary>The login benefit's group-creation fee, or null when the benefit omitted it.</summary>
+        public int? CreateGroupCost => _client.Uploads.Benefits?.CreateGroupCost;
+
+        /// <summary>The login benefit's group membership cap, or null when the benefit omitted it.</summary>
+        public int? MembershipLimit => _client.Uploads.Benefits?.GroupMembershipLimit;
 
         public Task RequestActiveAsync(CancellationToken cancellationToken = default)
         {

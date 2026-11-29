@@ -24,6 +24,9 @@ namespace LibFopSLop.Tests
             <key>MaxMaterialsPerTransaction</key><integer>25</integer>
             <key>HostName</key><string>sim.example.invalid</string>
             <key>VoiceServerType</key><string>webrtc</string>
+            <key>LSLSyntaxId</key><uuid>11112222-3333-4444-5555-666677778888</uuid>
+            <key>LuaScriptsEnabled</key><boolean>true</boolean>
+            <key>AnimatedObjects</key><map><key>AnimatedObjectMaxTris</key><integer>500000</integer></map>
             <key>PhysicsShapeTypes</key><map>
             <key>Prim</key><boolean>true</boolean><key>Convex</key><boolean>true</boolean><key>None</key><boolean>true</boolean>
             </map>
@@ -61,6 +64,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal(25, features.MaxMaterialsPerTransaction);
                 Assert.Equal("sim.example.invalid", features.HostName);
                 Assert.Equal("webrtc", features.VoiceServerType);
+                Assert.Equal(Guid.Parse("11112222-3333-4444-5555-666677778888"), features.LslSyntaxId);
+                Assert.True(features.LuaScriptsEnabled);
+                Assert.Equal(500000, features.AnimatedObjectMaxTris);
                 Assert.True(features.PhysicsShapeTypesReported);
                 Assert.True(features.SupportsPhysicsShapeType("convex"));
                 Assert.Same(features, client.Features.Current);
