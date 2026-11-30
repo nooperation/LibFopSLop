@@ -203,7 +203,21 @@ namespace LibFopSLop.Client
                     ObserveTeleportExtras(packet, login);
                     break;
                 case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _ready == true && _closing == false:
-                    ObserveMuteListNotifications(packet);
+                    ObserveMuteListNotifications(packet, regionHandle);
+                    break;
+                case MessageId.SendXferPacket or MessageId.AbortXfer or MessageId.ConfirmXferPacket when _ready == true && _closing == false:
+                    ObserveXfer(packet);
+                    break;
+                case MessageId.ReplyTaskInventory when _ready == true && _closing == false:
+                    ObserveReplyTaskInventory(packet);
+                    break;
+                case MessageId.AssetUploadComplete when _ready == true && _closing == false:
+                    if (SimMessages.TryReadAssetUploadComplete(packet.Body, out var uploadedId, out var uploadedType, out var uploaded) == true)
+                    {
+                        ObserveLegacyAssetUploadComplete(uploadedId, uploadedType, uploaded);
+                        _events.TryWrite(new AssetUploadCompletedEvent(uploadedId, uploadedType, uploaded));
+                    }
+
                     break;
             }
         }

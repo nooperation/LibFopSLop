@@ -132,6 +132,8 @@ namespace LibFopSLop.Client
                     _ = RefreshNotifiedInventoryItemAsync(reply.ItemId);
                 }
             }
+
+            ObserveWearNewClothing(bulk, batch);
         }
 
         /// <summary>Fetches the AIS item after a legacy create notification, as LLInventoryModelBackgroundFetch does.</summary>

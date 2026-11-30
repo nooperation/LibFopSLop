@@ -81,6 +81,7 @@ namespace LibFopSLop.Protocol.Wire
         ObjectClickAction = 0xFFFF005F,
         ObjectImage = 0xFFFF0060,
         MoveTaskInventory = 0xFFFF0120,
+        RequestTaskInventory = 0xFFFF0121,
         ReplyTaskInventory = 0xFFFF0122,
         ObjectMaterial = 0xFFFF0061,
         ObjectShape = 0xFFFF0062,

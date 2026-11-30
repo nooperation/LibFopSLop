@@ -18,6 +18,7 @@ namespace LibFopSLop.Client
     {
         private readonly Dictionary<Guid, ObjectInventorySnapshot> _taskInventoryCache = [];
         private readonly Dictionary<Guid, short> _taskInventoryExpectedSerials = [];
+        private readonly Dictionary<Guid, TaskCompletionSource<ObjectInventorySnapshot>> _legacyTaskInventoryRequests = [];
         private readonly object _taskInventoryGate = new();
 
         /// <summary>Uses the last task-inventory read when one is cached, as the viewer's object inventory cache does.</summary>
@@ -42,6 +43,11 @@ namespace LibFopSLop.Client
 
         private async Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token, int staleRetries)
         {
+            if (GetRegionContext().Grants.Contains("RequestTaskInventory") == false)
+            {
+                return await ReadLegacyObjectInventoryAsync(objectId, token).ConfigureAwait(false);
+            }
+
             ObjectInventorySnapshot? cached;
             short expected;
             lock (_taskInventoryGate)
@@ -110,19 +116,72 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Legacy task-inventory read when RequestTaskInventory is not granted: send RequestTaskInventory and wait
+        /// for the ReplyTaskInventory announcement plus the xfer file (llviewerobject.cpp:3061-3089,3357-3468).
+        /// </summary>
+        private async Task<ObjectInventorySnapshot> ReadLegacyObjectInventoryAsync(Guid objectId, CancellationToken token)
+        {
+            var state = Objects.GetStateSnapshot(objectId);
+            var completion = new TaskCompletionSource<ObjectInventorySnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_taskInventoryGate)
+            {
+                if (_legacyTaskInventoryRequests.ContainsKey(objectId) == true)
+                {
+                    throw new InvalidOperationException("A legacy task-inventory read is already pending for this object.");
+                }
+
+                _legacyTaskInventoryRequests[objectId] = completion;
+            }
+
+            try
+            {
+                await SendLegacyTaskInventoryRequestAsync(objectId, state.LocalId, token).ConfigureAwait(false);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+                try
+                {
+                    return await completion.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+                {
+                    throw new ObjectException("TaskInventoryReadTimeout", objectId);
+                }
+            }
+            finally
+            {
+                lock (_taskInventoryGate)
+                {
+                    if (_legacyTaskInventoryRequests.TryGetValue(objectId, out var current) == true && ReferenceEquals(current, completion) == true)
+                    {
+                        _legacyTaskInventoryRequests.Remove(objectId);
+                    }
+                }
+            }
+        }
+
+        private Task SendLegacyTaskInventoryRequestAsync(Guid objectId, uint localId, CancellationToken token)
+        {
+            var login = _login ?? throw new InvalidOperationException("Task-inventory reads require a ready session.");
+            return QueueObjectPacketToRegionAsync(objectId, MessageId.RequestTaskInventory,
+                SimMessages.RequestTaskInventory(login.Agent, login.Session, localId), token);
+        }
+
+        /// <summary>
         /// ReplyTaskInventory carries only a serial when the capability is available; the viewer ignores the legacy
-        /// xfer payload and refetches the inventory over HTTP (llviewerobject.cpp:3363-3389).
+        /// xfer payload and refetches the inventory over HTTP (llviewerobject.cpp:3363-3389). Without the capability,
+        /// the legacy serial checks run and the filename is downloaded by xfer (llviewerobject.cpp:3389-3468).
         /// </summary>
         private void ObserveReplyTaskInventory(Packet packet)
         {
-            if (SimMessages.TryReadReplyTaskInventory(packet.Body, out var reply) == false)
+            if (SimMessages.TryReadReplyTaskInventory(packet.Body, out var reply) == false
+                || Objects.TryGetObserved(reply.TaskId, out _) == false)
             {
                 return;
             }
 
-            if (Objects.TryGetObserved(reply.TaskId, out _) == false
-                || GetRegionContext().Grants.Contains("RequestTaskInventory") == false)
+            if (GetRegionContext().Grants.Contains("RequestTaskInventory") == false)
             {
+                _ = Task.Run(() => HandleLegacyTaskInventoryReplyAsync(reply));
                 return;
             }
 
@@ -146,6 +205,107 @@ namespace LibFopSLop.Client
                     // The object can be removed or the region can change while the refetch is in flight.
                 }
             });
+        }
+
+        private async Task HandleLegacyTaskInventoryReplyAsync(SimReplyTaskInventory reply)
+        {
+            TaskCompletionSource<ObjectInventorySnapshot>? pending;
+            try
+            {
+                ObjectInventorySnapshot? cached;
+                short expected;
+                lock (_taskInventoryGate)
+                {
+                    _taskInventoryCache.TryGetValue(reply.TaskId, out cached);
+                    expected = _taskInventoryExpectedSerials.GetValueOrDefault(reply.TaskId);
+                    _legacyTaskInventoryRequests.TryGetValue(reply.TaskId, out pending);
+                }
+
+                var cachedSerial = cached?.Serial ?? 0;
+                if (reply.Serial == cachedSerial && reply.Serial < expected)
+                {
+                    // Loop protection: the same serial arrived twice; resend after five seconds using the
+                    // server's value as expected (llviewerobject.cpp:3389-3400).
+                    lock (_taskInventoryGate)
+                    {
+                        _taskInventoryExpectedSerials[reply.TaskId] = reply.Serial;
+                    }
+
+                    await ReRequestLegacyTaskInventoryAsync(reply.TaskId, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                    return;
+                }
+
+                if (reply.Serial < expected)
+                {
+                    // Out-of-date announcement: record the server serial and retry after one second.
+                    lock (_taskInventoryGate)
+                    {
+                        _taskInventoryExpectedSerials[reply.TaskId] = reply.Serial;
+                    }
+
+                    await ReRequestLegacyTaskInventoryAsync(reply.TaskId, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                    return;
+                }
+
+                ObjectInventorySnapshot snapshot;
+                var fileName = ScrubXferFileName(reply.Filename);
+                if (string.IsNullOrEmpty(fileName) == true)
+                {
+                    snapshot = new ObjectInventorySnapshot(reply.TaskId, reply.Serial, Array.Empty<ObjectInventoryItem>());
+                }
+                else
+                {
+                    var bytes = await RequestFileAsync(fileName, XferPath.Cache, _stopToken, deleteOnCompletion: true,
+                        Objects.GetStateSnapshot(reply.TaskId).RegionHandle).ConfigureAwait(false);
+                    snapshot = LegacyTaskInventory.Parse(Encoding.UTF8.GetString(bytes), reply.TaskId, reply.Serial);
+                }
+
+                lock (_taskInventoryGate)
+                {
+                    if (_taskInventoryCache.TryGetValue(reply.TaskId, out var current) == true && reply.Serial < current.Serial)
+                    {
+                        return;
+                    }
+
+                    _taskInventoryCache[reply.TaskId] = snapshot;
+                    _taskInventoryExpectedSerials[reply.TaskId] = reply.Serial;
+                    _legacyTaskInventoryRequests.Remove(reply.TaskId, out pending);
+                }
+
+                pending?.TrySetResult(snapshot);
+                if (pending is null)
+                {
+                    _events.TryWrite(new ObjectInventoryChangedEvent(reply.TaskId, snapshot, "ReplyTaskInventory"));
+                }
+            }
+            catch (Exception error) when (error is XferException or FormatException or ObjectException
+                or InvalidOperationException or OperationCanceledException)
+            {
+                lock (_taskInventoryGate)
+                {
+                    _legacyTaskInventoryRequests.Remove(reply.TaskId, out pending);
+                }
+
+                pending?.TrySetException(error);
+            }
+        }
+
+        private async Task ReRequestLegacyTaskInventoryAsync(Guid objectId, TimeSpan delay)
+        {
+            try
+            {
+                await Task.Delay(delay, _services.Time, _stopToken).ConfigureAwait(false);
+                if (Objects.TryGetObserved(objectId, out _) == false)
+                {
+                    return;
+                }
+
+                var state = Objects.GetStateSnapshot(objectId);
+                await SendLegacyTaskInventoryRequestAsync(objectId, state.LocalId, _stopToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)
+            {
+            }
         }
 
         public Task<ObjectInventoryItem> CreateObjectScriptAsync(Guid objectId, string name, string description, bool enabled, CancellationToken token)

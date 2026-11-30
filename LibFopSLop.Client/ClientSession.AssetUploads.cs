@@ -1,6 +1,7 @@
 using System.Text;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
@@ -55,7 +56,10 @@ namespace LibFopSLop.Client
         private const int TextureFolderType = 0;
         private const int SoundFolderType = 1;
         private const int AnimationFolderType = 20;
+        private const int LegacyInlineUploadLimit = 1100; // asset_size + 100 < MTU 1200 (llviewerassetstorage.cpp:201).
         private readonly SemaphoreSlim _assetUploads = new(1, 1);
+        private readonly Lock _legacyUploadGate = new();
+        private readonly Dictionary<(Guid AssetId, sbyte AssetType), TaskCompletionSource<bool>> _legacyUploads = [];
 
         internal ViewerBenefits? LoginBenefits => _login?.Benefits;
 
@@ -102,6 +106,12 @@ namespace LibFopSLop.Client
             }
 
             var folderId = request.FolderId ?? DefaultUploadFolder(request.Kind);
+            var context = GetRegionContext();
+            if (context.Grants.Contains(AssetUploadCapability) == false)
+            {
+                return await RunLegacyAssetUploadAsync(request, folderId, expectedCost, token).ConfigureAwait(false);
+            }
+
             var body = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
                 ["folder_id"] = new LlsdXml.Scalar<Guid>(folderId),
@@ -140,6 +150,120 @@ namespace LibFopSLop.Client
             }
 
             return new UploadedAsset(itemId, assetId, request.Kind, uploadPrice, item);
+        }
+
+        /// <summary>
+        /// Legacy upload fallback when NewFileAgentInventory is absent (llviewermenufile.cpp:1440-1491): derive the
+        /// asset id from the transaction and session, send AssetUploadRequest with inline data or a registered VFile,
+        /// wait for AssetUploadComplete, then create the inventory item with the transaction id and read it back.
+        /// </summary>
+        private async Task<UploadedAsset> RunLegacyAssetUploadAsync(AssetUploadRequest request, Guid folderId, int expectedCost,
+            CancellationToken token)
+        {
+            var login = _login ?? throw new AssetUploadException("AssetUploadSessionRequired");
+            var (assetType, inventoryType) = LegacyUploadTypes(request.Kind);
+            var transactionId = Guid.NewGuid();
+            var assetId = MakeLegacyAssetId(transactionId, login.Session);
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var key = (assetId, (sbyte)assetType);
+            lock (_legacyUploadGate)
+            {
+                if (_legacyUploads.TryAdd(key, completion) == false)
+                {
+                    throw new InvalidOperationException("A legacy upload for this asset is already pending.");
+                }
+            }
+
+            var servesAsset = false;
+            try
+            {
+                var inline = request.Data.Length < LegacyInlineUploadLimit;
+                if (inline == false)
+                {
+                    ServeAsset(assetId, assetType, request.Data.ToArray());
+                    servesAsset = true;
+                }
+
+                await SendRawAsync(MessageId.AssetUploadRequest,
+                    SimMessages.AssetUploadRequest(transactionId, (sbyte)assetType, tempFile: false, storeLocal: false,
+                        inline ? request.Data.Span : ReadOnlySpan<byte>.Empty), reliable: true, zeroCode: false, token)
+                    .ConfigureAwait(false);
+
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60), _services.Time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token, _stopToken);
+                bool success;
+                try
+                {
+                    success = await completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+                {
+                    throw new AssetUploadException("LegacyAssetUploadTimeout");
+                }
+
+                if (success == false)
+                {
+                    throw new AssetUploadException("LegacyAssetUploadRejected");
+                }
+
+                var item = await CreatePersonalInventoryItemAsync(folderId, request.Name, request.Description, assetType,
+                    inventoryType, linked.Token, readContent: false, transactionId,
+                    unchecked((uint)request.Permissions.NextOwnerMask), 0).ConfigureAwait(false);
+                var details = await FetchInventoryItemDetailsAsync(item.Id, InventorySource.Personal, linked.Token).ConfigureAwait(false);
+                if (details.Item.ParentId != folderId || details.Item.Name != request.Name
+                    || details.Item.Description != request.Description || details.AssetId != assetId)
+                {
+                    throw new AssetUploadException("AssetUploadReadbackMismatch", $"item={item.Id:D}; asset={assetId:D}");
+                }
+
+                return new UploadedAsset(item.Id, assetId, request.Kind, expectedCost, details);
+            }
+            finally
+            {
+                lock (_legacyUploadGate)
+                {
+                    _legacyUploads.Remove(key);
+                }
+
+                if (servesAsset == true)
+                {
+                    ForgetServedAsset(assetId, assetType);
+                }
+            }
+        }
+
+        private static (byte AssetType, byte InventoryType) LegacyUploadTypes(AssetUploadKind kind)
+        {
+            return kind switch
+            {
+                AssetUploadKind.Texture => (0, 0),
+                AssetUploadKind.Sound => (1, 1),
+                AssetUploadKind.Animation => (20, 19),
+                _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+            };
+        }
+
+        /// <summary>LLTransactionID::makeAssetID: MD5 of the transaction UUID bytes followed by the session UUID bytes.</summary>
+        private static Guid MakeLegacyAssetId(Guid transactionId, Guid session)
+        {
+            Span<byte> input = stackalloc byte[32];
+            transactionId.TryWriteBytes(input[..16], bigEndian: true, out _);
+            session.TryWriteBytes(input[16..], bigEndian: true, out _);
+            Span<byte> digest = stackalloc byte[16];
+            System.Security.Cryptography.MD5.HashData(input, digest);
+            return new Guid(digest, bigEndian: true);
+        }
+
+        /// <summary>Completes a pending legacy upload with the simulator's AssetUploadComplete result.</summary>
+        internal void ObserveLegacyAssetUploadComplete(Guid assetId, sbyte assetType, bool success)
+        {
+            TaskCompletionSource<bool>? completion;
+            lock (_legacyUploadGate)
+            {
+                _legacyUploads.TryGetValue((assetId, assetType), out completion);
+            }
+
+            completion?.TrySetResult(success);
         }
 
         private async Task<(Guid ItemId, Guid AssetId, int UploadPrice)> PostAssetUploadAsync(GridHttp http, byte[] requestBody,

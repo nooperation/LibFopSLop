@@ -370,7 +370,8 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] RequestXferBody(ulong id, string fileName, XferPath path, bool useBigPackets, Guid? vFileId = null)
+        private static byte[] RequestXferBody(ulong id, string fileName, XferPath path, bool useBigPackets, Guid? vFileId = null,
+            short vFileType = -1)
         {
             var name = Encoding.UTF8.GetBytes(fileName);
             var body = new byte[sizeof(ulong) + sizeof(byte) + name.Length + 1 + sizeof(byte) * 3 + 16 + sizeof(short)];
@@ -386,7 +387,7 @@ namespace LibFopSLop.Tests
             body[offset++] = (byte)(useBigPackets ? 1 : 0);
             (vFileId ?? Guid.Empty).TryWriteBytes(body.AsSpan(offset), bigEndian: true, out _);
             offset += 16;
-            BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(offset), -1);
+            BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(offset), vFileType);
             return body;
         }
 
@@ -420,7 +421,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(1u, entry.Flags);
         }
 
-        private static void SendXfer(NameGrid grid, ulong id, uint packet, bool last, int declaredSize, byte[] payload)
+        private static void SendXfer(NameGrid grid, ulong id, uint packet, bool last, int declaredSize, byte[] payload, uint sequence = 200)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -441,7 +442,7 @@ namespace LibFopSLop.Tests
             body.AsSpan(0, dataOffset).CopyTo(framed);
             BinaryPrimitives.WriteUInt16LittleEndian(framed.AsSpan(dataOffset), checked((ushort)dataLength));
             body.AsSpan(dataOffset).CopyTo(framed.AsSpan(dataOffset + sizeof(ushort)));
-            grid.Simulator.Send(MessageId.SendXferPacket, (uint)(200 + packet), framed, PacketFlags.Reliable);
+            grid.Simulator.Send(MessageId.SendXferPacket, sequence + packet, framed, PacketFlags.Reliable);
         }
     }
 }

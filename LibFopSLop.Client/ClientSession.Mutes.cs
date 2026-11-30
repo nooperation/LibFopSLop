@@ -446,7 +446,7 @@ namespace LibFopSLop.Client
             _serverMutes = _serverMutes.Select(mute => Matches(mute) ? entry : mute).ToArray();
         }
 
-        private void ObserveMuteListNotifications(Packet packet)
+        private void ObserveMuteListNotifications(Packet packet, ulong regionHandle = 0)
         {
             switch (packet.Message)
             {
@@ -459,7 +459,7 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new MuteListUpdateAvailableEvent(agentId, fileName));
                     // The advertised file download restarts the viewer's 30-second load window.
                     ScheduleMuteListTimeout();
-                    _ = DownloadMuteListAsync(fileName);
+                    _ = DownloadMuteListWithFallbackAsync(fileName, regionHandle);
                     break;
                 case MessageId.UseCachedMuteList when SimMessages.TryReadUseCachedMuteList(packet.Body, out var cachedAgentId):
                     if (cachedAgentId != AgentId)
@@ -484,12 +484,17 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Downloads and parses the stored mute list the simulator advertised.</summary>
-        public async Task<IReadOnlyList<ObjectMuteEntry>> DownloadMuteListAsync(string fileName, CancellationToken token = default)
+        public Task<IReadOnlyList<ObjectMuteEntry>> DownloadMuteListAsync(string fileName, CancellationToken token = default)
+        {
+            return DownloadMuteListCoreAsync(fileName, 0, token);
+        }
+
+        private async Task<IReadOnlyList<ObjectMuteEntry>> DownloadMuteListCoreAsync(string fileName, ulong regionHandle, CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
             // LLDir::getScrubbedFileName keeps the offered file in the cache directory, and the viewer asks the
-            // simulator to delete the temporary copy after downloading it.
-            var bytes = await RequestFileAsync(ScrubXferFileName(fileName), XferPath.Cache, token, deleteOnCompletion: true)
+            // simulator that sent MuteListUpdate to delete the temporary copy after downloading it.
+            var bytes = await RequestFileAsync(ScrubXferFileName(fileName), XferPath.Cache, token, deleteOnCompletion: true, regionHandle)
                 .ConfigureAwait(false);
             var entries = ParseMuteList(bytes);
             _serverMutes = entries;
@@ -616,11 +621,11 @@ namespace LibFopSLop.Client
             return ~crc;
         }
 
-        private async Task DownloadMuteListAsync(string fileName)
+        private async Task DownloadMuteListWithFallbackAsync(string fileName, ulong regionHandle)
         {
             try
             {
-                await DownloadMuteListAsync(fileName, _stopToken).ConfigureAwait(false);
+                await DownloadMuteListCoreAsync(fileName, regionHandle, _stopToken).ConfigureAwait(false);
             }
             catch (XferException)
             {

@@ -210,28 +210,6 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task AssetUploadFailsWithoutTheCapabilityOrWithAMismatchedReadback()
-        {
-            using var deadline = Watchdog();
-            var token = deadline.Token;
-            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            var image = Convert.FromBase64String(TextureFixture);
-            var folderId = Guid.Parse("aaaaaaaa-1111-2222-3333-444444444444");
-            await using var client = grid.CreateClient(enableDisplayNames: false);
-            try
-            {
-                await grid.ConnectAsync(client, token);
-                await SetObservedBalanceAsync(grid, client, 500, token);
-                var missing = await Assert.ThrowsAsync<AssetUploadException>(() => client.Uploads.UploadTextureAsync(image, "Missing", string.Empty, folderId, token));
-                Assert.Equal("AssetUploadCapabilityNotGranted", missing.Code);
-            }
-            finally
-            {
-                grid.Simulator.ClosePeer();
-            }
-        }
-
-        [Fact]
         public async Task AssetUploadReadbackMustMatchTheReportedItemAndAsset()
         {
             using var deadline = Watchdog();
@@ -321,6 +299,203 @@ namespace LibFopSLop.Tests
             Assert.Equal(7, sparse.TextureUploadCost);
             Assert.Null(sparse.SoundUploadCost);
             Assert.Equal(new[] { 7 }, sparse.LargeTextureUploadCosts);
+        }
+
+        [Fact]
+        public async Task TextureUploadFallsBackToTheLegacyAssetSystemWhenTheCapabilityIsMissing()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var folderId = s_managementFolder;
+            var itemId = s_managementSpecial;
+            var assetId = Guid.Empty;
+            grid.InventoryHandler = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+            {
+                var path when path == $"/inventory/category/{folderId:D}/children" => GridFixture.Ok($"""
+                    <llsd><map><key>category_id</key><uuid>{folderId:D}</uuid><key>parent_id</key><uuid>{Guid.Empty:D}</uuid>
+                    <key>name</key><string>Root</string><key>type_default</key><integer>8</integer><key>version</key><integer>1</integer>
+                    <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map/></map></map></llsd>
+                    """),
+                var path when path == $"/inventory/item/{itemId:D}" => GridFixture.Ok($"""
+                    <llsd><map><key>item_id</key><uuid>{itemId:D}</uuid><key>parent_id</key><uuid>{folderId:D}</uuid>
+                    <key>name</key><string>Legacy texture</string><key>desc</key><string>Legacy description</string>
+                    <key>type</key><string>texture</string><key>inv_type</key><string>texture</string>
+                    <key>asset_id</key><uuid>{assetId:D}</uuid><key>flags</key><integer>0</integer>
+                    <key>permissions</key><map><key>owner_id</key><uuid>{GridFixture.Agent:D}</uuid>
+                    <key>group_mask</key><integer>0</integer><key>everyone_mask</key><integer>0</integer>
+                    <key>next_owner_mask</key><integer>532480</integer></map></map></llsd>
+                    """),
+                _ => throw new InvalidOperationException("Unexpected inventory request " + request.RequestUri),
+            });
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var image = Convert.FromBase64String(TextureFixture);
+                var uploading = client.Uploads.UploadTextureAsync(image, "Legacy texture", "Legacy description", folderId, token);
+
+                var request = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
+                var transactionId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
+                Assert.Equal(0, request.Body[16]);
+                Assert.Equal(0, request.Body[17]);
+                Assert.Equal(0, request.Body[18]);
+                var inlineLength = BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(19));
+                Assert.Equal(image.Length, inlineLength);
+                Assert.Equal(image, request.Body.AsSpan(21, inlineLength).ToArray());
+
+                assetId = LegacyAssetId(transactionId, GridFixture.Session);
+                grid.Simulator.Send(MessageId.AssetUploadComplete, 110, AssetUploadCompleteBody(assetId, 0, true), PacketFlags.Reliable);
+
+                var create = await grid.Simulator.ExpectAsync(MessageId.CreateInventoryItem, token);
+                Assert.Equal(transactionId, new Guid(create.Body.AsSpan(52, 16), bigEndian: true));
+                Assert.Equal(new byte[] { 0, 0, 0 }, create.Body.AsSpan(72, 3).ToArray());
+                var callback = BinaryPrimitives.ReadUInt32LittleEndian(create.Body.AsSpan(32));
+                grid.Simulator.Ack(112, create.Sequence);
+                grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 113, InventoryCopyCallback(callback, false));
+
+                var uploaded = await uploading.WaitAsync(token);
+                Assert.Equal((itemId, assetId, 0), (uploaded.ItemId, uploaded.AssetId, uploaded.UploadPrice));
+                Assert.Equal("Legacy texture", uploaded.Item.Item.Name);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LargeLegacyUploadServesTheAssetToARequestXferAndCompletes()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var folderId = s_managementFolder;
+            var itemId = s_managementSpecial;
+            var assetId = Guid.Empty;
+            grid.InventoryHandler = (request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+            {
+                var path when path == $"/inventory/category/{folderId:D}/children" => GridFixture.Ok($"""
+                    <llsd><map><key>category_id</key><uuid>{folderId:D}</uuid><key>parent_id</key><uuid>{Guid.Empty:D}</uuid>
+                    <key>name</key><string>Root</string><key>type_default</key><integer>8</integer><key>version</key><integer>1</integer>
+                    <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map/></map></map></llsd>
+                    """),
+                var path when path == $"/inventory/item/{itemId:D}" => GridFixture.Ok($"""
+                    <llsd><map><key>item_id</key><uuid>{itemId:D}</uuid><key>parent_id</key><uuid>{folderId:D}</uuid>
+                    <key>name</key><string>Large texture</string><key>desc</key><string/>
+                    <key>type</key><string>texture</string><key>inv_type</key><string>texture</string>
+                    <key>asset_id</key><uuid>{assetId:D}</uuid><key>flags</key><integer>0</integer>
+                    <key>permissions</key><map><key>owner_id</key><uuid>{GridFixture.Agent:D}</uuid></map></map></llsd>
+                    """),
+                _ => throw new InvalidOperationException("Unexpected inventory request " + request.RequestUri),
+            });
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var image = new byte[2000];
+                LargeCodestream(2048, 2048).CopyTo(image, 0);
+                var uploading = client.Uploads.UploadTextureAsync(image, "Large texture", string.Empty, folderId, token);
+
+                var request = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
+                var transactionId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
+                Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(19)));
+                assetId = LegacyAssetId(transactionId, GridFixture.Session);
+
+                var xferId = 0x1234_5678_9ABC_DEF0UL;
+                grid.Simulator.Send(MessageId.RequestXfer, 120,
+                    RequestXferBody(xferId, string.Empty, XferPath.None, useBigPackets: false, vFileId: assetId, vFileType: 0));
+                var received = new MemoryStream();
+                var sequence = 121u;
+                while (true)
+                {
+                    var packet = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                    var offset = sizeof(ulong) + sizeof(uint);
+                    var length = BinaryPrimitives.ReadUInt16LittleEndian(packet.Body.AsSpan(offset));
+                    var data = packet.Body.AsSpan(offset + sizeof(ushort), length).ToArray();
+                    var number = BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(sizeof(ulong)));
+                    Assert.Equal(xferId, BinaryPrimitives.ReadUInt64LittleEndian(packet.Body));
+                    if (SimMessages.XferPacketNumber(number) == 0)
+                    {
+                        Assert.Equal(image.Length, BinaryPrimitives.ReadInt32LittleEndian(data));
+                        received.Write(data, sizeof(int), data.Length - sizeof(int));
+                    }
+                    else
+                    {
+                        received.Write(data);
+                    }
+
+                    grid.Simulator.Send(MessageId.ConfirmXferPacket, sequence++, SimMessages.ConfirmXferPacket(xferId, SimMessages.XferPacketNumber(number)));
+                    if (SimMessages.IsLastXferPacket(number) == true)
+                    {
+                        break;
+                    }
+                }
+
+                Assert.Equal(image, received.ToArray());
+                grid.Simulator.Send(MessageId.AssetUploadComplete, sequence++, AssetUploadCompleteBody(assetId, 0, true), PacketFlags.Reliable);
+
+                var create = await grid.Simulator.ExpectAsync(MessageId.CreateInventoryItem, token);
+                var callback = BinaryPrimitives.ReadUInt32LittleEndian(create.Body.AsSpan(32));
+                grid.Simulator.Ack(sequence++, create.Sequence);
+                grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, sequence++, InventoryCopyCallback(callback, false));
+                var uploaded = await uploading.WaitAsync(token);
+                Assert.Equal(assetId, uploaded.AssetId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LegacyUploadFailureDoesNotCreateAnInventoryItem()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var folderId = s_managementFolder;
+            grid.InventoryHandler = (request, _) => Task.FromResult(GridFixture.Ok($"""
+                <llsd><map><key>category_id</key><uuid>{folderId:D}</uuid><key>parent_id</key><uuid>{Guid.Empty:D}</uuid>
+                <key>name</key><string>Root</string><key>type_default</key><integer>8</integer><key>version</key><integer>1</integer>
+                <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map/></map></map></llsd>
+                """));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var uploading = client.Uploads.UploadTextureAsync(Convert.FromBase64String(TextureFixture), "Rejected", string.Empty, folderId, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
+                var transactionId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
+                var assetId = LegacyAssetId(transactionId, GridFixture.Session);
+                grid.Simulator.Send(MessageId.AssetUploadComplete, 130, AssetUploadCompleteBody(assetId, 0, false), PacketFlags.Reliable);
+                var error = await Assert.ThrowsAsync<AssetUploadException>(() => uploading);
+                Assert.Equal("LegacyAssetUploadRejected", error.Code);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.CreateInventoryItem, TimeSpan.FromMilliseconds(200), token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static Guid LegacyAssetId(Guid transactionId, Guid session)
+        {
+            Span<byte> input = stackalloc byte[32];
+            transactionId.TryWriteBytes(input[..16], bigEndian: true, out _);
+            session.TryWriteBytes(input[16..], bigEndian: true, out _);
+            Span<byte> digest = stackalloc byte[16];
+            System.Security.Cryptography.MD5.HashData(input, digest);
+            return new Guid(digest, bigEndian: true);
+        }
+
+        private static byte[] AssetUploadCompleteBody(Guid assetId, byte assetType, bool success)
+        {
+            var body = new byte[18];
+            assetId.TryWriteBytes(body, bigEndian: true, out _);
+            body[16] = assetType;
+            body[17] = success ? (byte)1 : (byte)0;
+            return body;
         }
 
         private static ViewerBenefits TestBenefits()

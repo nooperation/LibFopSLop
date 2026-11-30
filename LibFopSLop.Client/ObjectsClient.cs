@@ -830,7 +830,7 @@ namespace LibFopSLop.Client
         /// When <paramref name="salePrice"/> is null the price the owner published is used.
         /// </summary>
         public async Task<MoneyBalance> BuyAsync(Guid objectId, ObjectSaleType? saleType = null, int? salePrice = null,
-            Guid categoryId = default, CancellationToken cancellationToken = default)
+            Guid categoryId = default, bool wearNewClothing = false, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var type = saleType;
@@ -845,6 +845,16 @@ namespace LibFopSLop.Client
             }
 
             var session = _client.GetConnectedSession();
+            if (wearNewClothing == true)
+            {
+                if (type != ObjectSaleType.Contents)
+                {
+                    throw new ArgumentException("Wear-new-clothing applies only to a contents purchase.", nameof(wearNewClothing));
+                }
+
+                session.RequestWearNewClothingOnNextInventoryUpdate();
+            }
+
             var snapshot = GetObserved().FirstOrDefault(item => item.Id == objectId)
                 ?? throw new ObjectException("ObjectNotObserved", objectId);
 
@@ -869,6 +879,15 @@ namespace LibFopSLop.Client
 
             return await session.BuyObjectAsync(snapshot.RegionHandle, snapshot.LocalId, type.Value, price.Value, categoryId,
                 cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Arms the viewer's wear-new-clothing state used by the contents-buy checkbox: the next inventory update's
+        /// wearable rows are added to the outfit (llinventorymodel.cpp:297-308,4545-4561).
+        /// </summary>
+        public void RequestWearNewClothingOnNextInventoryUpdate()
+        {
+            _client.GetConnectedSession().RequestWearNewClothingOnNextInventoryUpdate();
         }
         public Task<ObjectProperties> SetSaleInfoAsync(Guid objectId, ObjectSale sale, CancellationToken cancellationToken = default)
         {
@@ -1687,6 +1706,17 @@ namespace LibFopSLop.Client
             }
 
             return _client.GetConnectedSession().UpdateObjectInventoryItemAsync(objectId, itemId, edit, cancellationToken);
+        }
+
+        /// <summary>
+        /// Inserts a personal inventory item into an owned modifiable world object's contents with
+        /// UpdateTaskInventory and confirms it through fresh task-inventory readback.
+        /// </summary>
+        public Task<ObjectInventoryItem> InsertInventoryItemAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().InsertObjectInventoryItemAsync(objectId, itemId, cancellationToken);
         }
 
         /// <summary>Permanently removes one item from an owned modifiable object's contents, confirming absence through inventory readback. Does not move it to personal Trash.</summary>

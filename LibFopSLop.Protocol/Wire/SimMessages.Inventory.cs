@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace LibFopSLop.Protocol.Wire
 {
     public static partial class SimMessages
@@ -221,20 +223,24 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        /// <summary>RequestTaskInventory (Low 289) for the legacy UDP task-inventory path.</summary>
+        internal static byte[] RequestTaskInventory(Guid agentId, Guid sessionId, uint localId)
+        {
+            var body = AgentBody(agentId, sessionId, sizeof(uint));
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(AgentDataSize), localId);
+            return body;
+        }
+
         /// <summary>
         /// ReplyTaskInventory (Low 290): the simulator announces a task inventory serial and, on the legacy path, a
         /// filename served by xfer. The viewer reads only the serial when the RequestTaskInventory capability exists
-        /// and refetches the inventory over HTTP (llviewerobject.cpp:3363-3389).
+        /// and refetches the inventory over HTTP (llviewerobject.cpp:3363-3389). InventoryData is a Single block, so
+        /// the body starts with TaskID, not a block count.
         /// </summary>
         internal static bool TryReadReplyTaskInventory(ReadOnlySpan<byte> body, out SimReplyTaskInventory reply)
         {
             reply = null!;
             var reader = new FieldReader(body);
-            if (reader.TryBlockCount(out var count) == false || count != 1)
-            {
-                return false;
-            }
-
             if (reader.TryGuid(out var taskId) == false
                 || reader.TryInt16(out var serial) == false
                 || reader.TryString8(out var filename) == false

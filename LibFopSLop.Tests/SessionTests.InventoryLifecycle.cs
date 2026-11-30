@@ -231,15 +231,28 @@ namespace LibFopSLop.Tests
             """);
         }
 
-        private static byte[] InventoryCopyCallback(uint callback, bool bulk)
+        private static byte[] InventoryCopyCallback(uint callback, bool bulk, Guid? itemId = null, sbyte inventoryType = 0,
+            Guid? transactionId = null)
         {
             var body = new byte[176];
             GridFixture.Agent.TryWriteBytes(body, bigEndian: true, out _);
-            body[16] = 1;
+            if (bulk == false)
+            {
+                body[16] = 1; // SimApproved
+            }
+            if (transactionId is { } transaction)
+            {
+                transaction.TryWriteBytes(body.AsSpan(bulk ? 16 : 17), bigEndian: true, out _);
+            }
+            else if (bulk == true)
+            {
+                body[16] = 1; // A non-null transaction id for the bulk rows.
+            }
             body[33] = 1;
-            s_managementSpecial.TryWriteBytes(body.AsSpan(34), bigEndian: true, out _);
+            (itemId ?? s_managementSpecial).TryWriteBytes(body.AsSpan(34), bigEndian: true, out _);
             s_managementFolder.TryWriteBytes(body.AsSpan(bulk ? 54 : 50), bigEndian: true, out _);
             BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(bulk ? 50 : 66), callback);
+            body[156] = unchecked((byte)inventoryType);
             return body;
         }
 

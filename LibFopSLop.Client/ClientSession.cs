@@ -398,6 +398,23 @@ namespace LibFopSLop.Client
                     }
 
                     break;
+                case SendRawToNeighbor raw when _closing == false:
+                    try
+                    {
+                        if (_neighbors.TryGetValue(raw.RegionHandle, out var neighbor) == false)
+                        {
+                            throw new InvalidOperationException("The neighbour region is not connected.");
+                        }
+
+                        neighbor.Send(raw.Kind, raw.Body, raw.Reliable);
+                        raw.Completion.TrySetResult();
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        raw.Completion.TrySetException(error);
+                    }
+
+                    break;
                 case NeighborPacket neighbor when _closing == false && _login is { } neighborLogin:
                     ObserveRegionChange(neighbor.Packet, neighborLogin);
                     ObserveRemoteTeleport(neighbor.Packet, neighborLogin);
@@ -801,6 +818,7 @@ namespace LibFopSLop.Client
                 case MessageId.AssetUploadComplete when _circuitConfirmed == true:
                     if (SimMessages.TryReadAssetUploadComplete(packet.Body, out var uploadedId, out var uploadedType, out var uploaded) == true)
                     {
+                        ObserveLegacyAssetUploadComplete(uploadedId, uploadedType, uploaded);
                         _events.TryWrite(new AssetUploadCompletedEvent(uploadedId, uploadedType, uploaded));
                     }
 
@@ -1484,6 +1502,7 @@ namespace LibFopSLop.Client
         private sealed record Incoming(byte[] Datagram, IDatagramTransport Transport, TaskCompletionSource Consumed) : Input;
         private sealed record UnroutedDatagram(byte[] Datagram, System.Net.IPEndPoint Source) : Input;
         private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
+        private sealed record SendRawToNeighbor(ulong RegionHandle, MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
         private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel,
             CancellationToken Token, TaskCompletionSource Completion) : Input

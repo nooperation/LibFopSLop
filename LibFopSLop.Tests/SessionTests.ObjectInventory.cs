@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using System.Xml.Linq;
@@ -254,12 +255,170 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task ReplyTaskInventoryWithoutTheCapabilityDownloadsAndParsesTheLegacyFile()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            using var inventoryChanges = client.Subscribe<ObjectInventoryChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var inventoryReader = inventoryChanges.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+
+                var reading = client.Objects.GetInventoryAsync(s_objectId, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestTaskInventory, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
+
+                grid.Simulator.Send(MessageId.ReplyTaskInventory, 106, ReplyTaskInventoryBody(s_objectId, 3, "inventory_first.tmp"));
+                var xfer = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var xferId = BinaryPrimitives.ReadUInt64LittleEndian(xfer.Body);
+                var nameLength = xfer.Body[sizeof(ulong)];
+                Assert.Equal("inventory_first.tmp", Encoding.UTF8.GetString(xfer.Body, sizeof(ulong) + 1, nameLength - 1));
+                var pathOffset = sizeof(ulong) + 1 + nameLength;
+                Assert.Equal((byte)XferPath.Cache, xfer.Body[pathOffset]);
+                Assert.Equal(1, xfer.Body[pathOffset + 1]);
+                var firstFile = Encoding.UTF8.GetBytes(LegacyTaskInventoryFile("Legacy Script"));
+                SendXfer(grid, xferId, packet: 0, last: true, firstFile.Length, firstFile);
+
+                var inventory = await reading.WaitAsync(token);
+                Assert.Equal(3, inventory.Serial);
+                var item = Assert.Single(inventory.Items);
+                Assert.Equal(("Legacy Script", "First description"), (item.Details.Item.Name, item.Details.Item.Description));
+
+                // An unsolicited announcement loads a newer serial and publishes a change event.
+                grid.Simulator.Send(MessageId.ReplyTaskInventory, 108, ReplyTaskInventoryBody(s_objectId, 4, "inventory_second.tmp"));
+                var secondXfer = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var secondId = BinaryPrimitives.ReadUInt64LittleEndian(secondXfer.Body);
+                var secondFile = Encoding.UTF8.GetBytes(LegacyTaskInventoryFile("Newer Script"));
+                SendXfer(grid, secondId, packet: 0, last: true, secondFile.Length, secondFile, sequence: 220);
+                var changed = await ExpectEventAsync<ObjectInventoryChangedEvent>(inventoryReader, change => change.Inventory.Serial == 4);
+                Assert.Equal("Newer Script", Assert.Single(changed.Inventory.Items).Details.Item.Name);
+
+                // An empty filename clears the contents without an xfer request.
+                grid.Simulator.Send(MessageId.ReplyTaskInventory, 110, ReplyTaskInventoryBody(s_objectId, 5, ""));
+                var cleared = await ExpectEventAsync<ObjectInventoryChangedEvent>(inventoryReader, change => change.Inventory.Serial == 5);
+                Assert.Empty(cleared.Inventory.Items);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.RequestXfer, TimeSpan.FromMilliseconds(200), token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LegacyTaskInventoryUsesTheObjectsNeighbourCircuit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 104, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 102,
+                    ObjectFull(43, s_objectId, new Vector3(10, 20, 30), ObjectFlags.OwnedByYou, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, change => change.Object.Id == s_objectId);
+
+                var reading = client.Objects.GetInventoryAsync(s_objectId, token);
+                var request = await grid.Neighbor.ExpectAsync(MessageId.RequestTaskInventory, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
+                grid.Neighbor.Send(MessageId.ReplyTaskInventory, 105, ReplyTaskInventoryBody(s_objectId, 2, "neighbour_inv.tmp"), PacketFlags.Reliable);
+
+                var xfer = await grid.Neighbor.ExpectAsync(MessageId.RequestXfer, token);
+                var xferId = BinaryPrimitives.ReadUInt64LittleEndian(xfer.Body);
+                var file = Encoding.UTF8.GetBytes(LegacyTaskInventoryFile("Neighbour Script"));
+                SendNeighborXfer(grid, xferId, file);
+
+                var inventory = await reading.WaitAsync(token);
+                Assert.Equal(2, inventory.Serial);
+                Assert.Equal("Neighbour Script", Assert.Single(inventory.Items).Details.Item.Name);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static void SendNeighborXfer(NameGrid grid, ulong id, byte[] payload)
+        {
+            var body = new byte[sizeof(ulong) + sizeof(uint) + sizeof(ushort) + sizeof(int) + payload.Length];
+            var offset = 0;
+            BinaryPrimitives.WriteUInt64LittleEndian(body, id);
+            offset += sizeof(ulong);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(offset), 0x8000_0000u); // Packet 0, final packet.
+            offset += sizeof(uint);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(offset), checked((ushort)(sizeof(int) + payload.Length)));
+            offset += sizeof(ushort);
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(offset), payload.Length);
+            offset += sizeof(int);
+            payload.CopyTo(body.AsSpan(offset));
+            grid.Neighbor.Send(MessageId.SendXferPacket, 150, body, PacketFlags.Reliable);
+        }
+
+        private static string LegacyTaskInventoryFile(string name)
+        {
+            return $$"""
+                	inv_object	0
+                	{
+                		obj_id	00000000-0000-0000-0000-000000000000
+                		parent_id	00000000-0000-0000-0000-000000000000
+                		type	category
+                		name	Contents|
+                	}
+                	inv_item	0
+                	{
+                		item_id	12340000-0000-0000-0000-000000000001
+                		parent_id	{{s_objectId:D}}
+                		permissions 0
+                		{
+                			base_mask	0008e000
+                			owner_mask	0008e000
+                			group_mask	00000000
+                			everyone_mask	00000000
+                			next_owner_mask	0000a000
+                			creator_id	{{GridFixture.Agent:D}}
+                			owner_id	{{GridFixture.Agent:D}}
+                			last_owner_id	00000000-0000-0000-0000-000000000000
+                			group_id	00000000-0000-0000-0000-000000000000
+                		}
+                		asset_id	{{GridFixture.Session:D}}
+                		type	lsltext
+                		inv_type	script
+                		flags	00000011
+                		sale_info 0
+                		{
+                			sale_type	not
+                			sale_price	0
+                		}
+                		name	{{name}}|
+                		desc	{{(name == "Legacy Script" ? "First description" : "Second description")}}|
+                		creation_date	1700000000
+                	}
+                """;
+        }
+
         private static byte[] ReplyTaskInventoryBody(Guid taskId, short serial, string filename)
         {
             var name = Encoding.UTF8.GetBytes(filename);
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-            writer.Write((byte)1);
+            // InventoryData is a Single block: TaskID starts the body with no block count.
             writer.Write(taskId.ToByteArray(bigEndian: true));
             writer.Write(serial);
             writer.Write(checked((byte)(name.Length + 1)));

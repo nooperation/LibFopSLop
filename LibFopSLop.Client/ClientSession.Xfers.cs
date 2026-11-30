@@ -45,6 +45,7 @@ namespace LibFopSLop.Client
         private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, XferRequest> _xfers = new();
         private readonly Lock _xferServeGate = new();
         private readonly Dictionary<string, ServedFile> _xferServeFiles = new(StringComparer.Ordinal);
+        private readonly Dictionary<(Guid AssetId, short AssetType), ServedFile> _xferServeAssets = [];
         private readonly Dictionary<ulong, OutgoingXfer> _outgoingXfers = [];
 
         /// <summary>
@@ -52,11 +53,14 @@ namespace LibFopSLop.Client
         /// mute-list download asks the simulator to delete the temporary remote copy (llmutelist.cpp:931-938), and its
         /// terrain download follows InitiateDownload with LL_PATH_NONE (llviewermessage.cpp:6758-6769).
         /// </summary>
-        public async Task<byte[]> RequestFileAsync(string fileName, XferPath path, CancellationToken token, bool deleteOnCompletion = false)
+        public async Task<byte[]> RequestFileAsync(string fileName, XferPath path, CancellationToken token, bool deleteOnCompletion = false,
+            ulong regionHandle = 0)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+            var login = _login ?? throw new InvalidOperationException("Xfer requests require a ready session.");
+            var targetRegion = regionHandle == 0 ? login.RegionHandle : regionHandle;
             var id = NewXferId();
-            var request = new XferRequest(id, fileName, new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
+            var request = new XferRequest(id, fileName, new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously), targetRegion);
             if (_xfers.TryAdd(id, request) == false)
             {
                 throw new XferException("XferIdCollision");
@@ -64,7 +68,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                await SendRawAsync(MessageId.RequestXfer,
+                await SendRawToRegionAsync(targetRegion, MessageId.RequestXfer,
                     SimMessages.RequestXfer(id, fileName, (byte)path, useBigPackets: false, deleteOnCompletion), true, true, token)
                     .ConfigureAwait(false);
                 var context = GetRegionContext();
@@ -81,7 +85,7 @@ namespace LibFopSLop.Client
                 }
                 catch (OperationCanceledException)
                 {
-                    await AbortXferQuietlyAsync(id, -1).ConfigureAwait(false);
+                    await AbortXferQuietlyAsync(id, -1, targetRegion).ConfigureAwait(false);
                     throw;
                 }
             }
@@ -91,15 +95,34 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task AbortXferQuietlyAsync(ulong id, int result)
+        private async Task AbortXferQuietlyAsync(ulong id, int result, ulong regionHandle = 0)
         {
             try
             {
-                await SendRawAsync(MessageId.AbortXfer, SimMessages.AbortXfer(id, result), false, true, _stopToken).ConfigureAwait(false);
+                await SendRawToRegionAsync(regionHandle, MessageId.AbortXfer, SimMessages.AbortXfer(id, result), false, true, _stopToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException or OperationCanceledException)
             {
             }
+        }
+
+        /// <summary>Sends a raw message on the active circuit or a connected neighbour circuit.</summary>
+        private Task SendRawToRegionAsync(ulong regionHandle, MessageId kind, byte[] body, bool reliable, bool zeroCode, CancellationToken token)
+        {
+            var login = _login;
+            if (login is null || regionHandle == 0 || regionHandle == login.RegionHandle)
+            {
+                return SendRawAsync(kind, body, reliable, zeroCode, token);
+            }
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_inbox.Writer.TryWrite(new SendRawToNeighbor(regionHandle, kind, body, reliable, zeroCode, completion)) == false)
+            {
+                return Task.FromException(new InvalidOperationException("The session has closed."));
+            }
+
+            return completion.Task.WaitAsync(token);
         }
 
         private void ObserveXfer(Packet packet)
@@ -141,7 +164,7 @@ namespace LibFopSLop.Client
                 // A resend of the previous packet only needs another confirmation.
                 if (number + 1 == request.NextPacket)
                 {
-                    _ = SendConfirmAsync(request.Id, number);
+                    _ = SendConfirmAsync(request.Id, number, request.RegionHandle);
                 }
 
                 return;
@@ -175,7 +198,7 @@ namespace LibFopSLop.Client
             data.CopyTo(request.Buffer.AsSpan(request.Written));
             request.Written += data.Length;
             request.NextPacket = number + 1;
-            _ = SendConfirmAsync(request.Id, number);
+            _ = SendConfirmAsync(request.Id, number, request.RegionHandle);
             _events.TryWrite(new XferProgressEvent(request.Id, request.FileName, request.Written));
 
             if (SimMessages.IsLastXferPacket(encoded) == true)
@@ -190,11 +213,11 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task SendConfirmAsync(ulong id, uint packet)
+        private async Task SendConfirmAsync(ulong id, uint packet, ulong regionHandle)
         {
             try
             {
-                await SendRawAsync(MessageId.ConfirmXferPacket, SimMessages.ConfirmXferPacket(id, packet), false, true, _stopToken).ConfigureAwait(false);
+                await SendRawToRegionAsync(regionHandle, MessageId.ConfirmXferPacket, SimMessages.ConfirmXferPacket(id, packet), false, true, _stopToken).ConfigureAwait(false);
             }
             catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException or OperationCanceledException)
             {
@@ -257,8 +280,24 @@ namespace LibFopSLop.Client
 
             if (request.VFileId != Guid.Empty)
             {
-                // The viewer answers from its asset cache; this library keeps no cache and must refuse.
-                SendXferControl(MessageId.AbortXfer, SimMessages.AbortXfer(request.Id, SimMessages.XferFileNotFound));
+                // Legacy asset uploads register their bytes by asset id; the viewer serves the same VFile cache entry
+                // (llxfermanager.cpp:783-804). Anything not registered is refused.
+                ServedFile? asset;
+                lock (_xferServeGate)
+                {
+                    if (_xferServeAssets.TryGetValue((request.VFileId, request.VFileType), out asset) == true)
+                    {
+                        _xferServeAssets.Remove((request.VFileId, request.VFileType));
+                    }
+                }
+
+                if (asset is null)
+                {
+                    SendXferControl(MessageId.AbortXfer, SimMessages.AbortXfer(request.Id, SimMessages.XferFileNotFound));
+                    return;
+                }
+
+                StartOutgoingXfer(request, $"asset:{request.VFileId:D}", asset);
                 return;
             }
 
@@ -304,6 +343,11 @@ namespace LibFopSLop.Client
                 _xferServeFiles.Remove(fileName);
             }
 
+            StartOutgoingXfer(request, fileName, served);
+        }
+
+        private void StartOutgoingXfer(RequestXferMessage request, string fileName, ServedFile served)
+        {
             var chunkSize = request.UseBigPackets ? SimMessages.XferLargePayload : SimMessages.XferChunkSize;
             var outgoing = new OutgoingXfer(request.Id, fileName, served.Content, served.Completion, chunkSize);
             lock (_xferServeGate)
@@ -312,6 +356,24 @@ namespace LibFopSLop.Client
             }
 
             SendOutgoingXferPacket(outgoing, 0);
+        }
+
+        /// <summary>Registers VFile bytes for a simulator RequestXfer by asset id and type.</summary>
+        internal void ServeAsset(Guid assetId, short assetType, byte[] content)
+        {
+            var served = new ServedFile(content);
+            lock (_xferServeGate)
+            {
+                _xferServeAssets[(assetId, assetType)] = served;
+            }
+        }
+
+        internal void ForgetServedAsset(Guid assetId, short assetType)
+        {
+            lock (_xferServeGate)
+            {
+                _xferServeAssets.Remove((assetId, assetType));
+            }
         }
 
         private void ObserveConfirmXferPacket(ReadOnlySpan<byte> body)
@@ -470,21 +532,33 @@ namespace LibFopSLop.Client
             return id == 0 ? 1UL : id;
         }
 
-        private sealed class XferRequest(ulong id, string fileName, TaskCompletionSource<byte[]> completion)
+        private sealed class XferRequest(ulong id, string fileName, TaskCompletionSource<byte[]> completion, ulong regionHandle)
         {
             public ulong Id { get; } = id;
             public string FileName { get; } = fileName;
             public TaskCompletionSource<byte[]> Completion { get; } = completion;
+            public ulong RegionHandle { get; } = regionHandle;
             public int DeclaredSize { get; set; }
             public byte[]? Buffer { get; set; }
             public int Written { get; set; }
             public uint NextPacket { get; set; }
         }
 
-        private sealed class ServedFile(byte[] content)
+        private sealed class ServedFile
         {
-            public byte[] Content { get; } = content;
-            public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public ServedFile(byte[] content)
+                : this(content, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            {
+            }
+
+            public ServedFile(byte[] content, TaskCompletionSource completion)
+            {
+                Content = content;
+                Completion = completion;
+            }
+
+            public byte[] Content { get; }
+            public TaskCompletionSource Completion { get; }
         }
 
         private sealed class OutgoingXfer(ulong id, string fileName, byte[] content, TaskCompletionSource completion, int chunkSize)

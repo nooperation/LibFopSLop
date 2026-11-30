@@ -54,7 +54,8 @@ if ((Test-Path -LiteralPath (Join-Path $ViewerRoot '.git')) -and (Get-Command gi
 }
 
 $implemented = @{
-    'ReplyTaskInventory' = 'Reads the InventoryData task id, serial and filename; when RequestTaskInventory is granted it sets the expected serial and refetches the inventory over HTTP, publishing ObjectInventoryChangedEvent, as the viewer does.'
+    'RequestTaskInventory' = 'Sends the legacy UDP task-inventory request (agent, session, local id) when the RequestTaskInventory capability is absent; ReplyTaskInventory then offers an xfer file that is downloaded and parsed through the legacy inv_object/inv_item stream.'
+    'ReplyTaskInventory' = 'Reads the InventoryData task id, serial and filename; when RequestTaskInventory is granted it sets the expected serial and refetches the inventory over HTTP, otherwise it applies the viewer serial loop protection, downloads the legacy file by xfer and publishes ObjectInventoryChangedEvent.'
     'ParcelInfoRequest' = 'Sends the viewer parcel-info request (agent, session, parcel UUID) reliably and unencoded and resolves the matching ParcelInfoReply; LIVE-VERIFIED: the current parcel resolved by name, sim, areas and dwell.'
     'ParcelInfoReply' = 'Reads parcel id, owner, name, description, areas, flags, global position, sim name, snapshot, dwell, sale price and auction id into a typed record; LIVE-VERIFIED alongside the request.'
     'MuteListRequest' = 'Sends the viewer MuteListRequest (agent, session, saved CRC; zero forces the file) so the simulator answers MuteListUpdate or UseCachedMuteList; LIVE-VERIFIED: a zero-CRC request produced the stored mute file, which downloaded and parsed through Xfer.'
@@ -78,7 +79,7 @@ $implemented = @{
     'Error' = 'Reads the generic Error AgentData/Data fields and publishes code, token, id, system, message and binary data.'
     'AvatarPickerRequest' = 'Sends the legacy picker query when the capability is absent and resolves the query id.'
     'AvatarPickerReply' = 'Reads AgentID/QueryID plus id/first/last rows and completes the matching legacy picker search.'
-    'AssetUploadComplete' = 'Reads UUID/Type/Success and publishes the legacy upload result.'
+    'AssetUploadComplete' = 'Fully implemented. Reads UUID/Type/Success, completes the matching legacy upload by asset id and type, and publishes the legacy upload result.'
     'GrantUserRights' = 'Sends the viewer rights block for one related resident and applies the resulting ChangeUserRights push.'
     'AgentThrottle' = 'Sends the headless client throttle profile after entry.'
     'AgentHeightWidth' = 'Sends the world view size the viewer reports (height, then width) with the circuit code and a zero generation counter; replies nothing.'
@@ -193,7 +194,7 @@ $implemented = @{
 }
 
 $partial = @{
-    'AssetUploadRequest' = 'Legacy UDP upload sender and Xfer-serving path are not implemented; capability uploads cover current flows.'
+    'AssetUploadRequest' = 'Fully implemented. Sends the legacy AssetBlock upload (transaction, type, flags, inline data) and serves over-MTU bytes to a simulator RequestXfer VFile; the fallback creates and reads back the inventory item when NewFileAgentInventory is absent.'
     'SetGroupContribution' = 'Sends the viewer own weekly contribution for one group; the simulator sends no reply, and the live check could not run because the Bad Coders group UUID is not discoverable to a late subscriber (no membership list is cached and the directory does not index it).'
     'SetGroupAcceptNotices' = 'Sends the viewer notice subscription and list-in-profile flags for one group; no reply is expected, so verification is the same offline-only status as the contribution setter.'
     'ChangeInventoryItemFlags' = 'Sends the viewer landmark-visited flag write (LLTracker::setLandmarkVisited sends it unconditionally) with item/flag rows; AIS stays authoritative, so readback is required.'
