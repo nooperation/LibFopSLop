@@ -230,8 +230,47 @@ namespace LibFopSLop.Tests
             }, peer, OfferLogin());
         }
 
+        [Fact]
+        public async Task MutedLindenAgentChatIsDeliveredWhileMutedResidentChatStaysSuppressed()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var nearby = client.Subscribe<NearbyChatEvent>();
+            await using var reader = nearby.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var linden = Guid.Parse("66666666-6666-6666-6666-666666666666");
+            var resident = Guid.Parse("77777777-7777-7777-7777-777777777777");
+            client.Chat.Mute(linden);
+            client.Chat.Mute(resident);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 104,
+                    NearbyObjectChat(linden, linden, "Linden greeting", senderName: "Governor Linden", sourceType: (byte)ChatSource.Agent));
+                var lindenChat = await ExpectEventAsync<NearbyChatEvent>(reader, item => item.Text == "Linden greeting");
+                Assert.Equal(ChatSource.Agent, lindenChat.Source);
+
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 105,
+                    NearbyObjectChat(resident, resident, "Resident greeting", senderName: "Muted Resident", sourceType: (byte)ChatSource.Agent));
+                grid.Simulator.Send(MessageId.StartPingCheck, 106, [2, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                using var noChat = new CancellationTokenSource();
+                await using var absence = nearby.ReadAllAsync(noChat.Token).GetAsyncEnumerator(noChat.Token);
+                var pending = absence.MoveNextAsync().AsTask();
+                await Task.Delay(TimeSpan.FromMilliseconds(100), token);
+                Assert.False(pending.IsCompleted);
+                noChat.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] NearbyObjectChat(Guid owner, Guid objectId, string text, byte chatType = (byte)NearbyChatKind.Normal,
-            byte audible = (byte)ChatAudibility.Fully, string senderName = "Fixture object")
+            byte audible = (byte)ChatAudibility.Fully, string senderName = "Fixture object", byte sourceType = (byte)ChatSource.Object)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -240,7 +279,7 @@ namespace LibFopSLop.Tests
             writer.Write(name);
             writer.Write(objectId.ToByteArray(bigEndian: true));
             writer.Write(owner.ToByteArray(bigEndian: true));
-            writer.Write((byte)ChatSource.Object);
+            writer.Write(sourceType);
             writer.Write(chatType);
             writer.Write(audible);
             writer.Write(new byte[12]);

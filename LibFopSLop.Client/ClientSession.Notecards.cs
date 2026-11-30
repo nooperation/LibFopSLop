@@ -76,6 +76,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("GestureSaveReadbackMismatch");
                 }
 
+                await ReactivateSavedGestureAsync(itemId, assetId, stop.Token).ConfigureAwait(false);
                 return assetId;
             }
             finally
@@ -112,7 +113,9 @@ namespace LibFopSLop.Client
             try
             {
                 _ = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
-                return await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
+                var assetId = await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
+                await ReactivateSavedGestureAsync(itemId, assetId, stop.Token).ConfigureAwait(false);
+                return assetId;
             }
             finally
             {

@@ -29,8 +29,11 @@ namespace LibFopSLop.Protocol.Http
             throw InvalidCapability(status);
         }
 
+        /// <summary>Display names plus the ids the service reported unresolved in <c>bad_ids</c>.</summary>
+        public sealed record DisplayNameLookup(IReadOnlyList<AvatarDisplayName> Names, IReadOnlyList<Guid> BadIds);
+
         /// <summary>Reads several display names, splitting ids into requests whose query stays under 4096 characters.</summary>
-        public async Task<IReadOnlyList<AvatarDisplayName>> GetDisplayNamesAsync(RegionCapabilities grants, IReadOnlyList<Guid> agents, CancellationToken ct)
+        public async Task<DisplayNameLookup> GetDisplayNamesAsync(RegionCapabilities grants, IReadOnlyList<Guid> agents, CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(agents);
             var ids = agents.Distinct().ToArray();
@@ -64,6 +67,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var names = new List<AvatarDisplayName>(ids.Length);
+            var badIds = new List<Guid>();
             foreach (var batch in batches)
             {
                 var uri = new UriBuilder(endpoint);
@@ -71,19 +75,39 @@ namespace LibFopSLop.Protocol.Http
                 uri.Query = baseQuery.Length == 0 ? query : baseQuery + "&" + query;
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
                 var (document, status) = await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
-                if (ReadCapability(document!, status) is LlsdXml.Map map && Field(map, "agents") is LlsdXml.Array rows)
+                if (ReadCapability(document!, status) is LlsdXml.Map map)
                 {
-                    foreach (var item in rows.Items)
+                    if (Field(map, "agents") is LlsdXml.Array rows)
                     {
-                        if (item is LlsdXml.Map row && AgentId(row, "id") is { } id && ReadName(row, id) is { } name)
+                        foreach (var item in rows.Items)
                         {
-                            names.Add(name);
+                            if (item is LlsdXml.Map row && AgentId(row, "id") is { } id && ReadName(row, id) is { } name)
+                            {
+                                names.Add(name);
+                            }
+                        }
+                    }
+
+                    // LLAvatarNameCache falls back to the legacy name cache for bad_ids (llavatarnamecache.cpp:250-301).
+                    if (Field(map, "bad_ids") is LlsdXml.Array bad)
+                    {
+                        foreach (var item in bad.Items)
+                        {
+                            if (item switch
+                                {
+                                    LlsdXml.Scalar<Guid> uuid => uuid.Data,
+                                    LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) => parsed,
+                                    _ => Guid.Empty,
+                                } is var id && id != Guid.Empty)
+                            {
+                                badIds.Add(id);
+                            }
                         }
                     }
                 }
             }
 
-            return names;
+            return new DisplayNameLookup(names, badIds);
         }
 
         public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct,

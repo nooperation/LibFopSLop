@@ -7,6 +7,8 @@ namespace LibFopSLop.Protocol.Http
     {
         private static readonly Uri s_loginEndpoint = new("https://login.agni.lindenlab.com/cgi-bin/login.cgi");
         private const int MaxResponseBytes = 4 * 1024 * 1024;
+        /// <summary>Default per-request deadline; AIS requests pass the viewer's 180 s explicitly.</summary>
+        private static readonly TimeSpan s_defaultRequestTimeout = TimeSpan.FromSeconds(40);
 
         private readonly HttpClient _client;
 
@@ -34,7 +36,8 @@ namespace LibFopSLop.Protocol.Http
             _client = new HttpClient(handler)
             {
                 MaxResponseContentBufferSize = MaxResponseBytes,
-                Timeout = TimeSpan.FromSeconds(40),
+                // Per-request deadlines are applied in SendAsync so AIS can use the viewer's 180 s.
+                Timeout = Timeout.InfiniteTimeSpan,
             };
         }
 
@@ -216,7 +219,8 @@ namespace LibFopSLop.Protocol.Http
         }
 
         private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location)> SendAsync(HttpRequestMessage request, string? accept,
-            CancellationToken ct, bool headersOnly = false, bool allowRedirect = false, bool throwOnHttpFailure = true)
+            CancellationToken ct, bool headersOnly = false, bool allowRedirect = false, bool throwOnHttpFailure = true,
+            TimeSpan? timeout = null)
         {
             if (accept is not null)
             {
@@ -230,7 +234,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(_client.Timeout);
+            deadline.CancelAfter(timeout ?? s_defaultRequestTimeout);
             int? observedStatus = null;
             try
             {

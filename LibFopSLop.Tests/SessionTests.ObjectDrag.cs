@@ -45,7 +45,7 @@ namespace LibFopSLop.Tests
                     Assert.Equal(Vector3.Zero, ReadVector(update.Body.AsSpan(48)));
                     var expected = Vector3.Lerp(start, destination, step / 3f);
                     Assert.Equal(expected, ReadVector(update.Body.AsSpan(60)));
-                    Assert.Equal(50u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(72)));
+                    Assert.Equal(step == 1 ? 0u : 100u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(72)));
                     Assert.Equal((byte)1, update.Body[76]);
                     grid.Simulator.Ack(108 + (uint)step, update.Sequence);
                     await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(100));

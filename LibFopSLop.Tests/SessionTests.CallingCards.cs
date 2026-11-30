@@ -22,9 +22,16 @@ namespace LibFopSLop.Tests
                 await using var responseReader = responses.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var source = new Guid("aaaa5555-bbbb-6666-cccc-7777dddd8888");
                 var transactionId = new Guid("1234abcd-1234-abcd-1234-abcd1234abcd");
+                using var avatars = client.Subscribe<AvatarChangedEvent>();
+                await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(source, 0, localId: 50));
+                grid.Simulator.Send(MessageId.NameValuePair, 105,
+                    NameValueBody(source, "FirstName STRING RW S Source", "LastName STRING RW S Resident"));
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader,
+                    item => item.Entity.Id == source && item.Entity.NameValues?.ContainsKey("FirstName") == true);
                 grid.Simulator.Send(MessageId.OfferCallingCard, 106, OfferBody(source, transactionId), PacketFlags.Reliable);
                 var offer = await ExpectEventAsync<CallingCardOfferedEvent>(reader, item => item.TransactionId == transactionId);
-                Assert.Equal(source, offer.SourceId);
+                Assert.Equal((source, "Source Resident"), (offer.SourceId, offer.SourceName));
 
                 var folderId = new Guid("22223333-4444-5555-6666-777788889999");
                 await client.CallingCards.AcceptAsync(transactionId, folderId, token);
@@ -53,6 +60,73 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.DeclineCallingCard, 108, ResponseBody(transactionId, null), PacketFlags.Reliable);
                 var declined = await ExpectEventAsync<CallingCardResponseEvent>(responseReader, item => item.TransactionId == transactionId && item.Accepted == false);
                 Assert.False(declined.Accepted);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MutedCallingCardOfferIsDeclinedWithoutPublishing()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var offers = client.Subscribe<CallingCardOfferedEvent>();
+            await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var muted = Guid.NewGuid();
+            var allowed = Guid.NewGuid();
+            var mutedTransaction = Guid.NewGuid();
+            var allowedTransaction = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                client.Chat.Mute(muted);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(muted, 0, localId: 50));
+                grid.Simulator.Send(MessageId.NameValuePair, 105,
+                    NameValueBody(muted, "FirstName STRING RW S Muted", "LastName STRING RW S Resident"));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(allowed, 0, localId: 51));
+                grid.Simulator.Send(MessageId.NameValuePair, 107,
+                    NameValueBody(allowed, "FirstName STRING RW S Allowed", "LastName STRING RW S Resident"));
+                grid.Simulator.Send(MessageId.OfferCallingCard, 108, OfferBody(muted, mutedTransaction), PacketFlags.Reliable);
+                var decline = await grid.Simulator.ExpectAsync(MessageId.DeclineCallingCard, token);
+                Assert.Equal(mutedTransaction, new Guid(decline.Body.AsSpan(32, 16), bigEndian: true));
+
+                grid.Simulator.Send(MessageId.OfferCallingCard, 109, OfferBody(allowed, allowedTransaction), PacketFlags.Reliable);
+                var offer = await ExpectEventAsync<CallingCardOfferedEvent>(reader, item => item.TransactionId == allowedTransaction);
+                Assert.Equal(allowed, offer.SourceId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task CallingCardOfferFromUnknownAvatarIsDropped()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var offers = client.Subscribe<CallingCardOfferedEvent>();
+            await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var unknown = Guid.NewGuid();
+            var known = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.OfferCallingCard, 105, OfferBody(unknown, Guid.NewGuid()), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(known, 0, localId: 52));
+                grid.Simulator.Send(MessageId.NameValuePair, 107,
+                    NameValueBody(known, "FirstName STRING RW S Known", "LastName STRING RW S Resident"));
+                var knownTransaction = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.OfferCallingCard, 108, OfferBody(known, knownTransaction), PacketFlags.Reliable);
+                var offer = await ExpectEventAsync<CallingCardOfferedEvent>(reader, item => item.TransactionId == knownTransaction);
+                Assert.Equal(known, offer.SourceId);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.DeclineCallingCard, TimeSpan.FromMilliseconds(50), token));
             }
             finally
             {

@@ -89,6 +89,16 @@ namespace LibFopSLop.Client
                 snapshot => snapshot.ExtraParams?.Sculpt == new SimSculptParams(sculpt.TextureId, sculpt.SculptType), token);
         }
 
+        public Task<WorldObjectSnapshot> ClearObjectSculptAsync(Guid objectId, CancellationToken token)
+        {
+            return ClearExtraParamsAsync(objectId, SimExtraParamType.Sculpt, params_ => params_.Sculpt is null, token);
+        }
+
+        public Task<WorldObjectSnapshot> ClearObjectLightImageAsync(Guid objectId, CancellationToken token)
+        {
+            return ClearExtraParamsAsync(objectId, SimExtraParamType.LightImage, params_ => params_.LightImage is null, token);
+        }
+
         public Task<WorldObjectSnapshot> SetObjectLightImageAsync(Guid objectId, ObjectLightImage lightImage, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(lightImage);
@@ -172,6 +182,12 @@ namespace LibFopSLop.Client
                 var login = _login!;
                 await Objects.SendToObjectRegionAsync(objectId, MessageId.ObjectExtraParams,
                     SimMessages.ObjectExtraParams(login.Agent, login.Session, observed.LocalId, type, inUse, data), regionStop.Token).ConfigureAwait(false);
+                if (type == SimExtraParamType.Sculpt)
+                {
+                    // LLViewerObject::updateVolume resends the volume parameters after the sculpt entry changes.
+                    await Objects.SendShapeUpdateAsync(objectId, regionStop.Token).ConfigureAwait(false);
+                }
+
                 var confirmed = await Objects.ConfirmExtraParamsAsync(objectId, matches, regionStop.Token).ConfigureAwait(false);
                 _events.TryWrite(new ObjectExtraParamsUpdatedEvent(objectId, type, confirmed));
                 return confirmed;

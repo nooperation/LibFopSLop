@@ -14,16 +14,19 @@ namespace LibFopSLop.Client
         private readonly Func<TimeSpan> _now;
         private readonly Action<Guid, string> _closed;
         private readonly Action<string> _diagnostic;
+        private readonly bool _supersedeExisting;
         private bool _pendingLimitReported;
         private bool _trackingLimitReported;
 
-        public ScriptPromptStore(string prefix, TimeProvider time, Func<TimeSpan> now, Action<Guid, string> closed, Action<string> diagnostic)
+        public ScriptPromptStore(string prefix, TimeProvider time, Func<TimeSpan> now, Action<Guid, string> closed, Action<string> diagnostic,
+            bool supersedeExisting = true)
         {
             _prefix = prefix;
             _time = time;
             _now = now;
             _closed = closed;
             _diagnostic = diagnostic;
+            _supersedeExisting = supersedeExisting;
         }
 
         public IReadOnlyList<TPrompt> Snapshot => Array.AsReadOnly(_pending.Values.Select(entry => entry.Prompt).ToArray());
@@ -49,8 +52,12 @@ namespace LibFopSLop.Client
             }
             _sequences[key] = sequence;
 
-            var previous = _pending.FirstOrDefault(pair => EqualityComparer<TKey>.Default.Equals(pair.Value.Key, key));
-            Close(previous.Key, "Superseded");
+            if (_supersedeExisting == true)
+            {
+                var previous = _pending.FirstOrDefault(pair => EqualityComparer<TKey>.Default.Equals(pair.Value.Key, key));
+                Close(previous.Key, "Superseded");
+            }
+
             Expire();
             if (create is null)
             {

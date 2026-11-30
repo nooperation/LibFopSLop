@@ -80,8 +80,14 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
                     ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle),
                     PacketFlags.Reliable);
-                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId);
-                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == neighbourId);
+                // The two circuits deliver in either order; consume both events without discarding one.
+                var seen = new HashSet<Guid>();
+                while (seen.Count < 2)
+                {
+                    var changed = await ExpectEventAsync<ObjectChangedEvent>(reader,
+                        value => value.Object.Id == s_objectId || value.Object.Id == neighbourId);
+                    seen.Add(changed.Object.Id);
+                }
 
                 var link = client.Objects.LinkAsync(s_objectId, [neighbourId], token);
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);

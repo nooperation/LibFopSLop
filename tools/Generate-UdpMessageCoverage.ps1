@@ -188,6 +188,8 @@ $implemented = @{
     'SetScriptRunning' = 'Sets owned modifiable task-script running state and confirms a matching event-queue state readback; ACK alone is insufficient.'
     'ScriptReset' = 'Queues a reset request for an owned modifiable task script; no protocol reset-completion reply exists and execution must be observed separately.'
     'RemoveTaskInventory' = 'Removes one item from any observed object with effective personal or active-group modify rights, including linked children, and confirms absence through full RequestTaskInventory capability readback; no personal Trash mutation or ACK-only completion.'
+    'AgentGroupDataUpdate' = 'Fully implemented. Applies the deprecated UDP membership rows (group, name, powers, contribution, list-in-profile) and refreshes active group data.'
+    'AgentDropGroup' = 'Fully implemented. Removes the membership and refreshes agent group data after the deprecated UDP drop.'
 }
 
 $partial = @{
@@ -208,6 +210,10 @@ $partial = @{
     'ScriptDialogReply' = 'Reliable zero-code-eligible original button label/index or explicit UTF-8 text, including empty submission; local Ignore sends nothing. Script listen observation proves delivery.'
     'ScriptQuestion' = 'Typed explicit consent prompts with optional experience metadata, stale/replaced request protection and bounded lifetime state. No automatic grants or experience/estate/land workflows.'
     'ScriptAnswerYes' = 'Reliable unencoded explicit ordinary permission subset or zero denial; experience-associated grants rejected. Queueing/ACK is not script-confirmed consent.'
+    'UserReport' = 'Legacy zero-coded abuse report in template field order, used when SendUserReport is not granted; the capability POST carries the same viewer report map. No live report is filed by the audit.'
+    'ClassifiedInfoUpdate' = 'Creates or edits a classified in template field order and confirms it with ClassifiedInfoRequest. Creating one costs L$50 on the live grid.'
+    'ClassifiedDelete' = 'Sends the classified id for deletion; the dataserver has no direct reply.'
+    'RezObjectFromNotecard' = 'RezData permission slam plus NotecardData and the embedded InventoryData item id in template order; caller supplies the notecard item permissions.'
     'MapBlockRequest' = 'Requests world-map ranges with the layer flag and single-region existence checks with MAP_SIM_RETURN_NULL_SIMS in template field order; LIVE-VERIFIED in both modes.'
     'MapNameRequest' = 'Requests ordinary named-region metadata with layer 2, estate 0 and Godlike false; exact-name lookup with matched reply, no full prefix-search aggregation.'
     'MapBlockReply' = 'Reads typed immutable region rows, grid handles and raw metadata; handles named null terminators and exact-name confirmation. No map rendering/items or globally ordered cache.'
@@ -426,6 +432,13 @@ $auditStatusNames = @{
     'Dead' = 'Out of scope'
 }
 
+function Test-FullyImplemented([string] $note)
+{
+    # The canonical phrase is exact; appended evidence after it is allowed so the table keeps
+    # the verified details while the row still counts as implemented.
+    return $note.StartsWith('Fully implemented.', [System.StringComparison]::Ordinal)
+}
+
 function Resolve-AuditStatus([string] $auditStatus, [string] $note, [string] $fallback)
 {
     if ([string]::IsNullOrWhiteSpace($auditStatus) -eq $true)
@@ -439,7 +452,7 @@ function Resolve-AuditStatus([string] $auditStatus, [string] $note, [string] $fa
     }
 
     $resolved = $auditStatusNames[$auditStatus]
-    if ($resolved -eq 'Implemented' -and $note -ne 'Fully implemented.')
+    if ($resolved -eq 'Implemented' -and (Test-FullyImplemented $note) -eq $false)
     {
         return 'Partial'
     }
@@ -761,7 +774,7 @@ $rows = foreach ($message in $messages)
     {
         $audited = $true
         $notes = $deficiencyNotes[$message.Name]
-        if ($notes -eq 'Fully implemented.') { $status = 'Implemented' }
+        if (Test-FullyImplemented $notes) { $status = 'Implemented' }
         elseif ($notes.StartsWith('Out of scope', [System.StringComparison]::OrdinalIgnoreCase)) { $status = 'Out of scope' }
         elseif ($status -eq 'Implemented') { $status = 'Partial' }
     }
@@ -776,7 +789,7 @@ $rows = foreach ($message in $messages)
             if ($deficiencyNotes.ContainsKey($message.Name))
             {
                 $notes = $deficiencyNotes[$message.Name]
-                if ($notes -eq 'Fully implemented.')
+                if (Test-FullyImplemented $notes)
                 {
                     $status = 'Implemented'
                 }
@@ -795,7 +808,7 @@ $rows = foreach ($message in $messages)
             if ($deficiencyNotes.ContainsKey($message.Name))
             {
                 $notes = $deficiencyNotes[$message.Name]
-                if ($notes -eq 'Fully implemented.')
+                if (Test-FullyImplemented $notes)
                 {
                     $status = 'Implemented'
                 }
@@ -827,7 +840,7 @@ $rows = foreach ($message in $messages)
     }
     elseif ($audited)
     {
-        $actionable = $notes -ne 'Fully implemented.'
+        $actionable = (Test-FullyImplemented $notes) -eq $false
     }
     elseif ($section -eq 'OutOfScope' -or $section -eq 'Deprecated')
     {
@@ -837,7 +850,7 @@ $rows = foreach ($message in $messages)
     {
         $actionable = $false
     }
-    elseif ($notes -eq 'Fully implemented.')
+    elseif (Test-FullyImplemented $notes)
     {
         $actionable = $false
     }
@@ -941,7 +954,7 @@ $capabilityRows = foreach ($name in $capabilityNames)
         if ($capabilityDeficiencyNotes.ContainsKey($name))
         {
             $note = $capabilityDeficiencyNotes[$name]
-            if ($note -ne 'Fully implemented.')
+            if ((Test-FullyImplemented $note) -eq $false)
             {
                 $capabilityStatus = 'Partial'
             }
@@ -977,7 +990,7 @@ $eventQueueRows = foreach ($name in $eventQueueNames)
     if ($eventQueueNotes.ContainsKey($name))
     {
         $note = $eventQueueNotes[$name]
-        $eqStatus = Resolve-AuditStatus $eventQueueStatusOverrides[$name] $note $(if ($note -eq 'Fully implemented.') { 'Implemented' } else { 'Partial' })
+        $eqStatus = Resolve-AuditStatus $eventQueueStatusOverrides[$name] $note $(if (Test-FullyImplemented $note) { 'Implemented' } else { 'Partial' })
     }
 
     $eqLive = $null
@@ -1154,11 +1167,11 @@ $outputDirectory = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullP
 [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
 [System.IO.File]::WriteAllText([System.IO.Path]::GetFullPath($OutputPath), $builder.ToString().TrimEnd() + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
-$todoRows = @($rows | Where-Object { $_.Actionable -eq $true -and $_.Notes -ne 'Fully implemented.' } |
+$todoRows = @($rows | Where-Object { $_.Actionable -eq $true -and (Test-FullyImplemented $_.Notes) -eq $false } |
     Sort-Object Section, Name)
-$todoCapabilities = @($capabilityRows | Where-Object { $_.Status -ne 'Out of scope' -and $_.Note -ne 'Fully implemented.' } |
+$todoCapabilities = @($capabilityRows | Where-Object { $_.Status -ne 'Out of scope' -and (Test-FullyImplemented $_.Note) -eq $false } |
     Sort-Object Status, Name)
-$todoEvents = @($eventQueueRows | Where-Object { $_.Status -ne 'Out of scope' -and $_.Note -ne 'Fully implemented.' })
+$todoEvents = @($eventQueueRows | Where-Object { $_.Status -ne 'Out of scope' -and (Test-FullyImplemented $_.Note) -eq $false })
 $liveTodo = @(
     foreach ($row in $rows) { if ($null -ne $row.Live -and $row.Status -ne 'Out of scope' -and $row.Live.Status -in 'Weak', 'Missing', 'Manual', 'Blocked') { [pscustomobject] @{ Kind = 'Message'; Name = $row.Name; Live = $row.Live } } }
     foreach ($row in $capabilityRows) { if ($null -ne $row.Live -and $row.Status -ne 'Out of scope' -and $row.Live.Status -in 'Weak', 'Missing', 'Manual', 'Blocked') { [pscustomobject] @{ Kind = 'Capability'; Name = $row.Name; Live = $row.Live } } }

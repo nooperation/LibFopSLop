@@ -29,11 +29,33 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Files an abuse report through SendUserReport when the region grants it, otherwise legacy UDP UserReport.
+        /// Nothing replies on either path, so completion means the request was queued.
+        /// </summary>
+        public Task ReportAbuseAsync(AbuseReport report, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(report);
+            return _client.GetConnectedSession().ReportAbuseAsync(report, cancellationToken);
+        }
+
+        /// <summary>
         /// Reports the vertical field of view in radians (the viewer's <c>AgentFOV</c>). Values are clamped to the
         /// headless camera's 0.1-3.1 range and a repeat of the last value is not sent. The simulator stores it and
         /// replies nothing; <see cref="FieldOfView"/> is the local readback.
         /// </summary>
         public float? FieldOfView => _client.GetConnectedSession().FieldOfView;
+
+        /// <summary>The login response's event category table, requested with the viewer's "event_categories" option.</summary>
+        public IReadOnlyList<Protocol.Http.LoginEventCategory> EventCategories => _client.GetConnectedSession().GetLoginEventCategories();
+
+        /// <summary>The login response's event notification rows that seed the viewer's event notifier.</summary>
+        public IReadOnlyList<Protocol.Http.LoginEventNotification> EventNotifications => _client.GetConnectedSession().GetLoginEventNotifications();
+
+        /// <summary>The event ids currently subscribed to after login and any add/remove requests.</summary>
+        public IReadOnlyList<uint> EventNotificationIds => _client.GetConnectedSession().GetEventNotificationIds();
+
+        /// <summary>The login response's classified category table.</summary>
+        public IReadOnlyList<Protocol.Http.LoginClassifiedCategory> ClassifiedCategories => _client.GetConnectedSession().GetLoginClassifiedCategories();
 
         public Task SetFieldOfViewAsync(float verticalRadians, CancellationToken token)
         {

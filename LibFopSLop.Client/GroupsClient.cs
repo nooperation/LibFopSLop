@@ -120,15 +120,39 @@ namespace LibFopSLop.Client
             throw new GroupException("GroupRoleCreationUnconfirmed");
         }
 
+        /// <summary>GroupRoleUpdate Change values from llgroupmgr.cpp.</summary>
+        public enum GroupRoleUpdateKind : byte
+        {
+            Data = 1,
+            Powers = 2,
+            DataAndPowers = 3,
+        }
+
         /// <summary>Queues replacement of a role's text and powers. Read group roles to verify the update.</summary>
         public Task UpdateRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers, CancellationToken cancellationToken = default)
         {
-            return WriteGroupRoleAsync(groupId, roleId, name, description, title, powers, 3, cancellationToken);
+            return WriteGroupRoleAsync(groupId, roleId, name, description, title, powers, (byte)GroupRoleUpdateKind.DataAndPowers, cancellationToken);
+        }
+
+        /// <summary>Queues a partial GroupRoleUpdate: header/name/title/powers or powers only.</summary>
+        public Task UpdateRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers,
+            GroupRoleUpdateKind kind, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(kind, (GroupRoleUpdateKind)0);
+            return WriteGroupRoleAsync(groupId, roleId, name, description, title, powers, (byte)kind, cancellationToken);
+        }
+
+        /// <summary>Changes only the powers of a role, including the Everyone role's null id.</summary>
+        public Task UpdateRolePowersAsync(Guid groupId, Guid roleId, ulong powers, CancellationToken cancellationToken = default)
+        {
+            return WriteGroupRoleAsync(groupId, roleId, string.Empty, string.Empty, string.Empty, powers,
+                (byte)GroupRoleUpdateKind.Powers, cancellationToken);
         }
 
         /// <summary>Queues deletion of a custom role. Read group roles to verify removal.</summary>
         public Task DeleteRoleAsync(Guid groupId, Guid roleId, CancellationToken cancellationToken = default)
         {
+            ArgumentOutOfRangeException.ThrowIfEqual(roleId, Guid.Empty);
             return WriteGroupRoleAsync(groupId, roleId, string.Empty, string.Empty, string.Empty, 0, 5, cancellationToken);
         }
 
@@ -145,8 +169,7 @@ namespace LibFopSLop.Client
         private Task WriteGroupRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers, byte change, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
-            ArgumentOutOfRangeException.ThrowIfEqual(roleId, Guid.Empty);
-            if (change != 5)
+            if (change != 5 && change != (byte)GroupRoleUpdateKind.Powers)
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(name);
             }
@@ -275,11 +298,15 @@ namespace LibFopSLop.Client
             return GetConnectedSession().InviteToGroupAsync(groupId, invitee, roleId, cancellationToken);
         }
 
-        /// <summary>Queues a response to a pending invitation. Acceptance of paid invitations is not supported.</summary>
-        public Task RespondToInvitationAsync(Guid invitationId, bool accept, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Queues a response to a pending invitation. Pass <see cref="GroupInvitationEvent.PendingId"/>; offline
+        /// invitations (null session id) are answered through the AcceptGroupInvite/DeclineGroupInvite capability and
+        /// then refreshed with AgentDataUpdateRequest. Acceptance of paid invitations is not supported.
+        /// </summary>
+        public Task RespondToInvitationAsync(Guid pendingId, bool accept, CancellationToken cancellationToken = default)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(invitationId, Guid.Empty);
-            return GetConnectedSession().RespondToGroupInvitationAsync(invitationId, accept, cancellationToken);
+            ArgumentOutOfRangeException.ThrowIfEqual(pendingId, Guid.Empty);
+            return GetConnectedSession().RespondToGroupInvitationAsync(pendingId, accept, cancellationToken);
         }
 
         /// <summary>

@@ -204,15 +204,29 @@ namespace LibFopSLop.Tests
                 <key>type_default</key><integer>-1</integer><key>name</key><string>Fixture</string><key>version</key><integer>1</integer>
                 <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map/></map></map></llsd>
                 """;
+            var orphanId = new Guid("f1000000-0000-0000-0000-000000000099");
             await WithInventoryManagementClientAsync((request, _) =>
             {
                 queries.Add(request.RequestUri!.AbsolutePath + request.RequestUri.Query);
+                if (request.RequestUri.AbsolutePath == "/ais/orphans")
+                {
+                    return Task.FromResult(GridFixture.Ok($"""
+                        <llsd><map><key>_embedded</key><map><key>items</key><map>
+                        <key>{orphanId:D}</key><map><key>item_id</key><uuid>{orphanId:D}</uuid>
+                        <key>parent_id</key><uuid>{folder:D}</uuid><key>type</key><string>object</string>
+                        <key>inv_type</key><string>object</string><key>name</key><string>Orphan</string>
+                        <key>desc</key><string>Orphan item</string></map></map></map></map></llsd>
+                        """));
+                }
+
                 return Task.FromResult(GridFixture.Ok(response));
             }, async (client, token) =>
             {
                 _ = await client.Inventory.FetchFolderAsync(folder, InventorySource.Personal, 75, token);
                 _ = await client.Inventory.FetchSubsetAsync(folder, [s_managementItem, s_managementLink], depth: 2, cancellationToken: token);
                 _ = await client.Inventory.FetchLinksAsync(folder, InventorySource.Personal, token);
+                var orphans = await client.Inventory.FetchOrphansAsync(token);
+                Assert.Equal(orphanId, Assert.Single(orphans).Id);
             });
 
             Assert.Equal(new[]
@@ -220,6 +234,7 @@ namespace LibFopSLop.Tests
                 $"/ais/category/{folder:D}/children?depth=50",
                 $"/ais/category/{folder:D}/children?depth=2&children={s_managementItem:D},{s_managementLink:D}",
                 $"/ais/category/{folder:D}/links",
+                "/ais/orphans",
             }, queries);
         }
 
@@ -232,7 +247,9 @@ namespace LibFopSLop.Tests
             bool eventQueue = false,
             bool notecards = false,
             bool taskInventory = false,
-            bool personalScripts = false)
+            bool personalScripts = false,
+            bool gestures = false,
+            bool groupInvite = false)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -244,6 +261,8 @@ namespace LibFopSLop.Tests
                     {(eventQueue ? "<key>EventQueueGet</key><uri>https://example.invalid/queue</uri>" : "")}
                     {(taskInventory ? "<key>RequestTaskInventory</key><uri>https://example.invalid/task-inventory</uri>" : "")}
                     {(personalScripts ? "<key>UpdateScriptAgent</key><uri>https://example.invalid/script-update</uri>" : "")}
+                    {(gestures ? "<key>UpdateGestureAgentInventory</key><uri>https://example.invalid/gesture-upload</uri>" : "")}
+                    {(groupInvite ? "<key>AcceptGroupInvite</key><uri>https://example.invalid/group-invite</uri><key>DeclineGroupInvite</key><uri>https://example.invalid/group-invite</uri>" : "")}
                     {(notecards ? "<key>UpdateNotecardAgentInventory</key><uri>https://example.invalid/notecard</uri>" : "")}</map></llsd>
                     """))
                 : ais(request, ct)));

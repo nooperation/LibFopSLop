@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using LibFopSLop.Protocol.Wire;
 
@@ -52,6 +53,45 @@ namespace LibFopSLop.Client
         }
 
         private const int MaximumPreloadedSounds = 64;
+        private static readonly TimeSpan PostponedSoundLifetime = TimeSpan.FromSeconds(15);
+        private readonly ConcurrentDictionary<Guid, PostponedAttachedSound> _postponedAttachedSounds = new();
+
+        private sealed record PostponedAttachedSound(SimAttachedSound Sound, long ExpiresAt);
+
+        /// <summary>
+        /// LLAgent::canAccessMaturityInRegion: an unknown region is permissive; the current and neighbour regions
+        /// compare their handshake SimAccess with the account's maximum and preferred maturity.
+        /// </summary>
+        private bool CanAccessMaturityInRegion(ulong regionHandle)
+        {
+            if (regionHandle == 0)
+            {
+                return true;
+            }
+
+            byte access;
+            if (regionHandle == _login?.RegionHandle)
+            {
+                access = _regionSimAccess;
+            }
+            else if (_neighbors.TryGetValue(regionHandle, out var link) == true && link.HandshakeReceived == true)
+            {
+                access = link.SimAccess;
+            }
+            else
+            {
+                return true;
+            }
+
+            var maximum = MaturityValue(_login?.AgentAccessMax);
+            var preferred = MaturityValue(_login?.AgentRegionAccess);
+            return access switch
+            {
+                21 => maximum >= 21 && preferred >= 21,
+                42 => maximum >= 42 && preferred >= 42,
+                _ => true,
+            };
+        }
 
         private void ObserveSounds(Packet packet)
         {
@@ -66,28 +106,99 @@ namespace LibFopSLop.Client
                         break;
                     }
 
+                    // A region above the agent's maturity limit is silent (llviewermessage.cpp:3812-3815).
+                    if (CanAccessMaturityInRegion(trigger.RegionHandle) == false)
+                    {
+                        break;
+                    }
+
                     _events.TryWrite(new SoundTriggeredEvent(trigger));
                     break;
                 case MessageId.AttachedSound when SimMessages.TryReadAttachedSound(packet.Body, out var attached):
-                    if (IsMuted(attached.ObjectId) == true
-                        || IsMuted(attached.OwnerId, null, ObjectMuteFlags.MuteObjectSounds) == true)
-                    {
-                        break;
-                    }
-
-                    _events.TryWrite(new AttachedSoundEvent(attached));
+                    ObserveAttachedSound(attached);
                     break;
                 case MessageId.AttachedSoundGainChange when SimMessages.TryReadAttachedSoundGainChange(packet.Body, out var change):
-                    if (IsMuted(change.ObjectId) == true)
+                    // process_attached_sound_gain_change bails when the object is unknown and has no mute check.
+                    if (Objects.TryGetObserved(change.ObjectId, out _) == true
+                        && Objects.ApplyAttachedSoundGain(change.ObjectId, change.Gain) == true)
                     {
-                        break;
+                        _events.TryWrite(new AttachedSoundGainChangedEvent(change));
                     }
 
-                    _events.TryWrite(new AttachedSoundGainChangedEvent(change));
                     break;
                 case MessageId.PreloadSound when SimMessages.TryReadPreloadSound(packet.Body, MaximumPreloadedSounds, out var rows):
-                    _events.TryWrite(new SoundPreloadRequestedEvent(rows));
+                    // process_preload_sound ignores unknown objects and muted objects or owners before caching.
+                    var audible = rows.Where(row => Objects.TryGetObserved(row.ObjectId, out _) == true
+                            && IsMuted(row.ObjectId) == false
+                            && IsMuted(row.OwnerId, null, ObjectMuteFlags.MuteObjectSounds) == false)
+                        .ToArray();
+                    if (audible.Length > 0)
+                    {
+                        _events.TryWrite(new SoundPreloadRequestedEvent(audible));
+                    }
+
                     break;
+            }
+        }
+
+        private void ObserveAttachedSound(SimAttachedSound attached)
+        {
+            if (Objects.TryGetObserved(attached.ObjectId, out _) == true)
+            {
+                ApplyAttachedSound(attached);
+                return;
+            }
+
+            if (attached.SoundId == Guid.Empty)
+            {
+                // A stop for an object that never arrived also cancels any postponed start.
+                _postponedAttachedSounds.TryRemove(attached.ObjectId, out _);
+                return;
+            }
+
+            // process_attached_sound postpones sounds for objects that have not arrived yet (llviewermessage.cpp:3885-3904).
+            _postponedAttachedSounds[attached.ObjectId] = new PostponedAttachedSound(attached,
+                _services.Time.GetTimestamp() + (long)(PostponedSoundLifetime.TotalSeconds * _services.Time.TimestampFrequency));
+            ApplyPostponedAttachedSounds();
+        }
+
+        private void ApplyAttachedSound(SimAttachedSound attached)
+        {
+            // set_attached_sound drops object-muted and owner-object-sound-muted state (llviewermessage.cpp:3495-3506).
+            if (IsMuted(attached.ObjectId) == true
+                || IsMuted(attached.OwnerId, null, ObjectMuteFlags.MuteObjectSounds) == true)
+            {
+                return;
+            }
+
+            if (Objects.ApplyAttachedSound(attached.ObjectId, attached.SoundId, attached.OwnerId, attached.Gain, attached.Flags) == true)
+            {
+                _events.TryWrite(new AttachedSoundEvent(attached));
+            }
+        }
+
+        /// <summary>Applies postponed attached sounds once their object update arrives, expiring after 15 seconds.</summary>
+        internal void ApplyPostponedAttachedSounds()
+        {
+            if (_postponedAttachedSounds.IsEmpty == true)
+            {
+                return;
+            }
+
+            var now = _services.Time.GetTimestamp();
+            foreach (var pair in _postponedAttachedSounds)
+            {
+                if (pair.Value.ExpiresAt <= now)
+                {
+                    _postponedAttachedSounds.TryRemove(pair.Key, out _);
+                    continue;
+                }
+
+                if (Objects.TryGetObserved(pair.Key, out _) == true
+                    && _postponedAttachedSounds.TryRemove(pair.Key, out var postponed) == true)
+                {
+                    ApplyAttachedSound(postponed.Sound);
+                }
             }
         }
     }

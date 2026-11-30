@@ -41,8 +41,10 @@ namespace LibFopSLop.Protocol.Udp
         private uint _sequence;
         private uint _highestReceived;
 
-        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now)
+        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now,
+            int maxRetries = MaxRetries)
         {
+            ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
             ArgumentNullException.ThrowIfNull(body);
             if (_output.Count >= ApplicationQueueSize)
             {
@@ -64,7 +66,7 @@ namespace LibFopSLop.Protocol.Udp
             {
                 var isStartupMessage = message is MessageId.UseCircuitCode or MessageId.RegionHandshakeReply or MessageId.CompleteAgentMovement;
                 var interval = isStartupMessage ? s_startupRetryInterval : s_retryInterval;
-                pending = new PendingSend(sequence, datagram, now, interval);
+                pending = new PendingSend(sequence, datagram, now, interval, maxRetries);
                 _pending.Add(sequence, _sendOrder.AddLast(pending));
             }
 
@@ -192,7 +194,7 @@ namespace LibFopSLop.Protocol.Udp
                 {
                     continue;
                 }
-                if (pending.Retries == MaxRetries)
+                if (pending.Retries >= pending.MaxRetries)
                 {
                     Acknowledge(pending.Sequence);
                     _expired.Enqueue(pending.Sequence);
@@ -323,12 +325,13 @@ namespace LibFopSLop.Protocol.Udp
 
         private readonly record struct Outgoing(byte[] Datagram, PendingSend? Pending, bool HasAppendedAcks);
 
-        private sealed class PendingSend(uint sequence, byte[] datagram, TimeSpan now, TimeSpan retryAfter)
+        private sealed class PendingSend(uint sequence, byte[] datagram, TimeSpan now, TimeSpan retryAfter, int maxRetries)
         {
             public uint Sequence { get; } = sequence;
             public byte[] Datagram { get; } = datagram;
             public TimeSpan RetryAfter { get; } = retryAfter;
             public TimeSpan LastQueued { get; set; } = now;
+            public int MaxRetries { get; } = maxRetries;
             public int Retries { get; set; }
             public bool Queued { get; set; }
         }

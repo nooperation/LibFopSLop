@@ -22,7 +22,7 @@ namespace LibFopSLop.Client
             {
                 return;
             }
-            if (IsMuted(request.ObjectId) == true || IsMuted(request.OwnerId) == true)
+            if (IsMuted(request.ObjectId, request.ObjectName) == true || IsMuted(request.OwnerId) == true)
             {
                 return;
             }

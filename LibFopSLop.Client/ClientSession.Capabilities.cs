@@ -115,9 +115,14 @@ namespace LibFopSLop.Client
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
+            // llaisapi.cpp:50 sets the AIS HTTP timeout to 180 s; other capabilities keep the 40 s default.
+            var timeout = name is AgentInventoryCapability or "LibraryAPIv3" ? TimeSpan.FromSeconds(180) : (TimeSpan?)null;
+            // A 404/410 from a child resource means that item or category is gone (llaisapi.cpp:886-918), not that
+            // the capability URL expired; only a base-capability failure triggers the seed refresh and retry.
+            var refreshOnExpired = string.IsNullOrEmpty(resource);
             var response = await WithCapabilityRefreshAsync(context,
-                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect, throwOnHttpFailure),
-                cancel.Token).ConfigureAwait(false);
+                (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect, throwOnHttpFailure, timeout),
+                cancel.Token, refreshOnExpired).ConfigureAwait(false);
             cancel.Token.ThrowIfCancellationRequested();
             return response;
         }
@@ -127,14 +132,15 @@ namespace LibFopSLop.Client
             return error.Code == GridErrorCode.HttpFailure && error.HttpStatus is 404 or 410;
         }
 
-        private async Task<T> WithCapabilityRefreshAsync<T>(RegionContext context, Func<RegionCapabilities, CancellationToken, Task<T>> action, CancellationToken token)
+        private async Task<T> WithCapabilityRefreshAsync<T>(RegionContext context, Func<RegionCapabilities, CancellationToken, Task<T>> action,
+            CancellationToken token, bool refreshOnExpired = true)
         {
             var generation = Interlocked.Read(ref _capabilityGeneration);
             try
             {
                 return await action(context.Grants, token).ConfigureAwait(false);
             }
-            catch (GridException error) when (IsExpiredCapability(error))
+            catch (GridException error) when (refreshOnExpired == true && IsExpiredCapability(error))
             {
                 await RefreshCapabilitiesAsync(context, generation, token).ConfigureAwait(false);
                 return await action(context.Grants, token).ConfigureAwait(false);
@@ -205,6 +211,23 @@ namespace LibFopSLop.Client
             _capabilityStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
             var context = new RegionContext(movement, grants, _capabilityStop.Token);
             _regionContext = context;
+            if (_defaultObjectPermissions is { } defaults && grants.Contains("AgentPreferences") == true)
+            {
+                // LLViewerRegion::setCapabilitiesReceived calls LLFloaterPermsDefault::sendInitialPerms for each region.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await SetDefaultObjectPermissionsAsync(defaults.Group, defaults.Everyone, defaults.NextOwner, context.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is GridException or OperationCanceledException)
+                    {
+                    }
+                });
+            }
+
+            _featuresReady = new TaskCompletionSource<SimulatorFeatures>(TaskCreationOptions.RunContinuationsAsynchronously);
             _featuresReady = new TaskCompletionSource<SimulatorFeatures>(TaskCreationOptions.RunContinuationsAsynchronously);
             _ = Task.Run(() => FetchSimulatorFeaturesAsync(http, context));
             if (grants.Contains("AgentPreferences"))

@@ -243,6 +243,75 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task NameValuePairsApplyToTrackedAvatars()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            await using var reader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var avatarId = Guid.Parse("aaaa1111-2222-3333-4444-555555555555");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(avatarId, 0, localId: 52));
+                await ExpectEventAsync<AvatarChangedEvent>(reader, item => item.Entity.Id == avatarId);
+
+                grid.Simulator.Send(MessageId.NameValuePair, 105,
+                    NameValueBody(avatarId, "Title STRING RW S Greeter", "RO STRING R S fixed"));
+                var updated = await ExpectEventAsync<AvatarChangedEvent>(reader,
+                    item => item.Entity.Id == avatarId && item.Entity.NameValues is not null);
+                Assert.Equal("Greeter", updated.Entity.NameValues!["Title"]);
+                Assert.Contains("RO", updated.Entity.ReadOnlyNameValues!);
+
+                grid.Simulator.Send(MessageId.RemoveNameValuePair, 106, NameValueBody(avatarId, "Title"));
+                var removed = await ExpectEventAsync<AvatarChangedEvent>(reader,
+                    item => item.Entity.Id == avatarId && item.Entity.NameValues?.ContainsKey("Title") == false);
+                Assert.Equal("fixed", removed.Entity.NameValues!["RO"]);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task TerseTextureEntryUpdatesTheObservedSnapshot()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            byte[] textureEntry = [0x00, 0x01, 0x02, 0x03, 0x04];
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 105,
+                    ObjectTerse(43, new Vector3(121, 130, 25), Quaternion.Identity, textureEntry: textureEntry));
+                var updated = await ExpectEventAsync<ObjectChangedEvent>(reader,
+                    item => item.Object.Id == s_objectId && item.Object.TextureEntry is not null);
+                Assert.Equal(textureEntry, updated.Object.TextureEntry);
+                Assert.Equal(textureEntry, client.Objects.GetObserved().Single(item => item.Id == s_objectId).TextureEntry);
+
+                // A terse row without the texture field preserves the last entry.
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106,
+                    ObjectTerse(43, new Vector3(122, 130, 25), Quaternion.Identity));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Position == new Vector3(122, 130, 25));
+                Assert.Equal(textureEntry, client.Objects.GetObserved().Single(item => item.Id == s_objectId).TextureEntry);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public void NameValuePairReaderValidatesTheTaskAndStringRows()
         {
             Assert.True(SimMessages.TryReadNameValuePairMessage(NameValueBody(s_objectId, "A STRING RW S one", "B STRING R S two"),
@@ -272,7 +341,7 @@ namespace LibFopSLop.Tests
 
         private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation,
             Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
-            ulong regionHandle = GridFixture.RegionHandle)
+            ulong regionHandle = GridFixture.RegionHandle, byte[]? textureEntry = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -294,7 +363,16 @@ namespace LibFopSLop.Tests
             }
 
             WritePackedVector(writer, angularVelocity ?? Vector3.Zero, 64f);
-            writer.Write((ushort)0);
+            if (textureEntry is not null)
+            {
+                writer.Write(checked((ushort)textureEntry.Length));
+                writer.Write(textureEntry);
+            }
+            else
+            {
+                writer.Write((ushort)0);
+            }
+
             return stream.ToArray();
         }
 

@@ -73,7 +73,8 @@ namespace LibFopSLop.Client
     {
         public PrimitiveKind Kind { get; init; } = PrimitiveKind.Cube;
         public Vector3 Scale { get; init; } = new(0.5f);
-        public Quaternion Rotation { get; init; } = Quaternion.Identity;
+        /// <summary>Create rotation; null applies the viewer preset (90 degrees about Y for sphere/torus/tube/ring).</summary>
+        public Quaternion? Rotation { get; init; }
         public ObjectMaterial Material { get; init; } = ObjectMaterial.Wood;
         public Guid GroupId { get; init; }
         public ObjectPlacement Placement { get; init; } = ObjectPlacement.SurfacePoint;
@@ -246,7 +247,28 @@ namespace LibFopSLop.Client
         /// <summary>Hover text from the ObjectUpdate Text field (llSetText), null when the object shows none.</summary>
         public string? Text { get; init; }
 
-        /// <summary>Hover-text colour as the four bytes the template carries (LLColor4U).</summary>
+        /// <summary>The object's MediaURL from the last update that carried one; null after a media clear.</summary>
+        public string? MediaUrl { get; init; }
+
+        /// <summary>The attached looped sound currently assigned by AttachedSound; empty after a null-sound stop.</summary>
+        public Guid AttachedSoundId { get; init; }
+        public Guid AttachedSoundOwnerId { get; init; }
+        public float AttachedSoundGain { get; init; }
+        public byte AttachedSoundFlags { get; init; }
+
+        /// <summary>Cutoff radius from the object update's attached-sound block.</summary>
+        public float AttachedSoundRadius { get; init; }
+
+        /// <summary>The update's PCode: 9 primitive, 47 avatar, 95 grass, 111/255 trees, other legacy types.</summary>
+        public byte? Pcode { get; init; }
+
+        /// <summary>Raw generic Data field from the last update; empty when the row carried none.</summary>
+        public ReadOnlyMemory<byte> GenericData { get; init; }
+
+        /// <summary>Linkset prim count from GenericData[0] for a non-tree, non-avatar object; null when unavailable.</summary>
+        public int? LinksetPrimCount { get; init; }
+
+        /// <summary>Hover-text colour as LLColor4U with the wire alpha un-flipped, as LLViewerObject stores it.</summary>
         public byte[]? TextColor { get; init; }
 
         /// <summary>Linear velocity from the last terse update, null before one arrives.</summary>
@@ -305,6 +327,35 @@ namespace LibFopSLop.Client
     /// <summary>Confirmed texture UUID on one face of a legacy texture-entry block.</summary>
     public sealed record ObjectSurface(Guid ObjectId, int Face, Guid TextureId, int FaceCount);
 
+    /// <summary>
+    /// One full legacy texture-entry face. BumpShinyFullbright packs S=2 bits, F=1 bit, B=5 bits; MediaFlags keeps
+    /// the media bit and tex-gen bits, mirroring LLTextureEntry (lltextureentry.h:49-65).
+    /// </summary>
+    public sealed record ObjectSurfaceFace(
+        Guid TextureId,
+        byte Red,
+        byte Green,
+        byte Blue,
+        byte Alpha,
+        float ScaleS,
+        float ScaleT,
+        short OffsetS,
+        short OffsetT,
+        short Rotation,
+        byte BumpShinyFullbright,
+        byte MediaFlags,
+        byte Glow,
+        Guid MaterialId)
+    {
+        public byte Bumpmap => (byte)(BumpShinyFullbright & 0x1F);
+        public bool Fullbright => ((BumpShinyFullbright >> 5) & 1) != 0;
+        public byte Shiny => (byte)((BumpShinyFullbright >> 6) & 3);
+        public bool Media => (MediaFlags & 0x01) != 0;
+        public byte TexGen => (byte)((MediaFlags & 0x06) >> 1);
+    }
+
+    public sealed record ObjectSurfaceFaceUpdatedEvent(Guid ObjectId, int Face, ObjectSurfaceFace FaceState) : ClientEvent;
+
     public sealed record ObjectSurfaceUpdatedEvent(ObjectSurface Surface) : ClientEvent;
 
     public sealed class ObjectException(string code, Guid? objectId = null) : Exception(code)
@@ -356,7 +407,10 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(creation);
             ValidatePosition(creation.Position);
             ValidateScale(creation.Scale);
-            ValidateRotation(creation.Rotation);
+            if (creation.Rotation is { } requestedRotation)
+            {
+                ValidateRotation(requestedRotation);
+            }
             if (creation.RayStart is { } rayStart)
             {
                 ValidatePosition(rayStart);
@@ -395,6 +449,28 @@ namespace LibFopSLop.Client
                 ValidatePosition(start);
             }
             return _client.GetConnectedSession().RezInventoryObjectAsync(itemId, placement, cancellationToken);
+        }
+
+        /// <summary>
+        /// Rezzes an object embedded in a notecard (RezObjectFromNotecard). The embedded item's permission masks come
+        /// from the notecard asset, so the caller supplies them.
+        /// </summary>
+        public Task<WorldObjectSnapshot> RezFromNotecardAsync(Guid notecardItemId, Guid objectId, Guid itemId, uint itemFlags,
+            uint groupMask, uint everyoneMask, uint nextOwnerMask, InventoryObjectPlacement placement,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(notecardItemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(placement);
+            ValidatePosition(placement.Position);
+            if (placement.Placement == ObjectPlacement.Raycast && placement.RayStart is null)
+            {
+                throw new ArgumentException("Raycast placement requires a ray start.", nameof(placement));
+            }
+
+            return _client.GetConnectedSession().RezFromNotecardAsync(notecardItemId, objectId, itemId, itemFlags, groupMask,
+                everyoneMask, nextOwnerMask, placement, cancellationToken);
         }
 
         /// <summary>
@@ -720,6 +796,19 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetClickActionAsync(objectId, action, cancellationToken);
         }
 
+        /// <summary>Sets the same click action on every prim of the linkset in one ObjectClickAction per region.</summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> SetLinksetClickActionAsync(Guid objectId, ObjectClickAction action,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            if (Enum.IsDefined(action) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(action));
+            }
+
+            return _client.GetConnectedSession().Objects.SetLinksetClickActionAsync(objectId, action, cancellationToken);
+        }
+
         /// <summary>Sets the same click action on several nodes, including linked children, in one ObjectClickAction per region.</summary>
         public Task<IReadOnlyList<WorldObjectSnapshot>> SetClickActionsAsync(IReadOnlyList<Guid> objectIds, ObjectClickAction action,
             CancellationToken cancellationToken = default)
@@ -755,9 +844,30 @@ namespace LibFopSLop.Client
                 price ??= properties.SalePrice;
             }
 
+            var session = _client.GetConnectedSession();
             var snapshot = GetObserved().FirstOrDefault(item => item.Id == objectId)
                 ?? throw new ObjectException("ObjectNotObserved", objectId);
-            return await _client.GetConnectedSession().BuyObjectAsync(snapshot.RegionHandle, snapshot.LocalId, type.Value, price.Value, categoryId,
+
+            // The viewer packs the selection root (pushroots, llselectmgr.cpp:4826-4848).
+            if (snapshot.ParentLocalId != 0)
+            {
+                if (session.Objects.TryGetRoot(objectId, out var root) == false)
+                {
+                    throw new ObjectException("ObjectBuyRootNotObserved", objectId);
+                }
+
+                snapshot = root;
+            }
+
+            if (categoryId == Guid.Empty && session.CurrentLogin?.Inventory is { } inventory)
+            {
+                // LLFloaterBuy uses the Objects folder; LLFloaterBuyContents uses the inventory root.
+                categoryId = type.Value == ObjectSaleType.Contents
+                    ? inventory.RootId
+                    : inventory.Folders.FirstOrDefault(folder => folder.PreferredType == 6)?.Id ?? Guid.Empty;
+            }
+
+            return await session.BuyObjectAsync(snapshot.RegionHandle, snapshot.LocalId, type.Value, price.Value, categoryId,
                 cancellationToken).ConfigureAwait(false);
         }
         public Task<ObjectProperties> SetSaleInfoAsync(Guid objectId, ObjectSale sale, CancellationToken cancellationToken = default)
@@ -799,6 +909,15 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.DragAsync(objectId, destination, cancellationToken);
         }
 
+        /// <summary>Drags with the caller's pick SurfaceInfo on the grab, updates and release, as the viewer's grab tool sends.</summary>
+        public Task<WorldObjectSnapshot> DragAsync(Guid objectId, Vector3 destination, TouchSurfaceInfo surface,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ValidatePosition(destination);
+            return _client.GetConnectedSession().Objects.DragAsync(objectId, destination, cancellationToken, surface);
+        }
+
         /// <summary>Sets one face texture on an owned modifiable root while preserving the other faces' texture-entry fields.</summary>
         public Task<ObjectSurface> SetSurfaceTextureAsync(Guid objectId, int face, Guid textureId, CancellationToken cancellationToken = default)
         {
@@ -806,6 +925,27 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfNegative(face);
             ArgumentOutOfRangeException.ThrowIfEqual(textureId, Guid.Empty);
             return _client.GetConnectedSession().Objects.SetSurfaceTextureAsync(objectId, face, textureId, cancellationToken);
+        }
+
+        /// <summary>Reads one face's full texture-entry fields from the observed object (selecting it for the face count).</summary>
+        public Task<ObjectSurfaceFace> GetSurfaceFaceAsync(Guid objectId, int face, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            return _client.GetConnectedSession().Objects.GetSurfaceFaceAsync(objectId, face, cancellationToken);
+        }
+
+        /// <summary>
+        /// Replaces every texture-entry field on one face and requires matching TE readback, like the viewer's
+        /// sendTEUpdate after llpanelface edits (llviewerobject.cpp:5311-5337).
+        /// </summary>
+        public Task<ObjectSurfaceFace> SetSurfaceFaceAsync(Guid objectId, int face, ObjectSurfaceFace value,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            ArgumentNullException.ThrowIfNull(value);
+            return _client.GetConnectedSession().Objects.SetSurfaceFaceAsync(objectId, face, value, cancellationToken);
         }
 
         /// <summary>Edits an owned modifiable root's packed viewer volume parameters and requires matching full-state readback.</summary>
@@ -875,11 +1015,26 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().AttachObjectAsync(objectId, point, rotation, addToExisting, cancellationToken);
         }
 
+        /// <summary>Attaches several world roots in one ObjectAttach per region, preserving each root's rotation.</summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> AttachAsync(IReadOnlyList<Guid> objectIds, AttachmentPoint point,
+            bool addToExisting = true, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            return _client.GetConnectedSession().AttachObjectsAsync(objectIds, point, addToExisting, cancellationToken);
+        }
+
         /// <summary>Drops an attachment as a world root at its current position and confirms the parent is cleared.</summary>
         public Task<WorldObjectSnapshot> DropAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().DropAttachmentAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>Drops several attachments in one ObjectDrop per region, using each linkset's root local id.</summary>
+        public Task<bool> DropAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            return _client.GetConnectedSession().DropAttachmentsAsync(objectIds, cancellationToken);
         }
 
         /// <summary>Detaches an attachment back into inventory; the new inventory item is not identified by any reply.</summary>
@@ -1148,12 +1303,26 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().SetObjectSculptAsync(objectId, sculpt, cancellationToken);
         }
 
+        /// <summary>Removes the sculpt map and resends the volume shape as the viewer does.</summary>
+        public Task<WorldObjectSnapshot> ClearSculptAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().ClearObjectSculptAsync(objectId, cancellationToken);
+        }
+
         /// <summary>Assigns a projector light texture and its direction vector to a primitive.</summary>
         public Task<WorldObjectSnapshot> SetLightImageAsync(Guid objectId, ObjectLightImage lightImage, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(lightImage);
             return _client.GetConnectedSession().SetObjectLightImageAsync(objectId, lightImage, cancellationToken);
+        }
+
+        /// <summary>Removes the projector light image using the parameter data the simulator last reported.</summary>
+        public Task<WorldObjectSnapshot> ClearLightImageAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().ClearObjectLightImageAsync(objectId, cancellationToken);
         }
 
         /// <summary>Sets or clears the ExtendedMesh animation flag on an owned modifiable primitive.</summary>
@@ -1485,6 +1654,41 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().UpdateObjectInventoryMetadataAsync(objectId, itemId, name, description, cancellationToken);
         }
 
+        /// <summary>
+        /// Edits task-inventory name/description, group/everyone/next-owner masks, flags or sale info, then confirms
+        /// every field through fresh inventory readback. The simulator remains the permission authority
+        /// (llviewerobject.cpp:3733-3763; llfloaterbulkpermission.cpp:330-425).
+        /// </summary>
+        public Task<ObjectInventoryItem> UpdateInventoryItemAsync(Guid objectId, Guid itemId, ObjectInventoryItemEdit edit,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(edit);
+            if (edit is { Name: null, Description: null, GroupMask: null, EveryoneMask: null, NextOwnerMask: null, Flags: null, SaleType: null, SalePrice: null })
+            {
+                throw new ArgumentException("Supply at least one editable field.", nameof(edit));
+            }
+            if (edit.Name is { } name)
+            {
+                InventoryClient.ValidateInventoryName(name);
+                if (IsCanonicalTaskInventoryText(name, isName: true) == false)
+                {
+                    throw new ArgumentException("Task inventory names require printable ASCII without '|', controls or surrounding whitespace.", nameof(edit));
+                }
+            }
+            if (edit.Description is { } description && (description.Length > 127 || IsCanonicalTaskInventoryText(description, isName: false) == false))
+            {
+                throw new ArgumentException("Task inventory descriptions require at most 127 printable ASCII bytes or LF, without '|'.", nameof(edit));
+            }
+            if (edit.SalePrice is < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(edit), edit.SalePrice, "The sale price cannot be negative.");
+            }
+
+            return _client.GetConnectedSession().UpdateObjectInventoryItemAsync(objectId, itemId, edit, cancellationToken);
+        }
+
         /// <summary>Permanently removes one item from an owned modifiable object's contents, confirming absence through inventory readback. Does not move it to personal Trash.</summary>
         public Task<ObjectInventorySnapshot> RemoveInventoryItemAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
         {
@@ -1498,6 +1702,16 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().RequestObjectTouchAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Queues a grab/release pair carrying the caller's pick SurfaceInfo, which scripts read through
+        /// llDetectedTouch*. A headless client has no renderer pick, so the caller computes the face and coordinates.
+        /// </summary>
+        public Task RequestTouchAsync(Guid objectId, TouchSurfaceInfo surface, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().RequestObjectTouchAsync(objectId, surface, cancellationToken);
         }
 
         /// <summary>Queues a reset of an owned modifiable script. Return does not confirm reset or execution; observe a script-defined effect separately.</summary>

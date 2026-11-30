@@ -2,7 +2,15 @@ namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One LandStatReply ReportData row.</summary>
     public sealed record SimLandStatEntry(uint TaskLocalId, Guid TaskId, float LocationX, float LocationY, float LocationZ,
-        float Score, string TaskName, string OwnerName);
+        float Score, string TaskName, string OwnerName)
+    {
+        /// <summary>DataExtended.TimeStamp when the EventQueueGet server sends the extended row.</summary>
+        public uint? MostRecentTimeStamp { get; init; }
+        public float? MonoScore { get; init; }
+        public int? PublicUrls { get; init; }
+        public string? ParcelName { get; init; }
+        public float? ScriptSize { get; init; }
+    }
 
     /// <summary>One LandStatReply: RequestData totals plus its report rows.</summary>
     public sealed record SimLandStatReport(uint ReportType, uint RequestFlags, uint TotalObjectCount,

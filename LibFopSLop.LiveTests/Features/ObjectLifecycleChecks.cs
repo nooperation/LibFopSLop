@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text.Json;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.LiveTests.Features
 {
@@ -88,6 +89,12 @@ namespace LibFopSLop.LiveTests.Features
                     await first.Objects.DeleteAsync(created.Id, token);
                     await ExpectAsync(observedChanges, created.Id, update => update.Change == SceneChange.Removed, observationToken, token);
                     Write("RemovalConfirmedByBothBots", created.Id);
+                    if (await IsTrashItemObservedAsync(first, name, token) == false)
+                    {
+                        throw new LiveCheckException("DeleteTrashItemNotObserved");
+                    }
+
+                    Write("TrashItemObserved", created.Id);
                     createdId = null;
                 }
             }
@@ -153,6 +160,59 @@ namespace LibFopSLop.LiveTests.Features
             finally
             {
                 observationToken.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private static async Task<bool> IsTrashItemObservedAsync(SecondLifeClient client, string name, CancellationToken token)
+        {
+            var skeleton = client.Inventory.GetSkeleton(InventorySource.Personal);
+            var trash = skeleton?.Folders.FirstOrDefault(folder => folder.PreferredType == 14 && folder.ParentId == skeleton.RootId);
+            if (trash is null)
+            {
+                return false;
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                while (true)
+                {
+                    try
+                    {
+                        var contents = await client.Inventory.FetchFolderAsync(trash.Id, InventorySource.Personal, 1, deadline.Token);
+                        if (contents.Items.Any(item => item.Name == name) == true)
+                        {
+                            return true;
+                        }
+
+                        foreach (var folder in contents.Folders)
+                        {
+                            if (folder.Id == trash.Id)
+                            {
+                                continue;
+                            }
+
+                            var child = await client.Inventory.FetchFolderAsync(folder.Id, InventorySource.Personal, deadline.Token);
+                            if (child.Items.Any(item => item.Name == name) == true)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    catch (RegionException)
+                    {
+                    }
+                    catch (GridException)
+                    {
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), deadline.Token);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == false)
+            {
+                return false;
             }
         }
 

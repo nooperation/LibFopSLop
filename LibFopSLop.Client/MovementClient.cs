@@ -96,6 +96,18 @@ namespace LibFopSLop.Client
             return GetConnectedSession().SetAgentStateAsync(state, flags, cancellationToken);
         }
 
+        /// <summary>
+        /// The draw distance sent as AgentUpdate.Far (viewer RenderFarClip, default 256 m). The simulator uses it as
+        /// the interest-list radius for object and avatar updates.
+        /// </summary>
+        public float DrawDistance => GetConnectedSession().DrawDistance;
+
+        /// <summary>Changes the draw distance and sends one AgentUpdate immediately.</summary>
+        public Task SetDrawDistanceAsync(float meters, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SetDrawDistanceAsync(meters, cancellationToken);
+        }
+
         public Task SetFlyingAsync(bool flying, CancellationToken cancellationToken = default)
         {
             return QueueMotionAsync(MotionCommand.Fly, flying, cancellationToken);

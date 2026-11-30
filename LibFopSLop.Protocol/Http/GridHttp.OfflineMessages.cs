@@ -78,10 +78,13 @@ namespace LibFopSLop.Protocol.Http
 
         private static OfflineMessage ReadOfflineMessage(LlsdXml.Map message, int status)
         {
+            // The viewer reads every row with LLSD defaults (llimprocessing.cpp:1680-1708): absent keys become
+            // empty/null values rather than rejecting the whole batch.
             var position = message.Entries.TryGetValue("position", out var vector) && vector is LlsdXml.Array { Items.Count: 3 } coordinates
-                ? new Vector3(ReadReal(coordinates.Items[0], status), ReadReal(coordinates.Items[1], status), ReadReal(coordinates.Items[2], status))
-                : new Vector3(ReadReal(Required(message, "local_x", status), status), ReadReal(Required(message, "local_y", status), status),
-                    ReadReal(Required(message, "local_z", status), status));
+                ? new Vector3((float)ReadReal(coordinates.Items[0]), (float)ReadReal(coordinates.Items[1]), (float)ReadReal(coordinates.Items[2]))
+                : new Vector3((float)ReadReal(message.Entries.GetValueOrDefault("local_x")),
+                    (float)ReadReal(message.Entries.GetValueOrDefault("local_y")),
+                    (float)ReadReal(message.Entries.GetValueOrDefault("local_z")));
             var fromGroup = message.Entries.TryGetValue("from_group", out var group) && group switch
             {
                 LlsdXml.Scalar<int> number => number.Data != 0,
@@ -91,26 +94,24 @@ namespace LibFopSLop.Protocol.Http
             var bucket = message.Entries.TryGetValue("binary_bucket", out var binary) && binary is LlsdXml.Scalar<ReadOnlyMemory<byte>> bytes
                 ? bytes.Data.ToArray()
                 : [0];
-            var dialog = ReadInteger(Required(message, "dialog", status), status);
-            var transactionId = message.Entries.TryGetValue("transaction-id", out var transaction)
-                ? ReadUuid(transaction, status)
-                : Guid.Empty;
-            var assetId = message.Entries.TryGetValue("asset_id", out var asset) ? ReadUuid(asset, status) : Guid.Empty;
+            var dialog = ReadInteger(message.Entries.GetValueOrDefault("dialog"));
+            var transactionId = ReadUuid(message.Entries.GetValueOrDefault("transaction-id"));
+            var assetId = ReadUuid(message.Entries.GetValueOrDefault("asset_id"));
             var metadata = message.Entries.TryGetValue("metadata", out var metadataValue) ? metadataValue : null;
             return new OfflineMessage(
-                ReadUuid(Required(message, "from_agent_id", status), status),
-                ReadUuid(Required(message, "to_agent_id", status), status),
-                ReadText(Required(message, "from_agent_name", status), status),
-                ReadText(Required(message, "message", status), status),
+                ReadUuid(message.Entries.GetValueOrDefault("from_agent_id")),
+                ReadUuid(message.Entries.GetValueOrDefault("to_agent_id")),
+                ReadText(message.Entries.GetValueOrDefault("from_agent_name")),
+                ReadText(message.Entries.GetValueOrDefault("message")),
                 dialog,
-                (uint)ReadInteger(Required(message, "timestamp", status), status),
-                message.Entries.TryGetValue("offline", out var offline) ? ReadInteger(offline, status) : 1,
+                unchecked((uint)ReadInteger(message.Entries.GetValueOrDefault("timestamp"))),
+                message.Entries.TryGetValue("offline", out var offline) ? ReadInteger(offline) : 1,
                 fromGroup,
                 transactionId,
                 assetId,
-                message.Entries.TryGetValue("region_id", out var region) ? ReadUuid(region, status) : Guid.Empty,
+                ReadUuid(message.Entries.GetValueOrDefault("region_id")),
                 position,
-                message.Entries.TryGetValue("parent_estate_id", out var estate) ? ReadInteger(estate, status) : 1,
+                message.Entries.TryGetValue("parent_estate_id", out var estate) ? ReadInteger(estate) : 1,
                 bucket.Length)
             {
                 BinaryBucket = bucket,
@@ -119,43 +120,54 @@ namespace LibFopSLop.Protocol.Http
             };
         }
 
-        private static LlsdXml.Value Required(LlsdXml.Map map, string key, int status)
+        private static string ReadText(LlsdXml.Value? value)
         {
-            return map.Entries.TryGetValue(key, out var value) ? value : throw InvalidCapability(status);
+            return value switch
+            {
+                LlsdXml.Scalar<string> text => text.Data,
+                LlsdXml.Scalar<Guid> uuid => uuid.Data.ToString("D"),
+                LlsdXml.Scalar<int> number => number.Data.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                LlsdXml.Scalar<uint> number => number.Data.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                LlsdXml.Scalar<double> number => number.Data.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                LlsdXml.Scalar<bool> flag => flag.Data ? "1" : "0",
+                _ => string.Empty,
+            };
         }
 
-        private static string ReadText(LlsdXml.Value value, int status)
-        {
-            return value is LlsdXml.Scalar<string> text ? text.Data : throw InvalidCapability(status);
-        }
-
-        private static int ReadInteger(LlsdXml.Value value, int status)
+        private static int ReadInteger(LlsdXml.Value? value)
         {
             return value switch
             {
                 LlsdXml.Scalar<int> number => number.Data,
                 LlsdXml.Scalar<uint> { Data: <= int.MaxValue } number => (int)number.Data,
-                _ => throw InvalidCapability(status),
+                LlsdXml.Scalar<double> number when number.Data is >= int.MinValue and <= int.MaxValue => (int)number.Data,
+                LlsdXml.Scalar<bool> flag => flag.Data ? 1 : 0,
+                LlsdXml.Scalar<string> text when int.TryParse(text.Data, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
+                _ => 0,
             };
         }
 
-        private static float ReadReal(LlsdXml.Value value, int status)
+        private static double ReadReal(LlsdXml.Value? value)
         {
             return value switch
             {
-                LlsdXml.Scalar<double> real => (float)real.Data,
+                LlsdXml.Scalar<double> real => real.Data,
                 LlsdXml.Scalar<int> number => number.Data,
-                _ => throw InvalidCapability(status),
+                LlsdXml.Scalar<uint> number => number.Data,
+                LlsdXml.Scalar<string> text when double.TryParse(text.Data, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
+                _ => 0,
             };
         }
 
-        private static Guid ReadUuid(LlsdXml.Value value, int status)
+        private static Guid ReadUuid(LlsdXml.Value? value)
         {
             return value switch
             {
                 LlsdXml.Scalar<Guid> uuid => uuid.Data,
                 LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) == true => parsed,
-                _ => throw InvalidCapability(status),
+                _ => Guid.Empty,
             };
         }
     }

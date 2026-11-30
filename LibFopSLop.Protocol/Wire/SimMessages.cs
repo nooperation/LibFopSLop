@@ -134,8 +134,14 @@ namespace LibFopSLop.Protocol.Wire
             return Update(agent, session, position, lookAt, 0);
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0)
+        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0,
+            float far = 256f)
         {
+            if (float.IsFinite(far) == false || far <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(far), far, "A positive draw distance is required.");
+            }
+
             var forward = NormalizeOrDefault(lookAt, Vector3.UnitX);
             var left = NormalizeOrDefault(Vector3.Cross(Vector3.UnitZ, forward), Vector3.UnitY);
             var up = Vector3.Cross(forward, left);
@@ -150,7 +156,7 @@ namespace LibFopSLop.Protocol.Wire
             WriteVector(body.AsSpan(69), forward);
             WriteVector(body.AsSpan(81), left);
             WriteVector(body.AsSpan(93), up);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(105), 64f);
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(105), far);
             BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(109), controls);
             body[56] = state;
             body[113] = flags;

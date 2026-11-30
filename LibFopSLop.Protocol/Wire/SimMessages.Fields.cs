@@ -100,9 +100,9 @@ namespace LibFopSLop.Protocol.Wire
                 WriteString(value, count);
             }
 
-            public void String16(string value)
+            public void String16(string value, bool terminateEmpty = false)
             {
-                var count = StringPayloadSize(value);
+                var count = StringPayloadSize(value, terminateEmpty);
                 UInt16(checked((ushort)count));
                 WriteString(value, count);
             }

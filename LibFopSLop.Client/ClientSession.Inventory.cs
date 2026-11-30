@@ -59,6 +59,29 @@ namespace LibFopSLop.Client
                 $"category/{folderId:D}/children?depth={depth}&children={query}", folderId, false, token);
         }
 
+        /// <summary>Reads items the AIS reports without a known local folder (the viewer's /orphans fetch).</summary>
+        public async Task<IReadOnlyList<InventoryItem>> FetchInventoryOrphansAsync(CancellationToken token)
+        {
+            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Get, token, null, null, "orphans").ConfigureAwait(false);
+            var map = InventoryAis.Map(reply.ReadLlsdXml());
+            if (InventoryAis.Field(map, "_embedded") is not LlsdXml.Map embedded
+                || InventoryAis.Field(embedded, "items") is not LlsdXml.Map items)
+            {
+                return Array.Empty<InventoryItem>();
+            }
+
+            var rows = new List<InventoryItem>(items.Entries.Count);
+            foreach (var entry in items.Entries)
+            {
+                if (entry.Value is LlsdXml.Map item)
+                {
+                    rows.Add(InventoryAis.ReadItem(item));
+                }
+            }
+
+            return rows.AsReadOnly();
+        }
+
         /// <summary>Reads a folder's links without its ordinary children.</summary>
         public Task<InventoryContents> FetchInventoryLinksAsync(Guid folderId, InventorySource source, CancellationToken token)
         {

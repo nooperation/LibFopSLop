@@ -7,7 +7,7 @@ namespace LibFopSLop.Client
     {
         private const int AnimationAvatarCapacity = 4096;
         private static readonly Guid s_standUpAnimation = new("3da1d753-028a-5446-24f3-9c9b856d9422");
-        private readonly Dictionary<Guid, uint> _avatarAnimationPackets = [];
+        private readonly Dictionary<(ulong Region, Guid Avatar), uint> _avatarAnimationPackets = [];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AvatarAnimationState> _avatarAnimationStates = new();
         private AvatarAnimationState? _selfAnimationState;
         private bool _animationLimitReported;
@@ -22,25 +22,25 @@ namespace LibFopSLop.Client
             return _avatarAnimationStates.Values.ToArray();
         }
 
-        private void ObserveAvatarAnimations(Packet packet, LoginData login)
+        private void ObserveAvatarAnimations(Packet packet, LoginData login, ulong regionHandle)
         {
             if (SimMessages.TryReadAvatarAnimations(packet.Body, out var avatarId, out var animations, out var sources) == false)
             {
                 return;
             }
-            if (_avatarAnimationPackets.TryGetValue(avatarId, out var previous) == true && unchecked((int)(packet.Sequence - previous)) <= 0)
-            {
-                return;
-            }
+            // Packet sequences are per-circuit. The viewer does not discard out-of-order AvatarAnimation packets
+            // (llviewermessage.cpp process_avatar_animation applies every update); the key is retained only for the
+            // per-region capacity bookkeeping below.
+            var packetKey = (regionHandle, avatarId);
 
-            var reservedSelfSlot = _avatarAnimationPackets.ContainsKey(login.Agent) == true ? 0 : 1;
+            var reservedSelfSlot = _avatarAnimationPackets.ContainsKey((regionHandle, login.Agent)) == true ? 0 : 1;
             // LLViewerMessage::process_avatar_animation drops updates whose sender has no known avatar object.
             if (avatarId != login.Agent && _scene.IsKnownAvatar(avatarId) == false)
             {
                 return;
             }
             if (avatarId != login.Agent
-                && _avatarAnimationPackets.ContainsKey(avatarId) == false
+                && _avatarAnimationPackets.ContainsKey(packetKey) == false
                 && _avatarAnimationPackets.Count >= AnimationAvatarCapacity - reservedSelfSlot)
             {
                 if (_animationLimitReported == false)
@@ -51,7 +51,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _avatarAnimationPackets[avatarId] = packet.Sequence;
+            _avatarAnimationPackets[packetKey] = packet.Sequence;
             var signals = animations.Select((animation, index) => new AvatarAnimationSignal(animation.Id, animation.Sequence,
                 index < sources.Length && sources[index] != Guid.Empty ? sources[index] : null)).ToArray();
             var state = new AvatarAnimationState(avatarId, packet.Sequence, Array.AsReadOnly(signals));

@@ -13,7 +13,8 @@ namespace LibFopSLop.Protocol.Http
             string? contentType = null,
             string? resource = null,
             bool allowRedirect = false,
-            bool throwOnHttpFailure = true)
+            bool throwOnHttpFailure = true,
+            TimeSpan? timeout = null)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentNullException.ThrowIfNull(method);
@@ -65,7 +66,7 @@ namespace LibFopSLop.Protocol.Http
                 }
             }
 
-            var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect, throwOnHttpFailure).ConfigureAwait(false);
+            var response = await SendAsync(request, null, ct, headersOnly: false, allowRedirect, throwOnHttpFailure, timeout).ConfigureAwait(false);
             return new CapabilityResponse(response.Status, response.MediaType, response.Body)
             {
                 Location = response.Location,

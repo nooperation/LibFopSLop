@@ -10,6 +10,9 @@ namespace LibFopSLop.Client
 {
     /// <summary>The simulator that relayed the offer; answer on this region's circuit.</summary>
     public ulong SourceRegionHandle { get; init; }
+
+    /// <summary>First and last name from the source avatar's name-value pairs; the viewer drops offers without one.</summary>
+    public string SourceName { get; init; } = string.Empty;
 }
 
     /// <summary>The other resident accepted or declined our calling-card offer, relayed by the simulator.</summary>
@@ -110,9 +113,61 @@ namespace LibFopSLop.Client
         {
             if (SimMessages.TryReadOfferCallingCard(packet.Body, out var offer) == true)
             {
+                // LLViewerMessage only offers a card from a known in-world avatar with FirstName/LastName name-values;
+                // an unknown source is logged and dropped (llviewermessage.cpp:2268-2305).
+                var sourceName = ResolveCallingCardSourceName(offer.SourceId);
+                if (string.IsNullOrEmpty(sourceName) == true)
+                {
+                    return;
+                }
+
+                // The viewer force-declines an offer from a muted resident or while Do Not Disturb is on
+                // (llviewermessage.cpp:2280-2302).
+                if (IsMuted(offer.SourceId, sourceName, ObjectMuteFlags.DontMuteTextChat) == true || _doNotDisturb == true)
+                {
+                    if (_login is { } login)
+                    {
+                        try
+                        {
+                            SendPacketFromActor(regionHandle, MessageId.DeclineCallingCard,
+                                SimMessages.DeclineCallingCard(login.Agent, login.Session, offer.TransactionId));
+                        }
+                        catch (ObjectException)
+                        {
+                        }
+
+                        if (_doNotDisturb == true)
+                        {
+                            var reply = new SimInstantMessage(login.Agent, offer.SourceId,
+                                SimMessages.DirectConversation(login.Agent, offer.SourceId), InstantDialog.DoNotDisturb,
+                                _accountName, _doNotDisturbResponse, false);
+                            _chatInFlight.Add(_circuit.Send(MessageId.ImprovedInstantMessage,
+                                SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now));
+                        }
+                    }
+
+                    return;
+                }
+
                 _callingCardSources[offer.TransactionId] = offer.SourceId;
-                _events.TryWrite(new CallingCardOfferedEvent(offer.SourceId, offer.TransactionId) { SourceRegionHandle = regionHandle });
+                _events.TryWrite(new CallingCardOfferedEvent(offer.SourceId, offer.TransactionId)
+                {
+                    SourceRegionHandle = regionHandle,
+                    SourceName = sourceName,
+                });
             }
+        }
+
+        private string ResolveCallingCardSourceName(Guid sourceId)
+        {
+            if (_scene.TryGetAvatarNameValues(sourceId, out var values) == false || values is null)
+            {
+                return string.Empty;
+            }
+
+            values.TryGetValue("FirstName", out var first);
+            values.TryGetValue("LastName", out var last);
+            return string.Join(' ', new[] { first, last }.Where(part => string.IsNullOrWhiteSpace(part) == false)).Trim();
         }
     }
 }

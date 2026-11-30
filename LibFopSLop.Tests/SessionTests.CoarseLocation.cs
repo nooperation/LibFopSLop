@@ -89,6 +89,127 @@ namespace LibFopSLop.Tests
             Assert.False(SimMessages.TryReadCoarseLocations(new byte[] { 0 }, 512, out _));
         }
 
+        [Fact]
+        public async Task EmptyCoarseLocationUpdateClearsTheActivePicture()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var other = Guid.Parse("11111111-2222-3333-4444-aaaaaaaaaaaa");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var events = client.Subscribe<CoarseLocationsUpdatedEvent>();
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105,
+                    CoarseLocationsBody([(4, 5, 6)], [other], you: -1, preyIndex: -1), PacketFlags.None);
+                await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1);
+
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 106,
+                    CoarseLocationsBody([], [], you: -1, preyIndex: -1), PacketFlags.None);
+                var cleared = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader,
+                    item => item.Locations.Avatars.Count == 0 && item.Locations.RegionHandle == GridFixture.RegionHandle);
+                Assert.True(cleared.Locations.IsEmpty);
+                Assert.True(client.Map.CoarseLocations.IsEmpty);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighbourCoarseUpdatePublishesItsOwnRegionWithoutReplacingTheActivePicture()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var activeAvatar = Guid.Parse("11111111-2222-3333-4444-bbbbbbbbbbbb");
+            var neighbourAvatar = Guid.Parse("11111111-2222-3333-4444-cccccccccccc");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var events = client.Subscribe<CoarseLocationsUpdatedEvent>();
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105,
+                    CoarseLocationsBody([(1, 2, 3)], [activeAvatar], you: -1, preyIndex: -1), PacketFlags.None);
+                await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1
+                    && item.Locations.RegionHandle == GridFixture.RegionHandle);
+
+                grid.Simulator.Send(MessageId.EnableSimulator, 106, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                grid.Neighbor.Send(MessageId.CoarseLocationUpdate, 102,
+                    CoarseLocationsBody([(7, 8, 9)], [neighbourAvatar], you: -1, preyIndex: -1), PacketFlags.None);
+                var neighbour = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader,
+                    item => item.Locations.RegionHandle == NeighborHandle);
+                Assert.Equal(new CoarseAvatarLocation(neighbourAvatar, 7, 8, 9), Assert.Single(neighbour.Locations.Avatars));
+                Assert.Equal(activeAvatar, Assert.Single(client.Map.CoarseLocations.Avatars).AgentId);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task EventQueueCoarseUpdateExcludesYouAndPreyAndPublishesTheTrackedGlobalPosition()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var you = GridFixture.Agent;
+            var prey = Guid.Parse("11111111-2222-3333-4444-dddddddddddd");
+            var other = Guid.Parse("11111111-2222-3333-4444-eeeeeeeeeeee");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var updates = client.Subscribe<CoarseLocationsUpdatedEvent>();
+            using var tracked = client.Subscribe<FriendCoarseLocationEvent>();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await using var updateReader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var trackedReader = tracked.ReadAllAsync(token).GetAsyncEnumerator(token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                var poll = await grid.Polls.Reader.ReadAsync(token);
+                poll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>CoarseLocationUpdate</string><key>body</key><map>
+                    <key>Location</key><array>
+                    <map><key>X</key><integer>10</integer><key>Y</key><integer>20</integer><key>Z</key><integer>5</integer></map>
+                    <map><key>X</key><integer>30</integer><key>Y</key><integer>40</integer><key>Z</key><integer>6</integer></map>
+                    <map><key>X</key><integer>50</integer><key>Y</key><integer>60</integer><key>Z</key><integer>7</integer></map>
+                    </array>
+                    <key>Index</key><array><map><key>You</key><integer>0</integer><key>Prey</key><integer>2</integer></map></array>
+                    <key>AgentData</key><array>
+                    <map><key>AgentID</key><uuid>{{you:D}}</uuid></map>
+                    <map><key>AgentID</key><uuid>{{other:D}}</uuid></map>
+                    <map><key>AgentID</key><uuid>{{prey:D}}</uuid></map>
+                    </array></map></map>
+                    """));
+                var update = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(updateReader,
+                    item => item.Locations.RegionHandle == GridFixture.RegionHandle && item.Locations.Avatars.Count == 1);
+                Assert.Equal(other, Assert.Single(update.Locations.Avatars).AgentId);
+                Assert.Equal(new CoarseAvatarLocation(prey, 50, 60, 7), update.Locations.Prey);
+                var global = update.Locations.PreyGlobalPosition!.Value;
+                var gridX = GridFixture.RegionHandle >> 32;
+                var gridY = GridFixture.RegionHandle & 0xFFFFFFFFUL;
+                Assert.Equal((gridX * 256.0 + 50, gridY * 256.0 + 60, 28.0), global);
+                var friend = await ExpectEventAsync<FriendCoarseLocationEvent>(trackedReader, item => item.PreyId == prey);
+                Assert.Equal((GridFixture.RegionHandle, global.X, global.Y, global.Z),
+                    (friend.RegionHandle, friend.GlobalX, friend.GlobalY, friend.GlobalZ));
+                await grid.Polls.Reader.ReadAsync(token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] CoarseLocationsBody((byte X, byte Y, byte Z)[] locations, Guid[] agentIds, int you, int preyIndex)
         {
             var hasAgentData = agentIds.Length > 0;

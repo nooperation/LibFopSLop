@@ -7,7 +7,12 @@ namespace LibFopSLop.Client
     public enum SceneChange { Added, Moved, Updated, Removed }
 
     /// <param name="Position">Region-local for unparented entities, parent-relative otherwise. Null when not decoded.</param>
-    public sealed record SceneEntity(Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3? Position);
+    public sealed record SceneEntity(Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3? Position)
+    {
+        /// <summary>Script name-value pairs from NameValuePair or a full ObjectUpdate; avatars use the same store.</summary>
+        public IReadOnlyDictionary<string, string>? NameValues { get; init; }
+        public IReadOnlyCollection<string>? ReadOnlyNameValues { get; init; }
+    }
 
     public abstract record SceneEntityChangedEvent(SceneChange Change, SceneEntity Entity, SceneEntity? Previous) : ClientEvent;
 
@@ -162,13 +167,117 @@ namespace LibFopSLop.Client
                     _killed.Remove(_killed.Keys.First());
                 }
 
-                _killed[key] = packet.Sequence;
-                if (_entities.Remove(key, out var removed))
+                KillEntity(region, localId, packet.Sequence);
+            }
+        }
+
+        /// <summary>
+        /// Mirrors LLViewerObject::markDead: child prims die recursively, while seated avatars are unparented and
+        /// stay in the scene. KillObject is applied in arrival order with no sequence filter.
+        /// </summary>
+        private void KillEntity(ulong region, uint localId, uint sequence)
+        {
+            var children = _entities.Values
+                .Where(entity => entity.Entity.RegionHandle == region && entity.Entity.ParentLocalId == localId)
+                .ToArray();
+            foreach (var child in children)
+            {
+                if (child.IsAvatar == true)
                 {
-                    _avatars.Remove(removed.Entity.Id);
-                    Publish(SceneChange.Removed, removed.Entity, null, removed.IsAvatar);
+                    Apply(child, child.Entity with { ParentLocalId = 0 }, avatar: true, sequence, full: true);
+                }
+                else
+                {
+                    KillEntity(region, child.Entity.LocalId, sequence);
                 }
             }
+
+            var key = (region, localId);
+            _killed[key] = sequence;
+            if (_entities.Remove(key, out var removed) == true)
+            {
+                _avatars.Remove(removed.Entity.Id);
+                Publish(SceneChange.Removed, removed.Entity, null, removed.IsAvatar);
+            }
+        }
+
+        /// <summary>
+        /// Applies NameValuePair/RemoveNameValuePair to a tracked avatar entity. ObjectController skips avatars,
+        /// while the viewer applies name-values to every viewer object (llviewermessage.cpp:4402-4426).
+        /// </summary>
+        /// <summary>The tracked avatar's name-value pairs; the viewer reads FirstName/LastName from them for callers.</summary>
+        internal bool TryGetAvatarNameValues(Guid id, out IReadOnlyDictionary<string, string>? nameValues)
+        {
+            nameValues = null;
+            if (_avatars.TryGetValue(id, out var key) == false || _entities.TryGetValue(key, out var tracked) == false
+                || tracked.IsAvatar == false)
+            {
+                return false;
+            }
+
+            nameValues = tracked.Entity.NameValues;
+            return nameValues is not null;
+        }
+
+        internal bool ApplyNameValues(Guid id, IReadOnlyList<string> pairs, bool remove)
+        {
+            if (_avatars.TryGetValue(id, out var key) == false || _entities.TryGetValue(key, out var tracked) == false)
+            {
+                return false;
+            }
+
+            var values = tracked.Entity.NameValues is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(tracked.Entity.NameValues, StringComparer.Ordinal);
+            var readOnly = tracked.Entity.ReadOnlyNameValues is null
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : new HashSet<string>(tracked.Entity.ReadOnlyNameValues, StringComparer.Ordinal);
+            var changed = false;
+            foreach (var pair in pairs)
+            {
+                if (remove == true)
+                {
+                    var name = pair.TrimEnd('\0');
+                    if (values.Remove(name) == true)
+                    {
+                        readOnly.Remove(name);
+                        changed = true;
+                    }
+
+                    continue;
+                }
+
+                if (SimMessages.TryParseNameValuePair(pair, out var name2, out var value, out var isReadOnly) == false
+                    || (values.ContainsKey(name2) == true && readOnly.Contains(name2) == true))
+                {
+                    continue;
+                }
+
+                values[name2] = value;
+                if (isReadOnly == true)
+                {
+                    readOnly.Add(name2);
+                }
+                else
+                {
+                    readOnly.Remove(name2);
+                }
+
+                changed = true;
+            }
+
+            if (changed == false)
+            {
+                return false;
+            }
+
+            var entity = tracked.Entity with
+            {
+                NameValues = values,
+                ReadOnlyNameValues = readOnly.Count > 0 ? readOnly : null,
+            };
+            Apply(tracked, entity, avatar: true, tracked.Sequence, full: true);
+            return true;
         }
 
         /// <summary>True when the scene tracker has observed an avatar row for this agent id.</summary>

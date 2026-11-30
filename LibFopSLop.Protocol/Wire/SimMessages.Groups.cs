@@ -123,6 +123,56 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
+        internal readonly record struct SimGroupMembershipRow(Guid GroupId, ulong Powers, bool AcceptNotices, Guid InsigniaId,
+            int Contribution, string Name);
+
+        /// <summary>
+        /// Reads the deprecated UDP AgentGroupDataUpdate rows the viewer still registers (llagent.cpp:3673-3715,
+        /// llstartup.cpp:3049-3050); current simulators normally deliver the same rows through EventQueueGet.
+        /// </summary>
+        internal static bool TryReadAgentGroupDataUpdate(ReadOnlySpan<byte> body, Guid agent, out SimGroupMembershipRow[] rows)
+        {
+            rows = [];
+            var reader = new FieldReader(body);
+            if (reader.TryGuid(out var agentId) == false || agentId != agent || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var parsed = new SimGroupMembershipRow[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryGuid(out var group) == false
+                    || reader.TryUInt64(out var powers) == false
+                    || reader.TryBool(out var acceptNotices) == false
+                    || reader.TryGuid(out var insignia) == false
+                    || reader.TryInt32(out var contribution) == false
+                    || reader.TryString8(out var name) == false)
+                {
+                    return false;
+                }
+
+                parsed[index] = new SimGroupMembershipRow(group, powers, acceptNotices, insignia, contribution, name);
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            rows = parsed;
+            return true;
+        }
+
+        /// <summary>Reads the deprecated UDP AgentDropGroup body for this agent.</summary>
+        internal static bool TryReadAgentDropGroup(ReadOnlySpan<byte> body, Guid agent, out Guid group)
+        {
+            group = Guid.Empty;
+            var reader = new FieldReader(body);
+            return reader.TryGuid(out var agentId) == true && agentId == agent
+                && reader.TryGuid(out group) == true && reader.AtEnd == true;
+        }
+
         internal static byte[] CreateGroupRequest(Guid agent, Guid session, string name, string charter,
             bool showInList, Guid insignia, int membershipFee, bool openEnrollment, bool allowPublish, bool maturePublish)
         {

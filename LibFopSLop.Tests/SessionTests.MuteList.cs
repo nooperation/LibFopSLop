@@ -29,7 +29,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal(name, Encoding.UTF8.GetString(request.Body.AsSpan(49, name.Length)));
                 var typeOffset = 49 + name.Length;
                 Assert.Equal((int)ObjectMuteType.Agent, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(typeOffset)));
-                Assert.Equal(ObjectMuteFlags.MuteObjectSounds, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
+                // Flag bits mean "allowed"; adding a new mute clears the requested channel bits: 0xF & ~0x8 = 0x7.
+                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.MuteObjectSounds,
+                    BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
                 var entry = await applying;
                 Assert.Equal(ObjectMuteType.Agent, entry.Type);
                 Assert.True(client.Chat.IsMuted(mutedAgent));
@@ -65,14 +67,85 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 await Assert.ThrowsAsync<MuteListException>(() => client.Chat.RemoveServerMuteAsync(GridFixture.Session, "Never muted", token));
-                await Assert.ThrowsAsync<MuteListException>(() => client.Chat.AddServerMuteAsync(GridFixture.Session, "By name", ObjectMuteType.ByName, 0, token));
                 await Assert.ThrowsAsync<MuteListException>(() => client.Chat.AddServerMuteAsync(GridFixture.Session, "External", ObjectMuteType.External, 0, token));
                 await Assert.ThrowsAsync<MuteListException>(() => client.Chat.AddServerMuteAsync(GridFixture.Session, "Bad flags", ObjectMuteType.Agent, 0x10, token));
+                await Assert.ThrowsAsync<MuteListException>(() => client.Chat.AddServerMuteAsync(Guid.NewGuid(), "", ObjectMuteType.ByName, 0, token));
+                await Assert.ThrowsAsync<MuteListException>(() => client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Named", ObjectMuteType.ByName, 0, token));
+
+                // Legacy by-name mutes use a null uuid and go on the wire as type 0 (LLMuteList::add).
+                var byName = await client.Chat.AddServerMuteAsync(Guid.Empty, "Blocked Name", ObjectMuteType.ByName,
+                    ObjectMuteFlags.DontMuteVoiceChat, token);
+                var byNamePacket = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(Guid.Empty, new Guid(byNamePacket.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal("Blocked Name", Encoding.UTF8.GetString(byNamePacket.Body, 49, byNamePacket.Body[48]));
+                var byNameType = 49 + byNamePacket.Body[48];
+                Assert.Equal((int)ObjectMuteType.ByName, BinaryPrimitives.ReadInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType)));
+                Assert.Equal(ObjectMuteFlags.DontMuteVoiceChat,
+                    BinaryPrimitives.ReadUInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType + 4)));
+                Assert.Equal(byName, Assert.Single(client.Chat.AppliedServerMutes, item => item.Type == ObjectMuteType.ByName));
+                await client.Chat.RemoveServerMuteByNameAsync("Blocked Name", token);
+                var byNameRemove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.Equal(Guid.Empty, new Guid(byNameRemove.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal("MuteListSelfUnsupported", (await Assert.ThrowsAsync<MuteListException>(() =>
+                    client.Chat.AddServerMuteAsync(GridFixture.Agent, "Fixture Resident", ObjectMuteType.Agent, 0, token))).Code);
+                Assert.Equal("MuteListLindenUnsupported", (await Assert.ThrowsAsync<MuteListException>(() =>
+                    client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Gov Linden", ObjectMuteType.Agent, 0, token))).Code);
+                // A mute that does not cover text chat is allowed, matching LLMuteList::add.
+                var linden = await client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Gov Linden", ObjectMuteType.Agent,
+                    ObjectMuteFlags.MuteObjectSounds, token);
+                Assert.Equal(ObjectMuteType.Agent, linden.Type);
             }
             finally
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+
+        [Fact]
+        public async Task ServerMuteMergesExistingFlagsAndPartialUnmuteResendsTheEntry()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var target = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // A new entry starts with every flag allowed, then the muted channels are cleared: 0xF & ~0x1 = 0xE.
+                var first = await client.Chat.AddServerMuteAsync(target, "Target", ObjectMuteType.Agent, ObjectMuteFlags.DontMuteTextChat, token);
+                var firstPacket = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(0xEu, ReadFlags(firstPacket.Body, "Target"));
+                Assert.Equal(0xEu, first.Flags);
+
+                // A second add keeps the existing bits and clears the newly muted ones: 0xE & ~0x2 = 0xC.
+                var second = await client.Chat.AddServerMuteAsync(target, "Target", ObjectMuteType.Agent, ObjectMuteFlags.DontMuteVoiceChat, token);
+                var secondPacket = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(0xCu, ReadFlags(secondPacket.Body, "Target"));
+                Assert.Equal(0xCu, second.Flags);
+
+                // Partial unmute restores the text-chat bit and resends: 0xC | 0x1 = 0xD.
+                await client.Chat.RemoveServerMuteFlagsAsync(second, ObjectMuteFlags.DontMuteTextChat, token);
+                var partial = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(0xDu, ReadFlags(partial.Body, "Target"));
+                Assert.Equal(0xDu, Assert.Single(client.Chat.AppliedServerMutes, item => item.Id == target).Flags);
+
+                // Restoring the remaining allowed bit removes the entry entirely: 0xD | 0x2 = 0xF.
+                await client.Chat.RemoveServerMuteFlagsAsync(second with { Flags = 0xDu }, ObjectMuteFlags.DontMuteVoiceChat, token);
+                var removed = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.Equal(target, new Guid(removed.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.DoesNotContain(client.Chat.AppliedServerMutes, item => item.Id == target);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static uint ReadFlags(byte[] body, string name)
+        {
+            var typeOffset = 49 + body[48];
+            return BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(typeOffset + 4));
         }
 
         [Fact]
@@ -407,6 +480,46 @@ namespace LibFopSLop.Tests
                     var entry = Assert.Single(cached);
                     Assert.Equal("Saved Mute", entry.Name);
                     Assert.Equal(0u, entry.Flags);
+                }
+                finally
+                {
+                    grid.Simulator.ClosePeer();
+                }
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public async Task FailedMuteTransferFallsBackToThePerAccountCache()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var directory = Path.Combine(Path.GetTempPath(), "libfopslop-mute-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
+                await using var client = grid.CreateClient(enableDisplayNames: false);
+                using var loaded = client.Subscribe<MuteListCacheLoadedEvent>();
+                try
+                {
+                    await grid.ConnectAsync(client, token);
+                    await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                    var cachePath = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
+                    await File.WriteAllTextAsync(cachePath,
+                        "1 dddd2222-2222-2222-2222-222222222222 Cached Mute|0\n", token);
+
+                    await using var reader = loaded.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    grid.Simulator.Send(MessageId.MuteListUpdate, 199, MuteListUpdateBody("mutes.txt"), PacketFlags.None);
+                    var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                    var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+                    grid.Simulator.Send(MessageId.AbortXfer, 200, SimMessages.AbortXfer(id, 7), PacketFlags.Reliable);
+                    Assert.True(await reader.MoveNextAsync());
+                    var entry = Assert.Single(reader.Current.Entries);
+                    Assert.Equal("Cached Mute", entry.Name);
                 }
                 finally
                 {

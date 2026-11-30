@@ -55,17 +55,35 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Persists a mute entry on the grid and applies it to local filtering. Server-side mute-list loading needs the legacy
-        /// xfer download this client does not run, so only entries created here are known and can be removed again.
+        /// Persists a mute entry on the grid and applies it to local filtering. A by-name mute uses an empty id, as the
+        /// viewer's legacy mutes do; other types require a non-empty id.
         /// </summary>
         public async Task<ObjectMuteEntry> AddServerMuteAsync(Guid id, string name, ObjectMuteType type = ObjectMuteType.Agent,
             uint flags = 0, CancellationToken cancellationToken = default)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            if (type != ObjectMuteType.ByName)
+            {
+                ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            }
+
             ArgumentNullException.ThrowIfNull(name);
             var entry = await GetConnectedSession().ApplyMuteAsync(new ObjectMuteEntry(id, name, type, flags), cancellationToken).ConfigureAwait(false);
-            _muted.TryAdd(id, 0);
+            if (entry.Type != ObjectMuteType.ByName)
+            {
+                _muted.TryAdd(id, 0);
+            }
+
             return entry;
+        }
+
+        /// <summary>
+        /// Partial unmute: grants the supplied behavior flags back, resends the entry while any channel stays muted,
+        /// and removes it once every channel is allowed (LLMuteList::remove).
+        /// </summary>
+        public Task RemoveServerMuteFlagsAsync(ObjectMuteEntry entry, uint flags, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            return GetConnectedSession().RemoveMuteFlagsAsync(entry, flags, cancellationToken);
         }
 
         /// <summary>Removes only a server mute this client applied, and stops filtering it locally.</summary>
@@ -276,14 +294,16 @@ namespace LibFopSLop.Client
             return SendNearbyAsync(text, kind, channel: 0, cancellationToken);
         }
 
-        /// <summary>Queues reliable nearby chat on a non-negative chat channel, matching the viewer's ChatFromViewer channel field.</summary>
+        /// <summary>
+        /// Queues reliable nearby chat. Non-negative channels use ChatFromViewer's channel field; negative channels use
+        /// ScriptDialogReply addressed to the agent, matching send_chat_from_viewer (llfloaterimnearbychat.cpp:958-990).
+        /// </summary>
         public Task SendNearbyAsync(string text, NearbyChatKind kind, int channel, CancellationToken cancellationToken = default)
         {
             if (kind is not (NearbyChatKind.Normal or NearbyChatKind.Whisper or NearbyChatKind.Shout))
             {
                 throw new ArgumentOutOfRangeException(nameof(kind));
             }
-            ArgumentOutOfRangeException.ThrowIfNegative(channel);
 
             return QueueChat(text, kind, Guid.Empty, false, channel, cancellationToken);
         }

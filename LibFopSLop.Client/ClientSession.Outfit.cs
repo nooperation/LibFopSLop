@@ -4,6 +4,9 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>A non-self avatar's AvatarAppearance: texture list, visual params, hover height and attached items.</summary>
+    public sealed record AvatarAppearanceReceivedEvent(Guid AvatarId, SimSelfAppearance Appearance) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         private static readonly TimeSpan s_outfitWait = TimeSpan.FromSeconds(25);
@@ -128,10 +131,22 @@ namespace LibFopSLop.Client
         /// <summary>Latest accepted self appearance; null until the simulator sends one for this agent.</summary>
         public SelfAppearance? SelfAppearanceSnapshot { get; private set; }
 
-        private void ObserveSelfAppearance(Packet packet, Guid agent)
+        private void ObserveAvatarAppearance(Packet packet, Guid agent)
         {
-            if (SimMessages.TryReadSelfAppearance(packet.Body, agent, out var appearance) == false
-                || appearance.CofVersion <= _latestSelfAppearance)
+            if (SimMessages.TryReadAvatarAppearance(packet.Body, out var avatar, out var parsed) == false)
+            {
+                return;
+            }
+
+            if (avatar != agent)
+            {
+                // The viewer applies peer appearance to every known avatar; expose it without owning their bake state.
+                _events.TryWrite(new AvatarAppearanceReceivedEvent(avatar, parsed));
+                return;
+            }
+
+            var appearance = parsed;
+            if (appearance.CofVersion <= _latestSelfAppearance)
             {
                 return;
             }

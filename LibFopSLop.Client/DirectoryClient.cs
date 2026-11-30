@@ -156,17 +156,21 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirPerson>>> _directoryPeople = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirGroup>>> _directoryGroups = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirPlace>>> _directoryPlaces = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirEvent>>> _directoryEvents = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<SimDirClassified>>> _directoryClassifieds = new();
+        private readonly QuietReplyAccumulator<Guid, SimDirPerson> _directoryPeople;
+        private readonly QuietReplyAccumulator<Guid, SimDirGroup> _directoryGroups;
+        private readonly QuietReplyAccumulator<Guid, SimDirPlace> _directoryPlaces;
+        private readonly QuietReplyAccumulator<Guid, SimDirEvent> _directoryEvents;
+        private readonly QuietReplyAccumulator<Guid, SimDirClassified> _directoryClassifieds;
 
         internal async Task<IReadOnlyList<SimDirPerson>> QueryDirectoryPeopleAsync(string query, uint flags, int start, CancellationToken token)
         {
             var queryId = PrepareDirectoryQuery(query, start);
             var completion = new TaskCompletionSource<IReadOnlyList<SimDirPerson>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _directoryPeople[queryId] = completion;
+            if (_directoryPeople.Begin(queryId, completion) == false)
+            {
+                throw new InvalidOperationException("The directory query id is already awaiting a reply.");
+            }
+
             try
             {
                 await SendDirectoryQueryAsync(queryId, query, flags, start, token).ConfigureAwait(false);
@@ -174,7 +178,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                _directoryPeople.TryRemove(queryId, out _);
+                _directoryPeople.Cancel(queryId);
             }
         }
 
@@ -182,7 +186,11 @@ namespace LibFopSLop.Client
         {
             var queryId = PrepareDirectoryQuery(query, start);
             var completion = new TaskCompletionSource<IReadOnlyList<SimDirGroup>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _directoryGroups[queryId] = completion;
+            if (_directoryGroups.Begin(queryId, completion) == false)
+            {
+                throw new InvalidOperationException("The directory query id is already awaiting a reply.");
+            }
+
             try
             {
                 await SendDirectoryQueryAsync(queryId, query, flags, start, token).ConfigureAwait(false);
@@ -190,7 +198,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                _directoryGroups.TryRemove(queryId, out _);
+                _directoryGroups.Cancel(queryId);
             }
         }
 
@@ -199,7 +207,11 @@ namespace LibFopSLop.Client
         {
             var queryId = PrepareDirectoryQuery(query, start);
             var completion = new TaskCompletionSource<IReadOnlyList<SimDirPlace>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _directoryPlaces[queryId] = completion;
+            if (_directoryPlaces.Begin(queryId, completion) == false)
+            {
+                throw new InvalidOperationException("The directory query id is already awaiting a reply.");
+            }
+
             try
             {
                 var login = _login!;
@@ -210,7 +222,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                _directoryPlaces.TryRemove(queryId, out _);
+                _directoryPlaces.Cancel(queryId);
             }
         }
 
@@ -218,7 +230,11 @@ namespace LibFopSLop.Client
         {
             var queryId = PrepareDirectoryQuery(query, start);
             var completion = new TaskCompletionSource<IReadOnlyList<SimDirEvent>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _directoryEvents[queryId] = completion;
+            if (_directoryEvents.Begin(queryId, completion) == false)
+            {
+                throw new InvalidOperationException("The directory query id is already awaiting a reply.");
+            }
+
             try
             {
                 await SendDirectoryQueryAsync(queryId, query, flags, start, token).ConfigureAwait(false);
@@ -226,16 +242,20 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                _directoryEvents.TryRemove(queryId, out _);
+                _directoryEvents.Cancel(queryId);
             }
         }
 
-internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAsync(string query, byte flags, uint category,
+        internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAsync(string query, byte flags, uint category,
             int start, CancellationToken token)
         {
             var queryId = PrepareDirectoryQuery(query, start);
             var completion = new TaskCompletionSource<IReadOnlyList<SimDirClassified>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _directoryClassifieds[queryId] = completion;
+            if (_directoryClassifieds.Begin(queryId, completion) == false)
+            {
+                throw new InvalidOperationException("The directory query id is already awaiting a reply.");
+            }
+
             try
             {
                 var login = _login!;
@@ -246,7 +266,7 @@ internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAs
             }
             finally
             {
-                _directoryClassifieds.TryRemove(queryId, out _);
+                _directoryClassifieds.Cancel(queryId);
             }
         }
 
@@ -292,10 +312,9 @@ internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAs
             {
                 case MessageId.DirPeopleReply:
                     if (SimMessages.TryReadDirPeopleReply(packet.Body, out var peopleAgent, out var peopleQuery, out var people) == true
-                        && peopleAgent == login.Agent
-                        && _directoryPeople.TryGetValue(peopleQuery, out var waitingPeople) == true)
+                        && peopleAgent == login.Agent)
                     {
-                        waitingPeople.TrySetResult(people);
+                        _directoryPeople.Add(peopleQuery, people);
                     }
 
                     break;
@@ -304,10 +323,7 @@ internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAs
                             out var placeStatuses) == true && placesAgent == login.Agent)
                     {
                         _events.TryWrite(new DirectoryQueryStatusEvent(DirectoryQueryKind.Places, placesQuery, placeStatuses));
-                        if (_directoryPlaces.TryGetValue(placesQuery, out var waitingPlaces) == true)
-                        {
-                            waitingPlaces.TrySetResult(places);
-                        }
+                        _directoryPlaces.Add(placesQuery, places);
                     }
 
                     break;
@@ -316,10 +332,7 @@ internal async Task<IReadOnlyList<SimDirClassified>> QueryDirectoryClassifiedsAs
                             out var eventStatuses) == true && eventsAgent == login.Agent)
                     {
                         _events.TryWrite(new DirectoryQueryStatusEvent(DirectoryQueryKind.Events, eventsQuery, eventStatuses));
-                        if (_directoryEvents.TryGetValue(eventsQuery, out var waitingEvents) == true)
-                        {
-                            waitingEvents.TrySetResult(events);
-                        }
+                        _directoryEvents.Add(eventsQuery, events);
                     }
 
                     break;
@@ -329,19 +342,15 @@ case MessageId.DirClassifiedReply:
                     {
                         _events.TryWrite(new DirectoryQueryStatusEvent(DirectoryQueryKind.Classifieds, classifiedQuery,
                             classifiedStatuses));
-                        if (_directoryClassifieds.TryGetValue(classifiedQuery, out var waitingClassifieds) == true)
-                        {
-                            waitingClassifieds.TrySetResult(classifieds);
-                        }
+                        _directoryClassifieds.Add(classifiedQuery, classifieds);
                     }
 
                     break;
                 case MessageId.DirGroupsReply:
                     if (SimMessages.TryReadDirGroupsReply(packet.Body, out var groupsAgent, out var groupsQuery, out var groups) == true
-                        && groupsAgent == login.Agent
-                        && _directoryGroups.TryGetValue(groupsQuery, out var waitingGroups) == true)
+                        && groupsAgent == login.Agent)
                     {
-                        waitingGroups.TrySetResult(groups);
+                        _directoryGroups.Add(groupsQuery, groups);
                     }
 
                     break;

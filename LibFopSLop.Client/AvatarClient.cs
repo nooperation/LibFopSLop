@@ -153,6 +153,37 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetAvatarClassifiedAsync(classifiedId, cancellationToken);
         }
 
+        /// <summary>Creates (null id) or edits a classified and confirms the stored row by ClassifiedInfoRequest.</summary>
+        public Task<AvatarClassified> SaveClassifiedAsync(ClassifiedDraft draft, Guid? classifiedId = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(draft);
+            return GetConnectedSession().SaveClassifiedAsync(classifiedId, draft, cancellationToken);
+        }
+
+        /// <summary>Deletes a classified; the dataserver sends no direct reply.</summary>
+        public Task DeleteClassifiedAsync(Guid classifiedId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
+            return GetConnectedSession().DeleteClassifiedAsync(classifiedId, cancellationToken);
+        }
+
+        /// <summary>Reads a classified's six click counters through SearchStatRequest.</summary>
+        public Task<Protocol.Http.ClassifiedStats> GetClassifiedStatsAsync(Guid classifiedId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
+            return GetConnectedSession().GetClassifiedStatsAsync(classifiedId, cancellationToken);
+        }
+
+        /// <summary>Reports a teleport, map or profile classified click through SearchStatTracking.</summary>
+        public Task TrackClassifiedClickAsync(string type, bool fromSearch, Guid classifiedId, Guid parcelId,
+            (double X, double Y, double Z) destination, string regionName, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
+            return GetConnectedSession().TrackClassifiedClickAsync(type, fromSearch, classifiedId, parcelId, destination,
+                regionName, cancellationToken);
+        }
+
         /// <summary>Creates a pick when pickId is null, otherwise edits it, then confirms the stored fields by readback.</summary>
         public Task<AvatarPick> SavePickAsync(AvatarPickDraft draft, Guid? pickId = null, CancellationToken cancellationToken = default)
         {

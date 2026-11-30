@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
@@ -280,7 +281,82 @@ namespace LibFopSLop.Tests
             return stream.ToArray();
         }
 
-        private static byte[] PickInfoBody(Guid pickId, Guid creatorId, string name, string description)
+        [Fact]
+        public async Task EditingAPickPreservesTheReadbackParcelId()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var pickId = Guid.Parse("eeee0000-0000-0000-0000-000000000003");
+            var parcelId = Guid.Parse("eeee0000-0000-0000-0000-000000000004");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var draft = new AvatarPickDraft("Edited pick", "Edited description", Guid.Empty, 1, 2, 3);
+                var saving = client.Avatar.SavePickAsync(draft, pickId, token);
+
+                // Edit first reads the stored pick so its parcel id can be sent back unchanged.
+                var preRead = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
+                Assert.Equal("pickinforequest", ReadGenericMessage(preRead.Body).Method);
+                grid.Simulator.Send(MessageId.PickInfoReply, 105,
+                    PickInfoBody(pickId, GridFixture.Agent, "Old pick", "Old description", parcelId));
+
+                var update = await grid.Simulator.ExpectAsync(MessageId.PickInfoUpdate, token);
+                Assert.Equal(parcelId, new Guid(update.Body.AsSpan(65, 16), bigEndian: true));
+
+                var readback = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
+                Assert.Equal("pickinforequest", ReadGenericMessage(readback.Body).Method);
+                grid.Simulator.Send(MessageId.PickInfoReply, 106,
+                    PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
+                Assert.Equal(parcelId, (await saving).ParcelId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NewPickNamesTheCurrentParcelWhenItsUuidIsKnown()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var parcels = client.Subscribe<ParcelPropertiesReceivedEvent>();
+            using var dwells = client.Subscribe<ParcelDwellReceivedEvent>();
+            var parcelId = GridFixture.Session;
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await using var parcelReader = parcels.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var dwellReader = dwells.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ParcelProperties, 104, ParcelPropertiesBody(sequenceId: 0, localId: 42));
+                await ExpectEventAsync<ParcelPropertiesReceivedEvent>(parcelReader, item => item.Parcel.LocalId == 42);
+                grid.Simulator.Send(MessageId.ParcelDwellReply, 105, ParcelDwellBody(42, 1.5f));
+                await ExpectEventAsync<ParcelDwellReceivedEvent>(dwellReader, item => item.Dwell.LocalId == 42);
+
+                var draft = new AvatarPickDraft("Parcel pick", "Description", Guid.Empty, 1, 2, 3);
+                var saving = client.Avatar.SavePickAsync(draft, cancellationToken: token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.PickInfoUpdate, token);
+                Assert.Equal(parcelId, new Guid(update.Body.AsSpan(65, 16), bigEndian: true));
+
+                var readback = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
+                Assert.Equal("pickinforequest", ReadGenericMessage(readback.Body).Method);
+                var pickId = new Guid(update.Body.AsSpan(32, 16), bigEndian: true);
+                grid.Simulator.Send(MessageId.PickInfoReply, 106,
+                    PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
+                Assert.Equal(parcelId, (await saving).ParcelId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] PickInfoBody(Guid pickId, Guid creatorId, string name, string description,
+            Guid? parcelId = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -288,7 +364,7 @@ namespace LibFopSLop.Tests
             writer.Write(pickId.ToByteArray(bigEndian: true));
             writer.Write(creatorId.ToByteArray(bigEndian: true));
             writer.Write((byte)0);
-            writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
+            writer.Write((parcelId ?? Guid.Empty).ToByteArray(bigEndian: true));
             WriteString8(writer, name);
             WriteString16(writer, description);
             writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
@@ -301,6 +377,55 @@ namespace LibFopSLop.Tests
             writer.Write(3);
             writer.Write((byte)1);
             return stream.ToArray();
+        }
+
+        [Fact]
+        public async Task ClassifiedSaveAndDeleteSendTheViewerBodies()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var snapshot = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var draft = new ClassifiedDraft(3, "Fixture Listing", "Listing details", Guid.Empty, snapshot,
+                    100.5, 200.25, 30.75, 1, 50);
+                var saving = client.Avatar.SaveClassifiedAsync(draft, cancellationToken: token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoUpdate, token);
+                Assert.Equal(152, update.Body.Length);
+                var id = new Guid(update.Body.AsSpan(32, 16), bigEndian: true);
+                Assert.NotEqual(Guid.Empty, id);
+                Assert.Equal(3u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(48)));
+                var nameLength = update.Body[52];
+                Assert.Equal("Fixture Listing", Encoding.UTF8.GetString(update.Body, 53, nameLength - 1));
+                var descriptionOffset = 53 + nameLength;
+                var descriptionLength = BinaryPrimitives.ReadUInt16LittleEndian(update.Body.AsSpan(descriptionOffset));
+                Assert.Equal("Listing details", Encoding.UTF8.GetString(update.Body, descriptionOffset + 2, descriptionLength - 1));
+                var parcelOffset = descriptionOffset + 2 + descriptionLength;
+                Assert.Equal(Guid.Empty, new Guid(update.Body.AsSpan(parcelOffset, 16), bigEndian: true));
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(parcelOffset + 16)));
+                Assert.Equal(snapshot, new Guid(update.Body.AsSpan(parcelOffset + 20, 16), bigEndian: true));
+                Assert.Equal(100.5, BinaryPrimitives.ReadDoubleLittleEndian(update.Body.AsSpan(parcelOffset + 36)));
+                Assert.Equal(200.25, BinaryPrimitives.ReadDoubleLittleEndian(update.Body.AsSpan(parcelOffset + 44)));
+                Assert.Equal(30.75, BinaryPrimitives.ReadDoubleLittleEndian(update.Body.AsSpan(parcelOffset + 52)));
+                Assert.Equal((byte)1, update.Body[parcelOffset + 60]);
+                Assert.Equal(50, BinaryPrimitives.ReadInt32LittleEndian(update.Body.AsSpan(parcelOffset + 61)));
+
+                var request = await grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoRequest, token);
+                Assert.Equal(id, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                grid.Simulator.Send(MessageId.ClassifiedInfoReply, 105, ClassifiedInfoBody(id));
+                Assert.Equal(id, (await saving).ClassifiedId);
+
+                await client.Avatar.DeleteClassifiedAsync(id, token);
+                var delete = await grid.Simulator.ExpectAsync(MessageId.ClassifiedDelete, token);
+                Assert.Equal(id, new Guid(delete.Body.AsSpan(32, 16), bigEndian: true));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
         }
 
         private static byte[] ClassifiedInfoBody(Guid classifiedId)

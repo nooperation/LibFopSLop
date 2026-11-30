@@ -12,11 +12,12 @@ namespace LibFopSLop.Protocol.Wire
         {
             locations = new CoarseLocations(-1, -1, Array.Empty<CoarseAvatarLocation>());
             var reader = new FieldReader(body);
-            if (reader.TryBlockCount(out var locationCount) == false || locationCount == 0)
+            if (reader.TryBlockCount(out var locationCount) == false)
             {
                 return false;
             }
 
+            // An empty Location block is valid: the viewer clears the region's map avatars when everyone leaves.
             const int LocationRowSize = 3 * sizeof(byte);
             var rowBytes = locationCount * LocationRowSize;
             if (reader.TrySkip(rowBytes) == false)

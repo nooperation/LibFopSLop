@@ -57,10 +57,17 @@ namespace LibFopSLop.Client
     public sealed record InventoryItemsMovedEvent(IReadOnlyList<InventoryMovedItem> Moves) : ClientEvent;
 
     /// <summary>
-    /// Published after an UpdateCreateInventoryItem notification triggers the viewer-equivalent AIS item fetch, which
-    /// carries fields the legacy template omits (for example thumbnails and newer item properties).
+    /// <summary>
+    /// Published after an UpdateCreateInventoryItem or BulkUpdateInventory notification triggers the viewer-equivalent
+    /// AIS item fetch, which carries fields the legacy template omits (for example thumbnails and newer properties).
     /// </summary>
     public sealed record InventoryItemRefreshedEvent(InventoryItemDetails Item) : ClientEvent;
+
+    /// <summary>
+    /// Published after a BulkUpdateInventory folder row triggers the viewer's forced, non-recursive AIS folder fetch
+    /// (LLInventoryModelBackgroundFetch::scheduleFolderFetch with depth 0).
+    /// </summary>
+    public sealed record InventoryFolderRefreshedEvent(InventoryContents Contents) : ClientEvent;
 
     internal sealed partial class ClientSession
     {
@@ -80,6 +87,7 @@ namespace LibFopSLop.Client
             }
         }
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _inventoryItemRefreshes = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _inventoryFolderRefreshes = new();
 
         private void PublishInventoryNotifications(bool bulk, InventoryCopyBatch batch)
         {
@@ -87,6 +95,11 @@ namespace LibFopSLop.Client
             {
                 _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType,
                     folder.Name, batch.TransactionId, bulk));
+                if (folder.FolderId != Guid.Empty && _inventoryFolderRefreshes.Count < 256
+                    && _inventoryFolderRefreshes.TryAdd(folder.FolderId, 0) == true)
+                {
+                    _ = RefreshNotifiedInventoryFolderAsync(folder.FolderId);
+                }
             }
 
             foreach (var reply in batch.Items)
@@ -114,7 +127,7 @@ namespace LibFopSLop.Client
                     CreationDate = reply.CreationDate == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(reply.CreationDate),
                     Checksum = reply.Checksum,
                 });
-                if (bulk == false && _inventoryItemRefreshes.Count < 256 && _inventoryItemRefreshes.TryAdd(reply.ItemId, 0) == true)
+                if (_inventoryItemRefreshes.Count < 256 && _inventoryItemRefreshes.TryAdd(reply.ItemId, 0) == true)
                 {
                     _ = RefreshNotifiedInventoryItemAsync(reply.ItemId);
                 }
@@ -146,6 +159,34 @@ namespace LibFopSLop.Client
                 _inventoryItemRefreshes.TryRemove(itemId, out _);
             }
         }
+        /// <summary>
+        /// Fetches the AIS folder after a BulkUpdateInventory folder row. The viewer forces a non-recursive child
+        /// fetch with depth 0 so cached versions cannot mask a server-side change (llinventorymodelbackgroundfetch.cpp:1451-1485).
+        /// </summary>
+        private async Task RefreshNotifiedInventoryFolderAsync(Guid folderId)
+        {
+            var entered = false;
+            try
+            {
+                await _inventoryLifecycleGate.WaitAsync(_stopToken).ConfigureAwait(false);
+                entered = true;
+                var contents = await FetchInventoryFolderAsync(folderId, InventorySource.Personal, 0, _stopToken)
+                    .ConfigureAwait(false);
+                _events.TryWrite(new InventoryFolderRefreshedEvent(contents));
+            }
+            catch (Exception error) when (error is GridException or ObjectException or OperationCanceledException or InvalidOperationException)
+            {
+            }
+            finally
+            {
+                if (entered == true)
+                {
+                    _inventoryLifecycleGate.Release();
+                }
+                _inventoryFolderRefreshes.TryRemove(folderId, out _);
+            }
+        }
+
         private void ObserveInventoryNotifications(Packet packet, LoginData login)
         {
             switch (packet.Message)

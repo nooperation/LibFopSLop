@@ -366,17 +366,21 @@ namespace LibFopSLop.Client
             var name = Encoding.UTF8.GetByteCount(_accountName) < byte.MaxValue ? _accountName : string.Empty;
             var message = new SimInstantMessage(login.Agent, target, conversation, dialog, name, request.Text, false)
             {
-                IsOffline = request.Offline,
+                // The viewer marks a direct IM to a known offline friend as offline even if the caller did not.
+                IsOffline = request.Offline || (request.Conference == false && _buddies.TryGetValue(target, out var buddy) && buddy.Online == false),
             };
             return _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message), true, true, Now);
         }
 
         private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle)
         {
-            if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket))
+            if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket, out var metadataBytes))
             {
                 return;
             }
+
+            var metadata = DecodeImMetadata(metadataBytes);
+            var (noticeId, noticeData) = ReadImNotice(metadata);
 
             if (message.Sender == Guid.Empty)
             {
@@ -424,7 +428,14 @@ namespace LibFopSLop.Client
                     SendDoNotDisturbReply(message, ownAgent, message.Conversation, true);
                 }
 
-                _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text) { IsOffline = message.IsOffline, SentAt = message.SentAt });
+                _events.TryWrite(new InstantMessageReceivedEvent(message.Sender, message.SenderName, message.Text)
+                {
+                    IsOffline = message.IsOffline,
+                    SentAt = message.SentAt,
+                    Metadata = metadata,
+                    NoticeId = noticeId,
+                    NoticeData = noticeData,
+                });
             }
             else if (message.Dialog is InstantDialog.SessionInvite or InstantDialog.SessionConferenceStart)
             {
@@ -444,8 +455,40 @@ namespace LibFopSLop.Client
             }
             else if (message.Recipient == ownAgent)
             {
-                PublishResidentInstantMessage(message, bucket, regionHandle);
+                PublishResidentInstantMessage(message, bucket, regionHandle, metadata, noticeId, noticeData);
             }
+        }
+
+        private static LlsdXml.Value? DecodeImMetadata(ReadOnlySpan<byte> metadata)
+        {
+            if (metadata.IsEmpty == true)
+            {
+                return null;
+            }
+
+            try
+            {
+                return LlsdBinary.Read(metadata);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static (string? NoticeId, LlsdXml.Value? NoticeData) ReadImNotice(LlsdXml.Value? metadata)
+        {
+            if (metadata is not LlsdXml.Map map || map.Entries.GetValueOrDefault("notice") is not LlsdXml.Map notice)
+            {
+                return (null, null);
+            }
+
+            var id = notice.Entries.GetValueOrDefault("id") switch
+            {
+                LlsdXml.Scalar<string> text => text.Data,
+                _ => null,
+            };
+            return (id, notice.Entries.GetValueOrDefault("data"));
         }
 
         private void SendOnlineNotification(Guid fromAgent)
@@ -506,6 +549,19 @@ namespace LibFopSLop.Client
             } : 0;
         }
 
+        private async Task AutoAcceptGodlikeLureAsync(Guid lureId)
+        {
+            try
+            {
+                await TeleportToLureAsync(lureId, TeleportFlags.ViaGodlikeLure | TeleportFlags.DisableCancel, _stopToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // A refused or cancelled handoff is reported through the teleport events; the IM handler must not throw.
+            }
+        }
+
         private void SendLureReply(SimInstantMessage message, InstantDialog dialog, string text)
         {
             if (_login is not { } login || message.Sender == Guid.Empty || message.Conversation == Guid.Empty)
@@ -519,7 +575,8 @@ namespace LibFopSLop.Client
             _chatInFlight.Add(sequence);
         }
 
-        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket, ulong regionHandle)
+        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket, ulong regionHandle,
+            LlsdXml.Value? metadata, string? noticeId, LlsdXml.Value? noticeData)
         {
             switch (message.Dialog)
             {
@@ -547,6 +604,11 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new InventoryOfferResponseEvent(message.Sender, message.Conversation, message.Dialog == InstantDialog.InventoryAccepted));
                     break;
                 case InstantDialog.FriendshipOffered when message.FromGroup == false:
+                    if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true)
+                    {
+                        DeclineMutedFriendshipOffer(message, regionHandle);
+                        break;
+                    }
                     SendDoNotDisturbReply(message, AgentId, Guid.Empty, false);
                     PublishFriendshipOffer(message, regionHandle);
                     break;
@@ -568,8 +630,23 @@ namespace LibFopSLop.Client
                     break;
                 case InstantDialog.ObjectMessage or InstantDialog.ObjectAlert:
                     Guid? objectId = message.Dialog == InstantDialog.ObjectMessage && message.Conversation != Guid.Empty ? message.Conversation : null;
+                    // The viewer reads the bucket with ll_safe_string(..., size - 1): it ends at the first NUL.
+                    var slurlBytes = bucket;
+                    var terminator = slurlBytes.IndexOf((byte)0);
+                    if (terminator >= 0)
+                    {
+                        slurlBytes = slurlBytes[..terminator];
+                    }
+
+                    var slurl = System.Text.Encoding.UTF8.GetString(slurlBytes);
                     _events.TryWrite(new ObjectInstantMessageEvent(objectId, message.Sender, message.FromGroup, message.SenderName, message.Text,
-                        message.Dialog == InstantDialog.ObjectAlert));
+                        message.Dialog == InstantDialog.ObjectAlert)
+                    {
+                        Slurl = slurl,
+                        Metadata = metadata,
+                        NoticeId = noticeId,
+                        NoticeData = noticeData,
+                    });
                     break;
                 case InstantDialog.DoNotDisturb:
                     _events.TryWrite(new DoNotDisturbMessageEvent(message.Sender, message.SenderName, message.Text));
@@ -583,6 +660,39 @@ namespace LibFopSLop.Client
                     var url = System.Text.Encoding.UTF8.GetString(urlBytes);
                     _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation,
                         message.Dialog, message.Text, url));
+                    break;
+                case InstantDialog.GodlikeTeleportOffer when message.Conversation != Guid.Empty:
+                    // The viewer's godlike branch has no mute filter: an unparseable bucket is still force-accepted.
+                    var godlikeLure = SimMessages.TryReadLureBucket(bucket, out var godlikeBucket);
+                    var (godlikeBlocked, godlikeMaturity) = godlikeLure
+                        ? EvaluateLureAccess(godlikeBucket.RegionAccess)
+                        : (false, false);
+                    if (godlikeLure == true && godlikeBlocked == true)
+                    {
+                        SendLureReply(message, InstantDialog.Direct, "The Resident cannot visit this region.");
+                        SendLureReply(message, InstantDialog.TeleportDeclined, string.Empty);
+                        _events.TryWrite(new TeleportLureBlockedEvent(message.Sender, message.SenderName, message.Conversation,
+                            godlikeBucket.RegionHandle, godlikeBucket.RegionAccess));
+                        break;
+                    }
+
+                    _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation,
+                        TeleportMessageKind.Offer, message.Text)
+                    {
+                        RegionHandle = godlikeLure ? godlikeBucket.RegionHandle : 0,
+                        RegionPosition = godlikeLure ? godlikeBucket.Position : null,
+                        LookAt = godlikeLure ? godlikeBucket.LookAt : null,
+                        RegionAccess = godlikeLure ? godlikeBucket.RegionAccess : null,
+                        RequiresMaturityIncrease = godlikeMaturity,
+                        Godlike = true,
+                    });
+                    if (godlikeMaturity == false)
+                    {
+                        // The viewer force-accepts a godlike lure and sends TeleportLureRequest with
+                        // TELEPORT_FLAGS_VIA_GODLIKE_LURE | TELEPORT_FLAGS_DISABLE_CANCEL (llagent.cpp:4390-4421).
+                        _ = AutoAcceptGodlikeLureAsync(message.Conversation);
+                    }
+
                     break;
                 case InstantDialog.TeleportOffer when message.Conversation != Guid.Empty && _teleportOffers.Count < 128:
                     if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true)

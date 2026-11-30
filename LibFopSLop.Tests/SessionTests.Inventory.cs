@@ -43,13 +43,47 @@ namespace LibFopSLop.Tests
         public async Task InventoryLoginRequestsAndParsesFolderSkeleton()
         {
             using var deadline = Watchdog();
+            var gestureItem = Guid.NewGuid();
+            var gestureAsset = Guid.NewGuid();
             using var http = new GridHttp(new StubHttpHandler(async (request, token) =>
             {
                 var xml = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
                 var options = xml.Descendants("member").Single(member => member.Element("name")?.Value == "options");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-root");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-skeleton");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "gestures");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "event_categories");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "event_notifications");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "classified_categories");
                 var response = XElement.Parse(GridFixture.LoginResponse());
+                var loginTables = XElement.Parse("""
+                    <root>
+                    <member><name>event_categories</name><value><array><data><value><struct>
+                    <member><name>category_id</name><value><int>1</int></value></member>
+                    <member><name>category_name</name><value><string>Arts</string></value></member>
+                    </struct></value></data></array></value></member>
+                    <member><name>classified_categories</name><value><array><data><value><struct>
+                    <member><name>category_id</name><value><int>7</int></value></member>
+                    <member><name>category_name</name><value><string>Music</string></value></member>
+                    </struct></value></data></array></value></member>
+                    <member><name>event_notifications</name><value><array><data><value><struct>
+                    <member><name>event_id</name><value><int>42</int></value></member>
+                    <member><name>event_name</name><value><string>Fixture Event</string></value></member>
+                    <member><name>event_date</name><value><string>2026-11-29 12:00</string></value></member>
+                    <member><name>event_date_ut</name><value><int>1796059200</int></value></member>
+                    </struct></value></data></array></value></member>
+                    </root>
+                    """);
+                response.Descendants("struct").First().Add(loginTables.Elements());
+                response.Descendants("struct").First().Add(XElement.Parse($"""
+                    <member><name>gestures</name><value><array><data><value><struct>
+                    <member><name>item_id</name><value><string>{gestureItem:D}</string></value></member>
+                    <member><name>asset_id</name><value><string>{gestureAsset:D}</string></value></member>
+                    </struct></value><value><struct>
+                    <member><name>item_id</name><value><string>{Guid.Empty:D}</string></value></member>
+                    <member><name>asset_id</name><value><string>{Guid.Empty:D}</string></value></member>
+                    </struct></value></data></array></value></member>
+                    """));
                 response.Descendants("struct").First().Add(XElement.Parse($"""
                     <member><name>inventory-root</name><value><array><data><value><struct>
                     <member><name>folder_id</name><value><string>{s_root:D}</string></value></member>
@@ -72,6 +106,12 @@ namespace LibFopSLop.Tests
             Assert.Equal(s_root, login.Inventory.RootId);
             Assert.Equal(new LoginInventoryFolder(s_cof, s_root, "Localized outfit name", 46, 11), Assert.Single(login.Inventory.Folders));
             Assert.Null(login.Library);
+            // Null gesture ids are ignored; the valid row carries both ids as the viewer expects.
+            Assert.Equal(new LoginGesture(gestureItem, gestureAsset), Assert.Single(login.Gestures!));
+            Assert.Equal(new LoginEventCategory(1, "Arts"), Assert.Single(login.EventCategories!));
+            Assert.Equal(new LoginClassifiedCategory(7, "Music"), Assert.Single(login.ClassifiedCategories!));
+            Assert.Equal(new LoginEventNotification(42, "Fixture Event", "2026-11-29 12:00", 1796059200),
+                Assert.Single(login.EventNotifications!));
         }
 
         [Fact]

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
@@ -9,15 +10,14 @@ namespace LibFopSLop.Tests
     public sealed partial class SessionTests
     {
         [Fact]
-        public async Task GroupRoleAssignmentsWaitForAllDistinctPairsAndIgnoreAnotherRequest()
+        public async Task GroupRoleAssignmentsCountReceivedBlocksAndSkipNullPairs()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             await using var client = grid.CreateClient(enableDisplayNames: false);
             var group = Guid.NewGuid();
-            var first = new GroupRoleMember(Guid.Empty, Guid.NewGuid());
-            var second = new GroupRoleMember(Guid.NewGuid(), first.AgentId);
+            var second = new GroupRoleMember(Guid.NewGuid(), Guid.NewGuid());
             try
             {
                 await grid.ConnectAsync(client, token);
@@ -31,22 +31,108 @@ namespace LibFopSLop.Tests
                 page[52] = 1;
                 second.RoleId.TryWriteBytes(page.AsSpan(53), bigEndian: true, out _);
                 second.AgentId.TryWriteBytes(page.AsSpan(69), bigEndian: true, out _);
+
+                // A reply for another request id is ignored.
                 grid.Simulator.Send(MessageId.GroupRoleMembersReply, 104, page);
 
+                // First counted block: one valid pair out of TotalPairs=2.
                 request.Body.AsSpan(48, 16).CopyTo(page.AsSpan(32));
-                page.AsSpan(53, 16).Clear();
                 grid.Simulator.Send(MessageId.GroupRoleMembersReply, 105, page);
-                grid.Simulator.Send(MessageId.GroupRoleMembersReply, 106, page);
-                grid.Simulator.Send(MessageId.StartPingCheck, 107, [42, 0, 0, 0, 0], PacketFlags.None);
+                grid.Simulator.Send(MessageId.StartPingCheck, 106, [42, 0, 0, 0, 0], PacketFlags.None);
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
                 Assert.False(lookup.IsCompleted);
 
-                second.RoleId.TryWriteBytes(page.AsSpan(53), bigEndian: true, out _);
-                grid.Simulator.Send(MessageId.GroupRoleMembersReply, 108, page);
+                // A null-member block is skipped from the result but still completes the block count.
+                page.AsSpan(69, 16).Clear();
+                grid.Simulator.Send(MessageId.GroupRoleMembersReply, 107, page);
                 var assignments = await lookup.WaitAsync(token);
-                Assert.Equal(2, assignments.Count);
-                Assert.Contains(first, assignments);
-                Assert.Contains(second, assignments);
+                Assert.Single(assignments);
+                Assert.Equal(second, assignments[0]);
+
+                // Packets after completion are ignored.
+                second.AgentId.TryWriteBytes(page.AsSpan(69), bigEndian: true, out _);
+                grid.Simulator.Send(MessageId.GroupRoleMembersReply, 108, page);
+                Assert.Single(await lookup);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupRoleAssignmentsAddTheEveryoneRoleForKnownMembers()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var group = Guid.NewGuid();
+            var ownerId = Guid.NewGuid();
+            var officerId = Guid.NewGuid();
+            grid.GroupMemberHandler = (_, _) => Task.FromResult(GridFixture.Ok($"""
+                <llsd><map><key>group_id</key><uuid>{group:D}</uuid>
+                <key>titles</key><array><string>Member</string></array>
+                <key>members</key><map>
+                <key>{ownerId:D}</key><map><key>owner</key><boolean>1</boolean></map>
+                <key>{officerId:D}</key><map></map>
+                </map></map></llsd>
+                """));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var role = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // The viewer only knows members fetched into LLGroupMgr; fetch the roster first.
+                await client.Groups.GetMembersAsync(group, token);
+
+                var lookup = client.Groups.GetRoleMembersAsync(group, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.GroupRoleMembersRequest, token);
+                var page = new byte[85];
+                request.Body.AsSpan(0, 16).CopyTo(page);
+                request.Body.AsSpan(32, 16).CopyTo(page.AsSpan(16));
+                request.Body.AsSpan(48, 16).CopyTo(page.AsSpan(32));
+                page[48] = 1;
+                page[52] = 1;
+                role.TryWriteBytes(page.AsSpan(53), bigEndian: true, out _);
+                ownerId.TryWriteBytes(page.AsSpan(69), bigEndian: true, out _);
+                grid.Simulator.Send(MessageId.GroupRoleMembersReply, 105, page);
+                var assignments = await lookup.WaitAsync(token);
+
+                Assert.Equal(3, assignments.Count);
+                Assert.Contains(new GroupRoleMember(role, ownerId), assignments);
+                Assert.Contains(new GroupRoleMember(Guid.Empty, ownerId), assignments);
+                Assert.Contains(new GroupRoleMember(Guid.Empty, officerId), assignments);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupRolePowersUpdateAllowsTheEveryoneRole()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var group = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Groups.UpdateRolePowersAsync(group, Guid.Empty, 0x0000000000000040UL, token);
+                var change = await grid.Simulator.ExpectAsync(MessageId.GroupRoleUpdate, token);
+                Assert.Equal(group, new Guid(change.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(Guid.Empty, new Guid(change.Body.AsSpan(49, 16), bigEndian: true));
+                Assert.Equal(0x40UL, BinaryPrimitives.ReadUInt64LittleEndian(change.Body.AsSpan(68)));
+                Assert.Equal((byte)2, change.Body[76]);
+
+                await client.Groups.UpdateRoleAsync(group, Guid.Empty, "Everyone", "desc", "tit", 0,
+                    GroupsClient.GroupRoleUpdateKind.Data, token);
+                var data = await grid.Simulator.ExpectAsync(MessageId.GroupRoleUpdate, token);
+                Assert.Equal((byte)1, data.Body[^1]);
+                Assert.Equal((byte)9, data.Body[65]);
+                Assert.Equal("Everyone", Encoding.UTF8.GetString(data.Body, 66, 8));
             }
             finally
             {
@@ -195,6 +281,139 @@ namespace LibFopSLop.Tests
 
                 var received = await ExpectEventAsync<GroupNoticeEvent>(events, _ => true);
                 Assert.Equal(new GroupNoticeEvent(group, "Fixture Resident", "Subject", "Text", false), received);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupNoticeAuxFormUsesTheGroupIdAndTextBucketAndRaisesAnOffer()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var notices = client.Subscribe<GroupNoticeEvent>();
+            using var requested = client.Subscribe<RequestedGroupNoticeEvent>();
+            using var offers = client.Subscribe<InventoryOfferEvent>();
+            await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var requestedReader = requested.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var group = Guid.Parse("00000000-0000-0000-0000-000000000042");
+            var sender = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var bucket = System.Text.Encoding.UTF8.GetBytes("6||Gift");
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty,
+                    new SimInstantMessage(sender, GridFixture.Agent, group, InstantDialog.GroupNotice, "Fixture Resident", "Subject|Text", false),
+                    bucket));
+                var received = await ExpectEventAsync<GroupNoticeEvent>(noticeReader, item => item.GroupId == group);
+                Assert.Equal(("Fixture Resident", "Subject", "Text", true),
+                    (received.SenderName, received.Subject, received.Text, received.HasAttachment));
+                var offer = await ExpectEventAsync<InventoryOfferEvent>(offerReader, item => item.TransactionId == group);
+                Assert.Equal((InventoryOfferSource.GroupNotice, 6, (Guid?)null, "Gift"),
+                    (offer.Source, offer.AssetType, offer.ItemId, offer.Text));
+
+                // A GroupNoticeRequested answer is delivered as the non-popup variant and still carries the offer.
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105, SimMessages.InstantMessage(sender, Guid.Empty,
+                    new SimInstantMessage(sender, GridFixture.Agent, group, InstantDialog.GroupNoticeRequested, "Fixture Resident", "Subject|Text", false),
+                    bucket));
+                var requestedNotice = await ExpectEventAsync<RequestedGroupNoticeEvent>(requestedReader, item => item.Notice.GroupId == group);
+                Assert.True(requestedNotice.Notice.HasAttachment);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task OfflineGroupInvitationIsAnsweredThroughTheCapabilityAndRefreshesAgentData()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var peer = new SimulatorFixture();
+            var group = Guid.NewGuid();
+            var role = Guid.NewGuid();
+            var requests = 0;
+            await WithInventoryManagementClientAsync(async (request, ct) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal("/group-invite", request.RequestUri!.AbsolutePath);
+                var body = await request.Content!.ReadAsStringAsync(ct);
+                Assert.Contains($"<uuid>{group:D}</uuid>", body);
+                requests++;
+                return GridFixture.Ok("<llsd><map><key>success</key><boolean>1</boolean></map></llsd>");
+            }, async (client, ct) =>
+            {
+                using var invitations = client.Subscribe<GroupInvitationEvent>();
+                await using var reader = invitations.ReadAllAsync(ct).GetAsyncEnumerator(ct);
+                var bucket = new byte[20];
+                role.TryWriteBytes(bucket.AsSpan(4), bigEndian: true, out _);
+                var message = new SimInstantMessage(group, GridFixture.Agent, Guid.Empty, InstantDialog.GroupInvitation,
+                    "Inviter", "Join our group", true) { IsOffline = true };
+                var body = SimMessages.OfflineInstantMessageBody(message, bucket, 1, Guid.Empty, System.Numerics.Vector3.Zero, 0);
+                Assert.True(SimMessages.TryReadInstantMessage(body, out var parsed, out var parsedBucket));
+                Assert.Equal((InstantDialog.GroupInvitation, true, GridFixture.Agent), (parsed.Dialog, parsed.FromGroup, parsed.Recipient));
+                Assert.Equal(20, parsedBucket.Length);
+                peer.Send(MessageId.ImprovedInstantMessage, 110, body);
+                var invite = await ExpectEventAsync<GroupInvitationEvent>(reader, item => item.GroupId == group);
+                Assert.Equal((Guid.Empty, group, true, role), (invite.InvitationId, invite.PendingId, invite.IsOffline, invite.RoleId));
+
+                await client.Groups.RespondToInvitationAsync(invite.PendingId, accept: true, ct);
+                Assert.Equal(1, requests);
+                // The viewer refreshes the agent's group data after a successful capability response.
+                await peer.ExpectAsync(MessageId.AgentDataUpdateRequest, ct);
+            }, peer, groupInvite: true);
+        }
+
+        [Fact]
+        public async Task DeprecatedUdpGroupMembershipMessagesFeedTheSameStateAsEventQueueGet()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var memberships = client.Subscribe<GroupMembershipEvent>();
+            using var ended = client.Subscribe<GroupMembershipEndedEvent>();
+            await using var membershipReader = memberships.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var endedReader = ended.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var group = Guid.NewGuid();
+            var insignia = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using (var stream = new MemoryStream())
+                using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+                {
+                    writer.Write(GridFixture.Agent.ToByteArray(bigEndian: true));
+                    writer.Write((byte)1);
+                    writer.Write(group.ToByteArray(bigEndian: true));
+                    writer.Write(0x8010UL);
+                    writer.Write((byte)1);
+                    writer.Write(insignia.ToByteArray(bigEndian: true));
+                    writer.Write(25);
+                    var name = Encoding.UTF8.GetBytes("Fixture Group");
+                    writer.Write((byte)(name.Length + 1));
+                    writer.Write(name);
+                    writer.Write((byte)0);
+                    grid.Simulator.Send(MessageId.AgentGroupDataUpdate, 110, stream.ToArray());
+                }
+
+                var membership = await ExpectEventAsync<GroupMembershipEvent>(membershipReader, item => item.GroupId == group);
+                Assert.Equal(("Fixture Group", 0x8010UL, true, insignia, 25),
+                    (membership.Name, membership.GroupPowers, membership.AcceptNotices, membership.InsigniaId, membership.Contribution));
+
+                var drop = new byte[32];
+                GridFixture.Agent.ToByteArray(bigEndian: true).CopyTo(drop, 0);
+                group.ToByteArray(bigEndian: true).CopyTo(drop, 16);
+                grid.Simulator.Send(MessageId.AgentDropGroup, 111, drop);
+                var removal = await ExpectEventAsync<GroupMembershipEndedEvent>(endedReader, item => item.GroupId == group);
+                Assert.Equal(group, removal.GroupId);
+                await grid.Simulator.ExpectAsync(MessageId.AgentDataUpdateRequest, token);
             }
             finally
             {
@@ -362,6 +581,9 @@ namespace LibFopSLop.Tests
                 var result = await creating;
                 Assert.True(result.Success);
                 Assert.Equal(createdGroup, result.GroupId);
+                var provisional = Assert.Single(client.Groups.Memberships, item => item.GroupId == createdGroup);
+                Assert.Equal(("new group", ulong.MaxValue, 0, true, true),
+                    (provisional.Name, provisional.GroupPowers, provisional.Contribution, provisional.AcceptNotices, provisional.ListInProfile));
                 var refresh = await grid.Simulator.ExpectAsync(MessageId.AgentDataUpdateRequest, token);
                 Assert.Equal(GridFixture.Agent, new Guid(refresh.Body.AsSpan(0, 16), bigEndian: true));
 
@@ -420,6 +642,12 @@ namespace LibFopSLop.Tests
                 Assert.True(result.Success);
                 Assert.Equal(group, result.GroupId);
                 await grid.Simulator.ExpectAsync(MessageId.AgentDataUpdateRequest, token);
+
+                // An unsolicited successful reply still refreshes agent/group data.
+                var unsolicitedGroup = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.JoinGroupReply, 108, JoinGroupReplyBody(unsolicitedGroup, true));
+                var unsolicitedRefresh = await grid.Simulator.ExpectAsync(MessageId.AgentDataUpdateRequest, token);
+                Assert.Equal(GridFixture.Agent, new Guid(unsolicitedRefresh.Body.AsSpan(0, 16), bigEndian: true));
             }
             finally
             {

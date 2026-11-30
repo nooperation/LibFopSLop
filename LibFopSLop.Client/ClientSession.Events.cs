@@ -15,6 +15,28 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<uint, TaskCompletionSource<SimEventInfo>> _eventInfo = new();
+        private readonly ConcurrentDictionary<uint, byte> _eventSubscriptions = new();
+        private int _eventSubscriptionsSeeded;
+
+        private void SeedEventSubscriptions()
+        {
+            if (Interlocked.Exchange(ref _eventSubscriptionsSeeded, 1) != 0)
+            {
+                return;
+            }
+
+            foreach (var row in _login?.EventNotifications ?? Array.Empty<LoginEventNotification>())
+            {
+                _eventSubscriptions.TryAdd(row.EventId, 0);
+            }
+        }
+
+        /// <summary>The event ids currently subscribed to, seeded by the login event_notifications table.</summary>
+        internal IReadOnlyList<uint> GetEventNotificationIds()
+        {
+            SeedEventSubscriptions();
+            return _eventSubscriptions.Keys.Order().ToArray();
+        }
 
         /// <summary>
         /// Reads one event record through EventInfoRequest, the message the viewer's event panel and event notifier send.
@@ -55,12 +77,27 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Adds or removes the agent's notification for an event; the simulator sends no reply.</summary>
-        public Task SetEventNotificationAsync(uint eventId, bool add, CancellationToken token)
+        public async Task SetEventNotificationAsync(uint eventId, bool add, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfZero(eventId);
+            SeedEventSubscriptions();
+            // LLEventNotifier::remove returns without a server request when the event is not subscribed.
+            if (add == false && _eventSubscriptions.ContainsKey(eventId) == false)
+            {
+                return;
+            }
+
             var login = _login!;
-            return SendRawAsync(add == true ? MessageId.EventNotificationAddRequest : MessageId.EventNotificationRemoveRequest,
-                SimMessages.EventNotificationRequest(login.Agent, login.Session, eventId), true, false, token);
+            await SendRawAsync(add == true ? MessageId.EventNotificationAddRequest : MessageId.EventNotificationRemoveRequest,
+                SimMessages.EventNotificationRequest(login.Agent, login.Session, eventId), true, false, token).ConfigureAwait(false);
+            if (add == true)
+            {
+                _eventSubscriptions[eventId] = 0;
+            }
+            else
+            {
+                _eventSubscriptions.TryRemove(eventId, out _);
+            }
         }
 
         private void ObserveEventInfo(Packet packet, LoginData login)

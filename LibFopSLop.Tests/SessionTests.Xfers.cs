@@ -28,7 +28,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("mute-list.txt", fileName);
                 var filePathOffset = pathOffset + 1 + nameLength;
                 Assert.Equal((byte)XferPath.Cache, request.Body[filePathOffset]);
-                Assert.Equal(0, request.Body[filePathOffset + 1]);
+                Assert.Equal(1, request.Body[filePathOffset + 1]); // DeleteOnCompletion: the offered mute file is temporary
                 Assert.Equal(0, request.Body[filePathOffset + 2]);
                 Assert.Equal(Guid.Empty, new Guid(request.Body.AsSpan(filePathOffset + 3, 16), bigEndian: true));
                 Assert.Equal((ushort)0xFFFF, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(filePathOffset + 19)));
@@ -181,6 +181,222 @@ namespace LibFopSLop.Tests
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+
+        [Fact]
+        public async Task DownloadFileAllowsNonePathForAnInitiateDownloadFollowUp()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var downloading = client.Xfers.DownloadFileAsync("terrain.raw", XferPath.None, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+                var nameLength = request.Body[sizeof(ulong)];
+                var pathOffset = sizeof(ulong) + 1 + nameLength;
+                Assert.Equal((byte)XferPath.None, request.Body[pathOffset]);
+                Assert.Equal(0, request.Body[pathOffset + 1]);
+                Assert.Equal(0, request.Body[pathOffset + 2]);
+
+                var payload = Encoding.UTF8.GetBytes("RAW terrain placeholder");
+                SendXfer(grid, id, packet: 0, last: true, payload.Length, payload);
+                Assert.Equal(payload, await downloading);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ServedFileIsChunkedConfirmedAndReported()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var content = new byte[2500];
+                for (var index = 0; index < content.Length; index++)
+                {
+                    content[index] = (byte)(index * 7);
+                }
+
+                using var served = client.Subscribe<XferServedEvent>();
+                await using var servedReader = served.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var serving = client.Xfers.ServeFileAsync("terrain.raw", content, token);
+                var id = 0x1122_3344_5566_7788UL;
+                grid.Simulator.Send(MessageId.RequestXfer, 400, RequestXferBody(id, "terrain.raw", XferPath.None, useBigPackets: false));
+
+                var first = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                Assert.False(first.Flags.HasFlag(PacketFlags.Reliable));
+                var (firstId, firstPacket, firstData) = ReadSendXfer(first);
+                Assert.Equal((id, 0u), (firstId, firstPacket));
+                Assert.Equal(content.Length, BinaryPrimitives.ReadInt32LittleEndian(firstData));
+                Assert.Equal(content.AsSpan(0, 1000).ToArray(), firstData.AsSpan(sizeof(int)).ToArray());
+
+                grid.Simulator.Send(MessageId.ConfirmXferPacket, 401, SimMessages.ConfirmXferPacket(id, 0));
+                var second = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                var (_, secondPacket, secondData) = ReadSendXfer(second);
+                Assert.Equal(1u, secondPacket);
+                Assert.Equal(content.AsSpan(1000, 1000).ToArray(), secondData);
+
+                grid.Simulator.Send(MessageId.ConfirmXferPacket, 402, SimMessages.ConfirmXferPacket(id, 1));
+                var third = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                var (_, thirdPacket, thirdData) = ReadSendXfer(third);
+                Assert.Equal(2u, thirdPacket & 0x0FFF_FFFFu);
+                Assert.True((thirdPacket & 0x8000_0000u) != 0);
+                Assert.Equal(content.AsSpan(2000, 500).ToArray(), thirdData);
+
+                grid.Simulator.Send(MessageId.ConfirmXferPacket, 403, SimMessages.ConfirmXferPacket(id, 2));
+                await serving.WaitAsync(token);
+                var completed = await ExpectEventAsync<XferServedEvent>(servedReader, item => item.XferId == id);
+                Assert.Equal(("terrain.raw", content.Length), (completed.FileName, completed.BytesSent));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ServedFileHonorsTheBigPacketRequest()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var content = new byte[SimMessages.XferLargePayload + 320];
+                var serving = client.Xfers.ServeFileAsync("big.raw", content, token);
+                var id = 0xABCD_EF01_2345_6789UL;
+                grid.Simulator.Send(MessageId.RequestXfer, 410, RequestXferBody(id, "big.raw", XferPath.None, useBigPackets: true));
+
+                var first = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                var (_, packet, data) = ReadSendXfer(first);
+                Assert.Equal(0u, packet);
+                Assert.Equal(SimMessages.XferLargePayload + sizeof(int), data.Length);
+                grid.Simulator.Send(MessageId.ConfirmXferPacket, 411, SimMessages.ConfirmXferPacket(id, 0));
+
+                var second = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                var (_, secondPacket, secondData) = ReadSendXfer(second);
+                Assert.True((secondPacket & 0x8000_0000u) != 0);
+                Assert.Equal(320, secondData.Length);
+                grid.Simulator.Send(MessageId.ConfirmXferPacket, 412, SimMessages.ConfirmXferPacket(id, 1));
+                await serving.WaitAsync(token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ServedFileRetransmitsUnconfirmedPacketsThenAborts()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var serving = client.Xfers.ServeFileAsync("retry.raw", new byte[64], token);
+                var id = 0x0F0E_0D0C_0B0A_0908UL;
+                grid.Simulator.Send(MessageId.RequestXfer, 420, RequestXferBody(id, "retry.raw", XferPath.None, useBigPackets: false));
+                await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+
+                // LL_PACKET_TIMEOUT is 3 s; the viewer resends the unconfirmed packet and aborts after more than
+                // ten retries with LL_ERR_TCP_TIMEOUT.
+                for (var retry = 0; retry < 11; retry++)
+                {
+                    grid.Clock.Advance(TimeSpan.FromSeconds(3));
+                    var resent = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
+                    Assert.Equal(0u, SimMessages.XferPacketNumber(ReadSendXfer(resent).Packet));
+                }
+
+                grid.Clock.Advance(TimeSpan.FromSeconds(3));
+                var abort = await grid.Simulator.ExpectAsync(MessageId.AbortXfer, token);
+                Assert.Equal(id, BinaryPrimitives.ReadUInt64LittleEndian(abort.Body));
+                Assert.Equal(SimMessages.XferTcpTimeout, BinaryPrimitives.ReadInt32LittleEndian(abort.Body.AsSpan(sizeof(ulong))));
+                var error = await Assert.ThrowsAsync<XferException>(() => serving);
+                Assert.Equal("XferTcpTimeout", error.Code);
+                Assert.Equal(SimMessages.XferTcpTimeout, error.Result);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task UnregisteredOrCachedAssetRequestsAreRefusedLikeTheViewer()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var cachedId = 0x1111_2222_3333_4444UL;
+                grid.Simulator.Send(MessageId.RequestXfer, 430, RequestXferBody(cachedId, "asset.bin", XferPath.Cache,
+                    useBigPackets: false, vFileId: Guid.NewGuid()));
+                var abort = await grid.Simulator.ExpectAsync(MessageId.AbortXfer, token);
+                Assert.Equal(cachedId, BinaryPrimitives.ReadUInt64LittleEndian(abort.Body));
+                Assert.Equal(SimMessages.XferFileNotFound, BinaryPrimitives.ReadInt32LittleEndian(abort.Body.AsSpan(sizeof(ulong))));
+
+                // An unapproved LL_PATH_NONE file name is ignored without a reply (validateFileForTransfer).
+                grid.Simulator.Send(MessageId.RequestXfer, 431, RequestXferBody(0x5555_6666_7777_8888UL, "other.raw", XferPath.None, useBigPackets: false));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.AbortXfer, TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.SendXferPacket, TimeSpan.FromMilliseconds(200), token));
+
+                // A cache-path name that fails verify_cache_filename is also ignored.
+                grid.Simulator.Send(MessageId.RequestXfer, 432, RequestXferBody(0x9999_AAAA_BBBB_CCCCUL, "../escape.tmp", XferPath.Cache, useBigPackets: false));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.AbortXfer, TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.SendXferPacket, TimeSpan.FromMilliseconds(200), token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] RequestXferBody(ulong id, string fileName, XferPath path, bool useBigPackets, Guid? vFileId = null)
+        {
+            var name = Encoding.UTF8.GetBytes(fileName);
+            var body = new byte[sizeof(ulong) + sizeof(byte) + name.Length + 1 + sizeof(byte) * 3 + 16 + sizeof(short)];
+            var offset = 0;
+            BinaryPrimitives.WriteUInt64LittleEndian(body, id);
+            offset += sizeof(ulong);
+            body[offset++] = checked((byte)(name.Length + 1));
+            name.CopyTo(body.AsSpan(offset));
+            offset += name.Length;
+            body[offset++] = 0;
+            body[offset++] = (byte)path;
+            body[offset++] = 0; // DeleteOnCompletion
+            body[offset++] = (byte)(useBigPackets ? 1 : 0);
+            (vFileId ?? Guid.Empty).TryWriteBytes(body.AsSpan(offset), bigEndian: true, out _);
+            offset += 16;
+            BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(offset), -1);
+            return body;
+        }
+
+        private static (ulong Id, uint Packet, byte[] Data) ReadSendXfer(Packet packet)
+        {
+            var id = BinaryPrimitives.ReadUInt64LittleEndian(packet.Body);
+            var number = BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(sizeof(ulong)));
+            var length = BinaryPrimitives.ReadUInt16LittleEndian(packet.Body.AsSpan(sizeof(ulong) + sizeof(uint)));
+            var data = packet.Body.AsSpan(sizeof(ulong) + sizeof(uint) + sizeof(ushort), length).ToArray();
+            return (id, number, data);
         }
 
         private static void SendXferBody(NameGrid grid, ulong id, uint sequence, uint packet, bool last, byte[] data)

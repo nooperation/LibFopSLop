@@ -1,3 +1,4 @@
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
@@ -22,6 +23,20 @@ namespace LibFopSLop.Client
             var rows = await _services.CapabilitiesHttp!.GetExperiencesAsync(context.Grants, experienceIds, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             return rows;
+        }
+
+        /// <summary>
+        /// Saves an edited experience profile through UpdateExperience and returns the server map with any removed fields.
+        /// </summary>
+        public async Task<LlsdXml.Map> UpdateExperienceAsync(Guid experienceId, IReadOnlyDictionary<string, LlsdXml.Value> fields,
+            CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var updated = await (_services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured."))
+                .UpdateExperienceAsync(context.Grants, experienceId, fields, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return updated;
         }
 
         /// <summary>Reads the allowed, blocked and owned experience lists.</summary>

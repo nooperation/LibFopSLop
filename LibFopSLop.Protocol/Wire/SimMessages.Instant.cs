@@ -85,14 +85,28 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket)
         {
+            return BuildInstantMessage(agent, session, message, bucket, default, hasMetadata: false);
+        }
+
+        internal static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket,
+            ReadOnlySpan<byte> metadata)
+        {
+            return BuildInstantMessage(agent, session, message, bucket, metadata, hasMetadata: true);
+        }
+
+        private static byte[] BuildInstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket,
+            ReadOnlySpan<byte> metadata, bool hasMetadata)
+        {
             var nameLength = StringPayloadSize(message.SenderName, terminateEmpty: true);
             var textLength = StringPayloadSize(message.Text);
-            if (nameLength > byte.MaxValue || textLength > MaxChatUtf8Bytes + 1 || bucket.Length > ushort.MaxValue)
+            if (nameLength > byte.MaxValue || textLength > MaxChatUtf8Bytes + 1 || bucket.Length > ushort.MaxValue
+                || metadata.Length > ushort.MaxValue)
             {
                 throw new ArgumentException("Instant message exceeds the wire field limits.", nameof(message));
             }
 
-            const int fixedBytes = InstantMessageFixedFields + sizeof(byte) + 2 * sizeof(ushort) + sizeof(uint) + BlockCountSize;
+            var fixedBytes = InstantMessageFixedFields + sizeof(byte) + 2 * sizeof(ushort) + sizeof(uint) + BlockCountSize
+                + (hasMetadata ? sizeof(ushort) + metadata.Length : 0);
             var body = AgentBody(agent, session, fixedBytes + nameLength + textLength + bucket.Length);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Bool(false); // FromGroup: outbound resident message
@@ -108,6 +122,45 @@ namespace LibFopSLop.Protocol.Wire
             writer.String16(message.Text);
             writer.Binary16(bucket);
             writer.UInt32(0); // EstateBlock.EstateID
+            writer.BlockCount(hasMetadata ? (byte)1 : (byte)0); // MetaData
+            if (hasMetadata)
+            {
+                writer.Binary16(metadata);
+            }
+
+            return body;
+        }
+
+        /// <summary>
+        /// Builds the ImprovedInstantMessage-shaped row the viewer feeds into processNewMessage for a ReadOfflineMsgs
+        /// entry (llimprocessing.cpp:1680-1708). AgentData carries the sender and an empty session.
+        /// </summary>
+        internal static byte[] OfflineInstantMessageBody(SimInstantMessage message, ReadOnlySpan<byte> bucket, uint parentEstateId,
+            Guid regionId, Vector3 position, uint timestamp)
+        {
+            var nameLength = StringPayloadSize(message.SenderName, terminateEmpty: true);
+            var textLength = StringPayloadSize(message.Text);
+            if (nameLength > byte.MaxValue || textLength > MaxChatUtf8Bytes + 1 || bucket.Length > ushort.MaxValue)
+            {
+                throw new ArgumentException("Offline instant message exceeds the wire field limits.", nameof(message));
+            }
+
+            const int fixedBytes = InstantMessageFixedFields + sizeof(byte) + 2 * sizeof(ushort) + sizeof(uint) + BlockCountSize;
+            var body = AgentBody(message.Sender, Guid.Empty, fixedBytes + nameLength + textLength + bucket.Length);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Bool(message.FromGroup);
+            writer.Guid(message.Recipient);
+            writer.UInt32(parentEstateId);
+            writer.Guid(regionId);
+            writer.Vector(position);
+            writer.UInt8(message.IsOffline ? OfflineInstantMessage : OnlineInstantMessage);
+            writer.UInt8((byte)message.Dialog);
+            writer.Guid(message.Conversation);
+            writer.UInt32(timestamp);
+            writer.String8(message.SenderName, terminateEmpty: true);
+            writer.String16(message.Text);
+            writer.Binary16(bucket);
+            writer.UInt32(parentEstateId); // EstateBlock.EstateID
             writer.BlockCount(0); // MetaData
             return body;
         }
@@ -134,8 +187,16 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message, out ReadOnlySpan<byte> bucket)
         {
+            return TryReadInstantMessage(body, out message, out bucket, out _);
+        }
+
+        /// <summary>Reads the first MetaData block (binary LLSD) when present; the viewer decodes only block zero.</summary>
+        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message, out ReadOnlySpan<byte> bucket,
+            out ReadOnlySpan<byte> metadata)
+        {
             message = default;
             bucket = default;
+            metadata = default;
             var reader = new FieldReader(body);
             if (reader.TryGuid(out var sender) == false
                 || reader.TryGuid(out _) == false // SessionID
@@ -150,12 +211,11 @@ namespace LibFopSLop.Protocol.Wire
                 || reader.TryUInt32(out var timestamp) == false
                 || reader.TryString8(out var name) == false
                 || reader.TryString16(out var text) == false
-                || reader.TryBinary16(out var bucketLength) == false)
+                || reader.TryBinary16Data(out var bucketData) == false)
             {
                 return false;
             }
 
-            var bucketOffset = body.Length - reader.Remaining - bucketLength;
             if (reader.AtEnd == false)
             {
                 if (reader.TryUInt32(out _) == false) // EstateBlock.EstateID
@@ -167,9 +227,14 @@ namespace LibFopSLop.Protocol.Wire
                 {
                     for (var i = 0; i < count; i++)
                     {
-                        if (reader.TryBinary16(out _) == false)
+                        if (reader.TryBinary16Data(out var metadataRow) == false)
                         {
                             return false;
+                        }
+
+                        if (i == 0)
+                        {
+                            metadata = metadataRow;
                         }
                     }
                 }
@@ -185,7 +250,7 @@ namespace LibFopSLop.Protocol.Wire
                 IsOffline = offline == OfflineInstantMessage,
                 SentAt = timestamp == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(timestamp),
             };
-            bucket = body.Slice(bucketOffset, bucketLength);
+            bucket = bucketData;
             return true;
         }
 

@@ -16,6 +16,9 @@ namespace LibFopSLop.Protocol.Wire
         public bool ShapeIsPacked { get; init; }
         public ReadOnlyMemory<byte> TextureEntry { get; init; }
         public string? MediaUrl { get; init; }
+
+        /// <summary>True when the row carried MediaURL; a compressed update without the flag clears the URL.</summary>
+        public bool HasMediaUrl { get; init; }
         public string? Text { get; init; }
         public byte[]? TextColor { get; init; }
 
@@ -37,6 +40,24 @@ namespace LibFopSLop.Protocol.Wire
 
         /// <summary>The object's CRC from a full or compressed update, used to probe ObjectUpdateCached rows.</summary>
         public uint Crc { get; init; }
+
+        /// <summary>The update's PCode byte; 9 is a primitive and 47 an avatar, other values are legacy objects.</summary>
+        public byte? Pcode { get; init; }
+
+        /// <summary>
+        /// Opaque generic Data field: genome bytes for trees (pcodes 255/111), otherwise the first byte is the
+        /// linkset prim count on roots when present (llviewerobject.cpp:1466-1509, 1825-1845).
+        /// </summary>
+        public ReadOnlyMemory<byte> GenericData { get; init; }
+
+        /// <summary>True when the row carried the attached-sound block; full updates always do, compressed only with flag 0x10.</summary>
+        public bool HasAttachedSound { get; init; }
+        public Guid SoundId { get; init; }
+
+        /// <summary>Gain and radius in the wire units the viewer stores on the object.</summary>
+        public float SoundGain { get; init; }
+        public byte SoundFlags { get; init; }
+        public float SoundRadius { get; init; }
     }
 
     public static partial class SimMessages
@@ -114,47 +135,54 @@ namespace LibFopSLop.Protocol.Wire
                 const int PrimitiveShapeSize = 23;
                 if (body.Length < ParentAndFlagsSize + PrimitiveShapeSize
                     || TryReadPrimitiveShape(body.Slice(ParentAndFlagsSize, PrimitiveShapeSize), packed: false, out var shape) == false
-                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted, out var textureEntry, out var mediaUrl, out var extraParams, out var text, out var textColor) == false)
+                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted, out var textureEntry,
+                        out var mediaUrl, out var extraParams, out var text, out var textColor, out var genericData,
+                        out var soundId, out var soundGain, out var soundFlags, out var soundRadius) == false)
                 {
                     return false;
                 }
 
-                if (pcode is 9 or 47)
+                // The viewer creates an object for every pcode, including trees and grass; only the OBJECTDATA
+                // motion blob is decoded by length and may be absent for those legacy shapes.
+                var motionOffset = transform.Length is 76 or 140 ? 16 : 0;
+                var hasFullMotion = transform.Length is 60 or 76 or 124 or 140 && transform.Length >= motionOffset + 60;
+                var position = hasFullMotion ? FinitePosition(transform[motionOffset..]) : null;
+                var velocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 12)..]) : null;
+                var acceleration = hasFullMotion ? FiniteVector(transform[(motionOffset + 24)..]) : null;
+                var rotation = hasFullMotion ? ReadObjectRotation(transform[(motionOffset + 36)..]) : null;
+                var angularVelocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 48)..]) : null;
+                entries.Add(new SimSceneObject(localId, parent, objectId,
+                    AttachmentItemId(nameValues), pcode == 47, position)
                 {
-                    // The viewer's full-precision ObjectData blob is sixty bytes (position, velocity, acceleration,
-                    // rotation vector, omega); the 76/140-byte avatar forms prefix a sixteen-byte collision plane.
-                    var motionOffset = transform.Length is 76 or 140 ? 16 : 0;
-                    var hasFullMotion = transform.Length is 60 or 76 or 124 or 140 && transform.Length >= motionOffset + 60;
-                    var position = hasFullMotion ? FinitePosition(transform[motionOffset..]) : null;
-                    var velocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 12)..]) : null;
-                    var acceleration = hasFullMotion ? FiniteVector(transform[(motionOffset + 24)..]) : null;
-                    var rotation = hasFullMotion ? ReadObjectRotation(transform[(motionOffset + 36)..]) : null;
-                    var angularVelocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 48)..]) : null;
-                    entries.Add(new SimSceneObject(localId, parent, objectId,
-                        AttachmentItemId(nameValues), pcode == 47, position)
-                    {
-                        Scale = IsFinitePosition(scale) == true ? scale : null,
-                        Rotation = rotation,
-                        Velocity = velocity,
-                        Acceleration = acceleration,
-                        AngularVelocity = angularVelocity,
-                        AttachmentState = state,
-                        NameValues = ParseNameValueList(nameValues, out var fullReadOnly),
-                        ReadOnlyNameValues = fullReadOnly,
-                        Crc = crc,
-                        UpdateFlags = updateFlags,
-                        OwnerId = ownerId,
-                        Material = material,
-                        ClickAction = clickAction,
-                        Shape = sculpted == true ? null : shape,
-                        TextureEntry = textureEntry.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureEntry.ToArray(),
-                        MediaUrl = mediaUrl,
-                        Text = text,
-                        TextColor = textColor.IsEmpty == true ? null : textColor.ToArray(),
-                        HasText = true,
-                        ExtraParams = extraParams,
-                    });
-                }
+                    Scale = IsFinitePosition(scale) == true ? scale : null,
+                    Rotation = rotation,
+                    Velocity = velocity,
+                    Acceleration = acceleration,
+                    AngularVelocity = angularVelocity,
+                    AttachmentState = state,
+                    NameValues = ParseNameValueList(nameValues, out var fullReadOnly),
+                    ReadOnlyNameValues = fullReadOnly,
+                    Crc = crc,
+                    UpdateFlags = updateFlags,
+                    OwnerId = ownerId,
+                    Material = material,
+                    ClickAction = clickAction,
+                    Pcode = pcode,
+                    Shape = sculpted == true ? null : shape,
+                    TextureEntry = textureEntry.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureEntry.ToArray(),
+                    MediaUrl = mediaUrl,
+                    HasMediaUrl = true,
+                    Text = text,
+                    TextColor = textColor.IsEmpty == true ? null : InvertTextColorAlpha(textColor),
+                    HasText = true,
+                    ExtraParams = extraParams,
+                    GenericData = genericData.IsEmpty == true ? default : genericData.ToArray(),
+                    HasAttachedSound = true,
+                    SoundId = soundId,
+                    SoundGain = soundGain,
+                    SoundFlags = soundFlags,
+                    SoundRadius = soundRadius,
+                });
             }
 
             objects = entries.ToArray();
@@ -225,7 +253,8 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape, out var text, out var textColor,
-                out var nameValues, out var readOnlyNameValues, out var extraParams, out var textureEntry);
+                out var nameValues, out var readOnlyNameValues, out var extraParams, out var textureEntry, out var mediaUrl,
+                out var genericData, out var soundId, out var soundGain, out var soundFlags, out var soundRadius);
             entries.Add(new SimSceneObject(localId, parent, objectId, item, false, FinitePosition(body[40..]))
             {
                 Scale = FinitePosition(body[28..]),
@@ -236,9 +265,18 @@ namespace LibFopSLop.Protocol.Wire
                 ClickAction = clickAction,
                 Shape = shape,
                 ShapeIsPacked = shape is not null,
+                Pcode = pcode,
                 Text = text,
                 TextColor = textColor,
                 HasText = (flags & 4) != 0,
+                GenericData = genericData,
+                HasAttachedSound = (flags & 0x10) != 0,
+                SoundId = soundId,
+                SoundGain = soundGain,
+                SoundFlags = soundFlags,
+                SoundRadius = soundRadius,
+                MediaUrl = mediaUrl,
+                HasMediaUrl = (flags & 0x200) != 0,
                 AttachmentState = state,
                 NameValues = nameValues,
                 ReadOnlyNameValues = readOnlyNameValues,
@@ -266,7 +304,11 @@ namespace LibFopSLop.Protocol.Wire
 
         /// <summary>One ImprovedTerseObjectUpdate row. Velocity, acceleration and angular velocity are in region units per second.</summary>
         internal readonly record struct SimSceneDelta(uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation,
-            Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity);
+            Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity)
+        {
+            /// <summary>TextureEntry bytes when the terse row carries them; empty when the field is absent.</summary>
+            public ReadOnlyMemory<byte> TextureEntry { get; init; }
+        }
 
         internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out SimSceneDelta[] deltas)
         {
@@ -283,7 +325,7 @@ namespace LibFopSLop.Protocol.Wire
             var rows = new List<SimSceneDelta>(count);
             for (var i = 0; i < count; i++)
             {
-                if (TryReadField(ref body, 0, 1, out var transform) == false || TryReadField(ref body, 0, 2, out _) == false
+                if (TryReadField(ref body, 0, 1, out var transform) == false || TryReadField(ref body, 0, 2, out var textureEntry) == false
                     || transform.Length < 6 || transform[5] > 1)
                 {
                     return false;
@@ -317,7 +359,10 @@ namespace LibFopSLop.Protocol.Wire
 
                 if (IsFinitePosition(position) == true)
                 {
-                    rows.Add(new SimSceneDelta(localId, avatar, position, rotation, velocity, acceleration, angularVelocity));
+                    rows.Add(new SimSceneDelta(localId, avatar, position, rotation, velocity, acceleration, angularVelocity)
+                    {
+                        TextureEntry = textureEntry.IsEmpty ? default : textureEntry.ToArray(),
+                    });
                 }
             }
 
@@ -344,7 +389,9 @@ namespace LibFopSLop.Protocol.Wire
         }
         private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape,
             out string? text, out byte[]? textColor, out IReadOnlyDictionary<string, string>? nameValues,
-            out IReadOnlyCollection<string>? readOnlyNameValues, out SimExtraParams extraParams, out ReadOnlyMemory<byte> textureEntry)
+            out IReadOnlyCollection<string>? readOnlyNameValues, out SimExtraParams extraParams,
+            out ReadOnlyMemory<byte> textureEntry, out string? mediaUrl, out ReadOnlyMemory<byte> genericData,
+            out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius)
         {
             shape = null;
             text = null;
@@ -353,16 +400,39 @@ namespace LibFopSLop.Protocol.Wire
             readOnlyNameValues = null;
             extraParams = new SimExtraParams();
             textureEntry = ReadOnlyMemory<byte>.Empty;
+            mediaUrl = null;
+            genericData = default;
+            soundId = Guid.Empty;
+            soundGain = 0;
+            soundFlags = 0;
+            soundRadius = 0;
             if ((flags & 2) != 0)
             {
-                if (SkipBytes(ref tail, 1) == false)
+                // Legacy tree update: one genome byte.
+                if (tail.IsEmpty == true)
                 {
                     return Guid.Empty;
                 }
+
+                genericData = tail[..1].ToArray();
+                tail = tail[1..];
             }
-            else if ((flags & 1) != 0 && SkipPackedBinary(ref tail) == false)
+            else if ((flags & 1) != 0)
             {
-                return Guid.Empty;
+                // Generic data: length-prefixed blob; the first byte is the linkset prim count on roots.
+                if (tail.Length < sizeof(int))
+                {
+                    return Guid.Empty;
+                }
+
+                var dataLength = BinaryPrimitives.ReadInt32LittleEndian(tail);
+                if (dataLength < 0 || dataLength > tail.Length - sizeof(int))
+                {
+                    return Guid.Empty;
+                }
+
+                genericData = tail.Slice(sizeof(int), dataLength).ToArray();
+                tail = tail[(sizeof(int) + dataLength)..];
             }
 
             // Hover text and RGBA, media URL, then legacy particle data.
@@ -375,13 +445,21 @@ namespace LibFopSLop.Protocol.Wire
 
                 var trimmed = Encoding.UTF8.GetString(textField).TrimEnd('\0');
                 text = trimmed.Length == 0 ? null : trimmed;
-                textColor = tail[..4].ToArray();
+                textColor = InvertTextColorAlpha(tail[..4]);
                 tail = tail[4..];
             }
 
-            if (((flags & 0x200) != 0 && TryReadPackedString(ref tail, out _) == false)
-                || ((flags & 8) != 0 && SkipBytes(ref tail, 86) == false)
-                || tail.IsEmpty)
+            if ((flags & 0x200) != 0)
+            {
+                if (TryReadPackedString(ref tail, out var mediaField) == false)
+                {
+                    return Guid.Empty;
+                }
+
+                mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
+            }
+
+            if (((flags & 8) != 0 && SkipBytes(ref tail, 86) == false) || tail.IsEmpty)
             {
                 return Guid.Empty;
             }
@@ -411,9 +489,19 @@ namespace LibFopSLop.Protocol.Wire
             var sculpted = parsedExtra.Sculpt is not null || HasSculptParameters(extraField);
             extraParams = parsedExtra;
 
-            if ((flags & 0x10) != 0 && SkipBytes(ref tail, 25) == false)
+            if ((flags & 0x10) != 0)
             {
-                return Guid.Empty;
+                // SoundUUID, Gain, SoundFlags and Radius; the owner comes from the fixed Owner field.
+                if (tail.Length < 25)
+                {
+                    return Guid.Empty;
+                }
+
+                soundId = ReadGuid(tail);
+                soundGain = BinaryPrimitives.ReadSingleLittleEndian(tail[16..]);
+                soundFlags = tail[20];
+                soundRadius = BinaryPrimitives.ReadSingleLittleEndian(tail[21..]);
+                tail = tail[25..];
             }
 
             var itemId = Guid.Empty;
@@ -466,6 +554,18 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
+        /// <summary>The wire flips hover-text alpha for zero-coding; the viewer un-flips it before use.</summary>
+        private static byte[] InvertTextColorAlpha(ReadOnlySpan<byte> color)
+        {
+            var result = color.ToArray();
+            if (result.Length >= 4)
+            {
+                result[3] = (byte)(255 - result[3]);
+            }
+
+            return result;
+        }
+
         private static bool SkipPackedBinary(ref ReadOnlySpan<byte> tail)
         {
             if (tail.Length < 4)
@@ -491,21 +591,32 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _,
+                out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _,
+                out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _,
+                out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
             out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor)
+        {
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out textureEntry, out mediaUrl, out extraParams,
+                out text, out textColor, out _, out _, out _, out _, out _);
+        }
+
+        private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
+            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor,
+            out ReadOnlySpan<byte> genericData, out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius)
         {
             nameValues = default;
             ownerId = Guid.Empty;
@@ -515,10 +626,15 @@ namespace LibFopSLop.Protocol.Wire
             extraParams = new SimExtraParams();
             text = null;
             textColor = default;
+            genericData = default;
+            soundId = Guid.Empty;
+            soundGain = 0;
+            soundFlags = 0;
+            soundRadius = 0;
             if (TryReadField(ref body, 31, 2, out var textureField) == false
                 || TryReadField(ref body, 0, 1, out _) == false
                 || TryReadField(ref body, 0, 2, out nameValues) == false
-                || TryReadField(ref body, 0, 2, out _) == false
+                || TryReadField(ref body, 0, 2, out var dataField) == false
                 || TryReadField(ref body, 0, 1, out var textField) == false)
             {
                 return false;
@@ -541,6 +657,11 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             ownerId = ReadGuid(body[GuidSize..]);
+            // Sound, OwnerID (already captured above), Gain, Flags, Radius, JointType, JointPivot and JointAxis.
+            soundId = ReadGuid(body);
+            soundGain = BinaryPrimitives.ReadSingleLittleEndian(body[32..]);
+            soundFlags = body[36];
+            soundRadius = BinaryPrimitives.ReadSingleLittleEndian(body[37..]);
             if (TryReadExtraParams(extraParameters, out extraParams) == false)
             {
                 return false;
@@ -554,6 +675,7 @@ namespace LibFopSLop.Protocol.Wire
                 text = null;
             }
 
+            genericData = dataField;
             textureEntry = textureField;
             mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             body = body[66..];

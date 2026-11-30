@@ -27,22 +27,39 @@ namespace LibFopSLop.LiveTests.Features
                         state_entry()
                         {
                             llSetText("LibFopSLop {{nonce}}", <1.0, 0.5, 0.0>, 1.0);
+                            llSetTimerEvent(2.0);
+                        }
+                        timer()
+                        {
+                            llSetText("", <0.0, 0.0, 0.0>, 0.0);
+                            llSetTimerEvent(0.0);
                         }
                     }
                     """;
                 await owner.Objects.UploadScriptAsync(created.Id, script.Details.Item.Id, source, running: true, token);
 
-                // The simulator pushes an ObjectUpdate with the new Text field when llSetText runs.
+                // The simulator pushes an ObjectUpdate with the new Text field when llSetText runs, and a later
+                // update without the text (the compressed FLAGS_TEXT clear) after llSetText("").
                 ObjectChangedEvent? hover = null;
+                ObjectChangedEvent? cleared = null;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(45));
                 try
                 {
                     while (await reader.MoveNextAsync().AsTask().WaitAsync(deadline.Token))
                     {
-                        if (reader.Current.Object.Id == created.Id && reader.Current.Object.Text?.Contains(nonce, StringComparison.Ordinal) == true)
+                        if (reader.Current.Object.Id != created.Id)
+                        {
+                            continue;
+                        }
+
+                        if (hover is null && reader.Current.Object.Text?.Contains(nonce, StringComparison.Ordinal) == true)
                         {
                             hover = reader.Current;
+                        }
+                        else if (hover is not null && string.IsNullOrEmpty(reader.Current.Object.Text) == true)
+                        {
+                            cleared = reader.Current;
                             break;
                         }
                     }
@@ -61,13 +78,19 @@ namespace LibFopSLop.LiveTests.Features
                     throw new LiveCheckException("HoverTextColourMismatch");
                 }
 
+                if (cleared is null)
+                {
+                    throw new LiveCheckException("HoverTextClearNotObserved");
+                }
+
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     kind = "object-hover-text",
-                    code = "HoverTextAndColourObserved",
+                    code = "HoverTextColourAndClearObserved",
                     objectId = created.Id,
                     text = hover.Object.Text,
                     textColor = color,
+                    clearedText = cleared.Object.Text,
                 }));
             }
             finally

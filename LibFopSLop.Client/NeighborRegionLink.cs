@@ -67,6 +67,9 @@ namespace LibFopSLop.Client
         public ulong RegionHandle { get; }
         public string RegionName { get; private set; } = string.Empty;
         public ulong RegionFlags { get; private set; }
+
+        /// <summary>The handshake's SimAccess byte (PG/Mature/Adult) when the region announced it.</summary>
+        public byte SimAccess { get; private set; }
         public bool HandshakeReceived { get; private set; }
 
         private TimeSpan Now => _time.GetElapsedTime(_started);
@@ -125,16 +128,17 @@ namespace LibFopSLop.Client
             {
                 // StartPingCheck is answered by ReliableCircuit itself; the link must not send a second reply.
                 case MessageId.RegionHandshake when HandshakeReceived == false:
-                    if (SimMessages.TryReadHandshake(packet.Body, out _, out var name, out var flags) == false)
+                    if (SimMessages.TryReadHandshake(packet.Body, out SimRegionHandshake handshake) == false)
                     {
                         return;
                     }
 
                     HandshakeReceived = true;
-                    RegionName = name;
-                    RegionFlags = flags;
+                    RegionName = handshake.SimName;
+                    RegionFlags = handshake.RegionFlagsExtended ?? handshake.RegionFlags;
+                    SimAccess = handshake.SimAccess;
                     Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session), true, true);
-                    _publish(new NeighborRegionReadyEvent(RegionHandle, name, flags));
+                    _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags));
                     break;
                 case MessageId.ConfirmEnableSimulator:
                     if (SimMessages.TryReadConfirmEnableSimulator(packet.Body, out var agent, out var session) == true

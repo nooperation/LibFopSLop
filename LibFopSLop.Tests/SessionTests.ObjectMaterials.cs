@@ -26,6 +26,18 @@ namespace LibFopSLop.Tests
             Assert.True(LlsdNotation.TryRead("!", out var undefined));
             Assert.IsType<LlsdXml.Undefined>(undefined);
 
+            Assert.True(LlsdNotation.TryRead("b16\"00000201\"", out var hexBinary));
+            Assert.Equal(new byte[] { 0, 0, 2, 1 },
+                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(hexBinary).Data.ToArray());
+            Assert.True(LlsdNotation.TryRead("b64\"AQID\"", out var base64Binary));
+            Assert.Equal(new byte[] { 1, 2, 3 },
+                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(base64Binary).Data.ToArray());
+            Assert.True(LlsdNotation.TryRead("b(2)\"AB\"", out var rawBinary));
+            Assert.Equal(new byte[] { 65, 66 },
+                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(rawBinary).Data.ToArray());
+            Assert.False(LlsdNotation.TryRead("b16\"0\"", out _));
+            Assert.False(LlsdNotation.TryRead("b64\"!\"", out _));
+
             Assert.True(LlsdNotation.TryRead("""{id:i3,te:[i0,i2],od:[{bc:[r1,r0,r0,r1],mf:r0.25,rf:r0.5,tex:[u"11111111-2222-3333-4444-555555555555"]},!]}""", out var value));
             var map = Assert.IsType<LlsdXml.Map>(value);
             Assert.Equal(3, Assert.IsType<LlsdXml.Scalar<int>>(map.Entries["id"]).Data);

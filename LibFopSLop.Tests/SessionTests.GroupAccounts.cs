@@ -102,6 +102,8 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105,
                     GroupAccountTransactionsBody(group, requestId, 30, 0,
                     [("2026-01-02 03:04", "Resident One", 1, "Object sale", 100)]));
+                // The task finishes after the page quiesce window because the wire has no end marker.
+                await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var transactions = await requesting;
                 var row = Assert.Single(transactions.Rows);
                 Assert.Equal("Resident One", row.User);
@@ -186,13 +188,20 @@ namespace LibFopSLop.Tests
                 var transactionId = new Guid(transactionRequest.Body.AsSpan(48, 16), bigEndian: true);
                 grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105,
                     GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T1", "User", 1, "First", 10)]));
-                Assert.Single((await transactions).Rows);
                 await ExpectEventAsync<GroupAccountTransactionsReceivedEvent>(transactionReader, _ => true);
                 grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 106,
                     GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T2", "User", 1, "Second", 20)]));
                 var secondPage = await ExpectEventAsync<GroupAccountTransactionsReceivedEvent>(transactionReader, item => item.Transactions.Rows.Count == 2);
                 Assert.Equal(2, secondPage.Transactions.Rows.Count);
                 Assert.Equal("Second", secondPage.Transactions.Rows[1].Item);
+
+                // Both pages arrived inside the quiesce window, so the awaited result accumulates them.
+                grid.Simulator.Send(MessageId.StartPingCheck, 110, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
+                var accumulated = await transactions;
+                Assert.Equal(2, accumulated.Rows.Count);
+                Assert.Equal("Second", accumulated.Rows[1].Item);
 
                 var details = client.Groups.GetAccountDetailsAsync(group, 30, 0, token);
                 var detailRequest = await grid.Simulator.ExpectAsync(MessageId.GroupAccountDetailsRequest, token);

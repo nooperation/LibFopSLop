@@ -124,6 +124,7 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.ObjectUpdate or MessageId.ObjectUpdateCompressed or MessageId.ObjectUpdateCached or MessageId.ImprovedTerseObjectUpdate:
                     Objects.Observe(packet, regionHandle);
+                    ApplyPostponedAttachedSounds();
                     _scene.Observe(packet, regionHandle);
                     break;
                 case MessageId.KillObject:
@@ -140,7 +141,14 @@ namespace LibFopSLop.Client
                     ObserveObjectPropertiesFamily(packet);
                     break;
                 case MessageId.AvatarAnimation when _ready == true && _closing == false:
-                    ObserveAvatarAnimations(packet, login);
+                    ObserveAvatarAnimations(packet, login, regionHandle);
+                    break;
+                case MessageId.AvatarAppearance when _ready == true && _closing == false:
+                    // Peer appearances arrive on the avatar's region circuit, including neighbours.
+                    ObserveAvatarAppearance(packet, login.Agent);
+                    break;
+                case MessageId.ObjectAnimation when _ready == true && _closing == false:
+                    ObserveObjectAnimation(packet);
                     break;
                 case MessageId.ImprovedInstantMessage when _ready == true && _closing == false:
                     PublishInstantMessage(packet.Body, login.Agent, regionHandle);
@@ -149,10 +157,10 @@ namespace LibFopSLop.Client
                     ObserveCallingCardOffer(packet, regionHandle);
                     break;
                 case MessageId.ScriptDialog when _ready == true && _closing == false:
-                    ObserveScriptDialog(packet);
+                    ObserveScriptDialog(packet, regionHandle);
                     break;
                 case MessageId.ScriptQuestion when _ready == true && _closing == false:
-                    ObserveScriptQuestion(packet);
+                    ObserveScriptQuestion(packet, regionHandle);
                     break;
                 case MessageId.ScriptControlChange when _ready == true && _closing == false:
                     ObserveScriptControlChanges(packet);
@@ -169,6 +177,9 @@ namespace LibFopSLop.Client
                 case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply when _ready == true && _closing == false:
                     ObserveParcels(packet, regionHandle);
                     break;
+                case MessageId.CoarseLocationUpdate when _ready == true && _closing == false:
+                    ObserveCoarseLocations(packet, regionHandle);
+                    break;
                 case MessageId.ChatFromSimulator when _receiveNearbyChat == true && _ready == true:
                     PublishChat(packet.Body);
                     break;
@@ -176,9 +187,11 @@ namespace LibFopSLop.Client
                     when _ready == true && _closing == false:
                     ObserveSounds(packet);
                     break;
-                case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound
-                    when _ready == true && _closing == false:
-                    ObserveSounds(packet);
+                case MessageId.TransferInfo or MessageId.TransferPacket or MessageId.TransferAbort when _ready == true && _closing == false:
+                    // The viewer's transfer manager is circuit-agnostic: replies arrive on the circuit that carries
+                    // the object, which is the neighbour circuit for task-inventory assets.
+                    ObserveInventoryAssetTransfer(packet);
+                    ObserveEstateAssetTransfer(packet);
                     break;
                 case MessageId.GenericStreamingMessage when _ready == true && _closing == false:
                     ObserveGenericStreamingMessage(packet, regionHandle);

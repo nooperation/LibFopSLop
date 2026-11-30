@@ -85,7 +85,74 @@ namespace LibFopSLop.Client
                 await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectAttach,
                     SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, observed.LocalId, direction), regionStop.Token)
                     .ConfigureAwait(false);
-                return await Objects.ConfirmObservedStateAsync(objectId, "Attach", snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false);
+                var attached = await Objects.ConfirmObservedStateAsync(objectId, "Attach", snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false);
+                // The simulator stops property updates for attached objects, so the viewer deselects them.
+                Objects.Deselect(objectId);
+                return attached;
+            }, token);
+        }
+
+        /// <summary>
+        /// Attaches several selected world roots in one ObjectAttach per region, as LLSelectMgr::sendAttach does with
+        /// SEND_ONLY_ROOTS. Each root keeps its current rotation; addToExisting maps to ATTACHMENT_ADD.
+        /// </summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> AttachObjectsAsync(IReadOnlyList<Guid> objectIds, AttachmentPoint point,
+            bool addToExisting, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            if (objectIds.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectIds), "Supply 1-255 objects.");
+            }
+
+            if (Enum.IsDefined(point) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown attachment point.");
+            }
+
+            return Objects.RunMutationAsync(null, "Attach", async ct =>
+            {
+                var context = GetRegionContext();
+                using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
+                var roots = new Dictionary<Guid, (WorldObjectSnapshot State, Quaternion Rotation)>();
+                foreach (var objectId in objectIds.Distinct())
+                {
+                    var observed = Objects.GetStateSnapshot(objectId);
+                    if (observed.ParentLocalId != 0)
+                    {
+                        throw new ObjectException("ObjectAttachRequiresWorldRoot", objectId);
+                    }
+
+                    await Objects.EnsureOwnedAsync(objectId, regionStop.Token).ConfigureAwait(false);
+                    var rotation = observed.Rotation ?? Quaternion.Identity;
+                    if (float.IsFinite(rotation.X) == false || float.IsFinite(rotation.Y) == false
+                        || float.IsFinite(rotation.Z) == false || float.IsFinite(rotation.W) == false)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(objectIds), objectId, "The attachment rotation must be finite.");
+                    }
+
+                    roots[objectId] = (observed, rotation);
+                }
+
+                var attachmentPoint = (byte)((byte)point | (addToExisting == true ? AttachmentAddFlag : 0));
+                var login = _login!;
+                foreach (var region in roots.Values.GroupBy(entry => entry.State.RegionHandle))
+                {
+                    await QueueObjectPacketToRegionAsync(region.First().State.Id, MessageId.ObjectAttach,
+                        SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint,
+                            region.Select(entry => (entry.State.LocalId, entry.Rotation)).ToArray()), regionStop.Token)
+                        .ConfigureAwait(false);
+                }
+
+                var attached = new List<WorldObjectSnapshot>(roots.Count);
+                foreach (var objectId in roots.Keys)
+                {
+                    attached.Add(await Objects.ConfirmObservedStateAsync(objectId, "Attach",
+                        snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false));
+                    Objects.Deselect(objectId);
+                }
+
+                return (IReadOnlyList<WorldObjectSnapshot>)Array.AsReadOnly(attached.ToArray());
             }, token);
         }
 
@@ -96,10 +163,61 @@ namespace LibFopSLop.Client
                 var context = GetRegionContext();
                 using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
                 var observed = Objects.GetStateSnapshot(objectId);
+                // The viewer only drops attachment selections and sends their linkset roots.
+                if ((observed.AttachmentState ?? 0) == 0)
+                {
+                    throw new ObjectException("ObjectDropRequiresAttachment", objectId);
+                }
+
+                var target = observed.ParentLocalId != 0 && Objects.TryGetRoot(objectId, out var attachmentRoot) == true
+                    ? attachmentRoot
+                    : observed;
                 var login = _login!;
-                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectDrop,
-                    SimMessages.ObjectDrop(login.Agent, login.Session, observed.LocalId), regionStop.Token).ConfigureAwait(false);
-                return await Objects.ConfirmObservedStateAsync(objectId, "DropAttachment", snapshot => snapshot.ParentLocalId == 0, regionStop.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(target.Id, MessageId.ObjectDrop,
+                    SimMessages.ObjectDrop(login.Agent, login.Session, target.LocalId), regionStop.Token).ConfigureAwait(false);
+                return await Objects.ConfirmObservedStateAsync(target.Id, "DropAttachment", snapshot => snapshot.ParentLocalId == 0, regionStop.Token).ConfigureAwait(false);
+            }, token);
+        }
+
+        /// <summary>
+        /// Drops one or more attachment roots, packing every root into one ObjectDrop per region, as
+        /// LLSelectMgr::sendDropAttachment does with SEND_ONLY_ROOTS. World objects are rejected.
+        /// </summary>
+        public Task<bool> DropAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            if (objectIds.Count is 0 or > byte.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(objectIds), "Supply 1-255 objects.");
+            }
+
+            return Objects.RunMutationAsync(null, "DropAttachments", async ct =>
+            {
+                var context = GetRegionContext();
+                using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
+                var roots = new Dictionary<Guid, (uint LocalId, ulong RegionHandle)>();
+                foreach (var objectId in objectIds.Distinct())
+                {
+                    var observed = Objects.GetStateSnapshot(objectId);
+                    if ((observed.AttachmentState ?? 0) == 0
+                        || Objects.TryGetRoot(objectId, out var root) == false
+                        || root.ParentLocalId == 0)
+                    {
+                        throw new ObjectException("ObjectDropRequiresAttachment", objectId);
+                    }
+
+                    roots[root.Id] = (root.LocalId, root.RegionHandle);
+                }
+
+                var login = _login!;
+                foreach (var group in roots.GroupBy(entry => entry.Value.RegionHandle))
+                {
+                    var localIds = group.Select(entry => entry.Value.LocalId).ToArray();
+                    await QueueObjectPacketToRegionAsync(group.First().Key, MessageId.ObjectDrop,
+                        SimMessages.ObjectDrop(login.Agent, login.Session, localIds), regionStop.Token).ConfigureAwait(false);
+                }
+
+                return true;
             }, token);
         }
 

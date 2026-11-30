@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -7,6 +8,11 @@ namespace LibFopSLop.Client
     {
         public bool IsOffline { get; init; }
         public DateTimeOffset? SentAt { get; init; }
+        /// <summary>Decoded binary-LLSD MetaData, null when absent or malformed.</summary>
+        public LlsdXml.Value? Metadata { get; init; }
+        /// <summary>Server-injected notice id (metadata.notice.id), if any.</summary>
+        public string? NoticeId { get; init; }
+        public LlsdXml.Value? NoticeData { get; init; }
     }
 
     public sealed record ConferenceInvitationEvent(Guid ConferenceId, Guid SenderId, string SenderName, string? InitialText) : ClientEvent;
@@ -15,7 +21,14 @@ namespace LibFopSLop.Client
 
     public sealed record InstantMessageTypingEvent(Guid SenderId, string SenderName, bool IsTyping) : ClientEvent;
 
-    public sealed record ObjectInstantMessageEvent(Guid? ObjectId, Guid OwnerId, bool IsGroupOwned, string ObjectName, string Text, bool IsAlert) : ClientEvent;
+    public sealed record ObjectInstantMessageEvent(Guid? ObjectId, Guid OwnerId, bool IsGroupOwned, string ObjectName, string Text, bool IsAlert) : ClientEvent
+    {
+        /// <summary>The object's slurl from the binary bucket, empty for older simulators.</summary>
+        public string Slurl { get; init; } = string.Empty;
+        public LlsdXml.Value? Metadata { get; init; }
+        public string? NoticeId { get; init; }
+        public LlsdXml.Value? NoticeData { get; init; }
+    }
 
     public sealed record DoNotDisturbMessageEvent(Guid SenderId, string SenderName, string Text) : ClientEvent;
 
@@ -42,6 +55,9 @@ namespace LibFopSLop.Client
 
         /// <summary>True when the destination is reachable only after raising the preferred maturity.</summary>
         public bool RequiresMaturityIncrease { get; init; }
+
+        /// <summary>True for IM_GODLIKE_LURE_USER, which the viewer auto-accepts and teleports to.</summary>
+        public bool Godlike { get; init; }
     }
 
     /// <summary>Published when a lure is auto-declined because this resident's access cannot enter the region.</summary>

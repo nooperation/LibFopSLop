@@ -78,15 +78,37 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             // MediaData and MediaLinkSharing are EQ-only blocks the viewer applies on top of the core fields.
-            var mediaType = string.Empty;
-            var mediaDescription = string.Empty;
-            var mediaLoop = (byte)0;
+            var mediaType = LegacyParcelMediaType;
+            var mediaDescription = LegacyParcelMediaDescription;
+            var mediaLoop = (byte)1;
+            var mediaWidth = 0;
+            var mediaHeight = 0;
             if (TryBlock(body, "MediaData", out var media) == true)
             {
                 mediaDescription = Text(media, "MediaDesc");
                 mediaType = Text(media, "MediaType");
+                mediaWidth = Int(media, "MediaWidth");
+                mediaHeight = Int(media, "MediaHeight");
                 mediaLoop = (byte)Int(media, "MediaLoop");
             }
+
+            string? mediaCurrentUrl = null;
+            bool? mediaAllowNavigate = null;
+            bool? mediaPreventCameraZoom = null;
+            float? mediaUrlTimeout = null;
+            if (TryBlock(body, "MediaLinkSharing", out var sharing) == true)
+            {
+                mediaCurrentUrl = Text(sharing, "MediaCurrentURL");
+                mediaAllowNavigate = Bool(sharing, "MediaAllowNavigate");
+                mediaPreventCameraZoom = Bool(sharing, "MediaPreventCameraZoom");
+                mediaUrlTimeout = Float(sharing, "MediaURLTimeout");
+            }
+
+            // LLParcel::unpackMessage treats the three limit fields as a set: all three present means new data.
+            var hasSeeAvs = data.Entries.ContainsKey("SeeAVs");
+            var hasAnyAvSounds = data.Entries.ContainsKey("AnyAVSounds");
+            var hasGroupAvSounds = data.Entries.ContainsKey("GroupAVSounds");
+            var hasNewParcelLimitData = hasSeeAvs && hasAnyAvSounds && hasGroupAvSounds;
 
             properties = new SimParcelProperties(requestResult, sequenceId, localId, ownerId, isGroupOwned, groupId, area,
                 parcelFlags, salePrice, name, description, musicUrl, mediaUrl, mediaId, passPrice, passHours, category,
@@ -115,7 +137,17 @@ namespace LibFopSLop.Protocol.Wire
                 RegionAllowEnvironmentOverride = allowEnvironmentOverride,
                 MediaType = mediaType,
                 MediaDescription = mediaDescription,
+                MediaWidth = mediaWidth,
+                MediaHeight = mediaHeight,
                 MediaLoop = mediaLoop,
+                MediaCurrentUrl = mediaCurrentUrl,
+                MediaAllowNavigate = mediaAllowNavigate,
+                MediaPreventCameraZoom = mediaPreventCameraZoom,
+                MediaUrlTimeout = mediaUrlTimeout,
+                SeeAvs = hasNewParcelLimitData ? Bool(data, "SeeAVs") : null,
+                AllowAnyAvSounds = hasNewParcelLimitData ? Bool(data, "AnyAVSounds") : null,
+                AllowGroupAvSounds = hasNewParcelLimitData ? Bool(data, "GroupAVSounds") : null,
+                HasNewParcelLimitData = hasNewParcelLimitData,
             };
             return true;
         }
@@ -130,11 +162,17 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var result = new SimParcelObjectOwner[rows.Count];
+            var extended = Blocks(body, "DataExtended");
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
                 result[index] = new SimParcelObjectOwner(Uuid(row, "OwnerID"), Bool(row, "IsGroupOwned"),
-                    Int(row, "Count"), Bool(row, "OnlineStatus"));
+                    Int(row, "Count"), Bool(row, "OnlineStatus"))
+                {
+                    MostRecentTimeStamp = extended is not null && index < extended.Count
+                        ? UInt(extended[index], "TimeStamp")
+                        : null,
+                };
             }
 
             owners = Array.AsReadOnly(result);
@@ -150,13 +188,22 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var rows = Blocks(body, "ReportData") ?? [];
+            var extended = Blocks(body, "DataExtended");
             var entries = new SimLandStatEntry[rows.Count];
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
+                var extra = extended is not null && index < extended.Count ? extended[index] : null;
                 entries[index] = new SimLandStatEntry(UInt(row, "TaskLocalID"), Uuid(row, "TaskID"),
                     Float(row, "LocationX"), Float(row, "LocationY"), Float(row, "LocationZ"), Float(row, "Score"),
-                    Text(row, "TaskName"), Text(row, "OwnerName"));
+                    Text(row, "TaskName"), Text(row, "OwnerName"))
+                {
+                    MostRecentTimeStamp = extra is null ? null : UInt(extra, "TimeStamp"),
+                    MonoScore = extra is null ? null : Float(extra, "MonoScore"),
+                    PublicUrls = extra is null ? null : Int(extra, "PublicURLs"),
+                    ParcelName = extra is null ? null : Text(extra, "ParcelName"),
+                    ScriptSize = extra is null ? null : Float(extra, "Size"),
+                };
             }
 
             report = new SimLandStatReport(UInt(request, "ReportType"), UInt(request, "RequestFlags"),
@@ -215,7 +262,7 @@ namespace LibFopSLop.Protocol.Wire
         {
             locations = new CoarseLocations(-1, -1, Array.Empty<CoarseAvatarLocation>());
             var rows = Blocks(body, "Location");
-            if (rows is null || rows.Count == 0 || rows.Count > maximumAvatars || TryBlock(body, "Index", out var index) == false)
+            if (rows is null || rows.Count > maximumAvatars || TryBlock(body, "Index", out var index) == false)
             {
                 return false;
             }
@@ -240,7 +287,8 @@ namespace LibFopSLop.Protocol.Wire
                     prey = location;
                 }
 
-                if (position != youIndex)
+                // The EQ handler treats the tracked target specially and omits it from the map rows as well as you.
+                if (position != youIndex && position != preyIndex)
                 {
                     avatars.Add(location);
                 }
@@ -338,6 +386,91 @@ namespace LibFopSLop.Protocol.Wire
                 default:
                     return false;
             }
+        }
+
+        /// <summary>Reads the EventQueueGet RemoveInventoryItem form for this agent.</summary>
+        internal static bool TryReadRemoveInventoryItemLlsd(LlsdXml.Value body, Guid agent, out IReadOnlyList<Guid> itemIds)
+        {
+            itemIds = Array.Empty<Guid>();
+            if (body is not LlsdXml.Map map
+                || Blocks(map, "AgentData") is not { Count: > 0 } agents
+                || Uuid(agents[0], "AgentID") != agent)
+            {
+                return false;
+            }
+
+            var rows = Blocks(map, "InventoryData") ?? [];
+            itemIds = Array.AsReadOnly(rows.Select(row => Uuid(row, "ItemID")).Where(id => id != Guid.Empty).ToArray());
+            return true;
+        }
+
+        /// <summary>Reads the EventQueueGet RemoveInventoryFolder form for this agent.</summary>
+        internal static bool TryReadRemoveInventoryFolderLlsd(LlsdXml.Value body, Guid agent, out IReadOnlyList<Guid> folderIds)
+        {
+            folderIds = Array.Empty<Guid>();
+            if (body is not LlsdXml.Map map
+                || Blocks(map, "AgentData") is not { Count: > 0 } agents
+                || Uuid(agents[0], "AgentID") != agent)
+            {
+                return false;
+            }
+
+            var rows = Blocks(map, "FolderData") ?? [];
+            folderIds = Array.AsReadOnly(rows.Select(row => Uuid(row, "FolderID")).Where(id => id != Guid.Empty).ToArray());
+            return true;
+        }
+
+        /// <summary>Reads the EventQueueGet RemoveInventoryObjects form for this agent.</summary>
+        internal static bool TryReadRemoveInventoryObjectsLlsd(LlsdXml.Value body, Guid agent, out IReadOnlyList<Guid> folderIds,
+            out IReadOnlyList<Guid> itemIds)
+        {
+            folderIds = Array.Empty<Guid>();
+            itemIds = Array.Empty<Guid>();
+            if (body is not LlsdXml.Map map
+                || Blocks(map, "AgentData") is not { Count: > 0 } agents
+                || Uuid(agents[0], "AgentID") != agent)
+            {
+                return false;
+            }
+
+            var folderRows = Blocks(map, "FolderData") ?? [];
+            var itemRows = Blocks(map, "ItemData") ?? [];
+            folderIds = Array.AsReadOnly(folderRows.Select(row => Uuid(row, "FolderID")).Where(id => id != Guid.Empty).ToArray());
+            itemIds = Array.AsReadOnly(itemRows.Select(row => Uuid(row, "ItemID")).Where(id => id != Guid.Empty).ToArray());
+            return true;
+        }
+
+        /// <summary>Reads the EventQueueGet SaveAssetIntoInventory form.</summary>
+        internal static bool TryReadSaveAssetIntoInventoryLlsd(LlsdXml.Value body, Guid agent, out SimInventoryAssetSaved saved)
+        {
+            saved = null!;
+            if (body is not LlsdXml.Map map
+                || Blocks(map, "AgentData") is not { Count: > 0 } agents
+                || Uuid(agents[0], "AgentID") != agent
+                || Blocks(map, "InventoryData") is not { Count: > 0 } rows)
+            {
+                return false;
+            }
+
+            saved = new SimInventoryAssetSaved(agent, Uuid(rows[0], "ItemID"), Uuid(rows[0], "NewAssetID"));
+            return saved.ItemId != Guid.Empty;
+        }
+
+        /// <summary>Reads the EventQueueGet MoveInventoryItem form for this agent.</summary>
+        internal static bool TryReadMoveInventoryItemsLlsd(LlsdXml.Value body, Guid agent, out SimInventoryMove[] moves)
+        {
+            moves = [];
+            if (body is not LlsdXml.Map map
+                || Blocks(map, "AgentData") is not { Count: > 0 } agents
+                || Uuid(agents[0], "AgentID") != agent)
+            {
+                return false;
+            }
+
+            var rows = Blocks(map, "InventoryData") ?? [];
+            moves = rows.Select(row => new SimInventoryMove(Uuid(row, "ItemID"), Uuid(row, "FolderID"), Text(row, "NewName")))
+                .Where(row => row.ItemId != Guid.Empty).ToArray();
+            return true;
         }
 
         private static bool TryBlock(LlsdXml.Value body, string name, out LlsdXml.Map block)

@@ -33,6 +33,11 @@ namespace LibFopSLop.Client
         Guid ExperienceId,
         DateTimeOffset ExpiresAt)
     {
+        /// <summary>
+        /// The region whose circuit delivered the prompt. The viewer replies to the sender host, which can be a
+        /// neighbour circuit rather than the region that owns the object.
+        /// </summary>
+        public ulong SenderRegionHandle { get; init; }
 
         public override string ToString()
         {
@@ -177,11 +182,30 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, text, dismiss: false, cancellationToken);
         }
 
+        /// <summary>
+        /// The viewer's Mute button: adds an OBJECT mute for the dialog's object and sends no ScriptDialogReply.
+        /// </summary>
+        public Task MuteDialogAsync(Guid requestId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
+            return _client.GetConnectedSession().MuteScriptDialogAsync(requestId, cancellationToken);
+        }
+
         /// <summary>Locally dismisses a pending dialog without sending a reply, matching the viewer's Ignore action.</summary>
         public Task DismissDialogAsync(Guid requestId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
             return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, null, dismiss: true, cancellationToken);
+        }
+
+        /// <summary>
+        /// The viewer's Mute button on a script question: adds an OBJECT mute for the task and drops every queued
+        /// question from the same source.
+        /// </summary>
+        public Task MuteRequestAsync(Guid requestId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
+            return _client.GetConnectedSession().MuteScriptQuestionAsync(requestId, cancellationToken);
         }
 
         /// <summary>Explicitly grants a requested subset, or denies with None. Completion means reliable reply queued, not script-confirmed consent.</summary>

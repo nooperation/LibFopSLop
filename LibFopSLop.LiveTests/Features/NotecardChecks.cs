@@ -61,6 +61,8 @@ namespace LibFopSLop.LiveTests.Features
                         throw new LiveCheckException("CopyInventoryNewNameMismatch");
                     }
 
+                    // ChangeInventoryItemFlags has no AIS-visible readback on this grid (probed on notecards and
+                    // landmarks), so live coverage stays offline-only; see docs/coverage-todos.md.
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
                         kind = "inventory-notecards",

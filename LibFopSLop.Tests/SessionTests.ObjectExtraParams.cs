@@ -146,9 +146,24 @@ namespace LibFopSLop.Tests
                 Assert.Equal(sculpt.TextureId, sculptConfirmed.ExtraParams!.Sculpt!.TextureId);
                 Assert.Equal(sculpt.SculptType, sculptConfirmed.ExtraParams!.Sculpt!.SculptType);
 
+                // Clearing the sculpt sends the parameter with InUse=false followed by the current ObjectShape.
+                var clearSculpt = client.Objects.ClearSculptAsync(s_objectId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 109, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
+                var clearRequest = await grid.Simulator.ExpectAsync(MessageId.ObjectExtraParams, token);
+                Assert.Equal((ushort)0x30, BinaryPrimitives.ReadUInt16LittleEndian(clearRequest.Body.AsSpan(37)));
+                Assert.Equal((byte)0, clearRequest.Body[39]);
+                var clearShape = await grid.Simulator.ExpectAsync(MessageId.ObjectShape, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(clearShape.Body.AsSpan(33)));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou,
+                        extraParams: new byte[] { 0 }));
+                Assert.Null((await clearSculpt).ExtraParams!.Sculpt);
+
                 var lightImageEdit = client.Objects.SetLightImageAsync(s_objectId, new ObjectLightImage(projectorTexture, direction), token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
+                grid.Simulator.Send(MessageId.ObjectProperties, 111, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
                 var lightImageRequest = await grid.Simulator.ExpectAsync(MessageId.ObjectExtraParams, token);
                 Assert.Equal((ushort)0x40, BinaryPrimitives.ReadUInt16LittleEndian(lightImageRequest.Body.AsSpan(37)));
                 Assert.Equal(28u, BinaryPrimitives.ReadUInt32LittleEndian(lightImageRequest.Body.AsSpan(40)));
@@ -157,7 +172,7 @@ namespace LibFopSLop.Tests
                     BinaryPrimitives.ReadSingleLittleEndian(lightImageRequest.Body.AsSpan(65)),
                     BinaryPrimitives.ReadSingleLittleEndian(lightImageRequest.Body.AsSpan(69))));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
+                grid.Simulator.Send(MessageId.ObjectUpdate, 112,
                     ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou,
                         extraParams: ExtraParamsBlob((ushort)SimExtraParamType.LightImage, SimMessages.EncodeLightImage(new SimLightImageParams(projectorTexture, direction)))));
                 var lightImageConfirmed = await lightImageEdit;

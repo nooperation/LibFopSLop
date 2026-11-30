@@ -175,6 +175,42 @@ namespace LibFopSLop.Tests
             Assert.False(SimMessages.TryReadSitResponse(body, out _));
         }
 
+        [Fact]
+        public async Task UnsolicitedAutoPilotSitResponseRunsTheApproachAndSendsAgentSit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var responses = client.Subscribe<AvatarSitResponseEvent>();
+            using var approaches = client.Subscribe<AvatarSitApproachReachedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var responseReader = responses.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var approachReader = approaches.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, Vector3.Zero, ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, _ => true);
+
+                // No SitOnAsync is pending: the server-initiated approval must drive the same autopilot path.
+                grid.Simulator.Send(MessageId.AvatarSitResponse, 105, SitResponseBody(s_objectId, autoPilot: true));
+                var response = await ExpectEventAsync<AvatarSitResponseEvent>(responseReader, item => item.ObjectId == s_objectId);
+                Assert.True(response.AutoPilot);
+                var approached = await ExpectEventAsync<AvatarSitApproachReachedEvent>(approachReader, item => item.ObjectId == s_objectId);
+                Assert.Equal(Vector3.Zero, approached.Target);
+                var sit = await grid.Simulator.ExpectAsync(MessageId.AgentSit, token);
+                Assert.Equal(GridFixture.Agent, new Guid(sit.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(sit.Body.AsSpan(16, 16), bigEndian: true));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] SitResponseBody(Guid objectId, bool autoPilot = false)
         {
             const int GuidSize = 16;
@@ -185,13 +221,13 @@ namespace LibFopSLop.Tests
             return body;
         }
 
-        private static byte[] SeatedAvatarBody(Guid agentId, uint parentId, Vector3? position = null)
+        private static byte[] SeatedAvatarBody(Guid agentId, uint parentId, Vector3? position = null, byte localId = 42)
         {
             const int ObjectMotionOffset = 52;
             const int CollisionPlaneSize = 16;
             const int AvatarMotionSize = 76;
             const int ObjectParentOffset = 112;
-            var original = ObjectFull(42, agentId, position ?? new Vector3(0, 0, 0.5f), ObjectFlags.None);
+            var original = ObjectFull(localId, agentId, position ?? new Vector3(0, 0, 0.5f), ObjectFlags.None);
             var body = new byte[original.Length + CollisionPlaneSize];
             original.AsSpan(0, ObjectMotionOffset).CopyTo(body);
             original.AsSpan(ObjectMotionOffset).CopyTo(body.AsSpan(ObjectMotionOffset + CollisionPlaneSize));

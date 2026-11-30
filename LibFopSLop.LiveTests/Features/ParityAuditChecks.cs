@@ -263,10 +263,20 @@ namespace LibFopSLop.LiveTests.Features
             {
                 using var notified = client.Subscribe<InventoryItemNotifiedEvent>();
                 await using var notifyReader = notified.ReadAllAsync(token).GetAsyncEnumerator(token);
+                using var refreshed = client.Subscribe<InventoryItemRefreshedEvent>(capacity: 8);
+                await using var refreshReader = refreshed.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var item = await client.Inventory.CreateItemAsync(folder.Id, name, string.Empty, assetType: 2, inventoryType: 2,
                     transactionId: Guid.NewGuid(), nextOwnerMask: 0x7FFFFFFF, inventorySubtype: 0, cancellationToken: token);
                 created = item.Id;
                 var notification = await ReadAsync(notifyReader, update => update.ItemId == item.Id, TimeSpan.FromSeconds(20), token);
+                // The legacy notification schedules the viewer's AIS item fetch; its typed event carries the
+                // fields the old UDP template omits (UpdateCreateInventoryItem and BulkUpdateInventory both do this).
+                var refreshedItem = await ReadAsync(refreshReader, update => update.Item.Item.Id == item.Id, TimeSpan.FromSeconds(20), token);
+                if (refreshedItem.Item.Item.Name != name || refreshedItem.Item.Item.ParentId != folder.Id)
+                {
+                    throw new LiveCheckException("GenericInventoryAisRefreshMismatch");
+                }
+
                 var details = await client.Inventory.FetchItemDetailsAsync(item.Id, InventorySource.Personal, token);
                 if (details.Item.Name != name || item.ParentId != folder.Id || notification.Name != name
                     || notification.FolderId != folder.Id || notification.SimApproved == false)

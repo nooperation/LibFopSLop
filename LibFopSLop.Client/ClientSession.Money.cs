@@ -94,11 +94,15 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var baseline = GetObservedMoneyBalance()?.PacketSequence;
+            var baseline = GetObservedMoneyBalance();
+            var baselineSequence = baseline is not null && _moneyBalanceGeneration == _regionCircuitGeneration
+                ? baseline.PacketSequence
+                : (uint?)null;
             var body = SimMessages.RequestMoneyBalance(_login!.Agent, _login.Session);
-            var sent = _circuit.Send(MessageId.MoneyBalanceRequest, body, true, true, Now);
+            var sent = _circuit.Send(MessageId.MoneyBalanceRequest, body, true, true, Now, maxRetries: 6);
             _objectPackets.Add(sent);
-            query.Completion.TrySetResult(baseline);
+            _moneyBalanceGeneration = _regionCircuitGeneration;
+            query.Completion.TrySetResult(baselineSequence);
         }
 
         private void ObserveMoneyBalance(Packet packet)
@@ -113,15 +117,8 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            // Packet sequences are circuit-scoped; a region change restarts them, so only filter duplicates
-            // within the current circuit while keeping the last observed balance.
-            var previous = GetObservedMoneyBalance();
-            if (previous is not null && _moneyBalanceGeneration == _regionCircuitGeneration
-                && unchecked((int)(packet.Sequence - previous.PacketSequence)) <= 0)
-            {
-                return;
-            }
-            _moneyBalanceGeneration = _regionCircuitGeneration;
+            // The viewer applies every MoneyBalanceReply and has no packet-sequence filter; reliable duplicate
+            // suppression happens at the circuit, and reordered but valid replies still update the balance.
             MoneyTransaction? transaction = null;
             if (reply.Transaction is { } details)
             {

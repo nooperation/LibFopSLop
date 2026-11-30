@@ -119,7 +119,9 @@ namespace LibFopSLop.Client
 
             var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yawRadians);
             var pitch = Quaternion.CreateFromAxisAngle(Vector3.Normalize(pitchAxis), pitchRadians);
-            var next = Quaternion.Normalize(current * yaw * pitch);
+            // LLQuaternion's a*b is Hamilton b*a, so the viewer's mSpinRotation * yaw * pitch applies the deltas
+            // about world axes after the current rotation. Concatenate(q1, q2) rotates by q1 and then q2.
+            var next = Quaternion.Normalize(Quaternion.Concatenate(Quaternion.Concatenate(current, yaw), pitch));
             _spinRotations[objectId] = next;
             var login = _login!;
             return SendSpinAndReturnAsync(login, objectId, next, token);

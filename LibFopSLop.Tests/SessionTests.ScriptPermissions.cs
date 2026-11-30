@@ -62,6 +62,50 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task MutingAScriptQuestionMutesTheTaskAndDropsPendingQuestions()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var questions = client.Subscribe<ScriptPermissionRequestEvent>();
+            using var closed = client.Subscribe<ScriptPermissionRequestClosedEvent>();
+            await using var reader = questions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var closedReader = closed.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var objectId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 105,
+                    ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                var first = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
+                // A second question from the same task is also pending and must be purged.
+                grid.Simulator.Send(MessageId.ScriptQuestion, 106,
+                    ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TakeControls), PacketFlags.Reliable);
+                var second = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
+                Assert.Equal(2, client.Scripts.PendingPermissions.Count);
+
+                await client.Scripts.MuteRequestAsync(first.Id, token);
+                var mute = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(objectId, new Guid(mute.Body.AsSpan(32, 16), bigEndian: true));
+                var closedCodes = new Dictionary<Guid, string>();
+                while (closedCodes.Count < 2)
+                {
+                    Assert.True(await closedReader.MoveNextAsync());
+                    closedCodes[closedReader.Current.RequestId] = closedReader.Current.Code;
+                }
+
+                Assert.Equal("Muted", closedCodes[first.Id]);
+                Assert.Equal("Muted", closedCodes[second.Id]);
+                Assert.Empty(client.Scripts.PendingPermissions);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptAnswerOptionsMuteTheObjectAfterTheReply()
         {
             using var deadline = Watchdog();

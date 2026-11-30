@@ -1,6 +1,7 @@
 using System.Text.Json;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.LiveTests.Features
 {
@@ -26,6 +27,7 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("GestureCreatedWithWrongTypes");
             }
 
+            var activated = false;
             try
             {
                 var probe = new GestureFile(255, 0, "libfopslop" + nonce, string.Empty, [new GestureChatStep("/libfopslop " + nonce)]);
@@ -42,6 +44,33 @@ namespace LibFopSLop.LiveTests.Features
                     throw new LiveCheckException("GestureSaveBytesMismatch");
                 }
 
+                // Activate through the outfit, verify the COF link is the persistent active state, save the active
+                // gesture (the library re-sends ActivateGestures with the new asset), then deactivate.
+                await client.Appearance.SetGestureActiveAsync(created.Id, true, token);
+                activated = true;
+                var activeOutfit = await client.Appearance.FetchCurrentOutfitAsync(token);
+                if (activeOutfit.Links.Any(link => link.IsFolderLink == false && link.TargetId == created.Id) == false)
+                {
+                    throw new LiveCheckException("GestureActivationCofLinkMissing");
+                }
+
+                var activeProbe = new GestureFile(255, 0, "libfopslop2" + nonce, string.Empty,
+                    [new GestureChatStep("/libfopslop2 " + nonce)]);
+                var activeAssetId = await client.Inventory.SaveGestureAsync(created.Id, activeProbe, token);
+                var savedActive = await client.Inventory.GetGestureAsync(created.Id, token);
+                if (savedActive.AssetId != activeAssetId || savedActive.Gesture.Trigger != activeProbe.Trigger)
+                {
+                    throw new LiveCheckException("ActiveGestureSaveReadbackMismatch");
+                }
+
+                await client.Appearance.SetGestureActiveAsync(created.Id, false, token);
+                activated = false;
+                var inactiveOutfit = await client.Appearance.FetchCurrentOutfitAsync(token);
+                if (inactiveOutfit.Links.Any(link => link.IsFolderLink == false && link.TargetId == created.Id) == true)
+                {
+                    throw new LiveCheckException("GestureDeactivationCofLinkRemains");
+                }
+
                 // Byte-identical re-upload of a real grid asset proves the encoder was never the variable.
                 var realAssetId = await client.Inventory.SaveGestureAssetAsync(created.Id, original.Asset, token);
                 var realUploaded = await client.Inventory.GetGestureAssetAsync(created.Id, token);
@@ -53,15 +82,28 @@ namespace LibFopSLop.LiveTests.Features
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     kind = "gesture-save",
-                    code = "GestureCreatedSavedAndReadBack",
+                    code = "GestureCreatedSavedActivatedReactivatedAndDeactivated",
                     itemId = created.Id,
                     probeAssetId,
+                    activeAssetId,
                     realAssetId,
                     bytes = original.Asset.Length,
                 }));
             }
             finally
             {
+                if (activated == true)
+                {
+                    using var deactivate = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    try
+                    {
+                        await client.Appearance.SetGestureActiveAsync(created.Id, false, deactivate.Token);
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or GridException or ObjectException)
+                    {
+                    }
+                }
+
                 await client.Inventory.TrashItemAsync(created.Id, token);
             }
         }

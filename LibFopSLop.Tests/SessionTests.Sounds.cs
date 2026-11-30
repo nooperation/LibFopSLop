@@ -34,24 +34,109 @@ namespace LibFopSLop.Tests
 
                 using var attachedEvents = client.Subscribe<AttachedSoundEvent>();
                 await using var attachedReader = attachedEvents.ReadAllAsync(token).GetAsyncEnumerator(token);
+                // Attached sound state is stored on an observed object, as LLViewerObject::setAttachedSound does.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == s_objectId), token);
                 grid.Simulator.Send(MessageId.AttachedSound, 106,
                     AttachedSoundBody(soundId, s_objectId, owner, 1.25f, 1), PacketFlags.None);
                 var attached = await ExpectEventAsync<AttachedSoundEvent>(attachedReader, item => item.Sound.ObjectId == s_objectId);
                 Assert.Equal(owner, attached.Sound.OwnerId);
                 Assert.Equal(1.25f, attached.Sound.Gain);
                 Assert.Equal(1, attached.Sound.Flags);
+                var soundState = Assert.Single(client.Objects.GetObserved(), item => item.Id == s_objectId);
+                Assert.Equal((soundId, owner, 1.25f, (byte)1),
+                    (soundState.AttachedSoundId, soundState.AttachedSoundOwnerId, soundState.AttachedSoundGain, soundState.AttachedSoundFlags));
 
                 using var gainEvents = client.Subscribe<AttachedSoundGainChangedEvent>();
                 await using var gainReader = gainEvents.ReadAllAsync(token).GetAsyncEnumerator(token);
                 grid.Simulator.Send(MessageId.AttachedSoundGainChange, 107, AttachedGainBody(s_objectId, 0.5f), PacketFlags.None);
                 var gain = await ExpectEventAsync<AttachedSoundGainChangedEvent>(gainReader, item => item.Change.ObjectId == s_objectId);
                 Assert.Equal(0.5f, gain.Change.Gain);
+                Assert.Equal(0.5f, client.Objects.GetObserved().Single(item => item.Id == s_objectId).AttachedSoundGain);
+
+                // A null sound id is a stop and clears the stored loop.
+                grid.Simulator.Send(MessageId.AttachedSound, 109,
+                    AttachedSoundBody(Guid.Empty, s_objectId, owner, 0f, 0), PacketFlags.None);
+                await ExpectEventAsync<AttachedSoundEvent>(attachedReader, item => item.Sound.ObjectId == s_objectId && item.Sound.SoundId == Guid.Empty);
+                Assert.Equal(Guid.Empty, client.Objects.GetObserved().Single(item => item.Id == s_objectId).AttachedSoundId);
 
                 using var preloads = client.Subscribe<SoundPreloadRequestedEvent>();
                 await using var preloadReader = preloads.ReadAllAsync(token).GetAsyncEnumerator(token);
                 grid.Simulator.Send(MessageId.PreloadSound, 108, PreloadBody([(soundId, s_objectId, owner)]), PacketFlags.None);
                 var preload = await ExpectEventAsync<SoundPreloadRequestedEvent>(preloadReader, item => item.Sounds.Count == 1);
                 Assert.Equal(soundId, preload.Sounds[0].SoundId);
+
+                // A muted owner and an unknown object are skipped; the audible row still preloads.
+                await client.Chat.AddServerMuteAsync(owner, "Owner", ObjectMuteType.Agent, 0, token);
+                await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                var secondObject = Guid.NewGuid();
+                var secondOwner = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110,
+                    ObjectFull(44, secondObject, new Vector3(121, 131, 25), ObjectFlags.None));
+                await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == secondObject), token);
+                grid.Simulator.Send(MessageId.PreloadSound, 111,
+                    PreloadBody([(soundId, s_objectId, owner), (soundId, Guid.NewGuid(), owner), (soundId, secondObject, secondOwner)]),
+                    PacketFlags.None);
+                var filtered = await ExpectEventAsync<SoundPreloadRequestedEvent>(preloadReader, item => item.Sounds.Count == 1);
+                Assert.Equal(secondObject, filtered.Sounds[0].ObjectId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SoundTriggersFromMatureRegionsRespectAgentMaturity()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var triggers = client.Subscribe<SoundTriggeredEvent>();
+            await using var reader = triggers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var soundId = Guid.NewGuid();
+            var owner = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token, simAccess: 21);
+                // Teen/unspecified access cannot hear a mature region, but an unknown handle stays permissive.
+                grid.Simulator.Send(MessageId.SoundTrigger, 105,
+                    SoundTriggerBody(soundId, owner, Guid.NewGuid(), Guid.Empty, GridFixture.RegionHandle, new Vector3(1, 2, 3), 1),
+                    PacketFlags.None);
+                grid.Simulator.Send(MessageId.SoundTrigger, 106,
+                    SoundTriggerBody(soundId, owner, Guid.NewGuid(), Guid.Empty, 0, new Vector3(1, 2, 3), 1),
+                    PacketFlags.None);
+                var heard = await ExpectEventAsync<SoundTriggeredEvent>(reader, _ => true);
+                Assert.Equal(0UL, heard.Sound.RegionHandle);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SoundTriggersFromMatureRegionsReachMatureAgents()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var login = new LibFopSLop.Protocol.Http.LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
+                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { AgentAccessMax = "A", AgentRegionAccess = "M" };
+            await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
+            using var triggers = client.Subscribe<SoundTriggeredEvent>();
+            await using var reader = triggers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var soundId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token, simAccess: 21);
+                grid.Simulator.Send(MessageId.SoundTrigger, 105,
+                    SoundTriggerBody(soundId, Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, GridFixture.RegionHandle, new Vector3(1, 2, 3), 1),
+                    PacketFlags.None);
+                var heard = await ExpectEventAsync<SoundTriggeredEvent>(reader, item => item.Sound.SoundId == soundId);
+                Assert.Equal(GridFixture.RegionHandle, heard.Sound.RegionHandle);
             }
             finally
             {
@@ -133,6 +218,56 @@ namespace LibFopSLop.Tests
             BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(80), position.Z);
             BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(84), gain);
             return body;
+        }
+
+        [Fact]
+        public async Task AttachedSoundForAnUnobservedObjectIsPostponedThenAppliedOrExpires()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var soundId = Guid.Parse("bbbb2222-3333-4444-5555-666666666666");
+            var owner = Guid.Parse("bbbb2222-3333-4444-5555-777777777777");
+            var lateObject = Guid.Parse("bbbb2222-3333-4444-5555-888888888888");
+            var expiredObject = Guid.Parse("bbbb2222-3333-4444-5555-999999999999");
+            using var attachedEvents = client.Subscribe<AttachedSoundEvent>();
+            await using var attachedReader = attachedEvents.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.AttachedSound, 104,
+                    AttachedSoundBody(soundId, lateObject, owner, 0.75f, 0), PacketFlags.None);
+                Assert.DoesNotContain(client.Objects.GetObserved(), item => item.Id == lateObject);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
+                    ObjectFull(43, lateObject, new Vector3(10, 10, 10), ObjectFlags.None));
+                var applied = await ExpectEventAsync<AttachedSoundEvent>(attachedReader, item => item.Sound.ObjectId == lateObject);
+                Assert.Equal(soundId, applied.Sound.SoundId);
+                Assert.Equal(soundId, client.Objects.GetObserved().Single(item => item.Id == lateObject).AttachedSoundId);
+
+                // Postponed sounds expire after the viewer's 15-second maximum play delay.
+                grid.Simulator.Send(MessageId.AttachedSound, 106,
+                    AttachedSoundBody(soundId, expiredObject, owner, 0.75f, 0), PacketFlags.None);
+                grid.Simulator.Send(MessageId.StartPingCheck, 107, [5, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                grid.Clock.Advance(TimeSpan.FromSeconds(16));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
+                    ObjectFull(44, expiredObject, new Vector3(20, 20, 20), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.StartPingCheck, 109, [6, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                using var noSound = new CancellationTokenSource();
+                await using var absence = attachedEvents.ReadAllAsync(noSound.Token).GetAsyncEnumerator(noSound.Token);
+                var pending = absence.MoveNextAsync().AsTask();
+                await Task.Delay(TimeSpan.FromMilliseconds(100), token);
+                Assert.False(pending.IsCompleted);
+                noSound.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                Assert.Equal(Guid.Empty, client.Objects.GetObserved().Single(item => item.Id == expiredObject).AttachedSoundId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
         }
 
         private static byte[] AttachedSoundBody(Guid soundId, Guid objectId, Guid ownerId, float gain, byte flags)

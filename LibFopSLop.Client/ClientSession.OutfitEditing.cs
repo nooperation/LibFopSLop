@@ -1,6 +1,7 @@
 using System.Text;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
@@ -94,6 +95,109 @@ namespace LibFopSLop.Client
                 var next = active ? current.Append(OutfitEntry.FromItem(item, item.Name, item.Description)) : current.Where(entry => entry.TargetId != itemId || entry.IsFolder);
                 return OutfitComposition.Normalize(next);
             }, token);
+        }
+
+        /// <summary>
+        /// The active gestures the login response listed (llstartup.cpp:2360-2390). The list is a session-start
+        /// snapshot; a gesture activated through the outfit API is instead visible as a gesture link in the COF.
+        /// </summary>
+        public IReadOnlyList<LoginGesture> GetLoginActiveGestures()
+        {
+            return _login?.Gestures ?? Array.Empty<LoginGesture>();
+        }
+
+        /// <summary>
+        /// Saving an active gesture's asset makes the viewer reload it and inform the server with ActivateGestures
+        /// carrying the new asset (llgesturemgr.cpp:497-513, llpreviewgesture.cpp:1028-1040). The library tracks
+        /// active state through the login rows and the COF gesture links.
+        /// </summary>
+        private async Task ReactivateSavedGestureAsync(Guid itemId, Guid assetId, CancellationToken token)
+        {
+            if (assetId == Guid.Empty || _login is not { } login)
+            {
+                return;
+            }
+
+            var active = login.Gestures?.Any(gesture => gesture.ItemId == itemId) == true;
+            if (active == false)
+            {
+                try
+                {
+                    var outfit = await FetchCurrentOutfitAsync(token).ConfigureAwait(false);
+                    active = outfit.Links.Any(link => link.IsFolderLink == false && link.TargetId == itemId);
+                }
+                catch (Exception error) when (error is GridException or InvalidOperationException or ObjectException)
+                {
+                    return;
+                }
+            }
+
+            if (active == false)
+            {
+                return;
+            }
+
+            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session, [(itemId, (Guid?)assetId)]))
+            {
+                await QueueOutfitPacketAsync(new OutfitPacket(MessageId.ActivateGestures, body), token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Attaches one inventory object at a chosen attachment point with RezMultipleAttachmentsFromInv. The viewer
+        /// queues these through LLAttachmentsMgr and sets ATTACHMENT_ADD when the point already has an occupant
+        /// (llinventorybridge.cpp:7340-7355; llattachmentsmgr.cpp:143-235). A link row wears its base object and an
+        /// item already worn is ignored (llinventorybridge.cpp:7290-7298,7315).
+        /// </summary>
+        public async Task AttachInventoryObjectAsync(Guid itemId, byte attachmentPoint, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var details = await FetchAttachmentDetailsAsync(itemId, token).ConfigureAwait(false);
+            var targetId = details.Item.Id;
+            if (FindAttachedLocalId(targetId) is not null)
+            {
+                return;
+            }
+            if (details.Item.AssetType != InventoryAis.Object || details.Item.InventoryType != InventoryAis.Object)
+            {
+                throw new ObjectException("AttachmentRequiresInventoryObject", itemId);
+            }
+            if (details.OwnerId is not { } owner || owner == Guid.Empty
+                || details.GroupMask is null || details.EveryoneMask is null || details.NextOwnerMask is null)
+            {
+                throw new ObjectException("AttachmentPermissionsUnavailable", itemId);
+            }
+
+            var login = _login ?? throw new InvalidOperationException("Attaching requires a ready session.");
+            var attachment = new InventoryAttachment(targetId, owner, details.Item.Flags ?? 0,
+                unchecked((int)details.GroupMask.Value), unchecked((int)details.EveryoneMask.Value),
+                unchecked((int)details.NextOwnerMask.Value), details.Item.Name, details.Item.Description)
+            {
+                AttachmentPoint = attachmentPoint,
+            };
+            await QueueObjectPacketAsync(MessageId.RezMultipleAttachmentsFromInv,
+                SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment), token)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Reads the item an attach request names, following one inventory link to its base object. The packet uses
+        /// the base item's id, permissions, name, and description because the viewer looks the linked UUID up in
+        /// gInventory (llinventorybridge.cpp:7290,7315; llattachmentsmgr.cpp:199-215).
+        /// </summary>
+        private async Task<InventoryItemDetails> FetchAttachmentDetailsAsync(Guid itemId, CancellationToken token)
+        {
+            var map = await FetchOutfitItemMapAsync(itemId, token).ConfigureAwait(false);
+            if (InventoryAis.Field(map, "linked_id") is not null)
+            {
+                map = await FetchOutfitItemMapAsync(InventoryAis.Id(map, "linked_id"), token).ConfigureAwait(false);
+                if (InventoryAis.Field(map, "linked_id") is not null)
+                {
+                    throw InventoryAis.Invalid();
+                }
+            }
+
+            return InventoryAis.ReadDetails(InventoryAis.ReadItem(map), map);
         }
 
         public Task<OutfitChangeResult> AddOutfitItemAsync(Guid id, bool replace, CancellationToken token)

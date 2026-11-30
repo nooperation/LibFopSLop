@@ -25,6 +25,9 @@ namespace LibFopSLop.Client
             private bool _flying;
 
             public bool Flying => _flying;
+            /// <summary>RenderFarClip equivalent sent as AgentUpdate.Far; the viewer default is 256 m.</summary>
+            public float DrawDistance => _drawDistance;
+            private float _drawDistance = 256f;
             private bool _repeatNeutral;
             private TimeSpan? _controlsExpire;
             private TimeSpan _headingUpdated;
@@ -72,6 +75,13 @@ namespace LibFopSLop.Client
             {
                 var request = new ChangeMotion(MotionCommand.UpdateState, MovementControls.None, null, false, token,
                     new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { State = state, Flags = flags };
+                return QueueMotionRequest(request);
+            }
+
+            public Task SetDrawDistanceAsync(float meters, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.UpdateDrawDistance, MovementControls.None, null, false, token,
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { DrawDistance = meters };
                 return QueueMotionRequest(request);
             }
 
@@ -162,6 +172,11 @@ namespace LibFopSLop.Client
                     case MotionCommand.UpdateState:
                         _renderState = request.State;
                         _agentFlags = request.Flags;
+                        SendAgentUpdate(login, movement, false);
+                        request.Completion.TrySetResult();
+                        return;
+                    case MotionCommand.UpdateDrawDistance:
+                        _drawDistance = request.DrawDistance;
                         SendAgentUpdate(login, movement, false);
                         request.Completion.TrySetResult();
                         return;
@@ -321,7 +336,7 @@ namespace LibFopSLop.Client
                 }
 
                 var position = session._avatarPosition ?? movement.Position;
-                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, position, forward, controls, _renderState, _agentFlags), reliable, true, now);
+                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, position, forward, controls, _renderState, _agentFlags, _drawDistance), reliable, true, now);
                 var active = _heldControls != MovementControls.None || _repeatNeutral;
                 _nextAgentUpdate = now + (active ? s_tickInterval : TimeSpan.FromSeconds(1));
             }

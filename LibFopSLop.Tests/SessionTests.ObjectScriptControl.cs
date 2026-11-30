@@ -17,8 +17,9 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             var itemId = new Guid("12340000-0000-0000-0000-000000000001");
+            var itemMask = operation == "reject" ? 0u : uint.MaxValue;
             grid.TaskInventoryHandler = (_, _) => Task.FromResult(GridFixture.Ok(
-                $"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{TaskInventoryItemXml(s_objectId, "lsltext")}</array></map></llsd>"));
+                $"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{TaskInventoryItemXml(s_objectId, "lsltext", ownerMask: itemMask)}</array></map></llsd>"));
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var objects = client.Subscribe<ObjectChangedEvent>();
             using var resets = client.Subscribe<ObjectScriptResetRequestedEvent>();
@@ -34,12 +35,11 @@ namespace LibFopSLop.Tests
                     ? client.Objects.RequestScriptResetAsync(s_objectId, itemId, token)
                     : client.Objects.SetScriptRunningAsync(s_objectId, itemId, running, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                var ownerMask = operation == "reject" ? 0u : uint.MaxValue;
-                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", ownerMask: ownerMask));
+                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
                 if (operation == "reject")
                 {
                     var error = await Assert.ThrowsAsync<ObjectException>(async () => await request);
-                    Assert.Equal("ObjectNotModifiable", error.Code);
+                    Assert.Equal("ObjectScriptNotModifiable", error.Code);
                     return;
                 }
 

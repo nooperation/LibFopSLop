@@ -41,6 +41,43 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData(HttpStatusCode.Gone, 410)]
+        [InlineData(HttpStatusCode.Forbidden, 403)]
+        public async Task AisChildResourceAnswersDoNotRefreshTheCapabilitySeed(HttpStatusCode status, int expected)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            var folder = Guid.NewGuid();
+            grid.InventoryHandler = (request, _) =>
+            {
+                requests++;
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal($"/inventory/category/{folder:D}/children", request.RequestUri!.AbsolutePath);
+                Assert.Equal("?depth=0", request.RequestUri.Query);
+                return Task.FromResult(new HttpResponseMessage(status));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var error = await Assert.ThrowsAsync<GridException>(() =>
+                    client.Inventory.FetchFolderAsync(folder, InventorySource.Personal, token));
+                Assert.Equal(GridErrorCode.HttpFailure, error.Code);
+                Assert.Equal(expected, error.HttpStatus);
+                // AIS answers 410 for a deleted item/category and 403 for an over-limit folder; neither means the
+                // capability URL expired (llaisapi.cpp:886-940), so the seed must not be fetched again.
+                Assert.Equal(1, requests);
+                Assert.Equal(1, grid.SeedRequests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task FailedSeedRefreshPublishesDiagnosticsAndPreservesTheError()
         {

@@ -57,6 +57,44 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task BulkDisplayNamesFallBackToLegacyNamesForBadIds()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var resolvedId = new Guid("11111111-1111-1111-1111-111111111111");
+            var unresolvedId = new Guid("22222222-2222-2222-2222-222222222222");
+            grid.LookupHandler = (_, _) => Task.FromResult(GridFixture.Ok($"""
+                <llsd><map>
+                <key>agents</key><array><map><key>id</key><uuid>{resolvedId:D}</uuid>
+                <key>username</key><string>resolved.user</string>
+                <key>display_name</key><string>Resolved User</string></map></array>
+                <key>bad_ids</key><array><uuid>{unresolvedId:D}</uuid></array>
+                </map></llsd>
+                """));
+            await using var client = grid.CreateClient(enableDisplayNames: true);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var resolving = client.Names.GetManyAsync([resolvedId, unresolvedId], token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.UUIDNameRequest, token);
+                Assert.Equal(1, request.Body[0]);
+                Assert.Equal(unresolvedId, new Guid(request.Body.AsSpan(1, 16), bigEndian: true));
+                grid.Simulator.Send(MessageId.UUIDNameReply, 130,
+                    NameReplyBody([(unresolvedId, "Legacy", "Resident")]), PacketFlags.Reliable);
+                var names = await resolving;
+                Assert.Equal(2, names.Count);
+                Assert.Equal((resolvedId, "Resolved User"), (names[0].AgentId, names[0].DisplayName));
+                Assert.Equal((unresolvedId, "legacy.resident", "Legacy Resident"),
+                    (names[1].AgentId, names[1].Username, names[1].DisplayName));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task NameResolutionTimesOutWhenTheSimulatorNeverAnswers()
         {
             using var deadline = Watchdog();

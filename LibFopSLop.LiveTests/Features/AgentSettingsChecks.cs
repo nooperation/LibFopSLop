@@ -8,6 +8,22 @@ namespace LibFopSLop.LiveTests.Features
     {
         public static async Task RunAsync(SecondLifeClient client, CancellationToken token)
         {
+            // The login response carries three category/notification tables the viewer requests as options.
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "agent-settings",
+                code = "LoginCategoryTablesRead",
+                eventCategories = client.Agent.EventCategories.Count,
+                eventNotifications = client.Agent.EventNotifications.Count,
+                classifiedCategories = client.Agent.ClassifiedCategories.Count,
+                firstClassifiedCategory = client.Agent.ClassifiedCategories.FirstOrDefault()?.Name,
+            }));
+            if (client.Agent.EventCategories.Count == 0 || client.Agent.ClassifiedCategories.Count == 0
+                || client.Agent.ClassifiedCategories.All(category => category.Name.Length == 0))
+            {
+                throw new LiveCheckException("LoginCategoryTablesMissing");
+            }
+
             // Language is the safe write here: the grid stores it per account and the viewer only mirrors it locally.
             await client.Agent.SetLanguageAsync("en", false, token);
             Console.WriteLine(JsonSerializer.Serialize(new { kind = "agent-settings", code = "AgentLanguageAccepted" }));

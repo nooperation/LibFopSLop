@@ -51,5 +51,6 @@ namespace LibFopSLop.Client
         Approach,
         ReleaseApproach,
         UpdateState,
+        UpdateDrawDistance,
     }
 }

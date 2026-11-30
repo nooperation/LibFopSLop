@@ -20,6 +20,7 @@ namespace LibFopSLop.LiveTests.Features
                     state_entry()
                     {
                         llListen(channel, "", "{{recipient.Avatar.Id:D}}", "");
+                        llListen(-19385722, "", "{{recipient.Avatar.Id:D}}", "");
                         llDialog("{{recipient.Avatar.Id:D}}", "{{nonce}}", ["Skip", "Choose"], channel);
                     }
                     listen(integer receivedChannel, string name, key id, string text)
@@ -96,6 +97,42 @@ namespace LibFopSLop.LiveTests.Features
                 {
                     throw new LiveCheckException("ScriptDialogWorkflowTimeout");
                 }
+            }
+
+            // The viewer's chat bar sends negative-channel chat as ScriptDialogReply with ObjectID=agent
+            // (llfloaterimnearbychat.cpp:975-990); a script listen on that channel proves the server routed it.
+            using var channelDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var channelStop = CancellationTokenSource.CreateLinkedTokenSource(token, channelDeadline.Token);
+            try
+            {
+                var text = "LibFopSLop channel " + nonce;
+                await recipient.Chat.SendNearbyAsync(text, NearbyChatKind.Normal, -19385722, channelStop.Token);
+                var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+                var expected = $"{nonce} 3 {recipient.Avatar.Id:D} [{encoded}]";
+                var confirmed = false;
+                await foreach (var message in messages.ReadAllAsync(channelStop.Token))
+                {
+                    if (message.ObjectId == objectId && message.OwnerId == owner.Avatar.Id && message.Text == expected)
+                    {
+                        confirmed = true;
+                        break;
+                    }
+                }
+                if (confirmed == false)
+                {
+                    throw new LiveCheckException("ScriptDialogNegativeChannelObserverEnded");
+                }
+
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "script-dialog",
+                    code = "ScriptConfirmedNegativeChannelChat",
+                    objectId,
+                }));
+            }
+            catch (OperationCanceledException) when (channelDeadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+                throw new LiveCheckException("ScriptDialogNegativeChannelTimeout");
             }
         }
 

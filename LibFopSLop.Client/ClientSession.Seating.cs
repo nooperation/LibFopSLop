@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -30,6 +31,7 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly SemaphoreSlim _seatRequests = new(1, 1);
+        private int _sitRequestInFlight;
 
         public async Task<SceneEntity> SitOnObjectAsync(
             Guid objectId,
@@ -41,16 +43,18 @@ namespace LibFopSLop.Client
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             await _seatRequests.WaitAsync(regionStop.Token).ConfigureAwait(false);
+            Volatile.Write(ref _sitRequestInFlight, 1);
             try
             {
                 var state = await Objects.GetStateAsync(objectId, regionStop.Token).ConfigureAwait(false);
                 // A seated avatar can be parented to the picked part or, on some servers, to its linkset root.
                 var seatParents = new HashSet<uint> { state.LocalId };
                 var seatObjects = new HashSet<Guid> { objectId };
-                if (state.ParentLocalId != 0 && Objects.TryGetRoot(objectId, out var seatRoot) == true)
+                var seatRoot = Objects.TryGetRoot(objectId, out var foundRoot) == true ? foundRoot : state;
+                if (state.ParentLocalId != 0 && Objects.TryGetRoot(objectId, out var seatRootLink) == true)
                 {
-                    seatParents.Add(seatRoot.LocalId);
-                    seatObjects.Add(seatRoot.Id);
+                    seatParents.Add(seatRootLink.LocalId);
+                    seatObjects.Add(seatRootLink.Id);
                 }
                 using var approvals = subscribeApprovals();
                 using var avatars = subscribeAvatars();
@@ -65,7 +69,7 @@ namespace LibFopSLop.Client
                     var response = await approval.ConfigureAwait(false);
                     await QueueMotionAsync(MotionCommand.Fly, MovementControls.None, TimeSpan.Zero, false, stop.Token).ConfigureAwait(false);
                     if (response.AutoPilot == true && seated.IsCompletedSuccessfully == false
-                        && seatParents.Contains(Volatile.Read(ref _avatarParentId)) == false)
+                        && IsSeatedOnRoot(seatRoot) == false)
                     {
                         // The viewer skips autopilot when already sitting on this linkset (llviewermessage.cpp:4249).
                         if (Volatile.Read(ref _avatarParentId) != 0)
@@ -91,7 +95,7 @@ namespace LibFopSLop.Client
                         {
                             await _motion.QueueApproachAsync(target, response.Rotation, seatParents, stop.Token).ConfigureAwait(false);
                             // The actor may have observed server-side seating while the asynchronous event reader was still resuming.
-                            if (seatParents.Contains(Volatile.Read(ref _avatarParentId)) == false)
+                            if (IsSeatedOnRoot(seatRoot) == false)
                             {
                                 _events.TryWrite(new AvatarSitApproachReachedEvent(objectId, target));
                                 await QueueObjectPacketAsync(MessageId.AgentSit, SimMessages.Sit(_login.Agent, _login.Session), stop.Token).ConfigureAwait(false);
@@ -136,7 +140,117 @@ namespace LibFopSLop.Client
             }
             finally
             {
+                Volatile.Write(ref _sitRequestInFlight, 0);
                 _seatRequests.Release();
+            }
+        }
+
+        /// <summary>Applies every AvatarSitResponse, including unsolicited ones, as process_avatar_sit_response does.</summary>
+        private void ObserveAvatarSitResponse(SimSitResponse sit, LoginData login)
+        {
+            if (_movement is { } movement)
+            {
+                _motion.ClearFlying(login, movement);
+            }
+
+            _events.TryWrite(new AvatarSitResponseEvent(sit.ObjectId, sit.AutoPilot, sit.Position, sit.Rotation, sit.CameraEye,
+                sit.CameraAt, sit.ForceMouselook));
+
+            // A solicited response is driven by SitOnObjectAsync, which owns the approach and AgentSit handshake.
+            if (sit.AutoPilot == false || Volatile.Read(ref _sitRequestInFlight) != 0)
+            {
+                return;
+            }
+
+            if (Objects.TryGetRoot(sit.ObjectId, out var seatRoot) == false || IsSeatedOnRoot(seatRoot) == true)
+            {
+                return;
+            }
+
+            _ = RunUnsolicitedSitApproachAsync(sit, seatRoot);
+        }
+
+        /// <summary>Compares linkset roots, matching gAgentAvatarp->getRoot() == object->getRoot().</summary>
+        private bool IsSeatedOnRoot(WorldObjectSnapshot seatRoot)
+        {
+            var parent = Volatile.Read(ref _avatarParentId);
+            if (parent == 0)
+            {
+                return false;
+            }
+
+            if (parent == seatRoot.LocalId)
+            {
+                return true;
+            }
+
+            var region = _login?.RegionHandle ?? 0;
+            return Objects.TryGetRootByLocalId(region, parent, out var parentRoot) && parentRoot.Id == seatRoot.Id;
+        }
+
+        /// <summary>
+        /// Runs the viewer's autopilot arrival for a server-initiated sit approval: approach the computed sit spot and
+        /// send AgentSit when the approach finishes. Failure is published as AvatarSeatingUnconfirmedEvent because no
+        /// caller is waiting on this response.
+        /// </summary>
+        private async Task RunUnsolicitedSitApproachAsync(SimSitResponse sit, WorldObjectSnapshot seatRoot)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken, context.Token);
+            try
+            {
+                if (Volatile.Read(ref _avatarParentId) != 0)
+                {
+                    throw new AvatarSeatingException("SitApproachAvatarParented:" + Volatile.Read(ref _avatarParentId));
+                }
+
+                if (Objects.TryGetWorldTransform(sit.ObjectId, out var seatPosition, out var seatRotation) == false)
+                {
+                    throw new AvatarSeatingException("SitApproachRequiresObservedSeatTransform");
+                }
+
+                var target = seatPosition + Vector3.Transform(sit.Position, seatRotation);
+                if (float.IsFinite(target.X) == false || float.IsFinite(target.Y) == false || float.IsFinite(target.Z) == false)
+                {
+                    throw new AvatarSeatingException("InvalidSitApproachTarget");
+                }
+
+                var seatParents = new HashSet<uint> { seatRoot.LocalId };
+                if (Objects.TryGetObserved(sit.ObjectId, out var seat))
+                {
+                    seatParents.Add(seat.LocalId);
+                }
+
+                await _motion.QueueApproachAsync(target, sit.Rotation, seatParents, stop.Token).ConfigureAwait(false);
+                if (IsSeatedOnRoot(seatRoot) == false)
+                {
+                    _events.TryWrite(new AvatarSitApproachReachedEvent(sit.ObjectId, target));
+                    await QueueObjectPacketAsync(MessageId.AgentSit, SimMessages.Sit(_login!.Agent, _login.Session), stop.Token)
+                        .ConfigureAwait(false);
+                }
+            }
+            catch (AvatarSeatingException error)
+            {
+                _events.TryWrite(new AvatarSeatingUnconfirmedEvent(sit.ObjectId, error.Code));
+            }
+            catch (OperationCanceledException)
+            {
+                _events.TryWrite(new AvatarSeatingUnconfirmedEvent(sit.ObjectId, "SitApproachCanceled"));
+            }
+            catch (Exception)
+            {
+                _events.TryWrite(new AvatarSeatingUnconfirmedEvent(sit.ObjectId, "SitApproachFailed"));
+            }
+            finally
+            {
+                using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2), _services.Time);
+                try
+                {
+                    await _motion.ReleaseApproachAsync(stop.Token, release.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
             }
         }
 

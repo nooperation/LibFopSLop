@@ -218,6 +218,7 @@ namespace LibFopSLop.Protocol
                     '!' => TryUndefined(out value),
                     't' => TryTrue(out value),
                     'f' => TryFalse(out value),
+                    'b' => TryBinary(out value),
                     _ => false,
                 };
             }
@@ -477,6 +478,113 @@ namespace LibFopSLop.Protocol
 
                 value = new LlsdXml.Scalar<DateTimeOffset>(parsed);
                 return true;
+            }
+
+            /// <summary>
+            /// Binary notation: b16"hex", b64"base64" or b(length)"raw characters". The viewer writes all three
+            /// (llsdserialize.cpp:1007-1065, 1638-1665); b16 and b64 are the forms an LLSD map payload uses.
+            /// </summary>
+            private bool TryBinary(out LlsdXml.Value value)
+            {
+                value = new LlsdXml.Undefined();
+                var start = _position;
+                _position++; // 'b'
+                while (_position < _text.Length && _text[_position] != '"')
+                {
+                    _position++;
+                }
+
+                if (AtEnd == true)
+                {
+                    return false;
+                }
+
+                var prefix = _text[start.._position];
+                _position++; // opening quote
+                if (prefix.StartsWith("b16", StringComparison.Ordinal) == true)
+                {
+                    if (TryQuotedBody(out var hex) == false || hex.Length % 2 != 0)
+                    {
+                        return false;
+                    }
+
+                    var bytes = new byte[hex.Length / 2];
+                    for (var index = 0; index < bytes.Length; index++)
+                    {
+                        if (byte.TryParse(hex.AsSpan(index * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var parsed) == false)
+                        {
+                            return false;
+                        }
+
+                        bytes[index] = parsed;
+                    }
+
+                    value = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(bytes);
+                    return true;
+                }
+
+                if (prefix.StartsWith("b64", StringComparison.Ordinal) == true)
+                {
+                    if (TryQuotedBody(out var encoded) == false)
+                    {
+                        return false;
+                    }
+
+                    try
+                    {
+                        value = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(Convert.FromBase64String(encoded));
+                        return true;
+                    }
+                    catch (FormatException)
+                    {
+                        return false;
+                    }
+                }
+
+                if (prefix.StartsWith("b(", StringComparison.Ordinal) == true && prefix.EndsWith(')') == true
+                    && int.TryParse(prefix.AsSpan(2, prefix.Length - 3), NumberStyles.Integer, CultureInfo.InvariantCulture, out var length)
+                    && length >= 0)
+                {
+                    if (TryQuotedBody(out var raw) == false || raw.Length < length)
+                    {
+                        return false;
+                    }
+
+                    var bytes = new byte[length];
+                    for (var index = 0; index < length; index++)
+                    {
+                        if (raw[index] > byte.MaxValue)
+                        {
+                            return false;
+                        }
+
+                        bytes[index] = (byte)raw[index];
+                    }
+
+                    value = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(bytes);
+                    return true;
+                }
+
+                return false;
+            }
+
+            private bool TryQuotedBody(out string value)
+            {
+                value = string.Empty;
+                var builder = new StringBuilder();
+                while (_position < _text.Length)
+                {
+                    var current = _text[_position++];
+                    if (current == '"')
+                    {
+                        value = builder.ToString();
+                        return true;
+                    }
+
+                    builder.Append(current);
+                }
+
+                return false;
             }
 
             private bool TryUndefined(out LlsdXml.Value value)

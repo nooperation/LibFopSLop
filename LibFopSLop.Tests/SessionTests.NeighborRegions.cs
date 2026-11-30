@@ -358,6 +358,63 @@ namespace LibFopSLop.Tests
             Assert.DoesNotContain(events, item => item is WorldObjectChangedEvent { Change: SceneChange.Removed, Entity.Id: var id } && id == activeId);
         }
 
+        [Fact]
+        public async Task TaskScriptTransferForANeighbourObjectUsesTheNeighbourCircuit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var itemId = TransferFixture.Parameters.ItemId;
+            grid.TaskInventoryHandler = (_, _) => Task.FromResult(GridFixture.Ok(
+                $"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{TaskInventoryItemXml(s_objectId, "lsltext")}</array></map></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 103,
+                    ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.CanModify, regionHandle: NeighborHandle),
+                    PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
+
+                var reading = client.Objects.GetScriptSourceAsync(s_objectId, itemId, token);
+                var request = await grid.Neighbor.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True((request.Flags & PacketFlags.Reliable) != 0);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(request.Body.AsSpan(30), out var parameters));
+                Assert.Equal(GridFixture.Agent, parameters.AgentId);
+                Assert.Equal(GridFixture.Session, parameters.SessionId);
+                Assert.Equal(GridFixture.Agent, parameters.OwnerId);
+                Assert.Equal(s_objectId, parameters.ObjectId);
+                Assert.Equal(itemId, parameters.ItemId);
+                Assert.Equal(10, parameters.AssetType);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.TransferRequest, TimeSpan.FromMilliseconds(250), token));
+
+                var transferId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
+                var resolved = parameters with { AssetId = TransferFixture.Parameters.AssetId };
+                grid.Neighbor.Send(MessageId.TransferPacket, 104, TransferFixture.Data(transferId, 0, 1, "neighbour source").Body,
+                    PacketFlags.Reliable);
+                Assert.False(reading.IsCompleted);
+                grid.Neighbor.Send(MessageId.TransferInfo, 105,
+                    TransferFixture.Info(transferId, Encoding.UTF8.GetByteCount("neighbour source"), resolved).Body,
+                    PacketFlags.Reliable);
+                var source = await reading;
+                Assert.Equal("neighbour source", source.Source);
+                Assert.Equal(resolved.AssetId, source.AssetId);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] EnableSimulatorBody(ulong handle, IPEndPoint endpoint)
         {
             var body = new byte[14];

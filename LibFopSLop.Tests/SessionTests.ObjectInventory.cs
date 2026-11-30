@@ -283,18 +283,34 @@ namespace LibFopSLop.Tests
             throw new Xunit.Sdk.XunitException("The expected condition was not reached.");
         }
 
-        private static string TaskInventoryItemXml(Guid parent, string assetType)
+        private static string TaskInventoryItemXml(Guid parent, string assetType, Guid? owner = null,
+            uint ownerMask = uint.MaxValue, uint groupMask = 0, uint everyoneMask = 0, Guid? group = null,
+            bool groupOwned = false, Guid? assetId = null)
         {
+            var ownerId = owner ?? GridFixture.Agent;
+            var assetXml = assetId is { } asset ? $"<key>asset_id</key><uuid>{asset:D}</uuid>" : "";
+            var groupXml = groupOwned == true ? "<key>is_owner_group</key><boolean>true</boolean>" : "";
+            var groupIdXml = group is { } groupId ? $"<key>group_id</key><uuid>{groupId:D}</uuid>" : "";
+            var groupMaskXml = groupMask != 0 ? $"<key>group_mask</key>{PermissionMaskXml(groupMask)}" : "";
+            var everyoneMaskXml = everyoneMask != 0 ? $"<key>everyone_mask</key>{PermissionMaskXml(everyoneMask)}" : "";
             return $"""
                 <map><key>item_id</key><uuid>12340000-0000-0000-0000-000000000001</uuid>
                 <key>parent_id</key><uuid>{parent:D}</uuid><key>name</key><string>Script</string>
                 <key>desc</key><string>Description</string><key>type</key><string>{assetType}</string>
-                <key>inv_type</key><string>script</string><key>flags</key><integer>17</integer>
-                <key>permissions</key><map><key>owner_id</key><uuid>{GridFixture.Agent:D}</uuid>
-                <key>owner_mask</key><binary>/////w==</binary></map>
+                <key>inv_type</key><string>script</string><key>flags</key><integer>17</integer>{assetXml}
+                <key>permissions</key><map><key>owner_id</key><uuid>{ownerId:D}</uuid>
+                {groupIdXml}<key>owner_mask</key>{PermissionMaskXml(ownerMask)}
+                {groupMaskXml}{everyoneMaskXml}{groupXml}</map>
                 <key>running</key><boolean>true</boolean><key>faulted</key><boolean>false</boolean>
                 <key>script</key><map><key>runtime</key><string>mono</string></map></map>
                 """;
+        }
+
+        private static string PermissionMaskXml(uint value)
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
+            return $"<binary>{Convert.ToBase64String(bytes)}</binary>";
         }
 
         [Theory]

@@ -15,6 +15,12 @@ namespace LibFopSLop.Client
         IReadOnlyList<Guid> OwnerIds,
         DateTimeOffset ExpiresAt)
     {
+        /// <summary>
+        /// The region whose circuit delivered the prompt. The viewer replies to the sender host, which can be a
+        /// neighbour circuit rather than the region that owns the object.
+        /// </summary>
+        public ulong SenderRegionHandle { get; init; }
+
         public bool IsTextBox => Buttons.Contains(SimMessages.ScriptTextBoxMarker);
 
         public override string ToString()

@@ -138,6 +138,60 @@ namespace LibFopSLop.Tests
             }, peer, time: clock);
         }
 
+        [Fact]
+        public async Task RezFromNotecardSendsTheEmbeddedItemPermissionSlam()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var notecard = Guid.Parse("aaaa0000-0000-0000-0000-000000000051");
+            var container = Guid.Parse("aaaa0000-0000-0000-0000-000000000052");
+            var embedded = Guid.Parse("aaaa0000-0000-0000-0000-000000000053");
+            var created = Guid.Parse("aaaa0000-0000-0000-0000-000000000054");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var placement = new InventoryObjectPlacement(new Vector3(120, 130, 25))
+                {
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = new Vector3(120, 130, 30),
+                };
+                var rezzing = client.Objects.RezFromNotecardAsync(notecard, container, embedded, 0x1234, 0x10, 0x20, 0x30, placement, token);
+                var packet = await grid.Simulator.ExpectAsync(MessageId.RezObjectFromNotecard, token);
+                Assert.True((packet.Flags & PacketFlags.Reliable) != 0);
+                Assert.Equal(173, packet.Body.Length);
+                Assert.Equal(Guid.Empty, new Guid(packet.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(Guid.Empty, new Guid(packet.Body.AsSpan(48, 16), bigEndian: true)); // FromTaskID
+                Assert.Equal(0, packet.Body[64]); // BypassRaycast
+                Assert.Equal(30f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(65 + 8)));
+                Assert.Equal(0, packet.Body[105]); // RayEndIsIntersection
+                Assert.Equal(0, packet.Body[106]); // RezSelected
+                Assert.Equal(0, packet.Body[107]); // RemoveItem
+                Assert.Equal(0x1234u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(108)));
+                Assert.Equal(0x10u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(112)));
+                Assert.Equal(0x20u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(116)));
+                Assert.Equal(0x30u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(120)));
+                Assert.Equal(notecard, new Guid(packet.Body.AsSpan(124, 16), bigEndian: true));
+                Assert.Equal(container, new Guid(packet.Body.AsSpan(140, 16), bigEndian: true));
+                Assert.Equal(1, packet.Body[156]);
+                Assert.Equal(embedded, new Guid(packet.Body.AsSpan(157, 16), bigEndian: true));
+
+                var position = new Vector3(120, 130, 25);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, created, position, ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == created);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(created, GridFixture.Agent, "Fixture"));
+                Assert.Equal(created, (await rezzing).Id);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Theory]
         [InlineData("coalesced", "CoalescedInventoryObjectRezUnsupported")]
         [InlineData("metadata", "InventoryObjectRezMissingBaseMask")]

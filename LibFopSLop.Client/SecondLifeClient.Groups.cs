@@ -3,7 +3,14 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record GroupInvitationEvent(Guid GroupId, Guid InvitationId, Guid RoleId, string SenderName, string Text, int Fee) : ClientEvent;
+    public sealed record GroupInvitationEvent(Guid GroupId, Guid InvitationId, Guid RoleId, string SenderName, string Text, int Fee) : ClientEvent
+    {
+        /// <summary>The ID to pass to RespondToInvitationAsync; equals InvitationId online and GroupId for an offline invite.</summary>
+        public Guid PendingId { get; init; }
+
+        /// <summary>True when the invite came from offline storage (session id null); answer it through the capability.</summary>
+        public bool IsOffline { get; init; }
+    }
 
     public sealed record GroupMembershipEvent(Guid GroupId, string Name) : ClientEvent
     {

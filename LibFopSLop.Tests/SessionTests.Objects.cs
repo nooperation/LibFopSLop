@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using LibFopSLop.Client;
@@ -44,6 +44,51 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(createdId, GridFixture.Agent, "Object"));
                 Assert.Equal(kind, (await create).Kind);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectCreationDefaultsToTheActiveGroupAndTheViewerRotationPreset()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var active = client.Subscribe<ActiveGroupEvent>();
+            var group = Guid.Parse("aaaa0000-0000-0000-0000-000000000020");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await using var activeReader = active.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.AgentDataUpdate, 104, ActiveGroupBody(group, "Fixture Group", "Member", 0));
+                await ExpectEventAsync<ActiveGroupEvent>(activeReader, item => item.GroupId == group);
+
+                var create = client.Objects.CreateAsync(new ObjectCreation(new Vector3(120, 130, 0))
+                {
+                    Kind = PrimitiveKind.Sphere,
+                    Placement = ObjectPlacement.Raycast,
+                    RayStart = new Vector3(120, 130, 25),
+                }, token);
+                var add = await grid.Simulator.ExpectAsync(MessageId.ObjectAdd, token);
+                Assert.Equal(group, new Guid(add.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(9, add.Body[48]);
+                // Sphere/torus/tube/ring presets use setQuat(90 degrees, Y).
+                Assert.Equal(0f, BinaryPrimitives.ReadSingleLittleEndian(add.Body.AsSpan(131)), 5);
+                Assert.Equal(MathF.Sqrt(0.5f), BinaryPrimitives.ReadSingleLittleEndian(add.Body.AsSpan(135)), 5);
+                Assert.Equal(0f, BinaryPrimitives.ReadSingleLittleEndian(add.Body.AsSpan(139)), 5);
+
+                grid.Simulator.Ack(105, add.Sequence);
+                var createdId = Guid.Parse("abcdefab-cdef-abcd-efab-cdefabcdefac");
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106,
+                    ObjectFull(45, createdId, new Vector3(120, 130, 25), ObjectFlags.CreateSelected, kind: PrimitiveKind.Sphere));
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(createdId, GridFixture.Agent, "Object"));
+                await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
+                await create;
             }
             finally
             {
@@ -507,7 +552,8 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
-                var delete = client.Objects.DeleteAsync(s_objectId, token);
+                // The god-only force path still uses ObjectDelete; the ordinary Delete key derezzes to Trash.
+                var delete = client.Objects.DeleteAsync(s_objectId, force: true, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
                 await grid.Simulator.ExpectAsync(MessageId.ObjectDelete, token);
@@ -553,14 +599,14 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 120,
                     ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou,
-                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0xFF]));
+                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0x00]));
                 var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
                 Assert.Equal("LibFopSLop hover", first.Object.Text);
                 Assert.Equal(new byte[] { 0x11, 0x22, 0x33, 0xFF }, first.Object.TextColor);
 
                 // An update always carries the object's current text, so an empty field clears the hover text.
                 grid.Simulator.Send(MessageId.ObjectUpdate, 121,
-                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou, textColor: [0x11, 0x22, 0x33, 0xFF]));
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou, textColor: [0x11, 0x22, 0x33, 0x00]));
                 var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Text is null && update.Object.Id == s_objectId);
                 Assert.Null(cleared.Object.Text);
             }
@@ -570,7 +616,62 @@ namespace LibFopSLop.Tests
             }
         }
         [Fact]
-        public async Task CompressedObjectUpdateParsesHoverTextOnlyWhenFlagIsSet()
+        public async Task ObjectUpdateCarriesAttachedSoundGenericDataAndEveryPcode()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var soundId = Guid.NewGuid();
+            var soundOwner = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
+                    ObjectFull(61, s_objectId, new Vector3(120, 130, 30), ObjectFlags.None,
+                        genericData: [3], soundId: soundId, soundOwnerId: soundOwner, soundGain: 0.5f,
+                        soundFlags: 1, soundRadius: 20f));
+                var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                Assert.Equal((byte)9, first.Object.Pcode);
+                Assert.Equal([3], first.Object.GenericData.ToArray());
+                Assert.Equal(3, first.Object.LinksetPrimCount);
+                Assert.Equal((soundId, soundOwner, 0.5f, (byte)1, 20f),
+                    (first.Object.AttachedSoundId, first.Object.AttachedSoundOwnerId, first.Object.AttachedSoundGain,
+                        first.Object.AttachedSoundFlags, first.Object.AttachedSoundRadius));
+
+                // Trees keep their genome data and do not report a linkset prim count.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
+                    ObjectFull(62, s_objectId, new Vector3(120, 130, 30), ObjectFlags.None,
+                        pcode: 255, genericData: [7, 8], soundId: soundId, soundOwnerId: soundOwner,
+                        soundGain: 0.5f, soundFlags: 1, soundRadius: 20f));
+                var tree = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Pcode == 255);
+                Assert.Equal([7, 8], tree.Object.GenericData.ToArray());
+                Assert.Null(tree.Object.LinksetPrimCount);
+
+                // A compressed update without the sound flag keeps the previous loop; with 0x10 it replaces it.
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 122, CompressedObject(62, 0, s_objectId, 0x20, x: 121f));
+                var kept = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Position?.X is 121f);
+                Assert.Equal(soundId, kept.Object.AttachedSoundId);
+
+                var nextSound = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 123,
+                    CompressedObject(62, 0, s_objectId, 0x20 | 0x10, x: 122f, soundId: nextSound,
+                        soundGain: 0.25f, soundFlags: 3, soundRadius: 5f));
+                var replaced = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Position?.X is 122f);
+                Assert.Equal((nextSound, 0.25f, (byte)3, 5f),
+                    (replaced.Object.AttachedSoundId, replaced.Object.AttachedSoundGain,
+                        replaced.Object.AttachedSoundFlags, replaced.Object.AttachedSoundRadius));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task CompressedObjectUpdateClearsHoverTextAndMediaWhenFlagsAreMissing()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -583,26 +684,38 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 120,
                     ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou,
-                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0xFF]));
+                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0x00], mediaUrl: "https://example.invalid/media"));
                 var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
                 Assert.Equal("LibFopSLop hover", first.Object.Text);
+                Assert.Equal("https://example.invalid/media", first.Object.MediaUrl);
 
-                // FLAGS_TEXT is not set, so the compressed payload carries no text and the last known value stays.
+                // FLAGS_TEXT is not set, so the compressed update clears the text exactly as the viewer does.
                 grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121,
                     CompressedObject(60, 0, s_objectId, 0x20, x: 125f));
                 var moved = await ExpectEventAsync<ObjectChangedEvent>(reader,
                     update => update.Object.Id == s_objectId && update.Object.Position?.X is 125f);
-                Assert.Equal("LibFopSLop hover", moved.Object.Text);
-                Assert.Equal(new byte[] { 0x11, 0x22, 0x33, 0xFF }, moved.Object.TextColor);
+                Assert.Null(moved.Object.Text);
+                Assert.Null(moved.Object.TextColor);
+                Assert.Null(moved.Object.MediaUrl);
 
-                // With FLAGS_TEXT the compressed payload replaces both the text and its colour.
+                // With FLAGS_TEXT and the media flag the compressed payload replaces both; a later packet without
+                // either flag clears them again.
                 grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 122,
-                    CompressedObject(60, 0, s_objectId, 0x20 | 0x04, x: 126f,
-                        text: "compressed hover", textColor: [0x44, 0x55, 0x66, 0xFF]));
+                    CompressedObject(60, 0, s_objectId, 0x20 | 0x04 | 0x200, x: 126f,
+                        text: "compressed hover", textColor: [0x44, 0x55, 0x66, 0x00], mediaUrl: "https://example.invalid/next"));
                 var replaced = await ExpectEventAsync<ObjectChangedEvent>(reader,
                     update => update.Object.Id == s_objectId && update.Object.Position?.X is 126f);
                 Assert.Equal("compressed hover", replaced.Object.Text);
                 Assert.Equal(new byte[] { 0x44, 0x55, 0x66, 0xFF }, replaced.Object.TextColor);
+                Assert.Equal("https://example.invalid/next", replaced.Object.MediaUrl);
+
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 123,
+                    CompressedObject(60, 0, s_objectId, 0x20, x: 127f));
+                var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader,
+                    update => update.Object.Id == s_objectId && update.Object.Position?.X is 127f);
+                Assert.Null(cleared.Object.Text);
+                Assert.Null(cleared.Object.MediaUrl);
+                Assert.Null(cleared.Object.TextColor);
             }
             finally
             {
@@ -756,15 +869,23 @@ namespace LibFopSLop.Tests
         }
 
         private static byte[] CompressedObject(byte localId, uint parent, Guid id, uint flags, float x = 0f,
-            string? text = null, byte[]? textColor = null)
+            string? text = null, byte[]? textColor = null, string? mediaUrl = null, byte[]? genericData = null,
+            Guid? soundId = null, float soundGain = 0, byte soundFlags = 0, float soundRadius = 0)
         {
             var textBytes = text is null ? [] : System.Text.Encoding.UTF8.GetBytes(text);
             var carriesText = (flags & 0x04) != 0;
             var textPayload = carriesText ? textBytes.Length + 1 + 4 : 0;
-            var body = new byte[17 + 88 + textPayload];
+            var mediaBytes = mediaUrl is null ? [] : System.Text.Encoding.UTF8.GetBytes(mediaUrl);
+            var mediaPayload = (flags & 0x200) != 0 ? mediaBytes.Length + 1 : 0;
+            var genericBytes = genericData ?? [];
+            var genericPayload = (flags & 2) != 0 ? 1 : (flags & 1) != 0 ? sizeof(int) + genericBytes.Length : 0;
+            var soundPayload = (flags & 0x10) != 0 ? 25 : 0;
+            const int ExtraParamsByte = 1;
+            var body = new byte[17 + 88 + genericPayload + textPayload + mediaPayload + ExtraParamsByte + soundPayload];
             BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
             body[10] = 1;
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15), (ushort)(88 + textPayload));
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15),
+                (ushort)(88 + genericPayload + textPayload + mediaPayload + ExtraParamsByte + soundPayload));
             var entry = body.AsSpan(17);
             id.TryWriteBytes(entry, bigEndian: true, out _);
             BinaryPrimitives.WriteUInt32LittleEndian(entry[16..], localId);
@@ -772,12 +893,44 @@ namespace LibFopSLop.Tests
             BinaryPrimitives.WriteUInt32LittleEndian(entry[64..], flags);
             BinaryPrimitives.WriteUInt32LittleEndian(entry[84..], parent);
             BinaryPrimitives.WriteSingleLittleEndian(entry[40..], x);
+            var tailOffset = 88;
+            if ((flags & 2) != 0)
+            {
+                entry[tailOffset] = genericBytes.Length > 0 ? genericBytes[0] : (byte)0;
+                tailOffset += 1;
+            }
+            else if ((flags & 1) != 0)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(entry[tailOffset..], genericBytes.Length);
+                genericBytes.CopyTo(entry[(tailOffset + sizeof(int))..]);
+                tailOffset += sizeof(int) + genericBytes.Length;
+            }
+
             if (carriesText)
             {
-                var tail = entry[88..];
+                var tail = entry[tailOffset..];
                 textBytes.CopyTo(tail);
                 tail[textBytes.Length] = 0;
                 (textColor ?? [0, 0, 0, 0xFF]).CopyTo(tail[(textBytes.Length + 1)..]);
+                tailOffset += textPayload;
+            }
+
+            if ((flags & 0x200) != 0)
+            {
+                mediaBytes.CopyTo(entry[tailOffset..]);
+                entry[tailOffset + mediaBytes.Length] = 0;
+                tailOffset += mediaPayload;
+            }
+
+            entry[tailOffset++] = 0; // ExtraParams count
+            if ((flags & 0x10) != 0)
+            {
+                var soundBytes = new byte[16];
+                (soundId ?? Guid.Empty).TryWriteBytes(soundBytes, bigEndian: true, out _);
+                soundBytes.CopyTo(entry[tailOffset..]);
+                BinaryPrimitives.WriteSingleLittleEndian(entry[(tailOffset + 16)..], soundGain);
+                entry[tailOffset + 20] = soundFlags;
+                BinaryPrimitives.WriteSingleLittleEndian(entry[(tailOffset + 21)..], soundRadius);
             }
 
             return body;
@@ -787,7 +940,8 @@ namespace LibFopSLop.Tests
             byte[]? textureEntry = null, string? mediaUrl = null, byte[]? shapeBytes = null, byte[]? extraParams = null,
             string? text = null, byte[]? textColor = null, ulong regionHandle = GridFixture.RegionHandle,
             Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
-            byte state = 0, string? nameValues = null, uint crc = 0)
+            byte state = 0, string? nameValues = null, uint crc = 0, byte pcode = 9, byte[]? genericData = null,
+            Guid? soundId = null, Guid? soundOwnerId = null, float soundGain = 0, byte soundFlags = 0, float soundRadius = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -798,7 +952,7 @@ namespace LibFopSLop.Tests
             fixedBody[15] = state;
             id.TryWriteBytes(fixedBody.AsSpan(16), bigEndian: true, out _);
             BinaryPrimitives.WriteUInt32LittleEndian(fixedBody.AsSpan(32), crc);
-            fixedBody[36] = 9;
+            fixedBody[36] = pcode;
             fixedBody[37] = (byte)material;
             fixedBody[38] = (byte)clickAction;
             var dimensions = scale ?? new Vector3(0.5f);
@@ -849,7 +1003,12 @@ namespace LibFopSLop.Tests
                 writer.Write((ushort)nameValueBytes.Length);
                 writer.Write(nameValueBytes);
             }
-            writer.Write((ushort)0); // Data
+            writer.Write((ushort)(genericData?.Length ?? 0)); // Data
+            if (genericData is not null)
+            {
+                writer.Write(genericData);
+            }
+
             WriteVariableString(writer, text ?? ""); // Text
             writer.Write(textColor ?? new byte[4]); // TextColor
             WriteVariableString(writer, mediaUrl ?? "");
@@ -863,7 +1022,16 @@ namespace LibFopSLop.Tests
                 writer.Write((byte)extraParams.Length); // ExtraParams Variable 1
                 writer.Write(extraParams);
             }
-            writer.Write(new byte[66]); // Sound, owner, gain, flags, radius, joint data
+
+            var soundBytes = new byte[16];
+            (soundId ?? Guid.Empty).TryWriteBytes(soundBytes, bigEndian: true, out _);
+            writer.Write(soundBytes);
+            (soundOwnerId ?? Guid.Empty).TryWriteBytes(soundBytes, bigEndian: true, out _);
+            writer.Write(soundBytes);
+            writer.Write(soundGain);
+            writer.Write(soundFlags);
+            writer.Write(soundRadius);
+            writer.Write(new byte[25]); // JointType, JointPivot, JointAxisOrAnchor
             return stream.ToArray();
         }
 

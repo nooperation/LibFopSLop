@@ -12,6 +12,7 @@ namespace LibFopSLop.Tests
         public static readonly IPEndPoint Simulator = new(IPAddress.Loopback, 9000);
         public const uint CircuitCode = 0x78563412;
         public const ulong RegionHandle = 0x0000040000000800;
+        public static readonly Guid RegionId = new("11111111-aaaa-bbbb-cccc-222222222222");
 
         public static LoginData Login()
         {

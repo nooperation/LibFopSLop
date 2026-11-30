@@ -20,7 +20,6 @@ namespace LibFopSLop.Protocol
         private const int MaximumPacketBytes = 2048;
         private const int MaximumDelayedPackets = 100;
         private const int MaximumPacketCount = 2048;
-        private const int UnknownTargetType = 0;
         private const int StatusOk = 0;
         private const int StatusDone = 1;
         private readonly SimInventoryAssetParameters _parameters;
@@ -107,7 +106,9 @@ namespace LibFopSLop.Protocol
             {
                 throw Reject(info.Status);
             }
-            if (info.TargetType != UnknownTargetType || info.Size < 0 || info.Size > _maximumBytes)
+            // LLTransferManager services replies for any transfer id on the channel and ignores TargetType;
+            // only the declared size matters here.
+            if (info.Size < 0 || info.Size > _maximumBytes)
             {
                 throw Failure("InventoryAssetTransferInvalidSizeOrTarget");
             }
@@ -215,6 +216,12 @@ namespace LibFopSLop.Protocol
                     if (_written != _buffer.Length || _pending.Count != 0)
                     {
                         throw Failure("InventoryAssetTransferSizeMismatch");
+                    }
+                    if (_buffer.Length == 0)
+                    {
+                        // LLAssetStorage maps a zero-byte completed transfer to LL_ERR_ASSET_REQUEST_NOT_IN_DATABASE
+                        // instead of returning an empty asset (llassetstorage.cpp:965-975).
+                        throw Failure("InventoryAssetTransferNoData");
                     }
 
                     _completion.TrySetResult(new InventoryAssetData(_assetId, _buffer, _processed.Count));

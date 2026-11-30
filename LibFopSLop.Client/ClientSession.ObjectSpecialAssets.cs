@@ -197,7 +197,8 @@ namespace LibFopSLop.Client
 
                                 var taskAssetId = match.Details.AssetId ?? Guid.Empty;
                                 var taskAsset = await DownloadInventoryAssetAsync(
-                                    new SimInventoryAssetParameters(login.Agent, login.Session, login.Agent, objectId, match.Details.Item.Id, taskAssetId, assetType),
+                                    new SimInventoryAssetParameters(login.Agent, login.Session, match.Details.OwnerId ?? login.Agent,
+                                        objectId, match.Details.Item.Id, taskAssetId, assetType),
                                     maximumBytes, abortCode, stop.Token).ConfigureAwait(false);
                                 if (taskAsset.AssetId != source.AssetId || taskAsset.Data.Span.SequenceEqual(source.Data.Span) == false)
                                 {
@@ -318,12 +319,12 @@ namespace LibFopSLop.Client
         {
             return Objects.RunInventoryMutationAsync(objectId, "SaveObjectAsset", async ct =>
             {
-                await Objects.EnsureOwnedAsync(objectId, ct).ConfigureAwait(false);
+                await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
                 var before = await ReadObjectInventoryAsync(objectId, ct).ConfigureAwait(false);
                 var item = before.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
                     ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
                 if (item.Details.Item.AssetType != assetType || item.Details.Item.InventoryType != inventoryType
-                    || item.Details.OwnerId != AgentId || item.Details.IsGroupOwned == true)
+                    || AllowsTaskItemPermission(item.Details, ObjectPermissionBits.Modify) == false)
                 {
                     throw new ObjectException("ObjectAssetNotWritable", objectId);
                 }
@@ -338,7 +339,7 @@ namespace LibFopSLop.Client
         private async Task<(Guid AssetId, byte[] Asset)> ReadObjectSpecialAssetAsync(Guid objectId, Guid itemId, byte assetType,
             byte inventoryType, int maximumBytes, string abortCode, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);
+            await Objects.EnsureCanReadInventoryAsync(objectId, token).ConfigureAwait(false);
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var item = inventory.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
@@ -348,13 +349,14 @@ namespace LibFopSLop.Client
                 throw new ObjectException("ObjectAssetUnavailable", objectId);
             }
 
-            if (item.Details.OwnerMask is not { } mask || (mask & (uint)ObjectPermissionBits.Copy) == 0)
+            if (AllowsTaskItemPermission(item.Details, ObjectPermissionBits.Copy) == false)
             {
                 throw new ObjectException("OwnedCopyableTaskAssetRequired", objectId);
             }
 
             var login = _login!;
-            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, login.Agent, objectId, itemId, assetId, assetType);
+            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, item.Details.OwnerId ?? login.Agent,
+                objectId, itemId, assetId, assetType);
             var downloaded = await DownloadInventoryAssetAsync(parameters, maximumBytes, abortCode, token).ConfigureAwait(false);
             return (downloaded.AssetId, downloaded.Data.ToArray());
         }

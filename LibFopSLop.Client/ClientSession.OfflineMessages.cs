@@ -17,6 +17,36 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private int _offlineMessagesChosen;
+        private int _offlineAutoRequestStarted;
+
+        /// <summary>
+        /// Matches the idle poll of LLIMProcessing::requestOfflineMessages (llimprocessing.cpp:1540-1571): once the region
+        /// has capabilities and the mute list finished loading (or gave up), request offline messages automatically.
+        /// </summary>
+        internal void TryAutoRequestOfflineMessages()
+        {
+            if (_ready == false || _closing == true || _regionContext is null || _muteListSatisfied == false)
+            {
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _offlineAutoRequestStarted, 1) != 0)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RetrieveOfflineMessagesAsync(allowLegacyFallback: true, _stopToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is GridException or ObjectException or OperationCanceledException)
+                {
+                    // The viewer only logs a failed offline retrieval; the caller can still request it manually.
+                }
+            });
+        }
 
         /// <summary>
         /// Matches LLIMProcessing::requestOfflineMessages: use ReadOfflineMsgs only when AcceptFriendship and
@@ -61,9 +91,33 @@ namespace LibFopSLop.Client
             foreach (var message in messages)
             {
                 _events.TryWrite(new OfflineMessageReceivedEvent(message));
+                DeliverOfflineMessage(message);
             }
 
             return messages;
+        }
+
+        /// <summary>
+        /// Feeds a capability row through the same ImprovedInstantMessage pipeline as live traffic, so offline
+        /// friendship, inventory, group-invite and lure offers can be answered through the normal offer APIs
+        /// (llimprocessing.cpp:1680-1708).
+        /// </summary>
+        private void DeliverOfflineMessage(OfflineMessage message)
+        {
+            if (_login is not { } login || message.Dialog is < 0 or > byte.MaxValue)
+            {
+                return;
+            }
+
+            var bucket = message.BinaryBucket.Length == 0 ? new byte[] { 0 } : message.BinaryBucket.ToArray();
+            var instant = new SimInstantMessage(message.FromAgentId, message.ToAgentId, message.SessionId,
+                (InstantDialog)(byte)message.Dialog, message.FromAgentName, message.Message, message.FromGroup)
+            {
+                IsOffline = message.Offline != 0,
+            };
+            var body = SimMessages.OfflineInstantMessageBody(instant, bucket, unchecked((uint)message.ParentEstateId),
+                message.RegionId, message.Position, message.Timestamp);
+            PublishInstantMessage(body, login.Agent, login.RegionHandle);
         }
 
         public Task RequestLegacyOfflineMessagesAsync(CancellationToken token)

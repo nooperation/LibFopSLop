@@ -158,6 +158,52 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task KillObjectRemovesLinkedChildrenAndUnparentsSeatedAvatars()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var rootId = Guid.Parse("aaaa0000-0000-0000-0000-000000000010");
+            var childId = Guid.Parse("aaaa0000-0000-0000-0000-000000000011");
+            var avatarId = Guid.Parse("aaaa0000-0000-0000-0000-000000000012");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(50, rootId, new Vector3(10, 10, 10), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
+                    ObjectFull(51, childId, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 50));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(avatarId, 50, localId: 52));
+                await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == childId), token);
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId);
+
+                grid.Simulator.Send(MessageId.KillObject, 107, [1, 50, 0, 0, 0]);
+                var removed = new HashSet<Guid>();
+                while (removed.Count < 2)
+                {
+                    var change = await ExpectEventAsync<ObjectChangedEvent>(objectReader, item =>
+                        item.Change == SceneChange.Removed && (item.Object.Id == rootId || item.Object.Id == childId));
+                    removed.Add(change.Object.Id);
+                }
+
+                // The seated avatar is unparented but is not removed when its seat dies.
+                var freed = await ExpectEventAsync<AvatarChangedEvent>(avatarReader,
+                    item => item.Entity.Id == avatarId && item.Entity.ParentLocalId == 0);
+                Assert.Equal(0u, freed.Entity.ParentLocalId);
+                Assert.DoesNotContain(client.Objects.GetObserved(), item => item.Id == childId || item.Id == rootId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public void InventoryDiffDistinguishesMovementMetadataAndLeavingTheScope()
         {
             var id = Guid.Parse("01234567-89ab-cdef-0123-456789abcdef");

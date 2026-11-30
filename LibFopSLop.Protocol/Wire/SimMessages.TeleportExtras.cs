@@ -59,12 +59,13 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            // The Options block is optional; when present it is a variable block of one Flags row per entry.
+            // The Options block is optional; the viewer reads Flags from its first row and keeps the
+            // BEACON_SHOW_MAP|BEACON_FOCUS_MAP defaults when the block is absent or empty.
             const uint DefaultBeaconFlags = 1 | 2;
             var flags = DefaultBeaconFlags;
             if (reader.AtEnd == false)
             {
-                if (reader.TryBlockCount(out var optionCount) == false || optionCount == 0)
+                if (reader.TryBlockCount(out var optionCount) == false)
                 {
                     return false;
                 }
@@ -76,7 +77,10 @@ namespace LibFopSLop.Protocol.Wire
                         return false;
                     }
 
-                    flags = optionFlags;
+                    if (index == 0)
+                    {
+                        flags = optionFlags;
+                    }
                 }
             }
 

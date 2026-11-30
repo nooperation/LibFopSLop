@@ -56,6 +56,38 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        /// <summary>
+        /// RezObjectFromNotecard packs RezData from the embedded item's permissions, then NotecardData (notecard item and
+        /// containing object) and the InventoryData row naming the embedded item (message_template.msg Low 294;
+        /// lltooldraganddrop.cpp:1925-1978).
+        /// </summary>
+        internal static byte[] RezObjectFromNotecard(Guid agentId, Guid sessionId, Guid groupId, Vector3 rayStart, Vector3 rayEnd,
+            bool bypassRaycast, bool rezSelected, bool removeItem, Guid notecardItemId, Guid objectId, Guid itemId,
+            uint itemFlags, uint groupMask, uint everyoneMask, uint nextOwnerMask, Guid rayTargetId = default)
+        {
+            const int RezDataSize = 2 * GuidSize + 2 * VectorSize + 4 * sizeof(byte) + 4 * sizeof(uint);
+            var body = AgentBody(agentId, sessionId, GuidSize + RezDataSize + 2 * GuidSize + BlockCountSize + GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId);
+            writer.Guid(Guid.Empty); // FromTaskID: the notecard source is identified by NotecardData instead.
+            writer.Bool(bypassRaycast);
+            writer.Vector(rayStart);
+            writer.Vector(rayEnd);
+            writer.Guid(rayTargetId);
+            writer.Bool(false); // RayEndIsIntersection
+            writer.Bool(rezSelected);
+            writer.Bool(removeItem);
+            writer.UInt32(itemFlags);
+            writer.UInt32(groupMask);
+            writer.UInt32(everyoneMask);
+            writer.UInt32(nextOwnerMask);
+            writer.Guid(notecardItemId);
+            writer.Guid(objectId);
+            writer.BlockCount(1);
+            writer.Guid(itemId);
+            return body;
+        }
+
         internal static byte[] UpdateTaskInventory(Guid agentId, Guid sessionId, uint localId, SimInventoryItem item)
         {
             const byte InventoryItemKey = 0;

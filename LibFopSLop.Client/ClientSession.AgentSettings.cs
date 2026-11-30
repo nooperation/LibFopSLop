@@ -24,6 +24,7 @@ namespace LibFopSLop.Client
         }
 
         private volatile HomeLocationState? _homeLocation;
+        private (ObjectPermissionBits Group, ObjectPermissionBits Everyone, ObjectPermissionBits NextOwner)? _defaultObjectPermissions;
 
         /// <summary>
         /// Posts the viewer default object permission masks to AgentPreferences. LLFloaterPermsDefault retries any HTTP
@@ -71,6 +72,8 @@ namespace LibFopSLop.Client
                 stop.Token.ThrowIfCancellationRequested();
                 if (succeeded == true)
                 {
+                    // The viewer's saved perms are re-sent to every new region's capabilities; remember this session's values.
+                    _defaultObjectPermissions = (group, everyone, nextOwner);
                     _events.TryWrite(new DefaultObjectPermissionsUpdatedEvent(group, everyone, nextOwner));
                     return;
                 }

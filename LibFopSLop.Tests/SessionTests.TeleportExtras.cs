@@ -253,6 +253,12 @@ namespace LibFopSLop.Tests
                 var beacon = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Omidyar");
                 Assert.Equal(1u, beacon.Flags);
 
+                // An empty Options block keeps the viewer's show-map/focus-map defaults.
+                grid.Simulator.Send(MessageId.ScriptTeleportRequest, 112,
+                    [.. ScriptTeleportBody("empty", "Empty Options", Vector3.Zero, Vector3.UnitZ, flags: null), 0], PacketFlags.Reliable);
+                var empty = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Empty Options");
+                Assert.Equal(3u, empty.Flags);
+
                 grid.Simulator.Send(MessageId.TeleportFailed, 111, TeleportFailedBody(GridFixture.Agent, "done"), PacketFlags.Reliable);
                 await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
             }

@@ -51,10 +51,12 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        internal static bool TryReadGroupRoleMembers(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out uint total, out GroupRoleMember[] pairs)
+        internal static bool TryReadGroupRoleMembers(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out uint total,
+            out GroupRoleMember[] pairs, out int blockCount)
         {
             total = 0;
             pairs = [];
+            blockCount = 0;
             var reader = new FieldReader(body);
             if (TryReadGroupReplyIds(ref reader, agent, group, request) == false
                 || reader.TryUInt32(out var pairTotal) == false
@@ -65,23 +67,30 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             total = pairTotal;
-            if (total > MaxGroupRolePairs || total < count)
+            if (total > MaxGroupRolePairs)
             {
                 return false;
             }
 
-            var rows = new GroupRoleMember[count];
-            for (var i = 0; i < rows.Length; i++)
+            // The viewer processes every packet even when TotalPairs is lower than the block count and skips
+            // rows whose role or member id is null (llgroupmgr.cpp:1287-1325); the block count still advances
+            // the completion counter.
+            blockCount = count;
+            var rows = new List<GroupRoleMember>(count);
+            for (var i = 0; i < count; i++)
             {
-                if (reader.TryGuid(out var role) == false || reader.TryGuid(out var member) == false || member == Guid.Empty)
+                if (reader.TryGuid(out var role) == false || reader.TryGuid(out var member) == false)
                 {
                     return false;
                 }
 
-                rows[i] = new GroupRoleMember(role, member);
+                if (role != Guid.Empty && member != Guid.Empty)
+                {
+                    rows.Add(new GroupRoleMember(role, member));
+                }
             }
 
-            pairs = rows;
+            pairs = rows.ToArray();
             return true;
         }
 

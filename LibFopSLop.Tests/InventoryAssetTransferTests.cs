@@ -52,6 +52,22 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task InventoryAssetTransferIgnoresTargetTypeAndRejectsZeroByteCompletion()
+        {
+            var parameters = TransferFixture.Parameters;
+            var accepting = new InventoryAssetTransfer(GridFixture.Agent, parameters, 100);
+            accepting.Receive(TransferFixture.Info(accepting.Id, 5, parameters, targetType: 2));
+            accepting.Receive(TransferFixture.Data(accepting.Id, 0, 1, "hello"));
+            Assert.Equal("hello", Encoding.UTF8.GetString((await accepting.Completion).Data.Span));
+
+            var empty = new InventoryAssetTransfer(GridFixture.Agent, parameters, 100);
+            empty.Receive(TransferFixture.Info(empty.Id, 0, parameters));
+            empty.Receive(TransferFixture.Data(empty.Id, 0, 1, ""));
+            Assert.Equal("InventoryAssetTransferNoData",
+                (await Assert.ThrowsAsync<InventoryAssetTransferException>(() => empty.Completion)).Code);
+        }
+
+        [Fact]
         public async Task InventoryAssetTransferIgnoresAnotherTransferAndRejectsIncompleteStreamSuccess()
         {
             var transfer = new InventoryAssetTransfer(GridFixture.Agent, TransferFixture.Parameters, 100);
@@ -71,13 +87,13 @@ namespace LibFopSLop.Tests
         internal static SimInventoryAssetParameters Parameters { get; } = new(GridFixture.Agent, GridFixture.Session, GridFixture.Agent, Guid.Parse("12345678-1234-5678-1234-123456789abc"),
             Guid.Parse("12340000-0000-0000-0000-000000000001"), Guid.Parse("12340000-0000-0000-0000-000000000002"), 10);
 
-        internal static Packet Info(Guid id, int size, SimInventoryAssetParameters parameters, int status = 0)
+        internal static Packet Info(Guid id, int size, SimInventoryAssetParameters parameters, int status = 0, int targetType = 0)
         {
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);
             writer.Write(id.ToByteArray(bigEndian: true));
             writer.Write(SimMessages.AssetTransferChannel);
-            writer.Write(0); // Source sends unknown target type.
+            writer.Write(targetType);
             writer.Write(status);
             writer.Write(size);
             var packed = SimMessages.PackInventoryAssetParameters(parameters);

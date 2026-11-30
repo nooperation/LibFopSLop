@@ -51,6 +51,49 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        /// <summary>
+        /// ClassifiedInfoUpdate packs the viewer's classified fields; the simulator fills ParcelID/EstateID when they are
+        /// null and the dataserver charges the L$50 listing fee for a new classified (message_template.msg;
+        /// llavatarpropertiesprocessor.cpp:620-669).
+        /// </summary>
+        internal static byte[] ClassifiedInfoUpdate(Guid agent, Guid session, Guid classifiedId, uint category, string name,
+            string description, Guid parcelId, Guid snapshotId, double positionX, double positionY, double positionZ,
+            byte flags, int priceForListing)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(description);
+            var nameBytes = StringPayloadSize(name, terminateEmpty: true);
+            var descriptionBytes = StringPayloadSize(description, terminateEmpty: true);
+            if (nameBytes > byte.MaxValue || descriptionBytes > ushort.MaxValue)
+            {
+                throw new ArgumentException("The classified text exceeds the wire field limits.", nameof(description));
+            }
+
+            const int Fixed = GuidSize + sizeof(uint) + sizeof(byte) + sizeof(ushort) + GuidSize + sizeof(uint)
+                + GuidSize + Vector3dSize + sizeof(byte) + sizeof(int);
+            var body = AgentBody(agent, session, Fixed + nameBytes + descriptionBytes);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(classifiedId);
+            writer.UInt32(category);
+            writer.String8(name, terminateEmpty: true);
+            writer.String16(description, terminateEmpty: true);
+            writer.Guid(parcelId);
+            writer.UInt32(0); // ParentEstate: the simulator replaces it
+            writer.Guid(snapshotId);
+            writer.Vector3d(positionX, positionY, positionZ);
+            writer.UInt8(flags);
+            writer.Int32(priceForListing);
+            return body;
+        }
+
+        internal static byte[] ClassifiedDelete(Guid agent, Guid session, Guid classifiedId)
+        {
+            var body = AgentBody(agent, session, GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(classifiedId);
+            return body;
+        }
+
         internal static byte[] PickInfoUpdate(Guid agent, Guid session, Guid pickId, Guid creatorId, Guid parcelId,
             string name, string description, Guid snapshotId, double positionX, double positionY, double positionZ,
             int sortOrder, bool enabled)

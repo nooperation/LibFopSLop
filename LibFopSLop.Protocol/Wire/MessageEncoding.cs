@@ -106,6 +106,7 @@ namespace LibFopSLop.Protocol.Wire
             MessageId.CreateInventoryItem,
             MessageId.DeRezObject,
             MessageId.RezObject,
+            MessageId.RezObjectFromNotecard,
             MessageId.ObjectSpinStart,
             MessageId.ObjectSpinUpdate,
             MessageId.ObjectSpinStop,

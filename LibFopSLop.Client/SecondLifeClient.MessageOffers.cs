@@ -30,6 +30,9 @@ namespace LibFopSLop.Client
     /// <summary>Estimated global position for a tracked friend from a FindAgent reply.</summary>
     public sealed record FriendLocationEvent(Guid PreyId, double GlobalX, double GlobalY) : ClientEvent;
 
+    /// <summary>Tracking stopped because the tracked friend's presence changed (LLAvatarTracker::processNotify).</summary>
+    public sealed record FriendTrackingEndedEvent(Guid AvatarId, bool Online) : ClientEvent;
+
     /// <summary>Buddy presence from OfflineNotification (Low 323).</summary>
     public sealed record FriendOfflineEvent(IReadOnlyList<Guid> AgentIds) : ClientEvent;
 
@@ -37,5 +40,15 @@ namespace LibFopSLop.Client
     public sealed record FriendshipTerminatedEvent(Guid OtherId) : ClientEvent;
 
     /// <summary>ChangeUserRights (Low 319) reports buddy powers granted to and from this resident.</summary>
-    public sealed record FriendRightsChangedEvent(Guid AgentId, IReadOnlyList<(Guid RelatedId, uint Rights)> Rights) : ClientEvent;
+    public sealed record FriendRightsChangedEvent(Guid AgentId, IReadOnlyList<(Guid RelatedId, uint Rights)> Rights) : ClientEvent
+    {
+        /// <summary>True when the peer's GRANT_MODIFY_OBJECTS bit changed from off to on for an existing buddy.</summary>
+        public bool ModifyObjectsGranted { get; init; }
+        /// <summary>True when the peer's GRANT_MODIFY_OBJECTS bit changed from on to off for an existing buddy.</summary>
+        public bool ModifyObjectsRevoked { get; init; }
+        /// <summary>The buddy's previous rights-from mask when AgentId is a resident rather than the agent.</summary>
+        public uint? PreviousRightsFrom { get; init; }
+        /// <summary>The rights-from mask carried by this update when AgentId is a resident rather than the agent.</summary>
+        public uint? NewRightsFrom { get; init; }
+    }
 }

@@ -26,7 +26,22 @@ namespace LibFopSLop.Client
             return completion.Task.WaitAsync(token);
         }
 
-        private void ObserveScriptDialog(Packet packet)
+        /// <summary>
+        /// The viewer's Mute button (-2) on a script dialog: add an OBJECT mute for the dialog's object and send no
+        /// ScriptDialogReply (llviewermessage.cpp:6507-6522).
+        /// </summary>
+        public async Task MuteScriptDialogAsync(Guid requestId, CancellationToken token)
+        {
+            if (_scriptDialogs.TryGet(requestId, out var request) == false)
+            {
+                throw new ScriptDialogException("ScriptDialogRequestUnavailable");
+            }
+
+            await ApplyMuteAsync(new ObjectMuteEntry(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0), token)
+                .ConfigureAwait(false);
+        }
+
+        private void ObserveScriptDialog(Packet packet, ulong senderRegionHandle)
         {
             if (SimMessages.TryReadScriptDialog(packet.Body, out var dialog) == false)
             {
@@ -41,6 +56,8 @@ namespace LibFopSLop.Client
             const int MaximumButtons = 12;
             var buttons = Array.AsReadOnly(dialog.Buttons.Take(MaximumButtons).ToArray());
             var owners = Array.AsReadOnly(dialog.OwnerIds);
+            // The store tracks sequences per object/channel but keeps older prompts, so the viewer's stacked dialogs
+            // are all available while a stale retransmission is still ignored.
             if (_scriptDialogs.Observe((dialog.ObjectId, dialog.Channel), packet.Sequence, (id, expiresAt) =>
                 new ScriptDialogRequest(
                     id,
@@ -53,7 +70,10 @@ namespace LibFopSLop.Client
                     dialog.ImageId,
                     buttons,
                     owners,
-                    expiresAt),
+                    expiresAt)
+                {
+                    SenderRegionHandle = senderRegionHandle,
+                },
                 out var request) == true)
             {
                 _events.TryWrite(new ScriptDialogRequestEvent(request));
@@ -116,7 +136,7 @@ namespace LibFopSLop.Client
             var body = SimMessages.ReplyScriptDialog(_login!.Agent, _login.Session, request.ObjectId, request.Channel, index, label);
             try
             {
-                SendObjectPacketFromActor(request.ObjectId, MessageId.ScriptDialogReply, body);
+                SendPacketFromActor(request.SenderRegionHandle, MessageId.ScriptDialogReply, body);
             }
             catch (ObjectException error)
             {

@@ -40,28 +40,41 @@ namespace LibFopSLop.Tests
                 var transaction = await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, _ => true);
                 Assert.Equal(888, transaction.Balance.Amount);
                 Assert.False(lookup.IsCompleted);
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1003, MoneyReplyBody(GridFixture.Agent, Guid.Empty, 1));
                 if (timeout == true)
                 {
+                    // Only foreign/transaction replies arrive; no own pure reply completes the query.
+                    grid.Simulator.Send(MessageId.MoneyBalanceReply, 1003, MoneyReplyBody(GridFixture.Session, Guid.Empty, 1));
+                    grid.Simulator.Send(MessageId.MoneyBalanceReply, 1006, MoneyReplyBody(GridFixture.Agent, GridFixture.Session, 2));
                     grid.Clock.Advance(TimeSpan.FromSeconds(21));
                     Assert.Equal("MoneyBalanceConfirmationTimeout", (await Assert.ThrowsAsync<MoneyException>(() => lookup)).Code);
-                    Assert.Equal(888, client.Money.ObservedBalance!.Amount);
+                    // The viewer applies transaction replies too, even though they never complete a pure balance query.
+                    Assert.Equal(2, client.Money.ObservedBalance!.Amount);
                     return;
                 }
 
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1005, MoneyReplyBody(GridFixture.Agent, Guid.Empty, 1234, success: rejected == false));
-                var latest = await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, _ => true);
-                Assert.Equal(1005u, latest.Balance.PacketSequence);
                 if (rejected == true)
                 {
+                    grid.Simulator.Send(MessageId.MoneyBalanceReply, 1005, MoneyReplyBody(GridFixture.Agent, Guid.Empty, 1234, success: false));
+                    await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, item => item.Balance.PacketSequence == 1005);
                     Assert.Equal("MoneyBalanceRequestRejected", (await Assert.ThrowsAsync<MoneyException>(() => lookup)).Code);
                     return;
                 }
+
+                // The viewer applies an out-of-order but newer-than-baseline reply; the lower sequence still completes.
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1003, MoneyReplyBody(GridFixture.Agent, Guid.Empty, 1));
+                var lower = await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, item => item.Balance.PacketSequence == 1003);
+                Assert.Equal(1, lower.Balance.Amount);
                 var balance = await lookup;
-                Assert.Equal(1234, balance.Amount);
+                Assert.Equal(1, balance.Amount);
+                Assert.Equal(1, client.Money.ObservedBalance!.Amount);
+
+                // A later reply still updates the cached state.
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 1005, MoneyReplyBody(GridFixture.Agent, Guid.Empty, 1234));
+                var latest = await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, item => item.Balance.PacketSequence == 1005);
+                Assert.Equal(1234, latest.Balance.Amount);
+                balance = client.Money.ObservedBalance!;
                 Assert.Equal(512, balance.LandCredit);
                 Assert.Equal(128, balance.LandCommitted);
-                Assert.Equal(balance, client.Money.ObservedBalance);
                 Assert.Equal(0, balance.Transaction!.Type);
                 Assert.DoesNotContain("Private fixture description", balance.ToString());
             }
@@ -282,6 +295,49 @@ namespace LibFopSLop.Tests
                 grid.Simulator.ClosePeer();
             }
         }
+        [Fact]
+        public async Task ObjectBuyUsesTheObjectsFolderAndTheSelectionRoot()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var rootFolder = Guid.NewGuid();
+            var objectsFolder = Guid.NewGuid();
+            var login = new LibFopSLop.Protocol.Http.LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
+                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                Inventory = new LibFopSLop.Protocol.Http.LoginInventory(rootFolder,
+                    [new LibFopSLop.Protocol.Http.LoginInventoryFolder(objectsFolder, rootFolder, "Objects", 6, 1)]),
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var childId = Guid.Parse("aaaa0000-0000-0000-0000-000000000041");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
+                    ObjectFull(44, childId, new System.Numerics.Vector3(121, 130, 25), ObjectFlags.None, parentLocalId: 43));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == childId);
+
+                var buying = client.Objects.BuyAsync(childId, ObjectSaleType.Original, 7, cancellationToken: token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.ObjectBuy, token);
+                Assert.Equal(objectsFolder, new Guid(request.Body.AsSpan(48, 16), bigEndian: true));
+                Assert.Equal(43u, BitConverter.ToUInt32(request.Body, 65));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106,
+                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: true, extended: true, transactionType: 5000),
+                    PacketFlags.Reliable);
+                Assert.True((await buying).Success);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] MoneyReplyBody(Guid agentId, Guid transactionId, int amount, bool success = true, bool extended = true,
             int transactionType = 0, int transactionAmount = 17)
         {

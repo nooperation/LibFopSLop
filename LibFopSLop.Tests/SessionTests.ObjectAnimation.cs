@@ -33,6 +33,14 @@ namespace LibFopSLop.Tests
                 Assert.Null(client.Animations.GetObjectState(second));
                 Assert.Equal(4, client.Animations.GetObjectState(animated)!.Animations[first]);
                 Assert.Single(client.Animations.GetObjectStates());
+
+                // KillObject drops the dead object's signaled animation state.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107,
+                    ObjectFull(53, animated, new System.Numerics.Vector3(1, 2, 3), ObjectFlags.None));
+                await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == animated), token);
+                grid.Simulator.Send(MessageId.KillObject, 108, [1, 53, 0, 0, 0]);
+                await WaitForAsync(() => client.Animations.GetObjectState(animated) is null, token);
+                Assert.Empty(client.Animations.GetObjectStates());
             }
             finally
             {

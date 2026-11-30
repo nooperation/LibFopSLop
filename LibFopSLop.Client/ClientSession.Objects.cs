@@ -122,25 +122,24 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Actor-only counterpart of <see cref="QueueObjectPacketToRegionAsync"/>: sends directly so an
-        /// in-flight actor command does not deadlock waiting on itself.
+        /// Actor-only explicit-region send used when a message must go back to the circuit that delivered a prompt
+        /// (the viewer replies to the sender host, not necessarily the object's region). Zero or the active handle
+        /// uses the main circuit; neighbour handles use their linked circuit.
         /// </summary>
-        private void SendObjectPacketFromActor(Guid objectId, MessageId kind, byte[] body)
+        private void SendPacketFromActor(ulong regionHandle, MessageId kind, byte[] body)
         {
-            if (Objects.TryGetRegionHandle(objectId, out var regionHandle) == true
-                && _login is { } login
-                && regionHandle != login.RegionHandle)
+            if (regionHandle == 0 || (_login is { } login && regionHandle == login.RegionHandle))
             {
-                if (_neighbors.TryGetValue(regionHandle, out var link) == false)
-                {
-                    throw new ObjectException("ObjectRegionUnavailable", objectId);
-                }
-
-                link.Send(kind, body, true);
+                _objectPackets.Add(_circuit.Send(kind, body, true, false, Now));
                 return;
             }
 
-            _objectPackets.Add(_circuit.Send(kind, body, true, false, Now));
+            if (_neighbors.TryGetValue(regionHandle, out var link) == false)
+            {
+                throw new ObjectException("RegionUnavailable");
+            }
+
+            link.Send(kind, body, true);
         }
 
         /// <summary>Applies NameValuePair/RemoveNameValuePair to the observed object named by TaskData.ID.</summary>
@@ -152,6 +151,8 @@ namespace LibFopSLop.Client
             }
 
             Objects.ApplyNameValues(objectId, pairs, packet.Message == MessageId.RemoveNameValuePair);
+            // Avatars live only in the scene tracker, so apply the same pairs there.
+            _scene.ApplyNameValues(objectId, pairs, packet.Message == MessageId.RemoveNameValuePair);
         }
 
         internal Task<Guid> DeRezObjectsAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId,

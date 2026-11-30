@@ -127,7 +127,7 @@ namespace LibFopSLop.Protocol.Wire
                 var item = items[index];
                 writer.Guid(item.ItemId);
                 writer.Guid(item.OwnerId);
-                writer.UInt8(AddAtDefaultAttachmentPoint);
+                writer.UInt8(item.AttachmentPoint);
                 writer.UInt32(unchecked((uint)item.Flags));
                 writer.UInt32(unchecked((uint)item.GroupMask));
                 writer.UInt32(unchecked((uint)item.EveryoneMask));
@@ -149,5 +149,9 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
-    internal sealed record InventoryAttachment(Guid ItemId, Guid OwnerId, int Flags, int GroupMask, int EveryoneMask, int NextOwnerMask, string Name, string Description);
+    internal sealed record InventoryAttachment(Guid ItemId, Guid OwnerId, int Flags, int GroupMask, int EveryoneMask, int NextOwnerMask, string Name, string Description)
+    {
+        /// <summary>AttachmentPt byte; 0x80 is the viewer's add-at-default-point flag and the default here.</summary>
+        public byte AttachmentPoint { get; init; } = 0x80;
+    }
 }

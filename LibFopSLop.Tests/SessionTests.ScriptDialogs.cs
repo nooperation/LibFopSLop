@@ -67,6 +67,57 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ScriptPromptsReplyToTheDeliveringNeighbourCircuit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var dialogs = client.Subscribe<ScriptDialogRequestEvent>();
+            using var questions = client.Subscribe<ScriptPermissionRequestEvent>();
+            await using var dialogReader = dialogs.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var questionReader = questions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var dialogObject = Guid.NewGuid();
+            var questionObject = Guid.NewGuid();
+            var itemId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                // Neither object is known to the object tracker, so object-addressed routing would fall back to the
+                // main circuit. The viewer replies to the host that delivered the prompt instead.
+                grid.Neighbor.Send(MessageId.ScriptDialog, 102, ScriptDialogBody(dialogObject, -1234, false), PacketFlags.Reliable);
+                var dialog = (await ExpectEventAsync<ScriptDialogRequestEvent>(dialogReader, item => item.Request.ObjectId == dialogObject)).Request;
+                Assert.Equal(NeighborHandle, dialog.SenderRegionHandle);
+                await client.Scripts.ReplyDialogAsync(dialog.Id, 1, token);
+                var dialogReply = await grid.Neighbor.ExpectAsync(MessageId.ScriptDialogReply, token);
+                Assert.Equal(dialogObject, new Guid(dialogReply.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ScriptDialogReply, TimeSpan.FromMilliseconds(300), token));
+
+                grid.Neighbor.Send(MessageId.ScriptQuestion, 103,
+                    ScriptQuestionBody(questionObject, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                var question = (await ExpectEventAsync<ScriptPermissionRequestEvent>(questionReader, item => item.Request.ObjectId == questionObject)).Request;
+                Assert.Equal(NeighborHandle, question.SenderRegionHandle);
+                await client.Scripts.AnswerPermissionsAsync(question.Id, ScriptPermissions.TriggerAnimation, token);
+                var answer = await grid.Neighbor.ExpectAsync(MessageId.ScriptAnswerYes, token);
+                Assert.Equal(questionObject, new Guid(answer.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(itemId, new Guid(answer.Body.AsSpan(48, 16), bigEndian: true));
+                Assert.Equal((uint)ScriptPermissions.TriggerAnimation, BinaryPrimitives.ReadUInt32LittleEndian(answer.Body.AsSpan(64)));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ScriptAnswerYes, TimeSpan.FromMilliseconds(300), token));
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptDialogsRespectOwnerMutesAndReplacementAndDismissLocally()
         {
             using var deadline = Watchdog();
@@ -91,13 +142,57 @@ namespace LibFopSLop.Tests
                 Assert.Single(client.Scripts.PendingDialogs);
                 grid.Simulator.Send(MessageId.ScriptDialog, 207, ScriptDialogBody(objectId, -1234, true, ownerId: GridFixture.Session));
                 var second = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+                // Both dialogs from the same object and channel stay pending, as separate viewer notifications.
+                Assert.Equal(2, client.Scripts.PendingDialogs.Count);
+                // A stale retransmission (lower sequence) is still ignored.
                 grid.Simulator.Send(MessageId.ScriptDialog, 206, ScriptDialogBody(objectId, -1234, false, ownerId: GridFixture.Session));
-                Assert.Equal("ScriptDialogRequestUnavailable",
-                    (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(first.Id, 1, token))).Code);
+                grid.Simulator.Send(MessageId.StartPingCheck, 208, [1, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Equal(2, client.Scripts.PendingDialogs.Count);
+
+                // Replying to the older dialog is still possible and closes only that prompt.
+                var replying = client.Scripts.ReplyDialogAsync(first.Id, 1, token);
+                await grid.Simulator.ExpectAsync(MessageId.ScriptDialogReply, token);
+                await replying;
                 Assert.Equal(second.Id, Assert.Single(client.Scripts.PendingDialogs).Id);
                 await client.Scripts.DismissDialogAsync(second.Id, token);
                 await ExpectEventAsync<ScriptDialogRequestClosedEvent>(closedReader, value => value.RequestId == second.Id && value.Code == "Dismissed");
                 Assert.Empty(client.Scripts.PendingDialogs);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ScriptDialogMuteAddsAnObjectMuteAndSendsNoReply()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+            await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var objectId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ScriptDialog, 105, ScriptDialogBody(objectId, -1234, false, ownerId: GridFixture.Session));
+                var request = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+
+                await client.Scripts.MuteDialogAsync(request.Id, token);
+                var mute = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.Equal(objectId, new Guid(mute.Body.AsSpan(32, 16), bigEndian: true));
+                var nameLength = mute.Body[48];
+                var typeOffset = 49 + nameLength;
+                Assert.Equal((int)ObjectMuteType.Object, BinaryPrimitives.ReadInt32LittleEndian(mute.Body.AsSpan(typeOffset)));
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(mute.Body.AsSpan(typeOffset + 4)));
+                Assert.Contains(client.Chat.AppliedServerMutes, entry => entry.Id == objectId && entry.Type == ObjectMuteType.Object);
+
+                // Muting sends no ScriptDialogReply; answering afterwards is refused as muted.
+                Assert.Equal("ScriptDialogMuted",
+                    (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 0, token))).Code);
             }
             finally
             {

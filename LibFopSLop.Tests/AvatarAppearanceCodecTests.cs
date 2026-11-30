@@ -35,11 +35,31 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public void SelfAppearanceRequiresExactlyOneAppearanceVersion()
+        public void SelfAppearanceResolvesVersionFromTheFieldOrFallsBackToOne()
         {
-            // llvoavatar.cpp discards anything but version 1.
+            // resolve_appearance_version treats 0 as absent and rejects anything above 1.
             Assert.False(SimMessages.TryReadSelfAppearance(Appearance(null, null, appearanceVersion: 2), s_agent, out _));
-            Assert.False(SimMessages.TryReadSelfAppearance(Appearance(null, null, appearanceVersion: 0), s_agent, out _));
+            Assert.True(SimMessages.TryReadSelfAppearance(Appearance(null, null, appearanceVersion: 0), s_agent, out var zero));
+            Assert.Equal((1, 77), (zero.AppearanceVersion, zero.CofVersion));
+
+            // An older sender that stops after the visual params defaults to version 1 with an unknown COF.
+            var body = Appearance(null, null);
+            // Sender(17) + TextureEntry ushort length and byte (3) + visual param count and two values (3).
+            var withoutData = body.AsSpan(0, 23).ToArray();
+            Assert.True(SimMessages.TryReadSelfAppearance(withoutData, s_agent, out var legacy));
+            Assert.Equal((1, -1), (legacy.AppearanceVersion, legacy.CofVersion));
+            Assert.Null(legacy.HoverHeight);
+            Assert.Empty(legacy.Attachments);
+        }
+
+        [Fact]
+        public void AvatarAppearanceDiscardsNullAttachmentRowsAndReadsOtherAvatars()
+        {
+            var body = Appearance(null, (Guid.Empty, (byte)5));
+            Assert.True(SimMessages.TryReadAvatarAppearance(body, out var sender, out var peer));
+            Assert.Equal(s_agent, sender);
+            Assert.Empty(peer.Attachments);
+            Assert.False(SimMessages.TryReadSelfAppearance(body, Guid.NewGuid(), out _));
         }
 
         [Fact]
@@ -91,6 +111,11 @@ namespace LibFopSLop.Tests
                     BinaryPrimitives.WriteSingleLittleEndian(value, component);
                     body.AddRange(value);
                 }
+            }
+            else if (attachment is not null)
+            {
+                // A following variable block requires the empty hover block's zero count.
+                body.Add(0);
             }
 
             if (attachment is { } row)

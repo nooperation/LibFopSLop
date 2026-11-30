@@ -179,9 +179,25 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_GENERIC") == "1")
+            {
+                Console.Error.WriteLine($"[generic] {message.Method} {message.Invoice:D} params={message.Parameters.Count} first={message.Parameters.FirstOrDefault()?.Length}");
+            }
+
             if (string.Equals(message.Method, "emptymutelist", StringComparison.Ordinal) == true)
             {
                 ApplyEmptyServerMuteList();
+                return;
+            }
+
+            if (string.Equals(message.Method, "BulkUpdateInventory", StringComparison.Ordinal) == true)
+            {
+                ApplyBulkInventoryMessage(message);
+                return;
+            }
+
+            if (TryObserveGenericDispatch(message) == true)
+            {
                 return;
             }
 
@@ -194,6 +210,51 @@ namespace LibFopSLop.Client
             var objectName = message.Parameters.Count > 1 ? message.Parameters[1] : string.Empty;
             var parcelName = message.Parameters.Count > 2 ? message.Parameters[2] : string.Empty;
             _events.TryWrite(new EnvironmentPushReceivedEvent(message.Invoice, objectName, parcelName, message.Parameters));
+        }
+
+        /// <summary>
+        /// The dataserver's generic BulkUpdateInventory carries the same item and folder rows as the legacy UDP
+        /// message, notation-serialized (LLDispatchBulkUpdateInventory, llinventorymodel.cpp:117-318).
+        /// </summary>
+        private void ApplyBulkInventoryMessage(SimGenericMessage message)
+        {
+            if (message.Parameters.Count == 0
+                || SimMessages.TryReadBulkUpdateInventory(message.Parameters[0], AgentId, out var items, out var folders) == false)
+            {
+                return;
+            }
+
+            foreach (var folder in folders)
+            {
+                _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType,
+                    folder.Name, message.Invoice, true));
+            }
+
+            foreach (var item in items)
+            {
+                _events.TryWrite(new InventoryItemNotifiedEvent(item.ItemId, item.ParentId, item.AssetId, item.Callback,
+                    message.Invoice, true)
+                {
+                    CreatorId = item.CreatorId,
+                    OwnerId = item.OwnerId,
+                    GroupId = item.GroupId,
+                    GroupOwned = item.GroupOwned,
+                    BaseMask = item.BaseMask,
+                    OwnerMask = item.OwnerMask,
+                    GroupMask = item.GroupMask,
+                    EveryoneMask = item.EveryoneMask,
+                    NextOwnerMask = item.NextOwnerMask,
+                    AssetType = item.AssetType,
+                    InventoryType = item.InventoryType,
+                    Flags = item.Flags,
+                    SaleType = item.SaleType,
+                    SalePrice = item.SalePrice,
+                    Name = item.Name,
+                    Description = item.Description,
+                    CreationDate = item.CreatedAt == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(item.CreatedAt),
+                    Checksum = item.Crc,
+                });
+            }
         }
     }
 }

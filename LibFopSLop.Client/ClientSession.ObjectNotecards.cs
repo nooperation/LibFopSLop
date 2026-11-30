@@ -33,11 +33,12 @@ namespace LibFopSLop.Client
 
         private async Task<ObjectNotecard> SaveObjectNotecardCoreAsync(Guid objectId, Guid itemId, string text, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);
+            await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var before = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var item = before.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
-            if (item.Details.Item.AssetType != 7 || item.Details.OwnerId != AgentId || item.Details.IsGroupOwned == true)
+            // LLPreview::canModify: object permModify plus the item's effective PERM_MODIFY.
+            if (item.Details.Item.AssetType != 7 || AllowsTaskItemPermission(item.Details, ObjectPermissionBits.Modify) == false)
             {
                 throw new ObjectException("ObjectNotecardNotWritable", objectId);
             }
@@ -61,7 +62,7 @@ namespace LibFopSLop.Client
         }
         private async Task<ObjectNotecard> GetObjectNotecardCoreAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            await Objects.EnsureOwnedAsync(objectId, token).ConfigureAwait(false);
+            await Objects.EnsureCanReadInventoryAsync(objectId, token).ConfigureAwait(false);
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var item = inventory.Items.SingleOrDefault(item => item.Details.Item.Id == itemId)
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
@@ -74,13 +75,15 @@ namespace LibFopSLop.Client
         private Task<InventoryAssetData> DownloadObjectNotecardAsync(Guid objectId, InventoryItemDetails details, CancellationToken token)
         {
             const int NotecardType = 7;
-            if (details.Item.AssetType != NotecardType || details.Item.InventoryType != NotecardType || details.OwnerId != AgentId
-                || details.IsGroupOwned == true || details.OwnerMask is not { } mask || (mask & (uint)ObjectPermissionBits.Copy) == 0)
+            // LLPreviewNotecard::loadAsset loads any copyable notecard; ownership only matters for editing.
+            if (details.Item.AssetType != NotecardType || details.Item.InventoryType != NotecardType
+                || AllowsTaskItemPermission(details, ObjectPermissionBits.Copy) == false)
             {
                 throw new ObjectException("OwnedCopyableTaskNotecardRequired", objectId);
             }
             var login = _login!;
-            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, login.Agent, objectId, details.Item.Id, details.AssetId ?? Guid.Empty, NotecardType);
+            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, details.OwnerId ?? login.Agent,
+                objectId, details.Item.Id, details.AssetId ?? Guid.Empty, NotecardType);
             return DownloadInventoryAssetAsync(parameters, NotecardCodec.MaximumAssetBytes, "AbortTaskNotecardDownload", token);
         }
 

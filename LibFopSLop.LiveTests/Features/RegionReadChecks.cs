@@ -134,6 +134,14 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
 
+                var orphans = await client.Inventory.FetchOrphansAsync(token);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "region-reads",
+                    code = "InventoryOrphansAnswered",
+                    count = orphans.Count,
+                }));
+
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     kind = "region-reads",

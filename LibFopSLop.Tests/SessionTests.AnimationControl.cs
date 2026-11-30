@@ -66,7 +66,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task AnimationSnapshotsAreOrderedPerAvatarAndDoNotReplaceOwnStateWithPeerState()
+        public async Task AnimationSnapshotsApplyEveryUpdatePerAvatarAndDoNotReplaceOwnStateWithPeerState()
         {
             using var deadline = Watchdog();
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
@@ -80,15 +80,21 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.AvatarAnimation, 200, AnimationStateBody(GridFixture.Session, s_objectId, true));
                 await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update => update.State.AvatarId == GridFixture.Session);
                 grid.Simulator.Send(MessageId.AvatarAnimation, 104, AnimationStateBody(GridFixture.Agent, s_objectId, true));
-                var own = await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update => update.State.AvatarId == GridFixture.Agent);
-                Assert.Single(own.State.Animations);
-                grid.Simulator.Send(MessageId.AvatarAnimation, 199, AnimationStateBody(GridFixture.Session, s_objectId, false));
-                grid.Simulator.Send(MessageId.AvatarAnimation, 103, AnimationStateBody(GridFixture.Agent, s_objectId, false));
-                grid.Simulator.Send(MessageId.AvatarAnimation, 201, AnimationStateBody(GridFixture.Session, s_objectId, true, sequence: 9));
-                var next = await ExpectEventAsync<AvatarAnimationStateEvent>(reader, _ => true);
-                Assert.Equal(GridFixture.Session, next.State.AvatarId);
+                await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update => update.State.AvatarId == GridFixture.Agent);
+
+                // The viewer applies every AvatarAnimation packet, even when an unreliable datagram arrives with a lower
+                // transport sequence than the previous one.
+                grid.Simulator.Send(MessageId.AvatarAnimation, 150, AnimationStateBody(GridFixture.Session, s_objectId, false), PacketFlags.None);
+                var peerStopped = await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update =>
+                    update.State.AvatarId == GridFixture.Session && update.State.Animations.Count == 0);
+                grid.Simulator.Send(MessageId.AvatarAnimation, 102, AnimationStateBody(GridFixture.Agent, s_objectId, false), PacketFlags.None);
+                var selfStopped = await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update =>
+                    update.State.AvatarId == GridFixture.Agent && update.State.Animations.Count == 0);
+                grid.Simulator.Send(MessageId.AvatarAnimation, 203, AnimationStateBody(GridFixture.Session, s_objectId, true, sequence: 9));
+                var next = await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update =>
+                    update.State.AvatarId == GridFixture.Session && update.State.Animations.Count == 1);
                 Assert.Equal(9, Assert.Single(next.State.Animations).Sequence);
-                Assert.Same(own.State, client.Animations.GetObserved());
+                Assert.Same(selfStopped.State, client.Animations.GetObserved());
                 Assert.Same(next.State, client.Animations.GetObserved(GridFixture.Session));
                 Assert.Equal(2, client.Animations.GetObservedStates().Count);
             }
@@ -148,6 +154,38 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.AvatarAnimation, 107, AnimationStateBody(unknown, s_objectId, true));
                 var observed = await ExpectEventAsync<AvatarAnimationStateEvent>(reader, item => item.State.AvatarId == unknown);
                 Assert.Single(observed.State.Animations);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task StopAllWithRevocationStandsASittingAgent()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var states = client.Subscribe<AvatarAnimationStateEvent>();
+            await using var reader = states.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var sitGround = Guid.Parse("1a2bd58e-87ff-0df8-0b4c-53e047b0bb6e");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.AvatarAnimation, 104, AnimationStateBody(GridFixture.Agent, sitGround, true));
+                await ExpectEventAsync<AvatarAnimationStateEvent>(reader, update =>
+                    update.State.AvatarId == GridFixture.Agent && update.State.Animations.Any(animation => animation.Id == sitGround));
+
+                await client.Animations.StopAllAsync(revokePermissions: true, token);
+
+                Packet stand;
+                do
+                {
+                    stand = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                } while ((Controls(stand) & 0x10000u) == 0);
+                Assert.Equal(0x10000u, Controls(stand) & 0x10000u);
             }
             finally
             {

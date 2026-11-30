@@ -112,7 +112,8 @@ namespace LibFopSLop.Tests
                 var second = await client.Objects.SpinByAsync(s_objectId, 0, MathF.PI / 2, Vector3.UnitX, token);
                 var pitchUpdate = await grid.Simulator.ExpectAsync(MessageId.ObjectSpinUpdate, token);
                 Assert.Equal(0.5f, BitConverter.ToSingle(pitchUpdate.Body, 48), 3);
-                Assert.Equal(0.5f, BitConverter.ToSingle(pitchUpdate.Body, 52), 3);
+                // Viewer order is world-axis pitch after yaw, which is Hamilton pitch*yaw; the y term is negative.
+                Assert.Equal(-0.5f, BitConverter.ToSingle(pitchUpdate.Body, 52), 3);
                 Assert.Equal(0.5f, BitConverter.ToSingle(pitchUpdate.Body, 56), 3);
                 Assert.Equal(0.5f, second.W, 3);
 

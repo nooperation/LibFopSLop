@@ -28,6 +28,17 @@ namespace LibFopSLop.Protocol.Wire
         public int MediaWidth { get; init; }
         public int MediaHeight { get; init; }
         public byte MediaLoop { get; init; }
+        /// <summary>MediaLinkSharing.MediaCurrentURL, present only on the EventQueueGet form.</summary>
+        public string? MediaCurrentUrl { get; init; }
+        public bool? MediaAllowNavigate { get; init; }
+        public bool? MediaPreventCameraZoom { get; init; }
+        public float? MediaUrlTimeout { get; init; }
+        /// <summary>ParcelData.SeeAVs, present only on the EventQueueGet form.</summary>
+        public bool? SeeAvs { get; init; }
+        public bool? AllowAnyAvSounds { get; init; }
+        public bool? AllowGroupAvSounds { get; init; }
+        /// <summary>True when SeeAVs, AnyAVSounds and GroupAVSounds all arrived (LLParcel::unpackMessage).</summary>
+        public bool HasNewParcelLimitData { get; init; }
 
         /// <summary>ParcelData.SnapSelection as sent by the simulator.</summary>
         public bool SnapSelection { get; init; }
@@ -73,10 +84,18 @@ namespace LibFopSLop.Protocol.Wire
     public sealed record SimParcelAccessEntry(Guid Id, int Time, uint Flags);
 
     /// <summary>One ParcelObjectOwnersReply row.</summary>
-    public sealed record SimParcelObjectOwner(Guid OwnerId, bool IsGroupOwned, int Count, bool Online);
+    public sealed record SimParcelObjectOwner(Guid OwnerId, bool IsGroupOwned, int Count, bool Online)
+    {
+        /// <summary>DataExtended.TimeStamp when the EventQueueGet server sends the extended row.</summary>
+        public uint? MostRecentTimeStamp { get; init; }
+    }
 
     public static partial class SimMessages
     {
+        /// <summary>LLParcel::unpackMessage's fallback when a ParcelProperties has no MediaData block.</summary>
+        public const string LegacyParcelMediaType = "video/vnd.secondlife.qt.legacy";
+        public const string LegacyParcelMediaDescription = "No Description available without Server Upgrade";
+
         internal static byte[] ParcelPropertiesRequest(Guid agent, Guid session, int sequenceId, float west, float south,
             float east, float north, bool snapSelection)
         {
@@ -386,6 +405,11 @@ namespace LibFopSLop.Protocol.Wire
                 SimWideTotalPrims = simWideTotalPrims,
                 SelectedPrims = selectedPrims,
                 MediaAutoScale = mediaAutoScale,
+                // The UDP template has no MediaData block; LLParcel::unpackMessage falls back to the legacy
+                // QuickTime media description until ParcelMediaUpdate supplies the current values.
+                MediaType = LegacyParcelMediaType,
+                MediaDescription = LegacyParcelMediaDescription,
+                MediaLoop = 1,
                 AuthBuyerId = authBuyerId,
                 SnapshotId = snapshotId,
                 UserLocation = userLocation,

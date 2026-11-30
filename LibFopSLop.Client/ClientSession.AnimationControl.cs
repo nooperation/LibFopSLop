@@ -14,6 +14,13 @@ namespace LibFopSLop.Client
             return Volatile.Read(ref _selfAnimationState);
         }
 
+        /// <summary>Object-sit parenting or the ground-sit constrained animation, the viewer's two sitting signals.</summary>
+        private bool IsAvatarSitting()
+        {
+            return Volatile.Read(ref _avatarParentId) != 0
+                || GetObservedAnimations()?.Animations.Any(animation => animation.Id == s_sitGroundConstrainedAnimation) == true;
+        }
+
         /// <summary>
         /// Mirrors the viewer's "Stop Animating Me": stop every signaled animation except the ground-sit
         /// and do-not-disturb poses, clear simulator animation overrides, optionally revoke animation
@@ -46,6 +53,13 @@ namespace LibFopSLop.Client
                     var permissions = (uint)(ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations);
                     await QueueObjectPacketAsync(MessageId.RevokePermissions,
                         SimMessages.RevokeScriptPermissions(login.Agent, login.Session, _regionId, permissions), stop.Token).ConfigureAwait(false);
+
+                    // The viewer stands the agent up after revoking the auto-granted sit permission
+                    // (LLAgent::stopCurrentAnimations, llagent.cpp:4630-4645).
+                    if (IsAvatarSitting() == true)
+                    {
+                        await _motion.QueueMotionAsync(MotionCommand.Stand, MovementControls.None, null, false, stop.Token).ConfigureAwait(false);
+                    }
                 }
 
                 await QueueObjectPacketAsync(MessageId.AgentAnimation,

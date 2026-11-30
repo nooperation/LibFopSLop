@@ -56,6 +56,28 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>The three id lists GetExperiences answers with: allowed, blocked and owned experiences.</summary>
         public sealed record ExperienceIdLists(IReadOnlyList<Guid> Experiences, IReadOnlyList<Guid> Blocked, IReadOnlyList<Guid> Owned);
 
+        /// <summary>
+        /// Posts the experience profile package to UpdateExperience and returns the server's updated map, including any
+        /// <c>removed</c> fields (llexperiencecache.cpp:884-913; llfloaterexperienceprofile.cpp:779-830).
+        /// </summary>
+        public async Task<LlsdXml.Map> UpdateExperienceAsync(RegionCapabilities grants, Guid experienceId,
+            IReadOnlyDictionary<string, LlsdXml.Value> fields, CancellationToken token)
+        {
+            if (experienceId == Guid.Empty)
+            {
+                throw new ArgumentException("An experience id is required.", nameof(experienceId));
+            }
+
+            ArgumentNullException.ThrowIfNull(fields);
+            var body = new Dictionary<string, LlsdXml.Value>(fields, StringComparer.Ordinal)
+            {
+                ["public_id"] = new LlsdXml.Scalar<Guid>(experienceId),
+            };
+            var response = await SendCapabilityAsync(grants, "UpdateExperience", HttpMethod.Post, token,
+                Body(body), LlsdXml.MediaType).ConfigureAwait(false);
+            return response.ReadLlsdXml() as LlsdXml.Map ?? throw InvalidCapability(response.Status);
+        }
+
         /// <summary>Reads the allowed, blocked and owned experience lists (llfloaterexperiences.cpp:135-158).</summary>
         public async Task<ExperienceIdLists> GetAllowedExperiencesAsync(RegionCapabilities grants, CancellationToken token)
         {

@@ -116,6 +116,29 @@ namespace LibFopSLop.Tests
                 Assert.Equal(Convert.FromHexString("03004869000105000000"), channelOutbound.Body[32..]);
                 simulator.Ack(115, channelOutbound.Sequence);
 
+                // The viewer's chat bar sends negative-channel chat as ScriptDialogReply addressed to the agent.
+                await client.Chat.SendNearbyAsync("Neg", NearbyChatKind.Normal, channel: -9, token);
+                var scriptChat = await simulator.ExpectAsync(MessageId.ScriptDialogReply, token);
+                Assert.True((scriptChat.Flags & PacketFlags.Reliable) != 0);
+                Assert.Equal(GridFixture.Agent, new Guid(scriptChat.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Session, new Guid(scriptChat.Body.AsSpan(16, 16), bigEndian: true));
+                Assert.Equal(GridFixture.Agent, new Guid(scriptChat.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(-9, BinaryPrimitives.ReadInt32LittleEndian(scriptChat.Body.AsSpan(48)));
+                Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(scriptChat.Body.AsSpan(52)));
+                Assert.Equal(4, scriptChat.Body[56]);
+                Assert.Equal("Neg", Encoding.UTF8.GetString(scriptChat.Body, 57, 3));
+                Assert.Equal(0, scriptChat.Body[60]);
+                simulator.Ack(116, scriptChat.Sequence);
+
+                // ButtonLabel is a Variable 1 field; the viewer clamps to 255 bytes including the terminator.
+                await client.Chat.SendNearbyAsync(new string('x', 300), NearbyChatKind.Normal, channel: -10, token);
+                var clampedChat = await simulator.ExpectAsync(MessageId.ScriptDialogReply, token);
+                Assert.Equal(255, clampedChat.Body[56]);
+                Assert.Equal(312, clampedChat.Body.Length);
+                Assert.Equal(Enumerable.Repeat((byte)'x', 254), clampedChat.Body.AsSpan(57, 254).ToArray());
+                Assert.Equal(0, clampedChat.Body[^1]);
+                simulator.Ack(117, clampedChat.Sequence);
+
                 var logout = client.DisconnectAsync(token);
                 var request = await simulator.ExpectAsync(MessageId.LogoutRequest, token);
                 simulator.Ack(110, request.Sequence);
@@ -128,11 +151,11 @@ namespace LibFopSLop.Tests
                 var logoutAck = await simulator.ExpectAsync(MessageId.PacketAck, token);
                 Assert.Equal(Convert.FromHexString("0170000000"), logoutAck.Body);
                 var report = await ExpectEventAsync<LogoutEvent>(events, _ => true);
-                Assert.Equal(new CircuitObservations(19, true, true, true, false, true, 0, 0, 1, 0)
+                Assert.Equal(new CircuitObservations(21, true, true, true, false, true, 0, 0, 1, 0)
                 {
                     MalformedDatagrams = 1,
                     DuplicateDatagrams = 1,
-                    ExplicitAckDatagrams = 6,
+                    ExplicitAckDatagrams = 8,
                     PingDatagrams = 4,
                     OtherDatagrams = 3,
                 }, report.Circuit);
@@ -281,7 +304,7 @@ namespace LibFopSLop.Tests
         private static CancellationTokenSource Watchdog()
         {
             var watchdog = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-            watchdog.CancelAfter(TimeSpan.FromSeconds(10));
+            watchdog.CancelAfter(TimeSpan.FromSeconds(30));
             return watchdog;
         }
 

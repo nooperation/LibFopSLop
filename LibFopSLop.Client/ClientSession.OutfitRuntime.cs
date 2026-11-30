@@ -66,17 +66,13 @@ namespace LibFopSLop.Client
                 changes.Add(new OutfitPacket(MessageId.ActivateGestures, body));
             }
 
-            // The viewer caps one attachment compound at 10 packets of 4 objects and silently drops the rest.
-            const int MaximumAttachmentsPerCompound = 40;
-            if (addedAttachments.Count > MaximumAttachmentsPerCompound)
-            {
-                addedAttachments.RemoveRange(MaximumAttachmentsPerCompound, addedAttachments.Count - MaximumAttachmentsPerCompound);
-            }
-
-            if (addedAttachments.Count > 0)
+            // LLAttachmentsMgr::requestAttachments sends at most five attachments per idle request because larger
+            // batches fail server-side; each batch is its own compound message (llattachmentsmgr.cpp:143-235).
+            const int MaximumAttachmentsPerRequest = 5;
+            foreach (var batch in addedAttachments.Chunk(MaximumAttachmentsPerRequest))
             {
                 var compound = Guid.NewGuid();
-                foreach (var body in SimMessages.AttachInventoryObjects(login.Agent, login.Session, compound, addedAttachments))
+                foreach (var body in SimMessages.AttachInventoryObjects(login.Agent, login.Session, compound, batch))
                 {
                     changes.Add(new OutfitPacket(MessageId.RezMultipleAttachmentsFromInv, body));
                 }

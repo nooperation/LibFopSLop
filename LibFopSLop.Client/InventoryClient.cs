@@ -75,6 +75,12 @@ namespace LibFopSLop.Client
             return GetConnectedSession().FetchInventorySubsetAsync(folderId, children, source, depth, cancellationToken);
         }
 
+        /// <summary>Reads items the inventory service reports as orphans (parent unknown to the service).</summary>
+        public Task<IReadOnlyList<InventoryItem>> FetchOrphansAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().FetchInventoryOrphansAsync(cancellationToken);
+        }
+
         /// <summary>Reads a folder's links without requesting its ordinary children.</summary>
         public Task<InventoryContents> FetchLinksAsync(Guid folderId, InventorySource source = InventorySource.Personal,
             CancellationToken cancellationToken = default)

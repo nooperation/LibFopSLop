@@ -77,7 +77,11 @@ namespace LibFopSLop.Tests
             await Assert.ThrowsAsync<GridException>(() => invalid.GetOfflineMessagesAsync(TestGrants(), TestContext.Current.CancellationToken));
 
             using var missingField = CreateHttp("<llsd><array><map><key>from_agent_id</key><uuid>00112233-4455-6677-8899-aabbccddeeff</uuid></map></array></llsd>");
-            await Assert.ThrowsAsync<GridException>(() => missingField.GetOfflineMessagesAsync(TestGrants(), TestContext.Current.CancellationToken));
+            var partial = Assert.Single(await missingField.GetOfflineMessagesAsync(TestGrants(), TestContext.Current.CancellationToken));
+            Assert.Equal(new Guid("00112233-4455-6677-8899-aabbccddeeff"), partial.FromAgentId);
+            Assert.Equal(Guid.Empty, partial.ToAgentId);
+            Assert.Equal(string.Empty, partial.FromAgentName);
+            Assert.Equal(0, partial.Dialog);
 
             using var noGrant = CreateHttp("<llsd><array></array></llsd>");
             await Assert.ThrowsAsync<GridException>(() => noGrant.GetOfflineMessagesAsync(EmptyGrants(), TestContext.Current.CancellationToken));

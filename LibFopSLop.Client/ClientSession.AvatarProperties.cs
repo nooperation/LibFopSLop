@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -19,7 +20,11 @@ namespace LibFopSLop.Client
 
     /// <summary>Editable pick fields accepted by PickInfoUpdate, matching the viewer pick save path.</summary>
     public sealed record AvatarPickDraft(string Name, string Description, Guid SnapshotId, double PositionX,
-        double PositionY, double PositionZ, bool Enabled = true);
+        double PositionY, double PositionZ, bool Enabled = true, Guid ParcelId = default);
+
+    /// <summary>The ClassifiedInfoUpdate fields the viewer sends; the simulator fills ParcelID and ParentEstate when null.</summary>
+    public sealed record ClassifiedDraft(uint Category, string Name, string Description, Guid ParcelId, Guid SnapshotId,
+        double PositionX, double PositionY, double PositionZ, byte Flags, int PriceForListing);
 
     public sealed record AvatarClassifiedsReceivedEvent(Guid TargetId, IReadOnlyList<AvatarClassifiedSummary> Classifieds) : ClientEvent;
 
@@ -42,6 +47,16 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<AvatarClassifiedSummary>>> _classifiedsRequests = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<AvatarPick>> _pickRequests = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<AvatarClassified>> _classifiedRequests = new();
+        private readonly ConcurrentDictionary<int, Guid> _parcelIdsByLocalId = new();
+
+        /// <summary>Records a parcel UUID learned from ParcelDwellReply so pick creation can name the agent's parcel.</summary>
+        internal void NoteParcelId(int localId, Guid parcelId)
+        {
+            if (localId > 0 && parcelId != Guid.Empty)
+            {
+                _parcelIdsByLocalId[localId] = parcelId;
+            }
+        }
 
         public Task<IReadOnlyList<AvatarClassifiedSummary>> GetAvatarClassifiedsAsync(Guid avatarId, CancellationToken token)
         {
@@ -75,7 +90,8 @@ namespace LibFopSLop.Client
             }
 
             await Objects.SendAsync(MessageId.PickInfoUpdate,
-                SimMessages.PickInfoUpdate(login.Agent, login.Session, targetPickId, login.Agent, Guid.Empty,
+                SimMessages.PickInfoUpdate(login.Agent, login.Session, targetPickId, login.Agent,
+                    await ResolvePickParcelIdAsync(pickId, draft, token).ConfigureAwait(false),
                     draft.Name, draft.Description, draft.SnapshotId, draft.PositionX, draft.PositionY, draft.PositionZ,
                     0, draft.Enabled), token).ConfigureAwait(false);
 
@@ -119,6 +135,61 @@ namespace LibFopSLop.Client
             throw new AvatarPropertiesException("AvatarPickStillReadable");
         }
 
+        /// <summary>
+        /// Creates (null id) or edits a classified with ClassifiedInfoUpdate, then reads it back through ClassifiedInfoRequest.
+        /// Creating a classified costs L$50 on the live grid, exactly as the viewer's profile panel does
+        /// (llavatarpropertiesprocessor.cpp:620-669; llpanelprofileclassifieds.cpp:1303-1339).
+        /// </summary>
+        public async Task<AvatarClassified> SaveClassifiedAsync(Guid? classifiedId, ClassifiedDraft draft, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(draft);
+            if (draft.Name.Contains('\0') == true || draft.Description.Contains('\0') == true)
+            {
+                throw new ArgumentException("Classified text cannot contain NUL.", nameof(draft));
+            }
+
+            var login = _login ?? throw new InvalidOperationException("Saving a classified requires a ready session.");
+            var id = classifiedId ?? Guid.NewGuid();
+            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            await Objects.SendAsync(MessageId.ClassifiedInfoUpdate,
+                SimMessages.ClassifiedInfoUpdate(login.Agent, login.Session, id, draft.Category, draft.Name, draft.Description,
+                    draft.ParcelId, draft.SnapshotId, draft.PositionX, draft.PositionY, draft.PositionZ, draft.Flags,
+                    draft.PriceForListing), token).ConfigureAwait(false);
+            return await GetAvatarClassifiedAsync(id, token).ConfigureAwait(false);
+        }
+
+        /// <summary>Sends ClassifiedDelete; the dataserver has no direct reply, so completion means queued.</summary>
+        public Task DeleteClassifiedAsync(Guid classifiedId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
+            var login = _login ?? throw new InvalidOperationException("Deleting a classified requires a ready session.");
+            return Objects.SendAsync(MessageId.ClassifiedDelete,
+                SimMessages.ClassifiedDelete(login.Agent, login.Session, classifiedId), token);
+        }
+
+        /// <summary>Reads a classified's click counters through SearchStatRequest.</summary>
+        public async Task<ClassifiedStats> GetClassifiedStatsAsync(Guid classifiedId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var stats = await (_services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured."))
+                .GetClassifiedStatsAsync(context.Grants, classifiedId, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return stats;
+        }
+
+        /// <summary>Reports a classified click through SearchStatTracking.</summary>
+        public async Task TrackClassifiedClickAsync(string type, bool fromSearch, Guid classifiedId, Guid parcelId,
+            (double X, double Y, double Z) destination, string regionName, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await (_services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured."))
+                .TrackClassifiedClickAsync(context.Grants, type, fromSearch, classifiedId, parcelId, destination, regionName, stop.Token)
+                .ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+        }
+
         private async Task<IReadOnlyList<AvatarClassifiedSummary>> SendClassifiedsRequestAsync(Guid avatarId, CancellationToken token)
         {
             var received = new TaskCompletionSource<IReadOnlyList<AvatarClassifiedSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -136,6 +207,32 @@ namespace LibFopSLop.Client
             finally
             {
                 _classifiedsRequests.TryRemove(avatarId, out _);
+            }
+        }
+
+        /// <summary>
+        /// Editing a pick preserves its stored parcel id: the viewer's pick panel keeps mParcelId from the
+        /// pickinforequest readback and sends it back in PickInfoUpdate (llpanelprofilepicks.cpp:690-700,975-990).
+        /// </summary>
+        private async Task<Guid> ResolvePickParcelIdAsync(Guid? pickId, AvatarPickDraft draft, CancellationToken token)
+        {
+            if (draft.ParcelId != Guid.Empty || pickId is not { } existing)
+            {
+                // A new pick names the agent's current parcel when the client has learned its UUID from a dwell read.
+                return draft.ParcelId != Guid.Empty
+                    ? draft.ParcelId
+                    : CurrentParcel is { LocalId: > 0 } current && _parcelIdsByLocalId.TryGetValue(current.LocalId, out var known)
+                        ? known
+                        : Guid.Empty;
+            }
+
+            try
+            {
+                return (await SendPickInfoRequestAsync(AgentId, existing, token).ConfigureAwait(false)).ParcelId;
+            }
+            catch (AvatarPropertiesException)
+            {
+                return Guid.Empty;
             }
         }
 

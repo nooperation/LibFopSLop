@@ -27,6 +27,12 @@ namespace LibFopSLop.Tests
 
                 var friend = new Guid("aaaa1111-bbbb-2222-cccc-3333dddd4444");
 
+                // A rights row for an untracked resident is published but does not create a buddy (viewer processChange).
+                grid.Simulator.Send(MessageId.ChangeUserRights, 297, OwnRightsBody(friend, 0x01), PacketFlags.Reliable);
+                var untracked = await ExpectEventAsync<FriendRightsChangedEvent>(rightsReader, item => item.AgentId == GridFixture.Agent);
+                Assert.Equal(friend, Assert.Single(untracked.Rights).RelatedId);
+                Assert.Empty(client.Friends.Buddies);
+
                 // OnlineNotification and OfflineNotification share the variable AgentBlock of agent ids.
                 grid.Simulator.Send(MessageId.OnlineNotification, 300, PresenceBody(friend), PacketFlags.Reliable);
                 var appeared = await ExpectEventAsync<FriendOnlineEvent>(onlineReader, item => item.AgentIds.Contains(friend));
@@ -36,16 +42,32 @@ namespace LibFopSLop.Tests
                 var vanished = await ExpectEventAsync<FriendOfflineEvent>(offlineReader, item => item.AgentIds.Contains(friend));
                 Assert.Equal(new[] { friend }, vanished.AgentIds);
 
-                // Own-agent rights establish the buddy before the related-resident rights row below.
+                // The buddy is formed by the accepted-friendship IM, as in the viewer; a self rights row then updates it.
+                var acceptance = new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted,
+                    "Friend", "", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 296, SimMessages.InstantMessage(friend, Guid.Empty, acceptance), PacketFlags.Reliable);
+                await WaitForAsync(() => client.Friends.Buddies.Any(buddy => buddy.AgentId == friend), token);
                 grid.Simulator.Send(MessageId.ChangeUserRights, 299, OwnRightsBody(friend, 0x01), PacketFlags.Reliable);
                 await ExpectEventAsync<FriendRightsChangedEvent>(rightsReader, item => item.AgentId == GridFixture.Agent);
+                Assert.Equal(0x01u, Assert.Single(client.Friends.Buddies, buddy => buddy.AgentId == friend).RightsTo);
 
                 // ChangeUserRights: AgentData.AgentID names the related resident, the Rights block holds granted powers.
-                grid.Simulator.Send(MessageId.ChangeUserRights, 302, RightsBody(friend, 0x08), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ChangeUserRights, 302, RightsBody(friend, 0x0C), PacketFlags.Reliable);
                 var changed = await ExpectEventAsync<FriendRightsChangedEvent>(rightsReader, item => item.AgentId == friend);
                 var row = Assert.Single(changed.Rights);
                 Assert.Equal(GridFixture.Agent, row.RelatedId);
-                Assert.Equal(0x08u, row.Rights);
+                Assert.Equal(0x0Cu, row.Rights);
+                Assert.True(changed.ModifyObjectsGranted);
+                Assert.False(changed.ModifyObjectsRevoked);
+                Assert.Equal(0x01u, changed.PreviousRightsFrom!.Value);
+                Assert.Equal(0x0Cu, changed.NewRightsFrom!.Value);
+
+                // Clearing the modify bit for a tracked buddy is reported as a revocation.
+                grid.Simulator.Send(MessageId.ChangeUserRights, 307, RightsBody(friend, 0x08), PacketFlags.Reliable);
+                var revoked = await ExpectEventAsync<FriendRightsChangedEvent>(rightsReader, item => item.AgentId == friend);
+                Assert.True(revoked.ModifyObjectsRevoked);
+                Assert.Equal(0x0Cu, revoked.PreviousRightsFrom!.Value);
+                Assert.Equal(0x08u, revoked.NewRightsFrom!.Value);
 
                 grid.Simulator.Send(MessageId.TerminateFriendship, 303, ExBody(friend), PacketFlags.Reliable);
                 var ended = await ExpectEventAsync<FriendshipTerminatedEvent>(terminatedReader, item => item.OtherId == friend);
@@ -55,9 +77,11 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.TerminateFriendship, 304, ExBody(Guid.Empty), PacketFlags.Reliable);
                 grid.Simulator.Send(MessageId.OnlineNotification, 305, new byte[] { 1, 2, 3 }, PacketFlags.Reliable);
 
-                // Re-establish the buddy; terminateBuddy is a no-op for an untracked resident.
-                grid.Simulator.Send(MessageId.ChangeUserRights, 306, OwnRightsBody(friend, 0x01), PacketFlags.Reliable);
-                await ExpectEventAsync<FriendRightsChangedEvent>(rightsReader, item => item.AgentId == GridFixture.Agent);
+                // Re-establish the buddy through an accepted-friendship IM; a self rights row no longer creates one.
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 306, SimMessages.InstantMessage(friend, Guid.Empty,
+                    new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted, "Friend", "", false)),
+                    PacketFlags.Reliable);
+                await WaitForAsync(() => client.Friends.Buddies.Any(buddy => buddy.AgentId == friend), token);
                 await client.Friends.TerminateAsync(friend, token);
                 var sent = await grid.Simulator.ExpectAsync(MessageId.TerminateFriendship, token);
                 Assert.Equal(48, sent.Body.Length);
@@ -79,7 +103,9 @@ namespace LibFopSLop.Tests
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var locations = client.Subscribe<FriendLocationEvent>();
+            using var trackingEnded = client.Subscribe<FriendTrackingEndedEvent>();
             await using var locationReader = locations.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var trackingReader = trackingEnded.ReadAllAsync(token).GetAsyncEnumerator(token);
             var friend = Guid.NewGuid();
             try
             {
@@ -100,6 +126,12 @@ namespace LibFopSLop.Tests
                 var location = await ExpectEventAsync<FriendLocationEvent>(locationReader, item => item.PreyId == friend);
                 Assert.Equal(1000.5, location.GlobalX);
                 Assert.Equal(2000.25, location.GlobalY);
+
+                // A presence change for the tracked avatar clears tracking, as LLAvatarTracker::processNotify does.
+                grid.Simulator.Send(MessageId.OnlineNotification, 308, PresenceBody(friend), PacketFlags.Reliable);
+                var endedTracking = await ExpectEventAsync<FriendTrackingEndedEvent>(trackingReader, item => item.AvatarId == friend);
+                Assert.True(endedTracking.Online);
+                Assert.Equal(Guid.Empty, client.Friends.TrackedFriend);
 
                 await client.Friends.UntrackAsync(token);
                 var untrack = await grid.Simulator.ExpectAsync(MessageId.TrackAgent, token);

@@ -117,9 +117,10 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            // LLVOAvatarSelf::sendHoverHeight re-sends the saved value on every region start, not zero.
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
-                ["hover_height"] = new LlsdXml.Scalar<double>(0),
+                ["hover_height"] = new LlsdXml.Scalar<double>(_hoverHeight),
             })));
 
             AvatarHoverInitializationEvent outcome;

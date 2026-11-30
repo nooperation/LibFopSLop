@@ -174,6 +174,83 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task AttachItemQueuesTheChosenPointWithTheAddFlag(bool add)
+        {
+            var peer = new SimulatorFixture();
+            var item = Guid.NewGuid();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(item)
+                    ? LifecycleItem(item, s_managementFolder, GridFixture.Agent)
+                    : ManagementOrdinaryFolder(request)), async (client, token) =>
+                {
+                    await client.Appearance.AttachItemAsync(item, AttachmentPoint.RightHand, add, token);
+                    var packet = await peer.ExpectAsync(MessageId.RezMultipleAttachmentsFromInv, token);
+                    Assert.True(packet.Flags.HasFlag(PacketFlags.Reliable));
+                    Assert.True(packet.Flags.HasFlag(PacketFlags.ZeroCoded));
+                    Assert.Equal(1, packet.Body[48]);
+                    Assert.Equal(1, packet.Body[50]);
+                    Assert.Equal(item, new Guid(packet.Body.AsSpan(51, 16), bigEndian: true));
+                    Assert.Equal(GridFixture.Agent, new Guid(packet.Body.AsSpan(67, 16), bigEndian: true));
+                    Assert.Equal((byte)((byte)AttachmentPoint.RightHand | (add ? 0x80 : 0)), packet.Body[83]);
+                }, peer, time: TimeProvider.System);
+        }
+
+        [Fact]
+        public async Task AttachItemWearsTheLinkedBaseObjectAndItsMetadata()
+        {
+            var peer = new SimulatorFixture();
+            var link = Guid.NewGuid();
+            var target = Guid.NewGuid();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(link)
+                    ? GridFixture.Ok($"""
+                        <llsd><map><key>item_id</key><uuid>{link:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+                        <key>linked_id</key><uuid>{target:D}</uuid><key>type</key><string>link</string>
+                        <key>name</key><string>Link name</string><key>desc</key><string>Link description</string></map></llsd>
+                        """)
+                    : request.RequestUri.AbsolutePath == ManagementItemPath(target)
+                        ? LifecycleItem(target, s_managementFolder, GridFixture.Agent)
+                        : ManagementOrdinaryFolder(request)), async (client, token) =>
+                {
+                    await client.Appearance.AttachItemAsync(link, AttachmentPoint.Default, add: false, token);
+                    var packet = await peer.ExpectAsync(MessageId.RezMultipleAttachmentsFromInv, token);
+                    // The packet names the base item because the viewer looks up the linked UUID in gInventory.
+                    Assert.Equal(target, new Guid(packet.Body.AsSpan(51, 16), bigEndian: true));
+                    Assert.Equal(0, packet.Body[83]);
+                    var (name, description) = AttachmentTexts(packet.Body.AsSpan(100));
+                    Assert.Equal(("Fixture", "Description"), (name, description));
+                }, peer, time: TimeProvider.System);
+        }
+
+        [Fact]
+        public async Task AttachItemRejectsANonObjectInventoryItem()
+        {
+            var peer = new SimulatorFixture();
+            var item = Guid.NewGuid();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(item)
+                    ? ManagementItem("Shirt", "Cloth", item)
+                    : ManagementOrdinaryFolder(request)), async (client, token) =>
+                {
+                    var error = await Assert.ThrowsAsync<ObjectException>(() =>
+                        client.Appearance.AttachItemAsync(item, AttachmentPoint.Chest, cancellationToken: token));
+                    Assert.Equal("AttachmentRequiresInventoryObject", error.Code);
+                }, peer, time: TimeProvider.System);
+        }
+
+        private static (string Name, string Description) AttachmentTexts(ReadOnlySpan<byte> row)
+        {
+            // Each string is a byte length (including its NUL), the UTF-8 bytes, then the NUL.
+            var nameLength = row[0] - 1;
+            var name = System.Text.Encoding.UTF8.GetString(row.Slice(1, nameLength));
+            var descriptionLength = row[nameLength + 2] - 1;
+            var description = System.Text.Encoding.UTF8.GetString(row.Slice(nameLength + 3, descriptionLength));
+            return (name, description);
+        }
+
         private static OutfitEntry[] RequiredBodyParts()
         {
             return Enumerable.Range(0, 4).Select(BodyPart).ToArray();

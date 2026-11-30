@@ -35,33 +35,57 @@ namespace LibFopSLop.LiveTests.Features
                 name = confirmation.SenderName,
             }));
 
-            var presence = await WaitAsync(online, token, 20, item => item.AgentIds.Contains(recipient.Avatar.Id));
+            var presence = await WaitAsync(online, token, 20, item => item.AgentIds.Contains(recipient.Avatar.Id))
+                ?? throw new LiveCheckException("OnlineNotificationNotObserved");
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "friendship",
-                code = presence is null ? "OnlineNotificationNotObserved" : "OnlineNotificationReceived",
-                ids = presence?.AgentIds,
+                code = "OnlineNotificationReceived",
+                ids = presence.AgentIds,
             }));
 
-            var buddy = offerer.Friends.Buddies.FirstOrDefault(item => item.AgentId == recipient.Avatar.Id);
+            var buddy = offerer.Friends.Buddies.FirstOrDefault(item => item.AgentId == recipient.Avatar.Id)
+                ?? throw new LiveCheckException("BuddyRosterMissing");
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "friendship",
-                code = buddy is null ? "BuddyRosterMissing" : "BuddyRosterApplied",
-                online = buddy?.Online,
-                rightsTo = buddy?.RightsTo,
+                code = "BuddyRosterApplied",
+                online = buddy.Online,
+                rightsTo = buddy.RightsTo,
             }));
 
             using var rights = recipient.Subscribe<FriendRightsChangedEvent>();
             await offerer.Friends.GrantRightsAsync(recipient.Avatar.Id, 5, token);
-            var changed = await WaitAsync(rights, token, 20, item => item.AgentId == offerer.Avatar.Id);
+            var changed = await WaitAsync(rights, token, 20, item => item.AgentId == offerer.Avatar.Id)
+                ?? throw new LiveCheckException("RightsPushNotObserved");
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "friendship",
-                code = changed is null ? "RightsPushNotObserved" : "RightsPushApplied",
+                code = "RightsPushApplied",
                 rights = changed?.Rights.Sum(row => (long)row.Rights),
+                previousRights = changed?.PreviousRightsFrom,
+                newRights = changed?.NewRightsFrom,
+                modifyGranted = changed?.ModifyObjectsGranted,
             }));
+            if (changed.NewRightsFrom is not { } granted || (granted & 4u) == 0 || changed.ModifyObjectsGranted == false)
+            {
+                throw new LiveCheckException("RightsPushDidNotGrantModify");
+            }
+
             await offerer.Friends.GrantRightsAsync(recipient.Avatar.Id, 1, token);
+            var revoked = await WaitAsync(rights, token, 20, item => item.AgentId == offerer.Avatar.Id && item.ModifyObjectsRevoked);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "friendship",
+                code = revoked is null ? "RightsRevokeNotObserved" : "RightsRevokeApplied",
+                previousRights = revoked?.PreviousRightsFrom,
+                newRights = revoked?.NewRightsFrom,
+                modifyRevoked = revoked?.ModifyObjectsRevoked,
+            }));
+            if (revoked is null)
+            {
+                throw new LiveCheckException("RightsRevokeNotObserved");
+            }
 
             await offerer.Friends.TerminateAsync(recipient.Avatar.Id, token);
             var ended = await WaitAsync(terminated, token, 30, item => true);

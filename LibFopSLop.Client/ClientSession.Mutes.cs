@@ -64,10 +64,49 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<Guid, ObjectMuteEntry> _appliedMutes = new();
+        private readonly ConcurrentDictionary<string, ObjectMuteEntry> _appliedNameMutes = new(StringComparer.Ordinal);
         private volatile IReadOnlyList<ObjectMuteEntry> _serverMutes = Array.Empty<ObjectMuteEntry>();
         private int _muteListRequested;
         private volatile bool _muteListSatisfied;
         private int _muteListRegionRetry;
+        private int _muteListLoadGeneration;
+
+        /// <summary>
+        /// Marks the startup mute list load finished (server file, cache, empty list or cache fallback) and lets the
+        /// idle offline-message poll proceed, as LLMuteList::updateLoadState feeding requestOfflineMessages does.
+        /// </summary>
+        private void SetMuteListSatisfied()
+        {
+            _muteListSatisfied = true;
+            TryAutoRequestOfflineMessages();
+        }
+
+        /// <summary>
+        /// LLMuteList::updateLoadState gives the request (and any advertised file download) 30 seconds before falling
+        /// back to the per-account cache and treating the list as loaded or failed.
+        /// </summary>
+        private void ScheduleMuteListTimeout()
+        {
+            var generation = Interlocked.Increment(ref _muteListLoadGeneration);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), _services.Time, _stopToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                if (_muteListSatisfied == true || Volatile.Read(ref _muteListLoadGeneration) != generation)
+                {
+                    return;
+                }
+
+                ApplyMuteCacheFallback();
+            });
+        }
 
         internal IReadOnlyList<ObjectMuteEntry> ServerMutes => _serverMutes;
 
@@ -81,12 +120,13 @@ namespace LibFopSLop.Client
         internal void ApplyEmptyServerMuteList()
         {
             Volatile.Write(ref _serverMutes, Array.Empty<ObjectMuteEntry>());
-            _muteListSatisfied = true;
+            SetMuteListSatisfied();
             SaveMuteCache(Array.Empty<ObjectMuteEntry>());
             _events.TryWrite(new MuteListClearedEvent());
         }
 
-        internal IReadOnlyList<ObjectMuteEntry> AppliedMutes => _appliedMutes.Values.ToArray();
+        internal IReadOnlyList<ObjectMuteEntry> AppliedMutes
+            => _appliedMutes.Values.Concat(_appliedNameMutes.Values).ToArray();
 
         /// <summary>
         /// Matches LLMuteList::isMuted: object ids resolve to their linkset root, a mute whose <paramref name="flags"/>
@@ -101,6 +141,12 @@ namespace LibFopSLop.Client
 
             var target = id == Guid.Empty ? id : Objects.GetMuteTargetId(id);
             if (_appliedMutes.TryGetValue(target, out var applied) == true && (flags & applied.Flags) == 0)
+            {
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(name) == false && _appliedNameMutes.TryGetValue(name, out var appliedName) == true
+                && (flags & appliedName.Flags) == 0)
             {
                 return true;
             }
@@ -130,10 +176,44 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(entry);
             ValidateMuteEntry(entry);
+            if (entry.Type == ObjectMuteType.ByName)
+            {
+                // LLMuteList::add ignores a duplicate legacy by-name mute without sending an update.
+                if (_appliedNameMutes.TryGetValue(entry.Name, out var appliedName) == true)
+                {
+                    return appliedName;
+                }
+
+                var serverName = _serverMutes.FirstOrDefault(mute => mute.Id == Guid.Empty
+                    && string.Equals(mute.Name, entry.Name, StringComparison.Ordinal));
+                if (serverName is not null)
+                {
+                    return serverName;
+                }
+            }
+            else
+            {
+                // The viewer keeps an existing entry's flags, then turns off the newly muted channels; flags=0
+                // mutes every channel (llmutelist.cpp:394-421).
+                var existing = _appliedMutes.TryGetValue(entry.Id, out var applied) == true
+                    ? applied
+                    : _serverMutes.FirstOrDefault(mute => mute.Id == entry.Id && mute.Type != ObjectMuteType.ByName);
+                var flags = existing?.Flags ?? ObjectMuteFlags.All;
+                entry = entry with { Flags = entry.Flags != 0 ? flags & ~entry.Flags : 0 };
+            }
+
             await Objects.SendAsync(MessageId.UpdateMuteListEntry,
                 SimMessages.UpdateMuteListEntry(_login!.Agent, _login.Session, entry.Id, entry.Name, (int)entry.Type, entry.Flags),
                 token).ConfigureAwait(false);
-            _appliedMutes[entry.Id] = entry;
+            if (entry.Type == ObjectMuteType.ByName)
+            {
+                _appliedNameMutes[entry.Name] = entry;
+            }
+            else
+            {
+                _appliedMutes[entry.Id] = entry;
+            }
+
             ReplaceServerMute(entry);
             CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryUpdatedEvent(entry));
@@ -166,6 +246,7 @@ namespace LibFopSLop.Client
             {
                 await Objects.SendAsync(MessageId.MuteListRequest, SimMessages.MuteListRequest(_login!.Agent, _login.Session, muteCrc), token)
                     .ConfigureAwait(false);
+                ScheduleMuteListTimeout();
             }
             catch
             {
@@ -202,7 +283,8 @@ namespace LibFopSLop.Client
         public async Task RemoveMuteByNameAsync(string name, CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            var known = _serverMutes.Any(entry => entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal));
+            var known = _appliedNameMutes.ContainsKey(name)
+                || _serverMutes.Any(entry => entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal));
             if (known == false)
             {
                 throw new MuteListException("MuteListEntryNotApplied");
@@ -210,10 +292,66 @@ namespace LibFopSLop.Client
 
             await Objects.SendAsync(MessageId.RemoveMuteListEntry,
                 SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, Guid.Empty, name), token).ConfigureAwait(false);
+            _appliedNameMutes.TryRemove(name, out _);
             _serverMutes = _serverMutes.Where(entry => !(entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal)))
                 .ToArray();
             CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryRemovedEvent(Guid.Empty));
+        }
+
+        /// <summary>
+        /// Partial unmute matching LLMuteList::remove(mute, flags): the flags become allowed again, the updated entry
+        /// is resent while any channel remains muted, and the entry is removed once all flags are restored.
+        /// </summary>
+        public async Task RemoveMuteFlagsAsync(ObjectMuteEntry entry, uint flags, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            if ((flags & ~ObjectMuteFlags.All) != 0)
+            {
+                throw new MuteListException("MuteListFlagsInvalid");
+            }
+
+            var existing = entry.Type == ObjectMuteType.ByName || entry.Id == Guid.Empty
+                ? (_appliedNameMutes.TryGetValue(entry.Name, out var appliedName) == true ? appliedName
+                    : _serverMutes.FirstOrDefault(mute => mute.Id == Guid.Empty && string.Equals(mute.Name, entry.Name, StringComparison.Ordinal)))
+                : (_appliedMutes.TryGetValue(entry.Id, out var applied) == true ? applied
+                    : _serverMutes.FirstOrDefault(mute => mute.Id == entry.Id && mute.Type != ObjectMuteType.ByName));
+            if (existing is null)
+            {
+                throw new MuteListException("MuteListEntryNotApplied");
+            }
+
+            var combined = flags == 0 ? ObjectMuteFlags.All : existing.Flags | flags;
+            if (combined == ObjectMuteFlags.All)
+            {
+                if (existing.Id == Guid.Empty)
+                {
+                    await RemoveMuteByNameAsync(existing.Name, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await RemoveMuteAsync(existing.Id, existing.Name, token).ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            var updated = existing with { Flags = combined };
+            await Objects.SendAsync(MessageId.UpdateMuteListEntry,
+                SimMessages.UpdateMuteListEntry(_login!.Agent, _login.Session, updated.Id, updated.Name, (int)updated.Type, updated.Flags),
+                token).ConfigureAwait(false);
+            if (updated.Type == ObjectMuteType.ByName)
+            {
+                _appliedNameMutes[updated.Name] = updated;
+            }
+            else
+            {
+                _appliedMutes[updated.Id] = updated;
+            }
+
+            ReplaceServerMute(updated);
+            CacheCurrentMutes();
+            _events.TryWrite(new MuteListEntryUpdatedEvent(updated));
         }
 
         /// <summary>
@@ -295,12 +433,17 @@ namespace LibFopSLop.Client
 
         private void ReplaceServerMute(ObjectMuteEntry entry)
         {
-            if (_serverMutes.Any(mute => mute.Id == entry.Id) == false)
+            bool Matches(ObjectMuteEntry mute)
+                => entry.Id != Guid.Empty
+                    ? mute.Id == entry.Id && mute.Type != ObjectMuteType.ByName
+                    : mute.Id == Guid.Empty && string.Equals(mute.Name, entry.Name, StringComparison.Ordinal);
+
+            if (_serverMutes.Any(Matches) == false)
             {
                 return;
             }
 
-            _serverMutes = _serverMutes.Select(mute => mute.Id == entry.Id ? entry : mute).ToArray();
+            _serverMutes = _serverMutes.Select(mute => Matches(mute) ? entry : mute).ToArray();
         }
 
         private void ObserveMuteListNotifications(Packet packet)
@@ -314,6 +457,8 @@ namespace LibFopSLop.Client
                     }
 
                     _events.TryWrite(new MuteListUpdateAvailableEvent(agentId, fileName));
+                    // The advertised file download restarts the viewer's 30-second load window.
+                    ScheduleMuteListTimeout();
                     _ = DownloadMuteListAsync(fileName);
                     break;
                 case MessageId.UseCachedMuteList when SimMessages.TryReadUseCachedMuteList(packet.Body, out var cachedAgentId):
@@ -322,7 +467,7 @@ namespace LibFopSLop.Client
                         return;
                     }
 
-                    _muteListSatisfied = true;
+                    SetMuteListSatisfied();
                     _events.TryWrite(new MuteListCachePreferredEvent(cachedAgentId));
                     if (LoadMuteCache() is { } cached)
                     {
@@ -342,14 +487,33 @@ namespace LibFopSLop.Client
         public async Task<IReadOnlyList<ObjectMuteEntry>> DownloadMuteListAsync(string fileName, CancellationToken token = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
-            var bytes = await RequestFileAsync(fileName, XferPath.Cache, token).ConfigureAwait(false);
+            // LLDir::getScrubbedFileName keeps the offered file in the cache directory, and the viewer asks the
+            // simulator to delete the temporary copy after downloading it.
+            var bytes = await RequestFileAsync(ScrubXferFileName(fileName), XferPath.Cache, token, deleteOnCompletion: true)
+                .ConfigureAwait(false);
             var entries = ParseMuteList(bytes);
             _serverMutes = entries;
-            _muteListSatisfied = true;
+            SetMuteListSatisfied();
             // The viewer caches the downloaded list under the per-account name; the offered file is temporary.
             SaveMuteCache(entries);
             _events.TryWrite(new MuteListDownloadedEvent(entries));
             return entries;
+        }
+
+        /// <summary>
+        /// LLDir::getScrubbedFileName equivalent for a server-offered name: drop directory components and replace
+        /// characters that cannot appear in a cache file name.
+        /// </summary>
+        private static string ScrubXferFileName(string fileName)
+        {
+            var name = Path.GetFileName(fileName.Replace('\\', '/'));
+            if (string.IsNullOrEmpty(name) == true)
+            {
+                return fileName;
+            }
+
+            var invalid = Path.GetInvalidFileNameChars();
+            return new string(name.Select(character => invalid.Contains(character) ? '_' : character).ToArray());
         }
 
         /// <summary>The per-account cache file the viewer names <c>&lt;agent id&gt;.cached_mute</c>.</summary>
@@ -458,10 +622,31 @@ namespace LibFopSLop.Client
             {
                 await DownloadMuteListAsync(fileName, _stopToken).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is XferException or OperationCanceledException)
+            catch (XferException)
             {
-                // The server offers the file without a failure reply of its own; the offer event was already published.
+                // LLMuteList::onFileMuteList falls back to the per-account cache when the transfer fails.
+                ApplyMuteCacheFallback();
             }
+            catch (OperationCanceledException)
+            {
+                // The server offers the file without a failure reply of its own; a canceled session has nothing to load.
+            }
+        }
+
+        /// <summary>Loads the per-account cache after a failed transfer and publishes the same events as UseCachedMuteList.</summary>
+        private IReadOnlyList<ObjectMuteEntry> ApplyMuteCacheFallback()
+        {
+            SetMuteListSatisfied();
+            if (LoadMuteCache() is { } cached)
+            {
+                _serverMutes = cached;
+                _events.TryWrite(new MuteListCacheLoadedEvent(cached));
+                return cached;
+            }
+
+            _serverMutes = [];
+            _events.TryWrite(new MuteListCacheMissingEvent());
+            return Array.Empty<ObjectMuteEntry>();
         }
 
         /// <summary>Parses the server mute file, one "type uuid name|flags" line per entry.</summary>
@@ -500,9 +685,8 @@ namespace LibFopSLop.Client
             return entries.AsReadOnly();
         }
 
-        private static void ValidateMuteEntry(ObjectMuteEntry entry)
+        private void ValidateMuteEntry(ObjectMuteEntry entry)
         {
-            ArgumentOutOfRangeException.ThrowIfEqual(entry.Id, Guid.Empty);
             if (entry.Type is < ObjectMuteType.ByName or > ObjectMuteType.External)
             {
                 throw new MuteListException("MuteListTypeInvalid");
@@ -513,15 +697,59 @@ namespace LibFopSLop.Client
                 throw new MuteListException("MuteListFlagsInvalid");
             }
 
-            if (entry.Type == ObjectMuteType.ByName)
-            {
-                throw new MuteListException("MuteListByNameUnsupported");
-            }
-
             if (entry.Type == ObjectMuteType.External)
             {
                 throw new MuteListException("MuteListExternalUnsupported");
             }
+
+            if (entry.Type == ObjectMuteType.ByName)
+            {
+                // LLMuteList::add requires a null uuid and a non-empty name for legacy by-name mutes.
+                if (entry.Id != Guid.Empty)
+                {
+                    throw new MuteListException("MuteListByNameRequiresNullId");
+                }
+
+                if (string.IsNullOrEmpty(entry.Name) == true)
+                {
+                    throw new MuteListException("MuteListByNameRequiresName");
+                }
+            }
+            else
+            {
+                ArgumentOutOfRangeException.ThrowIfEqual(entry.Id, Guid.Empty);
+            }
+
+            // LLMuteList::add refuses self, text-chat Lindens and a full list (llmutelist.cpp:341-368).
+            if (entry.Type == ObjectMuteType.Agent)
+            {
+                if (entry.Id == AgentId)
+                {
+                    throw new MuteListException("MuteListSelfUnsupported");
+                }
+
+                if (IsLindenName(entry.Name) == true && (entry.Flags == 0 || (entry.Flags & ObjectMuteFlags.DontMuteTextChat) != 0))
+                {
+                    throw new MuteListException("MuteListLindenUnsupported");
+                }
+            }
+
+            var known = _serverMutes.Count
+                + _appliedMutes.Keys.Count(id => _serverMutes.All(mute => mute.Id != id))
+                + _appliedNameMutes.Keys.Count(name => _serverMutes.All(mute =>
+                    mute.Id != Guid.Empty || string.Equals(mute.Name, name, StringComparison.Ordinal) == false));
+            if (known >= MuteListLimit)
+            {
+                throw new MuteListException("MuteListLimitReached");
+            }
+        }
+
+        private const int MuteListLimit = 1000;
+
+        private static bool IsLindenName(string name)
+        {
+            var parts = name.Replace('.', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length >= 2 && string.Equals(parts[1], "linden", StringComparison.OrdinalIgnoreCase);
         }
     }
 }

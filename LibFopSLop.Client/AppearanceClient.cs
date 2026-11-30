@@ -51,6 +51,23 @@ namespace LibFopSLop.Client
             return GetConnectedSession().ApplyOutfitFolderAsync(folderId, mode, cancellationToken);
         }
 
+        /// <summary>
+        /// Attaches an inventory object at a chosen point; set add=false to replace the occupant instead of adding.
+        /// Completion means the RezMultipleAttachmentsFromInv packet was queued, not that the attachment is visible.
+        /// </summary>
+        public Task AttachItemAsync(Guid itemId, AttachmentPoint point, bool add = true,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            if (Enum.IsDefined(point) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(point));
+            }
+
+            var attachmentPoint = (byte)((byte)point | (add ? 0x80 : 0));
+            return GetConnectedSession().AttachInventoryObjectAsync(itemId, attachmentPoint, cancellationToken);
+        }
+
         /// <summary>Adds a personal inventory item to the COF; with replace, replaces layers of the same clothing type.</summary>
         public Task<OutfitChangeResult> AddItemAsync(Guid itemId, bool replace = false, CancellationToken cancellationToken = default)
         {
@@ -86,6 +103,15 @@ namespace LibFopSLop.Client
         {
             ValidateOutfitId(itemId);
             return GetConnectedSession().SetOutfitGestureActiveAsync(itemId, active, cancellationToken);
+        }
+
+        /// <summary>
+        /// The active gestures the login response listed (item and asset ids). A gesture activated later is a
+        /// gesture link in the Current Outfit Folder instead.
+        /// </summary>
+        public IReadOnlyList<LoginGesture> GetLoginActiveGestures()
+        {
+            return GetConnectedSession().GetLoginActiveGestures();
         }
 
         public Task<SavedOutfitResult> SaveCurrentOutfitAsync(CancellationToken cancellationToken = default)

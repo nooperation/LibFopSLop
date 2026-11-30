@@ -14,17 +14,29 @@ namespace LibFopSLop.Protocol.Wire
     {
         public static bool TryReadSelfAppearance(ReadOnlySpan<byte> body, Guid agent, out SimSelfAppearance appearance)
         {
+            return TryReadAvatarAppearance(body, out var sender, out appearance) && sender == agent;
+        }
+
+        /// <summary>
+        /// Reads AvatarAppearance for any avatar. AppearanceData is optional (older senders stop before it): the version
+        /// resolves to 1 when absent or zero, as resolve_appearance_version does; versions above 1 are unsupported.
+        /// Null attachment ids are discarded (llvoavatar.cpp:9747-9990).
+        /// </summary>
+        public static bool TryReadAvatarAppearance(ReadOnlySpan<byte> body, out Guid sender, out SimSelfAppearance appearance)
+        {
             appearance = default;
+            sender = Guid.Empty;
             const int SenderSize = GuidSize + 1;
             const int VisualParamRowSize = 1;
             const int AppearanceDataRowSize = 1 + sizeof(int) + sizeof(uint);
             const int HoverRowSize = 3 * sizeof(float);
             const int AttachmentRowSize = GuidSize + 1;
-            if (body.Length < SenderSize || ReadGuid(body) != agent)
+            if (body.Length < SenderSize)
             {
                 return false;
             }
 
+            sender = ReadGuid(body);
             body = body[SenderSize..];
             if (TryReadField(ref body, 0, 2, out var textures) == false || textures.IsEmpty)
             {
@@ -37,20 +49,30 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            if (TryTakeAppearanceBlock(ref body, AppearanceDataRowSize, out var appearanceData) == false
-                || appearanceData.Length < AppearanceDataRowSize)
+            var appearanceVersion = 1;
+            var cofVersion = -1;
+            var flags = 0u;
+            if (TryTakeAppearanceBlock(ref body, AppearanceDataRowSize, out var appearanceData) == false)
             {
                 return false;
             }
 
-            var appearanceVersion = appearanceData[0];
-            var cofVersion = BinaryPrimitives.ReadInt32LittleEndian(appearanceData[1..]);
-            var flags = BinaryPrimitives.ReadUInt32LittleEndian(appearanceData[(1 + sizeof(int))..]);
-
-            // Version 1 is the only form the current viewer accepts.
-            if (appearanceVersion != 1 || cofVersion < 0)
+            if (appearanceData.IsEmpty == false)
             {
-                return false;
+                if (appearanceData.Length < AppearanceDataRowSize)
+                {
+                    return false;
+                }
+
+                var versionField = appearanceData[0];
+                cofVersion = BinaryPrimitives.ReadInt32LittleEndian(appearanceData[1..]);
+                flags = BinaryPrimitives.ReadUInt32LittleEndian(appearanceData[(1 + sizeof(int))..]);
+                if (versionField > 1)
+                {
+                    return false;
+                }
+
+                appearanceVersion = versionField == 0 ? 1 : versionField;
             }
 
             if (TryTakeAppearanceBlock(ref body, HoverRowSize, out var hover) == false)
@@ -67,7 +89,11 @@ namespace LibFopSLop.Protocol.Wire
             var rows = new List<SimAvatarAttachment>(attachments.Length / AttachmentRowSize);
             for (var offset = 0; offset < attachments.Length; offset += AttachmentRowSize)
             {
-                rows.Add(new SimAvatarAttachment(ReadGuid(attachments[offset..]), attachments[offset + GuidSize]));
+                var itemId = ReadGuid(attachments[offset..]);
+                if (itemId != Guid.Empty)
+                {
+                    rows.Add(new SimAvatarAttachment(itemId, attachments[offset + GuidSize]));
+                }
             }
 
             appearance = new SimSelfAppearance(appearanceVersion, cofVersion, flags, hoverHeight, rows.AsReadOnly());

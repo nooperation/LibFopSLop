@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -167,8 +168,44 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void PublishFriendshipOffer(SimInstantMessage message, ulong regionHandle)
+        /// <summary>
+        /// A muted sender's friendship offer is force-declined, matching the viewer's OfferFriendship forceResponse:
+        /// offline offers use the DeclineFriendship capability and online offers use the UDP message.
+        /// </summary>
+        private void DeclineMutedFriendshipOffer(SimInstantMessage message, ulong regionHandle)
         {
+            if (_login is not { } login || message.Sender == Guid.Empty)
+            {
+                return;
+            }
+
+            if (message.IsOffline == true || message.Conversation == Guid.Empty)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await DeclineOfflineFriendshipAsync(message.Sender, _stopToken).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is RegionException or GridException or OperationCanceledException
+                        or InvalidOperationException)
+                    {
+                    }
+                });
+                return;
+            }
+
+            try
+            {
+                SendPacketFromActor(regionHandle, MessageId.DeclineFriendship,
+                    SimMessages.FriendshipResponse(login.Agent, login.Session, message.Conversation, null));
+            }
+            catch (ObjectException)
+            {
+            }
+        }
+
+        private void PublishFriendshipOffer(SimInstantMessage message, ulong regionHandle)        {
             if (message.Conversation == Guid.Empty || _friendshipOffers.Count >= 128)
             {
                 return;
@@ -313,6 +350,14 @@ namespace LibFopSLop.Client
                     var online = packet.Message == MessageId.OnlineNotification;
                     foreach (var id in ids)
                     {
+                        // The viewer drops tracking data when the tracked friend changes presence.
+                        if (_trackedFriend != Guid.Empty && id == _trackedFriend)
+                        {
+                            _trackedFriend = Guid.Empty;
+                            _nextFriendFind = TimeSpan.Zero;
+                            _events.TryWrite(new FriendTrackingEndedEvent(id, online));
+                        }
+
                         if (_buddies.TryGetValue(id, out var buddy) == true)
                         {
                             _buddies[id] = buddy with { Online = online };
@@ -348,11 +393,18 @@ namespace LibFopSLop.Client
                         return;
                     }
 
+                    // LLRelationship::GRANT_MODIFY_OBJECTS (lluserrelations.h:102).
+                    const uint GrantModifyObjects = 0x4;
+                    var granted = false;
+                    var revoked = false;
+                    uint? previousRights = null;
+                    uint? newRights = null;
                     foreach (var right in rights)
                     {
                         if (agent == AgentId)
                         {
-                            FormFriendship(right.RelatedId);
+                            // LLAvatarTracker::processChange only updates buddies it already tracks; a rights row
+                            // for an unknown resident does not create one.
                             if (_buddies.TryGetValue(right.RelatedId, out var buddy) == true)
                             {
                                 _buddies[right.RelatedId] = buddy with { RightsTo = right.Rights };
@@ -360,11 +412,31 @@ namespace LibFopSLop.Client
                         }
                         else if (_buddies.TryGetValue(agent, out var buddy) == true)
                         {
+                            if (((buddy.RightsFrom ^ right.Rights) & GrantModifyObjects) != 0)
+                            {
+                                if ((right.Rights & GrantModifyObjects) != 0)
+                                {
+                                    granted = true;
+                                }
+                                else
+                                {
+                                    revoked = true;
+                                }
+                            }
+
+                            previousRights ??= buddy.RightsFrom;
+                            newRights = right.Rights;
                             _buddies[agent] = buddy with { RightsFrom = right.Rights };
                         }
                     }
 
-                    _events.TryWrite(new FriendRightsChangedEvent(agent, rights));
+                    _events.TryWrite(new FriendRightsChangedEvent(agent, rights)
+                    {
+                        ModifyObjectsGranted = granted,
+                        ModifyObjectsRevoked = revoked,
+                        PreviousRightsFrom = previousRights,
+                        NewRightsFrom = newRights,
+                    });
                     return;
             }
         }

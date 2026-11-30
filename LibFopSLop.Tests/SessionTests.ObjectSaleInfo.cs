@@ -62,6 +62,70 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task BatchSaleChangeSwitchesClickActionsForTheWholeLinkset()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var childId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var position = new Vector3(120, 130, 25);
+                var flags = ObjectFlags.OwnedByYou | ObjectFlags.CanModify | ObjectFlags.CanMove;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, flags));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
+                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == childId);
+
+                var reading = client.Objects.GetPropertiesAsync(s_objectId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
+                Assert.Equal((byte)ObjectSaleType.NotForSale, (await reading).SaleType);
+
+                var selling = client.Objects.SetSaleInfosAsync([s_objectId], new ObjectSale(ObjectSaleType.Copy, 50), token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, position, flags));
+                var salePacket = await grid.Simulator.ExpectAsync(MessageId.ObjectSaleInfo, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(salePacket.Body.AsSpan(33)));
+                Assert.Equal((byte)ObjectSaleType.Copy, salePacket.Body[37]);
+                grid.Simulator.Ack(108, salePacket.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 109,
+                    ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root", saleType: (byte)ObjectSaleType.Copy, salePrice: 50));
+
+                // Every prim in the linkset used a default click action, so both switch to Buy in one packet.
+                var click = await grid.Simulator.ExpectAsync(MessageId.ObjectClickAction, token);
+                Assert.Equal(2, click.Body[32]);
+                Assert.Equal(new[] { 43u, 44u }, new[]
+                {
+                    BinaryPrimitives.ReadUInt32LittleEndian(click.Body.AsSpan(33)),
+                    BinaryPrimitives.ReadUInt32LittleEndian(click.Body.AsSpan(38)),
+                }.Order());
+                Assert.Equal((byte)ObjectClickAction.Buy, click.Body[37]);
+                Assert.Equal((byte)ObjectClickAction.Buy, click.Body[42]);
+                grid.Simulator.Ack(110, click.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 111,
+                    ObjectFull(43, s_objectId, position, flags, clickAction: ObjectClickAction.Buy));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 112,
+                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43, clickAction: ObjectClickAction.Buy));
+
+                var confirmed = await selling;
+                Assert.Equal((byte)ObjectSaleType.Copy, Assert.Single(confirmed).SaleType);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Theory]
         [InlineData("child")]
         [InlineData("owner")]

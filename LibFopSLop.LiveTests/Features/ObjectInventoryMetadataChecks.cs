@@ -48,6 +48,80 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException("TaskDescriptionMetadataMismatch");
             }
             await VerifyTouchAsync(owner, observer, objectId, nonce, 3, nonce, messages, token);
+            var originalPermissions = described.Details;
+            var saleType = originalPermissions.SaleType switch
+            {
+                "orig" => ObjectSaleType.Original,
+                "copy" => ObjectSaleType.Copy,
+                "cntn" => ObjectSaleType.Contents,
+                _ => ObjectSaleType.NotForSale,
+            };
+            ObjectInventoryItem edited;
+            try
+            {
+                edited = await owner.Objects.UpdateInventoryItemAsync(objectId, itemId, new ObjectInventoryItemEdit
+                {
+                    GroupMask = (uint)ObjectPermissionBits.Copy,
+                    EveryoneMask = 0,
+                    NextOwnerMask = (uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Copy),
+                    SaleType = ObjectSaleType.Copy,
+                    SalePrice = 7,
+                }, token);
+            }
+            catch (ObjectException error)
+            {
+                var snapshot = await owner.Objects.GetInventoryAsync(objectId, token);
+                var current = snapshot.Items.Single(item => item.Details.Item.Id == itemId);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "task-permission-debug",
+                    code = error.Code,
+                    groupMask = current.Details.GroupMask,
+                    everyoneMask = current.Details.EveryoneMask,
+                    nextOwnerMask = current.Details.NextOwnerMask,
+                    saleType = current.Details.SaleType,
+                    salePrice = current.Details.SalePrice,
+                    flags = current.Details.Item.Flags,
+                    baseMask = current.Details.BaseMask,
+                    ownerMask = current.Details.OwnerMask,
+                }));
+                throw;
+            }
+            if (edited.Details.GroupMask != (uint)ObjectPermissionBits.Copy
+                || edited.Details.EveryoneMask != 0
+                || edited.Details.NextOwnerMask != ((uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Copy) | (1u << 19))
+                || edited.Details.SaleType != "copy"
+                || edited.Details.SalePrice != 7)
+            {
+                throw new LiveCheckException("TaskPermissionSaleEditReadbackMismatch");
+            }
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "object-inventory-metadata",
+                code = "PermissionAndSaleEditReadBack",
+                groupMask = edited.Details.GroupMask,
+                everyoneMask = edited.Details.EveryoneMask,
+                nextOwnerMask = edited.Details.NextOwnerMask,
+                saleType = edited.Details.SaleType,
+                salePrice = edited.Details.SalePrice,
+            }));
+            var restored = await owner.Objects.UpdateInventoryItemAsync(objectId, itemId, new ObjectInventoryItemEdit
+            {
+                GroupMask = originalPermissions.GroupMask ?? 0,
+                EveryoneMask = originalPermissions.EveryoneMask ?? 0,
+                NextOwnerMask = originalPermissions.NextOwnerMask ?? 0,
+                SaleType = saleType,
+                SalePrice = originalPermissions.SalePrice ?? 0,
+            }, token);
+            if (restored.Details.GroupMask != (originalPermissions.GroupMask ?? 0)
+                || restored.Details.EveryoneMask != (originalPermissions.EveryoneMask ?? 0)
+                || restored.Details.NextOwnerMask != (originalPermissions.NextOwnerMask ?? 0)
+                || restored.Details.SaleType != originalPermissions.SaleType
+                || restored.Details.SalePrice != (originalPermissions.SalePrice ?? 0))
+            {
+                throw new LiveCheckException("TaskPermissionSaleRestoreMismatch");
+            }
+            await VerifyTouchAsync(owner, observer, objectId, nonce, 4, nonce, messages, token);
             var downloaded = await owner.Objects.GetScriptSourceAsync(objectId, itemId, token);
             var state = await owner.Objects.GetScriptStateAsync(objectId, itemId, token);
             if (downloaded.Source != source || downloaded.AssetId != originalSource.AssetId || state.Running != true || state.Mono != compiledState.Mono)

@@ -267,18 +267,20 @@ namespace LibFopSLop.Tests
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            var region = Guid.Parse("77777777-1111-2222-3333-444444444444");
+            var region = GridFixture.RegionId;
+            var returnedRegion = GridFixture.RegionId;
             grid.LegacyEnvironmentHandler = (request, _) =>
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Assert.Equal("/legacy-environment", request.RequestUri!.AbsolutePath);
                 return Task.FromResult(GridFixture.Ok(
-                    $"<llsd><map><key>content</key><array><map><key>regionID</key><uuid>{region:D}</uuid></map>" +
+                    $"<llsd><map><key>content</key><array><map><key>regionID</key><uuid>{returnedRegion:D}</uuid></map>" +
                     "<map><key>water</key><integer>1</integer></map><map><key>sky</key><integer>2</integer></map>" +
                     "<map><key>day</key><integer>3</integer></map></array></map></llsd>"));
             };
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var received = client.Subscribe<LegacyEnvironmentReceivedEvent>();
+            using var fallbacks = client.Subscribe<LegacyEnvironmentFallbackEvent>();
             try
             {
                 await grid.ConnectAsync(client, token);
@@ -290,6 +292,14 @@ namespace LibFopSLop.Tests
                 await using var reader = received.ReadAllAsync(token).GetAsyncEnumerator(token);
                 Assert.True(await reader.MoveNextAsync());
                 Assert.Same(legacy, reader.Current.Settings);
+
+                // A document naming another region is reported but not applied (llwlhandlers.cpp:97-145).
+                returnedRegion = Guid.Parse("99999999-1111-2222-3333-444444444444");
+                Assert.Null(await client.Environment.GetLegacyAsync(token));
+                await using var fallbackReader = fallbacks.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var wrong = await ExpectEventAsync<LegacyEnvironmentFallbackEvent>(fallbackReader,
+                    item => item.Code == "EnvironmentSettingsWrongRegion");
+                Assert.Equal("EnvironmentSettingsWrongRegion", wrong.Code);
             }
             finally
             {

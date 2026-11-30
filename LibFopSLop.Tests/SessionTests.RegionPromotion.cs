@@ -32,7 +32,7 @@ namespace LibFopSLop.Tests
                 await using var animationReader = animations.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var sceneAvatarReader = sceneAvatars.ReadAllAsync(token).GetAsyncEnumerator(token);
 
-                // The old circuit's high packet sequence must not suppress the new circuit's low sequence.
+                // The old circuit's animation must not suppress the new circuit's update; every update is applied.
                 grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 103,
                     CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero));
                 await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader,

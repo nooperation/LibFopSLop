@@ -89,6 +89,41 @@ namespace LibFopSLop.LiveTests.Features
                 withDates = bans.Count(ban => ban.BanDate.HasValue),
             }));
 
+            // Read-only notice history probe: a stored notice answer uses the aux_id form (group id in the IM
+            // transaction id and the item description in the pipe-delimited bucket).
+            using var noticePages = owner.Subscribe<GroupNoticePageEvent>();
+            using var requestedNotices = owner.Subscribe<RequestedGroupNoticeEvent>();
+            var page = await ReadNoticePageAsync(noticePages, group.GroupId, token);
+            if (page is null)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { kind = "group-notice", code = "NoticeHistoryNotObserved" }));
+            }
+            else if (page.Notices.Count == 0)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { kind = "group-notice", code = "NoticeHistoryEmpty" }));
+            }
+            else
+            {
+                var target = page.Notices[0];
+                await owner.Groups.RequestNoticeAsync(target.Id, token);
+                var requested = await ReadRequestedNoticeAsync(requestedNotices, group.GroupId, token)
+                    ?? throw new LiveCheckException("GroupNoticeRequestNotAnswered");
+                if (requested.Notice.Subject.Length == 0)
+                {
+                    throw new LiveCheckException("RequestedGroupNoticeHasNoSubject");
+                }
+
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "group-notice",
+                    code = "RequestedGroupNoticeObserved",
+                    group = group.GroupId,
+                    noticeId = target.Id,
+                    hasAttachment = requested.Notice.HasAttachment,
+                    subjectLength = requested.Notice.Subject.Length,
+                }));
+            }
+
             var observerProfile = await observer.Avatar.GetProfileAsync(owner.Avatar.Id, token);
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -96,6 +131,52 @@ namespace LibFopSLop.LiveTests.Features
                 code = "PeerProfileStillReadable",
                 groups = observerProfile.Groups?.Count ?? 0,
             }));
+        }
+
+        private static async Task<GroupNoticePageEvent?> ReadNoticePageAsync(EventSubscription<GroupNoticePageEvent> pages,
+            Guid group, CancellationToken token)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                await using var reader = pages.ReadAllAsync(deadline.Token).GetAsyncEnumerator(deadline.Token);
+                while (await reader.MoveNextAsync())
+                {
+                    if (reader.Current.GroupId == group)
+                    {
+                        return reader.Current;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+            }
+
+            return null;
+        }
+
+        private static async Task<RequestedGroupNoticeEvent?> ReadRequestedNoticeAsync(
+            EventSubscription<RequestedGroupNoticeEvent> notices, Guid group, CancellationToken token)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                await using var reader = notices.ReadAllAsync(deadline.Token).GetAsyncEnumerator(deadline.Token);
+                while (await reader.MoveNextAsync())
+                {
+                    if (reader.Current.Notice.GroupId == group)
+                    {
+                        return reader.Current;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+            }
+
+            return null;
         }
 
         private static async Task<GroupMembershipEvent> FindBadCodersGroupAsync(EventSubscription<GroupMembershipEvent> memberships, CancellationToken token)

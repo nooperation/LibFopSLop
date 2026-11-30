@@ -28,6 +28,21 @@ namespace LibFopSLop.Protocol.Http
         public LoginInventory? Library { get; init; }
         public ViewerBenefits? Benefits { get; init; }
 
+        /// <summary>
+        /// The login response's active gesture rows (item_id and asset_id), requested with the "gestures" option.
+        /// The viewer seeds its active gesture map from these (llstartup.cpp:2360-2390).
+        /// </summary>
+        public IReadOnlyList<LoginGesture>? Gestures { get; init; }
+
+        /// <summary>The login response's event_categories table, requested like the viewer's login options.</summary>
+        public IReadOnlyList<LoginEventCategory>? EventCategories { get; init; }
+
+        /// <summary>The login response's event_notifications rows that seed the event notifier (llstartup.cpp:2191-2194).</summary>
+        public IReadOnlyList<LoginEventNotification>? EventNotifications { get; init; }
+
+        /// <summary>The login response's classified_categories table used by classified filters (llclassifiedinfo.cpp:35-50).</summary>
+        public IReadOnlyList<LoginClassifiedCategory>? ClassifiedCategories { get; init; }
+
         /// <summary>The login response's agent_access_max ("A", "M", "PG" or empty): the actual content access.</summary>
         public string AgentAccessMax { get; init; } = string.Empty;
 
@@ -41,6 +56,18 @@ namespace LibFopSLop.Protocol.Http
     }
 
     public sealed record LoginInventory(Guid RootId, IReadOnlyList<LoginInventoryFolder> Folders);
+
+    /// <summary>One active gesture row from the login response.</summary>
+    public sealed record LoginGesture(Guid ItemId, Guid AssetId);
+
+    /// <summary>One event category row from the login response.</summary>
+    public sealed record LoginEventCategory(int CategoryId, string Name);
+
+    /// <summary>One event notification row from the login response; the date is the server's display string.</summary>
+    public sealed record LoginEventNotification(uint EventId, string EventName, string EventDate, uint EventDateUt);
+
+    /// <summary>One classified category row from the login response.</summary>
+    public sealed record LoginClassifiedCategory(int CategoryId, string Name);
 
     public sealed record LoginInventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int Version);
 }

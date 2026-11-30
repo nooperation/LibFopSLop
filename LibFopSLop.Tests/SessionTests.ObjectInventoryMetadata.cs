@@ -169,6 +169,81 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task TaskInventoryPermissionsSaleAndFlagsAreSentAndConfirmed()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var itemId = Guid.Parse("12340000-0000-0000-0000-000000000001");
+            var item = TaskMetadataItemXml();
+            var readback = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var awaitingReadback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads = 0;
+            grid.TaskInventoryHandler = (_, ct) =>
+            {
+                if (++reads == 1)
+                {
+                    return Task.FromResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{item}</array></map></llsd>"));
+                }
+
+                awaitingReadback.TrySetResult();
+                return readback.Task.WaitAsync(ct);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, _ => true);
+
+                var editing = client.Objects.UpdateInventoryItemAsync(s_objectId, itemId, new ObjectInventoryItemEdit
+                {
+                    GroupMask = (uint)ObjectPermissionBits.Copy,
+                    EveryoneMask = (uint)ObjectPermissionBits.Transfer,
+                    NextOwnerMask = (uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Copy),
+                    SaleType = ObjectSaleType.Copy,
+                    SalePrice = 7,
+                }, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(47, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                var packet = await grid.Simulator.ExpectAsync(MessageId.UpdateTaskInventory, token);
+
+                const int ItemStart = 2 * 16 + sizeof(uint) + sizeof(byte);
+                Assert.Equal((uint)ObjectPermissionBits.Copy, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(ItemStart + 5 * 16 + 2 * sizeof(uint))));
+                Assert.Equal((uint)ObjectPermissionBits.Transfer, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(ItemStart + 5 * 16 + 3 * sizeof(uint))));
+                Assert.Equal((uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Copy), BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(ItemStart + 5 * 16 + 4 * sizeof(uint))));
+                Assert.Equal(17u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(ItemStart + 5 * 16 + 5 * sizeof(uint) + sizeof(byte) + 16 + 2 * sizeof(byte))));
+                Assert.Equal((byte)ObjectSaleType.Copy, packet.Body[ItemStart + 5 * 16 + 5 * sizeof(uint) + sizeof(byte) + 16 + 2 * sizeof(byte) + sizeof(uint)]);
+                Assert.Equal(7, BinaryPrimitives.ReadInt32LittleEndian(packet.Body.AsSpan(ItemStart + 5 * 16 + 5 * sizeof(uint) + sizeof(byte) + 16 + 2 * sizeof(byte) + sizeof(uint) + sizeof(byte))));
+                grid.Simulator.Ack(107, packet.Sequence);
+
+                await awaitingReadback.Task.WaitAsync(token);
+                var updated = item
+                    .Replace("<key>group_mask</key><integer>0</integer>", $"<key>group_mask</key><integer>{(uint)ObjectPermissionBits.Copy}</integer>")
+                    .Replace("<key>everyone_mask</key><integer>0</integer>", $"<key>everyone_mask</key><integer>{(uint)ObjectPermissionBits.Transfer}</integer>")
+                    .Replace("<key>next_owner_mask</key><integer>57344</integer>", $"<key>next_owner_mask</key><integer>{(uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Copy) | (1u << 19)}</integer>")
+                    .Replace("<key>sale_type</key><string>not</string>", "<key>sale_type</key><string>copy</string>")
+                    .Replace("<key>sale_price</key><integer>0</integer>", "<key>sale_price</key><integer>7</integer>");
+                readback.SetResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>2</integer><key>contents</key><array>{updated}</array></map></llsd>"));
+
+                var result = await editing.WaitAsync(token);
+                Assert.Equal((uint)ObjectPermissionBits.Copy, result.Details.GroupMask);
+                Assert.Equal((uint)ObjectPermissionBits.Transfer, result.Details.EveryoneMask);
+                Assert.Equal((uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Copy) | (1u << 19), result.Details.NextOwnerMask);
+                Assert.Equal(("copy", 7), (result.Details.SaleType, result.Details.SalePrice));
+                Assert.Equal(17, result.Details.Item.Flags);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Theory]
         [InlineData("\u20ac", false)]
         [InlineData("pipe|", false)]

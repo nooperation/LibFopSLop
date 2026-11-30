@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Text;
 using System.Threading.Channels;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
@@ -43,6 +44,9 @@ namespace LibFopSLop.Client
 
         private IDatagramTransport? _transport;
         private LoginData? _login;
+
+        /// <summary>The accepted login, including the inventory root and standard folders; null before login.</summary>
+        internal LoginData? CurrentLogin => _login;
         private ConnectionStage _stage = ConnectionStage.Authenticating;
         private uint? _useCircuit;
         private uint? _handshake;
@@ -105,9 +109,11 @@ namespace LibFopSLop.Client
             _names = new DisplayNameController(this);
             Objects = new ObjectController(() => _login!, () => _activeGroup?.GroupId ?? Guid.Empty, _stop.Token, services.Time, QueueObjectPacketAsync,
                 (region, kind, body, reliable, token) => QueuePacketToRegionAsync(region, kind, body, reliable, token),
-                update => events.TryWrite(update), (id, ct) => ReadObjectPhysicsAsync(id, ct));
+                update => events.TryWrite(update), (id, ct) => ReadObjectPhysicsAsync(id, ct), GetTrashId,
+                group => _groupMemberships.TryGetValue(group, out var membership) ? membership.GroupPowers : 0,
+                id => _objectAnimations.TryRemove(id, out _));
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
-                update => events.TryWrite(update));
+                update => events.TryWrite(update), GetKnownGroupMemberIds);
             _events = events;
             _receiveNearbyChat = receiveNearbyChat;
             _isChatMuted = isChatMuted;
@@ -130,7 +136,16 @@ namespace LibFopSLop.Client
                 services.Time,
                 () => Now,
                 (id, code) => events.TryWrite(new ScriptDialogRequestClosedEvent(id, code)),
-                code => events.TryWrite(new ScriptDialogDiagnosticEvent(code)));
+                code => events.TryWrite(new ScriptDialogDiagnosticEvent(code)),
+                // The viewer stacks dialogs from the same object and channel; it does not replace the older one.
+                supersedeExisting: false);
+            _directoryPeople = new QuietReplyAccumulator<Guid, SimDirPerson>(services.Time);
+            _directoryGroups = new QuietReplyAccumulator<Guid, SimDirGroup>(services.Time);
+            _directoryPlaces = new QuietReplyAccumulator<Guid, SimDirPlace>(services.Time);
+            _directoryEvents = new QuietReplyAccumulator<Guid, SimDirEvent>(services.Time);
+            _directoryClassifieds = new QuietReplyAccumulator<Guid, SimDirClassified>(services.Time);
+            _legacyPickerSearches = new QuietReplyAccumulator<Guid, SimAvatarPickerName>(services.Time);
+            _placesQueries = new QuietReplyAccumulator<Guid, SimPlaceRow>(services.Time);
             _motion = new MovementController(this);
 
             Finished = Task.Run(() => RunAsync(username, credential, start));
@@ -150,6 +165,19 @@ namespace LibFopSLop.Client
         internal Task SetAgentStateAsync(byte state, byte flags, CancellationToken token)
         {
             return _motion.SetRenderStateAsync(state, flags, token);
+        }
+
+        /// <summary>The draw distance currently sent in AgentUpdate.Far (viewer RenderFarClip, default 256 m).</summary>
+        internal float DrawDistance => _motion.DrawDistance;
+
+        internal Task SetDrawDistanceAsync(float meters, CancellationToken token)
+        {
+            if (float.IsFinite(meters) == false || meters <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(meters), meters, "A positive draw distance is required.");
+            }
+
+            return _motion.SetDrawDistanceAsync(meters, token);
         }
 
         /// <summary>Re-sends AgentThrottle with caller-supplied per-channel rates in Kbps.</summary>
@@ -661,22 +689,26 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.ObjectUpdate when _circuitConfirmed:
                     Objects.Observe(packet, login.RegionHandle);
+                    ApplyPostponedAttachedSounds();
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAvatar(packet, login);
                     ObserveAttachmentObjects(packet, login);
                     break;
                 case MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
                     Objects.Observe(packet, login.RegionHandle);
+                    ApplyPostponedAttachedSounds();
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAvatar(packet, login);
                     break;
                 case MessageId.ObjectUpdateCompressed when _circuitConfirmed:
                     Objects.Observe(packet, login.RegionHandle);
+                    ApplyPostponedAttachedSounds();
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveAttachmentObjects(packet, login);
                     break;
                 case MessageId.ObjectUpdateCached when _circuitConfirmed == true:
                     Objects.Observe(packet, login.RegionHandle);
+                    ApplyPostponedAttachedSounds();
                     break;
                 case MessageId.NameValuePair or MessageId.RemoveNameValuePair when _circuitConfirmed == true:
                     ObserveNameValueMessage(packet);
@@ -687,7 +719,7 @@ namespace LibFopSLop.Client
                     ObserveKilledAttachmentObjects(packet, login);
                     break;
                 case MessageId.AvatarAnimation when _circuitConfirmed == true && _closing == false:
-                    ObserveAvatarAnimations(packet, login);
+                    ObserveAvatarAnimations(packet, login, login.RegionHandle);
                     break;
                 case MessageId.TransferInfo or MessageId.TransferPacket or MessageId.TransferAbort when _ready == true && _closing == false:
                     ObserveInventoryAssetTransfer(packet);
@@ -700,10 +732,10 @@ namespace LibFopSLop.Client
                     ObserveMoneyBalance(packet);
                     break;
                 case MessageId.ScriptQuestion when _circuitConfirmed == true && _closing == false:
-                    ObserveScriptQuestion(packet);
+                    ObserveScriptQuestion(packet, login.RegionHandle);
                     break;
                 case MessageId.ScriptDialog when _circuitConfirmed == true && _closing == false:
-                    ObserveScriptDialog(packet);
+                    ObserveScriptDialog(packet, login.RegionHandle);
                     break;
                 case MessageId.ScriptControlChange when _circuitConfirmed == true && _closing == false:
                     ObserveScriptControlChanges(packet);
@@ -791,12 +823,7 @@ namespace LibFopSLop.Client
                 case MessageId.AvatarSitResponse when _ready == true && _closing == false:
                     if (SimMessages.TryReadSitResponse(packet.Body, out var sit) == true)
                     {
-                        if (_movement is { } sitMovement)
-                        {
-                            _motion.ClearFlying(login, sitMovement);
-                        }
-
-                        _events.TryWrite(new AvatarSitResponseEvent(sit.ObjectId, sit.AutoPilot, sit.Position, sit.Rotation, sit.CameraEye, sit.CameraAt, sit.ForceMouselook));
+                        ObserveAvatarSitResponse(sit, login);
                     }
 
                     break;
@@ -825,7 +852,7 @@ namespace LibFopSLop.Client
                     ObserveSounds(packet);
                     break;
                 case MessageId.CoarseLocationUpdate when _circuitConfirmed == true:
-                    ObserveCoarseLocations(packet);
+                    ObserveCoarseLocations(packet, login.RegionHandle);
                     break;
                 case MessageId.ObjectPropertiesFamily when _circuitConfirmed == true:
                     ObserveObjectPropertiesFamily(packet);
@@ -845,7 +872,7 @@ namespace LibFopSLop.Client
                 case MessageId.SetFollowCamProperties or MessageId.ClearFollowCamProperties or MessageId.CameraConstraint when _ready == true && _closing == false:
                     ObserveCameraProperties(packet);
                     break;
-                case MessageId.SendXferPacket or MessageId.AbortXfer when _ready == true && _closing == false:
+                case MessageId.SendXferPacket or MessageId.AbortXfer or MessageId.RequestXfer or MessageId.ConfirmXferPacket when _ready == true && _closing == false:
                     ObserveXfer(packet);
                     break;
                 case MessageId.EnableSimulator or MessageId.DisableSimulator when _login is not null && _closing == false:
@@ -874,7 +901,7 @@ namespace LibFopSLop.Client
 
                     break;
                 case MessageId.AvatarAppearance when _circuitConfirmed && _closing == false:
-                    ObserveSelfAppearance(packet, login.Agent);
+                    ObserveAvatarAppearance(packet, login.Agent);
                     break;
                 case MessageId.SaveAssetIntoInventory or MessageId.RemoveInventoryFolder or MessageId.RemoveInventoryObjects or MessageId.DerezContainer when _ready == true && _closing == false:
                     ObserveInventoryNotifications(packet, login);
@@ -896,6 +923,12 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.ImprovedInstantMessage when _ready && !_closing:
                     PublishInstantMessage(packet.Body, login.Agent, login.RegionHandle);
+                    break;
+                case MessageId.AgentGroupDataUpdate when _ready && !_closing:
+                    ObserveGroupDataUpdate(packet, login.Agent);
+                    break;
+                case MessageId.AgentDropGroup when _ready && !_closing:
+                    ObserveGroupDrop(packet, login.Agent);
                     break;
                 case MessageId.AgentDataUpdate or MessageId.GroupTitlesReply or MessageId.GroupRoleDataReply or MessageId.GroupMembersReply or MessageId.CreateGroupReply or MessageId.JoinGroupReply or MessageId.LeaveGroupReply when _ready && !_closing:
                     HandleGroupPacket(packet, login.Agent);
@@ -938,7 +971,9 @@ namespace LibFopSLop.Client
             _motion.InitializeAvatar(login, movement);
             // The viewer requests its full group/agent data and current balance once region entry completes.
             _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
-            _circuit.Send(MessageId.MoneyBalanceRequest, SimMessages.RequestMoneyBalance(login.Agent, login.Session), true, true, Now);
+            // The viewer doubles the reliable retry budget for the status-bar balance request (llstatusbar.cpp:450-452).
+            _circuit.Send(MessageId.MoneyBalanceRequest, SimMessages.RequestMoneyBalance(login.Agent, login.Session), true, true, Now,
+                maxRetries: 6);
             _circuit.Send(MessageId.AgentIsNowWearing, SimMessages.AgentIsNowWearing(login.Agent, login.Session), true, true, Now);
             DrainOutput();
             if (_outcome is not null)
@@ -955,6 +990,8 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new AvatarPositionEvent(login.RegionHandle, position));
             }
             StartCapabilities(movement);
+            // Covers a mute list that finished loading before the region context existed.
+            TryAutoRequestOfflineMessages();
             InitializeOutfit();
             // The viewer requests its stored mute list once during startup and retries once after a region change
             // while the list is still degraded (llstartup.cpp:1982; llmutelist.cpp:1067-1075).
@@ -994,8 +1031,13 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (IsMuted(chat.SourceId, chat.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
-                || IsMuted(chat.OwnerId, null, ObjectMuteFlags.DontMuteTextChat) == true)
+            // The viewer suppresses muted objects outright, but a muted agent whose legacy last name is Linden still
+            // speaks (LLMuteList::isLinden, llviewermessage.cpp:2410-2418).
+            var objectSource = chat.SourceType == (byte)ChatSource.Object;
+            var muted = IsMuted(chat.SourceId, chat.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
+                || IsMuted(chat.OwnerId, null, ObjectMuteFlags.DontMuteTextChat) == true;
+            var linden = objectSource == false && IsLindenName(chat.SenderName);
+            if (muted == true && (objectSource == true || linden == false))
             {
                 return;
             }
@@ -1079,7 +1121,13 @@ namespace LibFopSLop.Client
             }
 
             var sequence = request.Target == Guid.Empty
-                ? _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text, (byte)request.Kind, request.Channel), true, true, Now)
+                ? request.Channel < 0
+                    // ChatFromViewer cannot carry a negative channel. The chat bar sends ScriptDialogReply instead,
+                    // addressed to the agent with button index zero (llfloaterimnearbychat.cpp:975-990).
+                    ? _circuit.Send(MessageId.ScriptDialogReply,
+                        SimMessages.ReplyScriptDialog(login.Agent, login.Session, login.Agent, request.Channel, 0, ClampScriptDialogLabel(request.Text)),
+                        true, true, Now)
+                    : _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text, (byte)request.Kind, request.Channel), true, true, Now)
                 : SendInstantMessage(request, login);
             if (sequence is null)
             {
@@ -1088,6 +1136,29 @@ namespace LibFopSLop.Client
 
             _chatInFlight.Add(sequence.Value);
             request.Completion.TrySetResult();
+        }
+
+        /// <summary>
+        /// ScriptDialogReply.ButtonLabel is a Variable 1 field. The viewer clamps longer input to 255 bytes including
+        /// the terminator (lltemplatemessagebuilder.cpp:252-264); this keeps the same limit and never splits a
+        /// multi-byte UTF-8 sequence.
+        /// </summary>
+        private static string ClampScriptDialogLabel(string text)
+        {
+            const int MaximumBytes = byte.MaxValue - 1;
+            var bytes = Encoding.UTF8.GetBytes(text);
+            if (bytes.Length <= MaximumBytes)
+            {
+                return text;
+            }
+
+            var length = MaximumBytes;
+            while (length > 0 && (bytes[length] & 0xC0) == 0x80)
+            {
+                length--;
+            }
+
+            return Encoding.UTF8.GetString(bytes, 0, length);
         }
 
         private void Tick()
@@ -1433,6 +1504,7 @@ namespace LibFopSLop.Client
             public CancellationToken ApproachOwner { get; init; }
             public byte State { get; init; }
             public byte Flags { get; init; }
+            public float DrawDistance { get; init; }
         }
         private sealed record OutputFlushed : Input;
         private sealed record Output(byte[]? Datagram);

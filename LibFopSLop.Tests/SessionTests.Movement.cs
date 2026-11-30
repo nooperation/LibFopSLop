@@ -105,6 +105,34 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AgentUpdateFarDefaultsToViewerDrawDistanceAndIsConfigurable()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var initial = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(256f, BinaryPrimitives.ReadSingleLittleEndian(initial.Body.AsSpan(105)));
+                Assert.Equal(256f, client.Movement.DrawDistance);
+
+                await client.Movement.SetDrawDistanceAsync(128, token);
+                var changed = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(128f, BinaryPrimitives.ReadSingleLittleEndian(changed.Body.AsSpan(105)));
+                Assert.Equal(128f, client.Movement.DrawDistance);
+
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Movement.SetDrawDistanceAsync(0, token));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Movement.SetDrawDistanceAsync(float.NaN, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task AvatarStartupSendsViewportAndWalkModeAndUsesTheLatestSimulatorPosition()
         {
             using var deadline = Watchdog();

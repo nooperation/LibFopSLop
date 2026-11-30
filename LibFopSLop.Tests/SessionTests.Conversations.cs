@@ -205,6 +205,42 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task MutedFriendshipOfferIsDeclinedWithoutPublishing()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var events = client.Subscribe<FriendshipOfferEvent>();
+            await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var muted = Guid.NewGuid();
+            var allowed = Guid.NewGuid();
+            var mutedTransaction = Guid.NewGuid();
+            var allowedTransaction = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                client.Chat.Mute(muted);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(muted, Guid.Empty,
+                    new SimInstantMessage(muted, GridFixture.Agent, mutedTransaction, InstantDialog.FriendshipOffered,
+                        "Muted Peer", "Muted offer", false)));
+                var decline = await grid.Simulator.ExpectAsync(MessageId.DeclineFriendship, token);
+                Assert.Equal(mutedTransaction, new Guid(decline.Body.AsSpan(32, 16), bigEndian: true));
+
+                // The muted offer produced no event; the next visible offer is the unmuted sender's.
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105, SimMessages.InstantMessage(allowed, Guid.Empty,
+                    new SimInstantMessage(allowed, GridFixture.Agent, allowedTransaction, InstantDialog.FriendshipOffered,
+                        "Allowed Peer", "Allowed offer", false)));
+                var received = await ExpectEventAsync<FriendshipOfferEvent>(reader, item => item.SenderId == allowed);
+                Assert.Equal(allowedTransaction, received.TransactionId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task OfflineFriendshipOfferIsPublishedAndAcceptedThroughTheCapability()
         {
             using var deadline = Watchdog();

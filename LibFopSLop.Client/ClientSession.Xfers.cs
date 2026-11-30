@@ -19,6 +19,9 @@ namespace LibFopSLop.Client
 
     public sealed record XferProgressEvent(ulong XferId, string FileName, long ReceivedBytes) : ClientEvent;
 
+    /// <summary>An outgoing served file finished: every packet was confirmed by the simulator.</summary>
+    public sealed record XferServedEvent(ulong XferId, string FileName, int BytesSent) : ClientEvent;
+
     public sealed class XferException : Exception
     {
         public XferException(string code, int? result = null) : base(code)
@@ -35,13 +38,23 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        private static readonly TimeSpan s_xferAckTimeout = TimeSpan.FromSeconds(3);
+        private static readonly TimeSpan s_xferRegistrationTimeout = TimeSpan.FromSeconds(60);
+        private const int XferPacketRetryLimit = 10;
+        private const int XferMaximumServedBytes = 16 * 1024 * 1024;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, XferRequest> _xfers = new();
+        private readonly Lock _xferServeGate = new();
+        private readonly Dictionary<string, ServedFile> _xferServeFiles = new(StringComparer.Ordinal);
+        private readonly Dictionary<ulong, OutgoingXfer> _outgoingXfers = [];
 
-        /// <summary>Downloads one simulator-side file with the legacy xfer protocol and returns its exact bytes.</summary>
-        public async Task<byte[]> RequestFileAsync(string fileName, XferPath path, CancellationToken token)
+        /// <summary>
+        /// Downloads one simulator-side file with the legacy xfer protocol and returns its exact bytes. The viewer's
+        /// mute-list download asks the simulator to delete the temporary remote copy (llmutelist.cpp:931-938), and its
+        /// terrain download follows InitiateDownload with LL_PATH_NONE (llviewermessage.cpp:6758-6769).
+        /// </summary>
+        public async Task<byte[]> RequestFileAsync(string fileName, XferPath path, CancellationToken token, bool deleteOnCompletion = false)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
-            ArgumentOutOfRangeException.ThrowIfEqual(path, XferPath.None);
             var id = NewXferId();
             var request = new XferRequest(id, fileName, new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously));
             if (_xfers.TryAdd(id, request) == false)
@@ -52,7 +65,8 @@ namespace LibFopSLop.Client
             try
             {
                 await SendRawAsync(MessageId.RequestXfer,
-                    SimMessages.RequestXfer(id, fileName, (byte)path, false), true, true, token).ConfigureAwait(false);
+                    SimMessages.RequestXfer(id, fileName, (byte)path, useBigPackets: false, deleteOnCompletion), true, true, token)
+                    .ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60), _services.Time);
@@ -92,6 +106,12 @@ namespace LibFopSLop.Client
         {
             switch (packet.Message)
             {
+                case MessageId.RequestXfer:
+                    ObserveRequestXfer(packet.Body);
+                    break;
+                case MessageId.ConfirmXferPacket:
+                    ObserveConfirmXferPacket(packet.Body);
+                    break;
                 case MessageId.SendXferPacket:
                     if (SimMessages.TryReadSendXferPacket(packet.Body, out var id, out var encoded, out var data) == false
                         || data.Length > SimMessages.XferLargePayload + sizeof(int)
@@ -181,6 +201,267 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Registers in-memory content under the name the simulator will request with RequestXfer, mirroring
+        /// LLXferManager::expectFileForTransfer plus LLXfer_File::startSend. The registration is one-shot; the task
+        /// completes when the simulator confirms the last packet, aborts, or the token is cancelled.
+        /// </summary>
+        public async Task ServeFileAsync(string fileName, ReadOnlyMemory<byte> content, CancellationToken token)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+            if (fileName.Contains('\0') == true)
+            {
+                throw new ArgumentException("The file name cannot contain NUL.", nameof(fileName));
+            }
+            if (content.Length == 0)
+            {
+                throw new ArgumentException("The viewer aborts an empty xfer file (LL_ERR_FILE_EMPTY).", nameof(content));
+            }
+            if (content.Length > XferMaximumServedBytes)
+            {
+                throw new ArgumentOutOfRangeException(nameof(content), content.Length, "The served file is too large.");
+            }
+
+            var served = new ServedFile(content.ToArray());
+            lock (_xferServeGate)
+            {
+                if (_xferServeFiles.TryAdd(fileName, served) == false)
+                {
+                    throw new InvalidOperationException("That file name is already registered for transfer.");
+                }
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken);
+            try
+            {
+                await served.Completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_xferServeGate)
+                {
+                    if (_xferServeFiles.TryGetValue(fileName, out var current) == true && ReferenceEquals(current, served) == true)
+                    {
+                        _xferServeFiles.Remove(fileName);
+                    }
+                }
+            }
+        }
+
+        private void ObserveRequestXfer(ReadOnlySpan<byte> body)
+        {
+            if (SimMessages.TryReadRequestXfer(body, out var request) == false)
+            {
+                return;
+            }
+
+            if (request.VFileId != Guid.Empty)
+            {
+                // The viewer answers from its asset cache; this library keeps no cache and must refuse.
+                SendXferControl(MessageId.AbortXfer, SimMessages.AbortXfer(request.Id, SimMessages.XferFileNotFound));
+                return;
+            }
+
+            var fileName = request.FileName;
+            var path = (XferPath)request.FilePath;
+            if (path == XferPath.None && fileName.StartsWith("data/", StringComparison.Ordinal) == true)
+            {
+                fileName = fileName["data/".Length..];
+                path = XferPath.Cache;
+            }
+
+            if (string.IsNullOrEmpty(fileName) == true)
+            {
+                // A memory transfer by id that was never registered: the viewer aborts with file-not-found.
+                if (path == XferPath.None)
+                {
+                    SendXferControl(MessageId.AbortXfer, SimMessages.AbortXfer(request.Id, SimMessages.XferFileNotFound));
+                }
+
+                return;
+            }
+
+            if (path is not (XferPath.None or XferPath.Cache))
+            {
+                // The viewer refuses every restricted directory enum without a reply.
+                return;
+            }
+
+            if (path == XferPath.Cache && IsCacheXferFileName(fileName) == false)
+            {
+                return;
+            }
+
+            ServedFile? served;
+            lock (_xferServeGate)
+            {
+                if (_xferServeFiles.TryGetValue(fileName, out served) == false)
+                {
+                    // An unapproved LL_PATH_NONE name is logged and ignored by validateFileForTransfer.
+                    return;
+                }
+
+                _xferServeFiles.Remove(fileName);
+            }
+
+            var chunkSize = request.UseBigPackets ? SimMessages.XferLargePayload : SimMessages.XferChunkSize;
+            var outgoing = new OutgoingXfer(request.Id, fileName, served.Content, served.Completion, chunkSize);
+            lock (_xferServeGate)
+            {
+                _outgoingXfers[request.Id] = outgoing;
+            }
+
+            SendOutgoingXferPacket(outgoing, 0);
+        }
+
+        private void ObserveConfirmXferPacket(ReadOnlySpan<byte> body)
+        {
+            if (SimMessages.TryReadConfirmXferPacket(body, out var id, out var encoded) == false)
+            {
+                return;
+            }
+
+            var packet = SimMessages.XferPacketNumber(encoded);
+            OutgoingXfer? completed = null;
+            OutgoingXfer? next = null;
+            var nextPacket = 0u;
+            lock (_xferServeGate)
+            {
+                if (_outgoingXfers.TryGetValue(id, out var xfer) == false || xfer.WaitingForAck == false || xfer.Packet != packet)
+                {
+                    return;
+                }
+
+                xfer.WaitingForAck = false;
+                xfer.AckTimer?.Dispose();
+                xfer.AckTimer = null;
+                if (xfer.LastPacket == true)
+                {
+                    _outgoingXfers.Remove(id);
+                    completed = xfer;
+                }
+                else
+                {
+                    xfer.Retries = 0;
+                    next = xfer;
+                    nextPacket = packet + 1;
+                }
+            }
+
+            if (completed is not null)
+            {
+                completed.Completion.TrySetResult();
+                _events.TryWrite(new XferServedEvent(completed.Id, completed.FileName, completed.Content.Length));
+            }
+            else if (next is not null)
+            {
+                SendOutgoingXferPacket(next, nextPacket);
+            }
+        }
+
+        private void SendOutgoingXferPacket(OutgoingXfer xfer, uint packetNumber)
+        {
+            byte[] body;
+            lock (_xferServeGate)
+            {
+                if (_outgoingXfers.TryGetValue(xfer.Id, out var current) == false || ReferenceEquals(current, xfer) == false)
+                {
+                    return;
+                }
+
+                var offset = checked((int)(packetNumber * (uint)xfer.ChunkSize));
+                if (offset >= xfer.Content.Length)
+                {
+                    _outgoingXfers.Remove(xfer.Id);
+                    xfer.Completion.TrySetException(new XferException("XferIncomplete", SimMessages.XferEof));
+                    return;
+                }
+
+                var length = Math.Min(xfer.ChunkSize, xfer.Content.Length - offset);
+                var first = packetNumber == 0;
+                var data = new byte[length + (first ? sizeof(int) : 0)];
+                if (first == true)
+                {
+                    BinaryPrimitives.WriteInt32LittleEndian(data, xfer.Content.Length);
+                }
+
+                xfer.Content.AsSpan(offset, length).CopyTo(data.AsSpan(first ? sizeof(int) : 0));
+                xfer.LastPacket = offset + length >= xfer.Content.Length;
+                xfer.Packet = packetNumber;
+                xfer.WaitingForAck = true;
+                body = SimMessages.SendXferPacket(xfer.Id, SimMessages.EncodeXferPacketNumber(packetNumber, xfer.LastPacket), data);
+            }
+
+            SendXferControl(MessageId.SendXferPacket, body);
+            lock (_xferServeGate)
+            {
+                xfer.AckTimer?.Dispose();
+                xfer.AckTimer = _services.Time.CreateTimer(_ => OnOutgoingXferTimeout(xfer), null, s_xferAckTimeout,
+                    Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private void OnOutgoingXferTimeout(OutgoingXfer xfer)
+        {
+            var abort = false;
+            lock (_xferServeGate)
+            {
+                if (_outgoingXfers.TryGetValue(xfer.Id, out var current) == false || ReferenceEquals(current, xfer) == false
+                    || xfer.WaitingForAck == false)
+                {
+                    return;
+                }
+
+                if (xfer.Retries > XferPacketRetryLimit)
+                {
+                    _outgoingXfers.Remove(xfer.Id);
+                    xfer.AckTimer?.Dispose();
+                    xfer.AckTimer = null;
+                    abort = true;
+                }
+                else
+                {
+                    xfer.Retries++;
+                }
+            }
+
+            if (abort == true)
+            {
+                // LLXfer::abort sends AbortXfer and reports LL_ERR_TCP_TIMEOUT to its callback.
+                SendXferControl(MessageId.AbortXfer, SimMessages.AbortXfer(xfer.Id, SimMessages.XferTcpTimeout));
+                xfer.Completion.TrySetException(new XferException("XferTcpTimeout", SimMessages.XferTcpTimeout));
+                return;
+            }
+
+            SendOutgoingXferPacket(xfer, xfer.Packet);
+        }
+
+        private void SendXferControl(MessageId kind, byte[] body)
+        {
+            var send = SendRawAsync(kind, body, false, true, _stopToken);
+            _ = send.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        /// <summary>LLXferManager::verify_cache_filename: 5-50 chars, alphanumeric/_/- up to a .tmp suffix.</summary>
+        private static bool IsCacheXferFileName(string fileName)
+        {
+            if (fileName.Length is < 5 or > 50 || fileName.EndsWith(".tmp", StringComparison.Ordinal) == false)
+            {
+                return false;
+            }
+
+            foreach (var character in fileName.AsSpan(0, fileName.Length - 4))
+            {
+                if (char.IsAsciiLetterOrDigit(character) == false && character != '_' && character != '-')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private static ulong NewXferId()
         {
             Span<byte> bytes = stackalloc byte[sizeof(ulong)];
@@ -198,6 +479,26 @@ namespace LibFopSLop.Client
             public byte[]? Buffer { get; set; }
             public int Written { get; set; }
             public uint NextPacket { get; set; }
+        }
+
+        private sealed class ServedFile(byte[] content)
+        {
+            public byte[] Content { get; } = content;
+            public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private sealed class OutgoingXfer(ulong id, string fileName, byte[] content, TaskCompletionSource completion, int chunkSize)
+        {
+            public ulong Id { get; } = id;
+            public string FileName { get; } = fileName;
+            public byte[] Content { get; } = content;
+            public TaskCompletionSource Completion { get; } = completion;
+            public int ChunkSize { get; } = chunkSize;
+            public uint Packet { get; set; }
+            public bool LastPacket { get; set; }
+            public bool WaitingForAck { get; set; }
+            public int Retries { get; set; }
+            public ITimer? AckTimer { get; set; }
         }
     }
 }

@@ -16,6 +16,32 @@ namespace LibFopSLop.LiveTests.Features
             using var updates = owner.Subscribe<MuteListUpdateAvailableEvent>();
             using var downloaded = owner.Subscribe<MuteListDownloadedEvent>();
 
+            // LLMuteList::add refuses self and a text-chat Linden before any server write.
+            var selfRefused = false;
+            try
+            {
+                await owner.Chat.AddServerMuteAsync(owner.Avatar.Id, "Self", ObjectMuteType.Agent, 0, token);
+            }
+            catch (MuteListException error) when (error.Code == "MuteListSelfUnsupported")
+            {
+                selfRefused = true;
+            }
+
+            var lindenRefused = false;
+            try
+            {
+                await owner.Chat.AddServerMuteAsync(Guid.NewGuid(), "Governor Linden", ObjectMuteType.Agent, 0, token);
+            }
+            catch (MuteListException error) when (error.Code == "MuteListLindenUnsupported")
+            {
+                lindenRefused = true;
+            }
+
+            if (selfRefused == false || lindenRefused == false)
+            {
+                throw new LiveCheckException("MuteGuardsNotApplied");
+            }
+
             // Nearby-chat delivery between the two smoke accounts is not reliable in this harness, so this check exercises the
             // mute messages and the local filter state instead of asserting chat suppression from a peer.
             var entry = await owner.Chat.AddServerMuteAsync(observer.Avatar.Id, label, ObjectMuteType.Agent, 0, token);
@@ -61,6 +87,8 @@ namespace LibFopSLop.LiveTests.Features
                 storedMutes,
                 mutedName = label,
                 removedEntry = true,
+                selfRefused,
+                lindenRefused,
             }));
         }
 

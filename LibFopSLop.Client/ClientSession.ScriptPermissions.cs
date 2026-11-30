@@ -52,7 +52,26 @@ namespace LibFopSLop.Client
             return completion.Task.WaitAsync(token);
         }
 
-        private void ObserveScriptQuestion(Packet packet)
+        /// <summary>
+        /// The viewer's Mute button on a script-question notification: adds an OBJECT mute for the task and purges every
+        /// queued question from that same source (llviewermessage.cpp:5690-5710 script_question_mute).
+        /// </summary>
+        public async Task MuteScriptQuestionAsync(Guid requestId, CancellationToken token)
+        {
+            if (_scriptPermissions.TryGet(requestId, out var request) == false)
+            {
+                throw new ScriptPermissionException("ScriptPermissionRequestUnavailable");
+            }
+
+            await ApplyMuteAsync(new ObjectMuteEntry(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0), token)
+                .ConfigureAwait(false);
+            foreach (var pending in _scriptPermissions.Snapshot.Where(item => item.ObjectId == request.ObjectId))
+            {
+                _scriptPermissions.Close(pending.Id, "Muted");
+            }
+        }
+
+        private void ObserveScriptQuestion(Packet packet, ulong senderRegionHandle)
         {
             if (SimMessages.TryReadScriptQuestion(packet.Body, out var question) == false)
             {
@@ -80,7 +99,10 @@ namespace LibFopSLop.Client
                 question.OwnerName,
                 (ScriptPermissions)known,
                 question.ExperienceId,
-                expiresAt);
+                expiresAt)
+            {
+                SenderRegionHandle = senderRegionHandle,
+            };
             if (_scriptPermissions.Observe((question.ObjectId, question.ItemId), packet.Sequence, create, out var request) == true)
             {
                 _events.TryWrite(new ScriptPermissionRequestEvent(request));
@@ -115,7 +137,7 @@ namespace LibFopSLop.Client
             var body = SimMessages.AnswerScriptPermissions(_login!.Agent, _login.Session, request.ObjectId, request.ItemId, (uint)answer.Permissions);
             try
             {
-                SendObjectPacketFromActor(request.ObjectId, MessageId.ScriptAnswerYes, body);
+                SendPacketFromActor(request.SenderRegionHandle, MessageId.ScriptAnswerYes, body);
             }
             catch (ObjectException error)
             {

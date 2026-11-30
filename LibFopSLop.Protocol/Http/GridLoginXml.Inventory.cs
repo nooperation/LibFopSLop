@@ -5,7 +5,104 @@ namespace LibFopSLop.Protocol.Http
 {
     internal static partial class GridLoginXml
     {
-        private static readonly string[] s_loginOptions = ["login-flags", "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-skel-lib"];
+        private static readonly string[] s_loginOptions = ["login-flags", "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-skel-lib", "gestures",
+            "event_categories", "event_notifications", "classified_categories"];
+
+        /// <summary>Reads the active gesture rows; the viewer ignores null item or asset ids (llstartup.cpp:2368-2379).</summary>
+        private static IReadOnlyList<LoginGesture>? ReadGestures(Dictionary<string, XElement> fields)
+        {
+            if (fields.TryGetValue("gestures", out var gestures) == false)
+            {
+                return null;
+            }
+
+            var rows = new List<LoginGesture>();
+            foreach (var entry in ReadArray(gestures))
+            {
+                var row = ReadStruct(entry);
+                if (Guid.TryParseExact(RequireScalar(row, "item_id", "string"), "D", out var itemId) == false
+                    || Guid.TryParseExact(RequireScalar(row, "asset_id", "string"), "D", out var assetId) == false)
+                {
+                    throw InvalidResponse();
+                }
+
+                if (itemId != Guid.Empty && assetId != Guid.Empty)
+                {
+                    rows.Add(new LoginGesture(itemId, assetId));
+                }
+            }
+
+            return rows.AsReadOnly();
+        }
+
+        private static IReadOnlyList<LoginEventCategory>? ReadEventCategories(Dictionary<string, XElement> fields)
+        {
+            if (fields.TryGetValue("event_categories", out var value) == false)
+            {
+                return null;
+            }
+
+            var rows = new List<LoginEventCategory>();
+            foreach (var entry in ReadArray(value))
+            {
+                var row = ReadStruct(entry);
+                var name = OptionalScalar(row, "category_name");
+                if (int.TryParse(OptionalScalar(row, "category_id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)
+                    && string.IsNullOrEmpty(name) == false)
+                {
+                    rows.Add(new LoginEventCategory(id, name));
+                }
+            }
+
+            return rows.AsReadOnly();
+        }
+
+        private static IReadOnlyList<LoginClassifiedCategory>? ReadClassifiedCategories(Dictionary<string, XElement> fields)
+        {
+            if (fields.TryGetValue("classified_categories", out var value) == false)
+            {
+                return null;
+            }
+
+            var rows = new List<LoginClassifiedCategory>();
+            foreach (var entry in ReadArray(value))
+            {
+                var row = ReadStruct(entry);
+                var name = OptionalScalar(row, "category_name");
+                if (int.TryParse(OptionalScalar(row, "category_id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)
+                    && string.IsNullOrEmpty(name) == false)
+                {
+                    rows.Add(new LoginClassifiedCategory(id, name));
+                }
+            }
+
+            return rows.AsReadOnly();
+        }
+
+        private static IReadOnlyList<LoginEventNotification>? ReadEventNotifications(Dictionary<string, XElement> fields)
+        {
+            if (fields.TryGetValue("event_notifications", out var value) == false)
+            {
+                return null;
+            }
+
+            var rows = new List<LoginEventNotification>();
+            foreach (var entry in ReadArray(value))
+            {
+                var row = ReadStruct(entry);
+                _ = uint.TryParse(OptionalScalar(row, "event_id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var eventId);
+                _ = uint.TryParse(OptionalScalar(row, "event_date_ut"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var eventDateUt);
+                rows.Add(new LoginEventNotification(eventId, OptionalScalar(row, "event_name") ?? string.Empty,
+                    OptionalScalar(row, "event_date") ?? string.Empty, eventDateUt));
+            }
+
+            return rows.AsReadOnly();
+        }
+
+        private static string? OptionalScalar(Dictionary<string, XElement> row, string key)
+        {
+            return row.TryGetValue(key, out var value) ? value.Elements().FirstOrDefault()?.Value : null;
+        }
 
         private static LoginInventory? ReadInventory(Dictionary<string, XElement> fields, string rootKey, string skeletonKey)
         {

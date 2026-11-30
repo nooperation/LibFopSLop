@@ -69,6 +69,33 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Rezzes an object embedded in a notecard. The embedded item's permission slam is supplied by the caller because
+        /// it comes from the notecard asset (lltooldraganddrop.cpp:1925-1978).
+        /// </summary>
+        public Task<WorldObjectSnapshot> RezFromNotecardAsync(Guid notecardItemId, Guid objectId, Guid itemId, uint itemFlags,
+            uint groupMask, uint everyoneMask, uint nextOwnerMask, InventoryObjectPlacement placement, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(notecardItemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return Objects.RunMutationAsync<WorldObjectSnapshot>(null, "RezFromNotecard", async ct =>
+            {
+                var context = GetRegionContext();
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
+                if (placement.RegionHandle != 0 && _neighbors.ContainsKey(placement.RegionHandle) == false
+                    && placement.RegionHandle != (_login?.RegionHandle ?? 0))
+                {
+                    throw new ObjectException("RezInventoryRegionUnavailable");
+                }
+
+                var world = await Objects.RezFromNotecardWithinMutationAsync(notecardItemId, objectId, itemId, itemFlags,
+                    groupMask, everyoneMask, nextOwnerMask, placement, stop.Token).ConfigureAwait(false);
+                _events.TryWrite(new InventoryObjectRezzedEvent(itemId, world.Id, world.Properties?.ItemId == itemId));
+                return world;
+            }, token);
+        }
+
+        /// <summary>
         /// Rezzes an item from an object's task inventory. The viewer requires a copyable, transferable item and
         /// sends the source object id in FromTaskID (lltooldraganddrop.cpp:1902,3204-3217).
         /// </summary>

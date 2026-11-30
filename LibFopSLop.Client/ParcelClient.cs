@@ -503,8 +503,7 @@ namespace LibFopSLop.Client
         internal ParcelMediaPlaybackState? ParcelMediaPlayback => Volatile.Read(ref _parcelMediaPlayback);
         private ParcelObjectOwnerRead? _parcelObjectOwners;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, ParcelInfoRead> _parcelInfoReads = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,
-            TaskCompletionSource<IReadOnlyList<SimPlaceRow>>> _placesQueries = new();
+        private readonly QuietReplyAccumulator<Guid, SimPlaceRow> _placesQueries;
         private TaskCompletionSource<SimLandStatReport>? _landStatRequest;
         private SimParcelProperties? _currentParcel;
         private SimParcelProperties? _selectedParcel;
@@ -623,11 +622,11 @@ namespace LibFopSLop.Client
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
             var received = new TaskCompletionSource<IReadOnlyList<SimPlaceRow>>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_placesQueries.Count >= 64 && _placesQueries.ContainsKey(queryId) == false)
+            if (_placesQueries.Count >= 64 && _placesQueries.Contains(queryId) == false)
             {
                 throw new ParcelException("PlacesQueryLimitReached");
             }
-            if (_placesQueries.TryAdd(queryId, received) == false)
+            if (_placesQueries.Begin(queryId, received) == false)
             {
                 throw new ParcelException("PlacesQueryInProgress");
             }
@@ -650,7 +649,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                _placesQueries.TryRemove(queryId, out _);
+                _placesQueries.Cancel(queryId);
             }
         }
 
@@ -1086,10 +1085,7 @@ namespace LibFopSLop.Client
         internal void ObservePlacesLlsd(SimPlacesReply reply)
         {
             _events.TryWrite(new PlacesReplyReceivedEvent(reply.QueryId, reply.TransactionId, reply.Rows));
-            if (_placesQueries.TryGetValue(reply.QueryId, out var pending) == true)
-            {
-                pending.TrySetResult(reply.Rows);
-            }
+            _placesQueries.Add(reply.QueryId, reply.Rows);
         }
 
         /// <summary>Applies ParcelProperties from either the UDP form or its EventQueueGet LLSD form.</summary>
@@ -1183,6 +1179,7 @@ namespace LibFopSLop.Client
 
                     break;
                 case MessageId.ParcelDwellReply when SimMessages.TryReadParcelDwell(packet.Body, out var dwell):
+                    NoteParcelId(dwell.LocalId, dwell.ParcelId);
                     lock (_diagnosticsGate)
                     {
                         if (_parcelDwell is { } pendingDwell && pendingDwell.LocalId != dwell.LocalId && pendingDwell.LocalId != 0)

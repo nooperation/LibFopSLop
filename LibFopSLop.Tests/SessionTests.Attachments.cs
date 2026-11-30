@@ -43,6 +43,59 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AttachMultipleRootsPacksOneObjectAttachPerRegion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var secondId = Guid.Parse("aaaa0000-0000-0000-0000-000000000032");
+            var firstRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+            var secondRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 4);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var changes = client.Subscribe<ObjectChangedEvent>();
+                await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, rotation: firstRotation));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
+                    ObjectFull(44, secondId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, rotation: secondRotation));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == secondId);
+
+                var attaching = client.Objects.AttachAsync([s_objectId, secondId], AttachmentPoint.Chest, cancellationToken: token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "First"));
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(secondId, GridFixture.Agent, "Second"));
+                var request = await grid.Simulator.ExpectAsync(MessageId.ObjectAttach, token);
+                Assert.Equal(66, request.Body.Length);
+                Assert.Equal((byte)((byte)AttachmentPoint.Chest | 0x80), request.Body[32]);
+                Assert.Equal((byte)2, request.Body[33]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(34)));
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(50)));
+                Assert.Equal(secondRotation.X, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(54)), 4);
+                Assert.Equal(secondRotation.Y, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(58)), 4);
+                Assert.Equal(secondRotation.Z, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(62)), 4);
+
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109,
+                    ObjectFull(44, secondId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                var attached = await attaching;
+                Assert.Equal(2, attached.Count);
+                Assert.All(attached, snapshot => Assert.Equal(99u, snapshot.ParentLocalId));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task DropAndDetachSendTheirLocalIdsAndDropConfirmsRootParenting()
         {
             using var deadline = Watchdog();
@@ -54,7 +107,8 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await ObserveRootAsync(grid, client, token, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                await ObserveRootAsync(grid, client, token, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou,
+                    parentLocalId: 99, state: 1));
                 var dropping = client.Objects.DropAttachmentAsync(s_objectId, token);
                 var drop = await grid.Simulator.ExpectAsync(MessageId.ObjectDrop, token);
                 Assert.Equal(37, drop.Body.Length);
@@ -66,13 +120,55 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0u, dropped.ParentLocalId);
 
                 var reattached = new Vector3(122, 130, 25);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou, parentLocalId: 99));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou,
+                    parentLocalId: 99, state: 1));
                 await ExpectEventAsync<ObjectChangedEvent>(updateReader, update => update.Object.Id == s_objectId
                     && update.Object.ParentLocalId == 99 && update.Object.Position == reattached);
                 await client.Objects.DetachAttachmentAsync(s_objectId, token);
                 var detach = await grid.Simulator.ExpectAsync(MessageId.ObjectDetach, token);
                 Assert.Equal(37, detach.Body.Length);
                 Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(detach.Body.AsSpan(33)));
+
+                // A world object with no attachment state is rejected before any ObjectDrop is sent.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
+                    ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou));
+                await ExpectEventAsync<ObjectChangedEvent>(updateReader, update => update.Object.Id == s_objectId
+                    && update.Object.AttachmentState != 1);
+                var worldError = await Assert.ThrowsAsync<ObjectException>(() => client.Objects.DropAttachmentAsync(s_objectId, token));
+                Assert.Equal("ObjectDropRequiresAttachment", worldError.Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task DropAttachmentsPacksAttachmentRootsPerRegion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var otherId = Guid.Parse("aaaa0000-0000-0000-0000-000000000031");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
+                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
+                    ObjectFull(44, otherId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == otherId);
+
+                Assert.True(await client.Objects.DropAttachmentsAsync([s_objectId, otherId], token));
+                var drop = await grid.Simulator.ExpectAsync(MessageId.ObjectDrop, token);
+                Assert.Equal(41, drop.Body.Length);
+                Assert.Equal((byte)2, drop.Body[32]);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(drop.Body.AsSpan(33)));
+                Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(drop.Body.AsSpan(37)));
             }
             finally
             {

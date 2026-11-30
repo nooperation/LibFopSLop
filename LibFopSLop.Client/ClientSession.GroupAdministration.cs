@@ -9,7 +9,8 @@ namespace LibFopSLop.Client
         Func<CancellationToken> getRegionToken,
         Func<MessageId, Guid, Guid, CancellationToken, Task> queueCommand,
         Func<MessageId, byte[], CancellationToken, Task> queuePacket,
-        Action<ClientEvent> publish)
+        Action<ClientEvent> publish,
+        Func<Guid, IReadOnlyCollection<Guid>> getKnownMembers)
     {
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<GroupProfile>> _groupProfiles = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupEjects = new();
@@ -24,7 +25,7 @@ namespace LibFopSLop.Client
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(getRegionToken(), token);
             var request = Guid.NewGuid();
-            var read = new RoleMemberRead(group);
+            var read = new RoleMemberRead(group, getKnownMembers);
             _groupRoleMembers[request] = read;
             try
             {
@@ -130,41 +131,54 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.GroupRoleMembersReply when body.Length >= 48:
                     var request = new Guid(body.Slice(32, 16), bigEndian: true);
-                    if (_groupRoleMembers.TryGetValue(request, out var read) && SimMessages.TryReadGroupRoleMembers(body, agent, read.Group, request, out var total, out var pairs))
+                    if (_groupRoleMembers.TryGetValue(request, out var read)
+                        && SimMessages.TryReadGroupRoleMembers(body, agent, read.Group, request, out var total, out var pairs, out var blocks))
                     {
-                        read.AddPage(total, pairs);
+                        read.AddPage(total, pairs, blocks);
                     }
 
                     break;
             }
         }
 
-        private sealed class RoleMemberRead(Guid group)
+        private sealed class RoleMemberRead(Guid group, Func<Guid, IReadOnlyCollection<Guid>> getKnownMembers)
         {
             private readonly HashSet<GroupRoleMember> _pairs = [];
-            private uint? _total;
+            private readonly Func<Guid, IReadOnlyCollection<Guid>> _getKnownMembers = getKnownMembers;
+            private uint _total;
+            private int _received;
 
             public Guid Group { get; } = group;
 
             public TaskCompletionSource<IReadOnlyList<GroupRoleMember>> Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            public void AddPage(uint total, GroupRoleMember[] pairs)
+            public void AddPage(uint total, GroupRoleMember[] pairs, int blocks)
             {
                 if (Reply.Task.IsCompleted == true)
                 {
                     return;
                 }
 
-                _total ??= total;
-                _pairs.UnionWith(pairs);
-                if (_total != total || _pairs.Count > total)
+                _total = total;
+                if (total > 0)
                 {
-                    Reply.TrySetException(new GroupException("InconsistentGroupRoleMembers"));
+                    // The viewer counts received blocks, including rows it skipped for null ids; with TotalPairs=0
+                    // it ignores MemberData entirely (llgroupmgr.cpp:1289-1325).
+                    _received += blocks;
+                    _pairs.UnionWith(pairs);
                 }
-                else if (_pairs.Count == total)
+                if (_received != _total)
                 {
-                    Reply.TrySetResult(Array.AsReadOnly(_pairs.ToArray()));
+                    return;
                 }
+
+                // Once complete the viewer gives every known group member the Everyone role (llgroupmgr.cpp:1327-1345).
+                foreach (var member in _getKnownMembers(Group))
+                {
+                    _pairs.Add(new GroupRoleMember(Guid.Empty, member));
+                }
+
+                Reply.TrySetResult(Array.AsReadOnly(_pairs.ToArray()));
             }
         }
     }

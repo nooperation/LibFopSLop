@@ -97,6 +97,39 @@ namespace LibFopSLop.LiveTests.Features
                         await Task.Delay(250, spinStop.Token);
                     }
                 }
+
+                // The viewer composes the deltas about world axes after the current rotation (LL order is the
+                // reverse of System.Numerics), so pitch after yaw is Concatenate(yaw, pitch). Compute that here
+                // independently of the library and require both the sent rotation and the observer to match it.
+                var expectedSecond = Quaternion.Normalize(Quaternion.Concatenate(
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2)));
+                var spunSecond = await owner.Objects.SpinByAsync(created.Id, 0, MathF.PI / 2, Vector3.UnitX, token);
+                var compositionDot = MathF.Abs(Quaternion.Dot(Quaternion.Normalize(spunSecond), expectedSecond));
+                if (compositionDot < 0.999f)
+                {
+                    throw new LiveCheckException("ObjectSpinCompositionOrderMismatch");
+                }
+
+                var observedSecond = 0f;
+                using (var spinDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+                using (var spinStop = CancellationTokenSource.CreateLinkedTokenSource(token, spinDeadline.Token))
+                {
+                    while (true)
+                    {
+                        var state = await observer.Objects.GetStateAsync(created.Id, spinStop.Token);
+                        if (state.Rotation is { } rotation)
+                        {
+                            observedSecond = MathF.Abs(Quaternion.Dot(Quaternion.Normalize(rotation), expectedSecond));
+                            if (observedSecond > 0.999f)
+                            {
+                                break;
+                            }
+                        }
+
+                        await Task.Delay(250, spinStop.Token);
+                    }
+                }
                 await owner.Objects.StopSpinAsync(created.Id, token);
 
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -113,6 +146,8 @@ namespace LibFopSLop.LiveTests.Features
                     selectedNames = selection.Select(properties => properties.Name).ToArray(),
                     spunRotation = spun.ToString(),
                     spinRotationDot = observedRotation,
+                    spinCompositionDot = compositionDot,
+                    observedSpinCompositionDot = observedSecond,
                 }));
                 await owner.Objects.DeleteAsync(created.Id, token);
                 createdId = null;

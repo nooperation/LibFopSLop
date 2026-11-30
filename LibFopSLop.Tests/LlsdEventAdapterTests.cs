@@ -27,7 +27,11 @@ namespace LibFopSLop.Tests
                 <key>ParcelEnvironmentBlock</key><array><map><key>ParcelEnvironmentVersion</key><integer>3</integer>
                 <key>RegionAllowEnvironmentOverride</key><boolean>true</boolean></map></array>
                 <key>MediaData</key><array><map><key>MediaDesc</key><string>EQ media</string>
-                <key>MediaType</key><string>text/html</string><key>MediaLoop</key><integer>1</integer></map></array>
+                <key>MediaType</key><string>text/html</string><key>MediaWidth</key><integer>640</integer>
+                <key>MediaHeight</key><integer>480</integer><key>MediaLoop</key><integer>1</integer></map></array>
+                <key>MediaLinkSharing</key><array><map><key>MediaCurrentURL</key><string>https://media.invalid/current</string>
+                <key>MediaAllowNavigate</key><integer>1</integer><key>MediaPreventCameraZoom</key><integer>0</integer>
+                <key>MediaURLTimeout</key><real>30.5</real></map></array>
                 </map></llsd>
                 """));
 
@@ -49,6 +53,34 @@ namespace LibFopSLop.Tests
             Assert.Equal("EQ media", parcel.MediaDescription);
             Assert.Equal("text/html", parcel.MediaType);
             Assert.Equal(1, parcel.MediaLoop);
+            Assert.Equal((640, 480), (parcel.MediaWidth, parcel.MediaHeight));
+            Assert.Equal("https://media.invalid/current", parcel.MediaCurrentUrl);
+            Assert.Equal(true, parcel.MediaAllowNavigate);
+            Assert.Equal(false, parcel.MediaPreventCameraZoom);
+            Assert.Equal(30.5f, parcel.MediaUrlTimeout);
+            Assert.True(parcel.HasNewParcelLimitData);
+            Assert.Equal((true, false, true), (parcel.SeeAvs, parcel.AllowAnyAvSounds, parcel.AllowGroupAvSounds));
+        }
+
+        [Fact]
+        public void ParcelPropertiesWithoutMediaDataUsesLegacyDefaults()
+        {
+            var body = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map><key>ParcelData</key><array><map>
+                <key>RequestResult</key><integer>0</integer><key>SequenceID</key><integer>1</integer>
+                <key>LocalID</key><integer>5</integer><key>Name</key><string>No media</string>
+                <key>SeeAVs</key><boolean>true</boolean>
+                </map></array></map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadParcelPropertiesLlsd(body, out var parcel));
+            Assert.Equal(SimMessages.LegacyParcelMediaType, parcel.MediaType);
+            Assert.Equal(SimMessages.LegacyParcelMediaDescription, parcel.MediaDescription);
+            Assert.Equal(1, parcel.MediaLoop);
+            Assert.Null(parcel.MediaCurrentUrl);
+            Assert.False(parcel.HasNewParcelLimitData);
+            Assert.Null(parcel.SeeAvs);
+            Assert.Null(parcel.AllowAnyAvSounds);
+            Assert.Null(parcel.AllowGroupAvSounds);
         }
 
         [Fact]
@@ -63,12 +95,18 @@ namespace LibFopSLop.Tests
                 <key>TaskID</key><uuid>11111111-2222-3333-4444-555555555555</uuid>
                 <key>LocationX</key><real>1</real><key>LocationY</key><real>2</real><key>LocationZ</key><real>3</real>
                 <key>Score</key><real>0.5</real><key>TaskName</key><string>Object</string>
-                <key>OwnerName</key><string>Owner</string></map></array></map></llsd>
+                <key>OwnerName</key><string>Owner</string></map></array>
+                <key>DataExtended</key><array><map>
+                <key>TimeStamp</key><integer>1700000000</integer><key>MonoScore</key><real>0.25</real>
+                <key>PublicURLs</key><integer>1</integer><key>ParcelName</key><string>Sandbox parcel</string>
+                <key>Size</key><real>12.5</real></map></array></map></llsd>
                 """));
             Assert.True(SimMessages.TryReadLandStatReplyLlsd(land, out var report));
             Assert.Equal((1u, 2u, 3u), (report.ReportType, report.RequestFlags, report.TotalObjectCount));
             var row = Assert.Single(report.Rows);
             Assert.Equal((10u, 0.5f, "Object", "Owner"), (row.TaskLocalId, row.Score, row.TaskName, row.OwnerName));
+            Assert.Equal((1_700_000_000u, 0.25f, 1, "Sandbox parcel", 12.5f),
+                (row.MostRecentTimeStamp, row.MonoScore, row.PublicUrls, row.ParcelName, row.ScriptSize));
 
             var places = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
                 <llsd><map>
@@ -89,6 +127,31 @@ namespace LibFopSLop.Tests
             Assert.Equal(Guid.Parse("bbbbbbbb-1111-2222-3333-444444444444"), reply.QueryId);
             var place = Assert.Single(reply.Rows);
             Assert.Equal(("Place", "Sandbox", 4.5f), (place.Name, place.SimName, place.Dwell));
+        }
+
+        [Fact]
+        public void ParcelObjectOwnersLlsdReadsDataExtendedTimestamps()
+        {
+            var owners = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map>
+                <key>Data</key><array>
+                <map><key>OwnerID</key><uuid>11111111-2222-3333-4444-555555555555</uuid>
+                <key>IsGroupOwned</key><boolean>false</boolean><key>Count</key><integer>5</integer>
+                <key>OnlineStatus</key><boolean>true</boolean></map>
+                <map><key>OwnerID</key><uuid>22222222-3333-4444-5555-666666666666</uuid>
+                <key>IsGroupOwned</key><boolean>true</boolean><key>Count</key><integer>2</integer>
+                <key>OnlineStatus</key><boolean>false</boolean></map>
+                </array>
+                <key>DataExtended</key><array>
+                <map><key>TimeStamp</key><integer>1700000001</integer></map>
+                <map><key>TimeStamp</key><integer>1700000002</integer></map>
+                </array>
+                </map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadParcelObjectOwnersLlsd(owners, out var rows));
+            Assert.Equal(2, rows.Count);
+            Assert.Equal((1_700_000_001u, 5, true), (rows[0].MostRecentTimeStamp, rows[0].Count, rows[0].Online));
+            Assert.Equal((1_700_000_002u, 2, true), (rows[1].MostRecentTimeStamp, rows[1].Count, rows[1].IsGroupOwned));
         }
 
         [Fact]

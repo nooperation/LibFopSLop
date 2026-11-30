@@ -17,9 +17,42 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<SimJoinGroupReply>> _groupJoins = new();
         private TaskCompletionSource<SimCreateGroupReply>? _groupCreate;
         private readonly ConcurrentDictionary<Guid, GroupMembershipEvent> _groupMemberships = new();
+        private readonly ConcurrentDictionary<Guid, HashSet<Guid>> _knownGroupMembers = new();
         private volatile ActiveGroupEvent? _activeGroup;
 
         internal ActiveGroupEvent? ActiveGroup => _activeGroup;
+
+        /// <summary>
+        /// Members seen in any successful roster fetch, mirroring LLGroupMgr::mMembers so the role-member completion
+        /// can give each known member the Everyone role (llgroupmgr.cpp:1327-1345).
+        /// </summary>
+        internal IReadOnlyCollection<Guid> GetKnownGroupMemberIds(Guid group)
+        {
+            if (_knownGroupMembers.TryGetValue(group, out var members) == false)
+            {
+                return Array.Empty<Guid>();
+            }
+
+            lock (members)
+            {
+                return members.ToArray();
+            }
+        }
+
+        private void RememberGroupMembers(Guid group, IEnumerable<Guid> members)
+        {
+            var known = _knownGroupMembers.GetOrAdd(group, _ => []);
+            lock (known)
+            {
+                foreach (var member in members)
+                {
+                    if (member != Guid.Empty)
+                    {
+                        known.Add(member);
+                    }
+                }
+            }
+        }
         internal IReadOnlyList<GroupMembershipEvent> GroupMemberships => _groupMemberships.Values.ToArray();
 
         public bool IsGroupChatOpen(Guid group)
@@ -82,6 +115,15 @@ namespace LibFopSLop.Client
                 var reply = await AwaitGroupCreateReplyAsync(pending, token).ConfigureAwait(false);
                 if (reply.Success == true)
                 {
+                    // LLGroupMgr::processCreateGroupReply fakes a full-power membership named "new group" until
+                    // AgentGroupDataUpdate replaces it.
+                    _groupMemberships.TryAdd(reply.GroupId, new GroupMembershipEvent(reply.GroupId, "new group")
+                    {
+                        GroupPowers = ulong.MaxValue,
+                        AcceptNotices = true,
+                        Contribution = 0,
+                        ListInProfile = true,
+                    });
                     await QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, token).ConfigureAwait(false);
                 }
 
@@ -116,11 +158,6 @@ namespace LibFopSLop.Client
             {
                 await QueueGroupCommandAsync(MessageId.JoinGroupRequest, group, default, token).ConfigureAwait(false);
                 var reply = await AwaitGroupJoinReplyAsync(pending, token).ConfigureAwait(false);
-                if (reply.Success == true)
-                {
-                    await QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, token).ConfigureAwait(false);
-                }
-
                 return new GroupJoinResult(reply.GroupId, reply.Success);
             }
             finally
@@ -269,21 +306,54 @@ namespace LibFopSLop.Client
 
         private void PublishGroupNotice(SimInstantMessage message, ReadOnlySpan<byte> bucket)
         {
-            var separator = message.Text.IndexOf('|');
-            if (separator >= 0 && SimMessages.TryReadGroupNotice(bucket, out var group, out var attachment))
+            Guid group;
+            bool attachment;
+            byte assetType = 0;
+            var itemName = string.Empty;
+            if (message.Conversation != Guid.Empty)
             {
-                // The viewer drops notices from muted groups and from muted resident senders before publishing.
-                if (IsMuted(group, null, ObjectMuteFlags.DontMuteTextChat) == true
-                    || (message.Sender != Guid.Empty && IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true))
-                {
-                    return;
-                }
-                var notice = new GroupNoticeEvent(group, message.SenderName, message.Text[..separator], message.Text[(separator + 1)..], attachment);
-                _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
+                // Aux id form: the group id is the transaction id and the bucket is
+                // "asset_type|wearable_type|item_name" text (llimprocessing.cpp:685-705).
+                group = message.Conversation;
+                attachment = bucket.Length > 1;
                 if (attachment == true)
                 {
-                    PublishInventoryOffer(message with { Dialog = InstantDialog.GroupNotice }, bucket[1], null, System.Text.Encoding.UTF8.GetString(bucket[18..^1]));
+                    var text = System.Text.Encoding.UTF8.GetString(bucket).TrimEnd('\0');
+                    var parts = text.Split('|');
+                    if (parts.Length > 0 && int.TryParse(parts[0], System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture, out var parsed) == true && parsed is >= 0 and <= byte.MaxValue)
+                    {
+                        assetType = (byte)parsed;
+                    }
+
+                    itemName = parts.Length > 2 ? parts[2] : string.Empty;
                 }
+            }
+            else if (SimMessages.TryReadGroupNotice(bucket, out group, out attachment) == true)
+            {
+                assetType = bucket[1];
+                itemName = System.Text.Encoding.UTF8.GetString(bucket[18..^1]);
+            }
+            else
+            {
+                return;
+            }
+
+            // The viewer drops notices from muted groups and from muted resident senders before publishing.
+            if (IsMuted(group, null, ObjectMuteFlags.DontMuteTextChat) == true
+                || (message.Sender != Guid.Empty && IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true))
+            {
+                return;
+            }
+
+            var separator = message.Text.IndexOf('|');
+            var subject = separator >= 0 ? message.Text[..separator] : message.Text;
+            var body = separator >= 0 ? message.Text[(separator + 1)..] : string.Empty;
+            var notice = new GroupNoticeEvent(group, message.SenderName, subject, body, attachment);
+            _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
+            if (attachment == true)
+            {
+                PublishInventoryOffer(message with { Dialog = InstantDialog.GroupNotice }, assetType, null, itemName);
             }
         }
 
@@ -311,8 +381,17 @@ namespace LibFopSLop.Client
                 throw new GroupException("GroupInvitationNotPending");
             }
 
+            if (invitation.IsOffline == true && invitation.InvitationId == Guid.Empty)
+            {
+                // The viewer answers an offline invite through the capability and then refreshes agent group data
+                // (llviewermessage.cpp:606-630, send_join_group_response).
+                await RespondToOfflineGroupInviteAsync(invitation.GroupId, accept, token).ConfigureAwait(false);
+                await QueueGroupCommandAsync(MessageId.AgentDataUpdateRequest, default, default, token).ConfigureAwait(false);
+                return;
+            }
+
             var dialog = accept ? InstantDialog.GroupInvitationAccept : InstantDialog.GroupInvitationDecline;
-            await QueueGroupInstantAsync(invitation.GroupId, id, dialog, "name", "message", token).ConfigureAwait(false);
+            await QueueGroupInstantAsync(invitation.GroupId, invitation.InvitationId, dialog, "name", "message", token).ConfigureAwait(false);
         }
 
         public async Task StartGroupChatAsync(Guid group, CancellationToken token)
@@ -373,6 +452,7 @@ namespace LibFopSLop.Client
             for (var offset = 0; offset < 10000; offset += pageSize)
             {
                 var page = await ReadGroupMembersPageAsync(group, offset, pageSize, column, sortDescending, token).ConfigureAwait(false);
+                RememberGroupMembers(group, page.Select(member => member.AgentId));
                 foreach (var member in page)
                 {
                     if (!members.TryAdd(member.AgentId, member))
@@ -406,7 +486,9 @@ namespace LibFopSLop.Client
             {
                 await QueueGroupPacketAsync(MessageId.GroupMembersRequest, SimMessages.GroupMembersRequest(login.Agent, login.Session, group, request), stop.Token)
                     .ConfigureAwait(false);
-                return await read.Reply.Task.WaitAsync(TimeSpan.FromSeconds(15), stop.Token).ConfigureAwait(false);
+                var members = await read.Reply.Task.WaitAsync(TimeSpan.FromSeconds(15), stop.Token).ConfigureAwait(false);
+                RememberGroupMembers(group, members.Select(member => member.AgentId));
+                return members;
             }
             finally
             {
@@ -631,11 +713,19 @@ namespace LibFopSLop.Client
 
             if (packet.Message == MessageId.JoinGroupReply)
             {
-                if (SimMessages.TryReadJoinGroupReply(packet.Body, out var joined)
-                    && joined.AgentId == agent
-                    && _groupJoins.TryGetValue(joined.GroupId, out var pendingJoin))
+                if (SimMessages.TryReadJoinGroupReply(packet.Body, out var joined) && joined.AgentId == agent)
                 {
-                    pendingJoin.TrySetResult(joined);
+                    if (_groupJoins.TryGetValue(joined.GroupId, out var pendingJoin))
+                    {
+                        pendingJoin.TrySetResult(joined);
+                    }
+
+                    // LLGroupMgr::processJoinGroupReply refreshes all group data on any successful reply, including
+                    // one with no pending JoinGroupAsync.
+                    if (joined.Success == true && _login is { } login)
+                    {
+                        _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
+                    }
                 }
 
                 return;
@@ -734,14 +824,20 @@ namespace LibFopSLop.Client
             if (!message.FromGroup
                 || message.Recipient != ownAgent
                 || message.Sender == Guid.Empty
-                || message.Conversation == Guid.Empty
                 || !SimMessages.TryReadGroupInvitation(bucket, out var fee, out var role))
             {
                 return;
             }
 
-            var invite = new GroupInvitationEvent(message.Sender, message.Conversation, role, message.SenderName, message.Text, fee);
-            if (_groupInvitations.Count < 128 && _groupInvitations.TryAdd(invite.InvitationId, invite))
+            // Offline invitations carry no session id; the group id is the only stable response key and the viewer
+            // answers them through AcceptGroupInvite/DeclineGroupInvite (llimprocessing.cpp:870-873).
+            var pendingId = message.Conversation != Guid.Empty ? message.Conversation : message.Sender;
+            var invite = new GroupInvitationEvent(message.Sender, message.Conversation, role, message.SenderName, message.Text, fee)
+            {
+                PendingId = pendingId,
+                IsOffline = message.IsOffline,
+            };
+            if (_groupInvitations.Count < 128 && _groupInvitations.TryAdd(pendingId, invite))
             {
                 _events.TryWrite(invite);
             }
@@ -813,6 +909,42 @@ namespace LibFopSLop.Client
             return true;
         }
 
+        /// <summary>Applies the deprecated UDP AgentGroupDataUpdate rows like the EventQueueGet form.</summary>
+        private void ObserveGroupDataUpdate(Packet packet, Guid ownAgent)
+        {
+            if (SimMessages.TryReadAgentGroupDataUpdate(packet.Body, ownAgent, out var rows) == false)
+            {
+                return;
+            }
+
+            foreach (var row in rows)
+            {
+                if (row.GroupId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                var membership = new GroupMembershipEvent(row.GroupId, row.Name)
+                {
+                    InsigniaId = row.InsigniaId,
+                    GroupPowers = row.Powers,
+                    AcceptNotices = row.AcceptNotices,
+                    Contribution = row.Contribution,
+                };
+                _groupMemberships[row.GroupId] = membership;
+                _events.TryWrite(membership);
+            }
+        }
+
+        /// <summary>Applies the deprecated UDP AgentDropGroup form.</summary>
+        private void ObserveGroupDrop(Packet packet, Guid ownAgent)
+        {
+            if (SimMessages.TryReadAgentDropGroup(packet.Body, ownAgent, out var group) == true)
+            {
+                ApplyGroupMembershipEnded(group);
+            }
+        }
+
         private void PublishGroupMembershipEnded(LlsdXml.Map body)
         {
             if (body.Entries.GetValueOrDefault("body") is LlsdXml.Map nested)
@@ -833,6 +965,11 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            ApplyGroupMembershipEnded(group);
+        }
+
+        private void ApplyGroupMembershipEnded(Guid group)
+        {
             if (_groupMemberships.TryRemove(group, out _) == false)
             {
                 // The viewer ignores a drop for a group that is not in its membership list.

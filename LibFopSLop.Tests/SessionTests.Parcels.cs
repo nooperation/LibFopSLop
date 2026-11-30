@@ -258,6 +258,7 @@ namespace LibFopSLop.Tests
                     PlacesReplyBody(GridFixture.Agent, groupId, transaction,
                         (owner, "Beach", "Sand and water", 1024, 1024, (byte)1, 1000.5f, 2000.25f, 21f, "Sandbox", Guid.Empty, 3.5f, 5000),
                         (Guid.Empty, "Null row", "", 0, 0, (byte)0, 0f, 0f, 0f, "", Guid.Empty, 0f, 0)));
+                await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var rows = await reading;
                 Assert.Equal(2, rows.Count);
                 Assert.Equal(new SimPlaceRow(owner, "Beach", "Sand and water", 1024, 1024, 1, 1000.5f, 2000.25f, 21f,

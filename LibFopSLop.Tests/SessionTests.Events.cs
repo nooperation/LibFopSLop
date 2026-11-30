@@ -1,4 +1,5 @@
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -99,6 +100,50 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal("EventInfoTimeout", (await failure).Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task EventNotificationStateIsSeededFromLoginAndUpdatedByAddRemove()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
+                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                EventNotifications =
+                [
+                    new LibFopSLop.Protocol.Http.LoginEventNotification(11, "Fixture event", "2026-11-29 12:00", 1_700_000_000),
+                    new LibFopSLop.Protocol.Http.LoginEventNotification(22, "Second event", "2026-11-30 12:00", 1_700_100_000),
+                ],
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Equal(new uint[] { 11, 22 }, client.Agent.EventNotificationIds);
+
+                await client.Directory.SetEventNotificationAsync(33, add: true, token);
+                var add = await grid.Simulator.ExpectAsync(MessageId.EventNotificationAddRequest, token);
+                Assert.Equal(33u, BitConverter.ToUInt32(add.Body, 32));
+                Assert.Equal(new uint[] { 11, 22, 33 }, client.Agent.EventNotificationIds);
+
+                await client.Directory.SetEventNotificationAsync(11, add: false, token);
+                var remove = await grid.Simulator.ExpectAsync(MessageId.EventNotificationRemoveRequest, token);
+                Assert.Equal(11u, BitConverter.ToUInt32(remove.Body, 32));
+                Assert.Equal(new uint[] { 22, 33 }, client.Agent.EventNotificationIds);
+
+                // Removing an event the agent is not subscribed to sends nothing, matching LLEventNotifier::remove.
+                await client.Directory.SetEventNotificationAsync(44, add: false, token);
+                grid.Simulator.Send(MessageId.StartPingCheck, 162, [3, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EventNotificationRemoveRequest,
+                    TimeSpan.FromMilliseconds(250), token));
             }
             finally
             {

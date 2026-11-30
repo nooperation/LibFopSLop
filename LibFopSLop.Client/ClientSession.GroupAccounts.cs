@@ -39,8 +39,13 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly ConcurrentDictionary<Guid, GroupAccountPending> _groupAccountRequests = new();
-        private readonly ConcurrentDictionary<Guid, List<GroupAccountTransaction>> _groupAccountTransactionPages = new();
         private readonly ConcurrentDictionary<Guid, byte> _groupAccountOpenRequests = new();
+
+        /// <summary>
+        /// GroupAccountTransactionsReply has no terminator; the viewer appends every matching packet to the panel. The
+        /// request task returns once no further page has arrived for this idle window.
+        /// </summary>
+        private static readonly TimeSpan TransactionPageQuiesce = TimeSpan.FromMilliseconds(500);
 
         public Task<GroupAccountSummary> GetGroupAccountSummaryAsync(Guid groupId, int intervalDays, int currentInterval, CancellationToken token)
         {
@@ -68,7 +73,8 @@ namespace LibFopSLop.Client
             var login = _login!;
             var requestId = Guid.NewGuid();
             var completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_groupAccountRequests.Count >= 64 || _groupAccountRequests.TryAdd(requestId, new GroupAccountPending(groupId, completion)) == false)
+            var pending = new GroupAccountPending(groupId, intervalDays, currentInterval, completion);
+            if (_groupAccountRequests.Count >= 64 || _groupAccountRequests.TryAdd(requestId, pending) == false)
             {
                 throw new GroupException("GroupAccountRequestInProgress");
             }
@@ -96,6 +102,7 @@ namespace LibFopSLop.Client
             finally
             {
                 _groupAccountRequests.TryRemove(requestId, out _);
+                pending.CancelQuiesce();
             }
         }
 
@@ -167,6 +174,17 @@ namespace LibFopSLop.Client
                         return;
                     }
 
+                    // The viewer maps the request id to an open panel and drops replies for another group or an
+                    // out-of-date interval (llpanelgrouplandmoney.cpp:1320-1342, 1218-1240).
+                    if (transactions.AgentId != AgentId || transactions.GroupId == Guid.Empty
+                        || _groupAccountRequests.TryGetValue(transactions.RequestId, out var pending) == false
+                        || pending.GroupId != transactions.GroupId
+                        || pending.IntervalDays != transactions.IntervalDays
+                        || pending.CurrentInterval != transactions.CurrentInterval)
+                    {
+                        return;
+                    }
+
                     var transactionRows = transactions.Rows
                         .Select(row => new GroupAccountTransaction(row.Time, row.User, row.Type, row.Item, row.Amount))
                         .ToArray();
@@ -176,27 +194,61 @@ namespace LibFopSLop.Client
                     {
                         AgentId = transactions.AgentId,
                     };
-                    CompleteGroupAccount(transactions.RequestId, transactions.AgentId, transactions.GroupId, transactionRecord);
-                    if (transactions.AgentId == AgentId && transactions.GroupId != Guid.Empty
-                        && _groupAccountOpenRequests.ContainsKey(transactions.RequestId) == true)
+                    GroupAccountTransactions accumulated;
+                    lock (pending.Gate)
                     {
-                        if (_groupAccountTransactionPages.Count >= 64 && _groupAccountTransactionPages.ContainsKey(transactions.RequestId) == false)
-                        {
-                            _groupAccountTransactionPages.TryRemove(_groupAccountTransactionPages.Keys.First(), out _);
-                        }
-                        var accumulated = _groupAccountTransactionPages.GetOrAdd(transactions.RequestId, static _ => []);
-                        lock (accumulated)
-                        {
-                            accumulated.AddRange(transactionRows);
-                            _events.TryWrite(new GroupAccountTransactionsReceivedEvent(transactionRecord with
-                            {
-                                Rows = Array.AsReadOnly(accumulated.ToArray()),
-                            }));
-                        }
+                        pending.Header ??= transactionRecord;
+                        pending.Transactions.AddRange(transactionRows);
+                        accumulated = pending.Header with { Rows = Array.AsReadOnly(pending.Transactions.ToArray()) };
+                    }
+
+                    ScheduleTransactionCompletion(pending);
+                    if (_groupAccountOpenRequests.ContainsKey(transactions.RequestId) == true)
+                    {
+                        _events.TryWrite(new GroupAccountTransactionsReceivedEvent(accumulated));
                     }
 
                     break;
             }
+        }
+
+        private void ScheduleTransactionCompletion(GroupAccountPending pending)
+        {
+            CancellationTokenSource delay;
+            lock (pending.Gate)
+            {
+                pending.Quiesce?.Cancel();
+                delay = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
+                pending.Quiesce = delay;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TransactionPageQuiesce, _services.Time, delay.Token).ConfigureAwait(false);
+                    GroupAccountTransactions? result = null;
+                    lock (pending.Gate)
+                    {
+                        if (ReferenceEquals(pending.Quiesce, delay) == false || pending.Header is null)
+                        {
+                            return;
+                        }
+
+                        pending.Quiesce = null;
+                        result = pending.Header with { Rows = Array.AsReadOnly(pending.Transactions.ToArray()) };
+                    }
+
+                    pending.Completion.TrySetResult(result);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                finally
+                {
+                    delay.Dispose();
+                }
+            });
         }
 
         private bool CompleteGroupAccount(Guid requestId, Guid agentId, Guid groupId, object reply)
@@ -209,7 +261,30 @@ namespace LibFopSLop.Client
             return pending.Completion.TrySetResult(reply);
         }
 
-        private sealed record GroupAccountPending(Guid GroupId, TaskCompletionSource<object> Completion);
+        private sealed class GroupAccountPending(Guid groupId, int intervalDays, int currentInterval,
+            TaskCompletionSource<object> completion)
+        {
+            public Guid GroupId { get; } = groupId;
+            public int IntervalDays { get; } = intervalDays;
+            public int CurrentInterval { get; } = currentInterval;
+            public TaskCompletionSource<object> Completion { get; } = completion;
+
+            /// <summary>Guards the transaction accumulator and quiesce timer across the event loop and timer task.</summary>
+            public object Gate { get; } = new();
+
+            public List<GroupAccountTransaction> Transactions { get; } = [];
+            public GroupAccountTransactions? Header { get; set; }
+            public CancellationTokenSource? Quiesce { get; set; }
+
+            public void CancelQuiesce()
+            {
+                lock (Gate)
+                {
+                    Quiesce?.Cancel();
+                    Quiesce = null;
+                }
+            }
+        }
 
         private static void ValidateGroupAccountReply(object reply, int intervalDays, int currentInterval)
         {

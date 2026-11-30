@@ -170,6 +170,26 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void CustomRetryBudgetControlsRetransmitAndExpiration()
+        {
+            var circuit = new ReliableCircuit();
+            var sequence = circuit.Send(MessageId.MoneyBalanceRequest, new byte[32], true, false, TimeSpan.Zero, maxRetries: 1);
+            Dequeue(circuit);
+
+            circuit.Tick(TimeSpan.FromSeconds(1));
+            var retry = Dequeue(circuit);
+            Assert.True((retry[0] & (byte)PacketFlags.Resent) != 0);
+            Assert.True((retry[0] & (byte)PacketFlags.Reliable) != 0);
+            Assert.True(circuit.IsPending(sequence));
+
+            // One retry is the whole budget, so the next interval expires the send.
+            circuit.Tick(TimeSpan.FromSeconds(2));
+            Assert.False(circuit.IsPending(sequence));
+            Assert.True(circuit.TryGetExpired(out var expired));
+            Assert.Equal(sequence, expired);
+        }
+
+        [Fact]
         public void DuplicateReliablePayloadIsReackedAndCanAcknowledgeAnOutboundSend()
         {
             var circuit = new ReliableCircuit();

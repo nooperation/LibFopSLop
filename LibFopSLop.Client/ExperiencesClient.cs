@@ -10,6 +10,18 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
+        /// <summary>
+        /// Saves an edited experience profile through UpdateExperience. Fields use the experience service names
+        /// (name, description, properties, maturity, extended_metadata, group_id, ...); public_id is added automatically.
+        /// </summary>
+        public Task<Protocol.LlsdXml.Map> UpdateAsync(Guid experienceId, IReadOnlyDictionary<string, Protocol.LlsdXml.Value> fields,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(fields);
+            return _client.GetConnectedSession().UpdateExperienceAsync(experienceId, fields, cancellationToken);
+        }
+
         /// <summary>Reads one experience by id through the GetExperienceInfo capability.</summary>
         public Task<Protocol.Http.ExperienceRow?> GetAsync(Guid experienceId, CancellationToken cancellationToken = default)
         {

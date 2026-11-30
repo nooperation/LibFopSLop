@@ -290,6 +290,21 @@ namespace LibFopSLop.Tests
                         case "/friendship":
                             var friendshipHandler = FriendshipHandler ?? throw new InvalidOperationException("No friendship handler.");
                             return await friendshipHandler(request, token);
+                        case "/offline":
+                            var offlineHandler = OfflineMessagesHandler ?? throw new InvalidOperationException("No offline message handler.");
+                            return await offlineHandler(request, token);
+                        case "/user-report":
+                            var reportHandler = UserReportHandler ?? throw new InvalidOperationException("No user report handler.");
+                            return await reportHandler(request, token);
+                        case "/classified-stats":
+                            var statsHandler = ClassifiedStatsHandler ?? throw new InvalidOperationException("No classified stats handler.");
+                            return await statsHandler(request, token);
+                        case "/classified-track":
+                            var trackHandler = ClassifiedTrackingHandler ?? throw new InvalidOperationException("No classified tracking handler.");
+                            return await trackHandler(request, token);
+                        case "/experience-update":
+                            var experienceUpdateHandler = ExperienceUpdateHandler ?? throw new InvalidOperationException("No experience update handler.");
+                            return await experienceUpdateHandler(request, token);
                         case "/task-inventory":
                             var taskHandler = TaskInventoryHandler ?? throw new InvalidOperationException("No task inventory handler.");
                             return await taskHandler(request, token);
@@ -356,6 +371,11 @@ namespace LibFopSLop.Tests
                             Assert.Equal(0d, (double?)preferences.Element("map")?.Element("real"));
                             return GridFixture.Ok("");
                         case "/lookup":
+                            if (LookupHandler is not null)
+                            {
+                                return await LookupHandler(request, token);
+                            }
+
                             Assert.Equal(HttpMethod.Get, request.Method);
                             Assert.Equal($"?ids={agent:D}", request.RequestUri.Query);
                             Interlocked.Increment(ref _lookupCount);
@@ -413,6 +433,12 @@ namespace LibFopSLop.Tests
                             var groupMemberCapability = GroupMemberHandler is null ? "" : "<key>GroupMemberData</key><uri>https://example.invalid/group-members</uri>";
                             var groupApiCapability = GroupApiHandler is null ? "" : "<key>GroupAPIv1</key><uri>https://example.invalid/group-api</uri>";
                             var friendshipCapability = FriendshipHandler is null ? "" : "<key>AcceptFriendship</key><uri>https://example.invalid/friendship</uri><key>DeclineFriendship</key><uri>https://example.invalid/friendship</uri>";
+                            var offlineFriendshipCapability = FriendshipHandler is null ? "<key>AcceptFriendship</key><uri>https://example.invalid/friendship</uri>" : "";
+                            var offlineCapability = OfflineMessagesHandler is null ? "" : $"<key>ReadOfflineMsgs</key><uri>https://example.invalid/offline</uri><key>AcceptGroupInvite</key><uri>https://example.invalid/group-invite</uri>{offlineFriendshipCapability}";
+                            var userReportCapability = UserReportHandler is null ? "" : "<key>SendUserReport</key><uri>https://example.invalid/user-report</uri>";
+                            var classifiedStatsCapability = ClassifiedStatsHandler is null ? "" : "<key>SearchStatRequest</key><uri>https://example.invalid/classified-stats</uri>";
+                            var classifiedTrackingCapability = ClassifiedTrackingHandler is null ? "" : "<key>SearchStatTracking</key><uri>https://example.invalid/classified-track</uri>";
+                            var experienceUpdateCapability = ExperienceUpdateHandler is null ? "" : "<key>UpdateExperience</key><uri>https://example.invalid/experience-update</uri>";
                             return GridFixture.Ok($"""
                                 <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
@@ -438,6 +464,11 @@ namespace LibFopSLop.Tests
                                 {groupMemberCapability}
                                 {groupApiCapability}
                                 {friendshipCapability}
+                                {offlineCapability}
+                                {userReportCapability}
+                                {classifiedStatsCapability}
+                                {classifiedTrackingCapability}
+                                {experienceUpdateCapability}
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);
                     }
@@ -468,6 +499,12 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupMemberHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupApiHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? FriendshipHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? OfflineMessagesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? UserReportHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedStatsHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedTrackingHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ExperienceUpdateHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LookupHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskInventoryHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskCreateHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ScriptUploadHandler { get; set; }
@@ -490,10 +527,10 @@ namespace LibFopSLop.Tests
             public System.Net.HttpStatusCode? ConferenceFailureStatus { get; set; }
             public string ConferenceReplyBody { get; set; } = "";
 
-            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false)
+            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false, LoginData? login = null)
             {
                 return new(new SessionServices(
-                    (_, _, _, _) => Task.FromResult(new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
+                    (_, _, _, _) => Task.FromResult(login ?? new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
                         GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, OpenTransport, Clock, _http,
                     enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"], MuteCacheDirectory: MuteCacheDirectory));
             }
@@ -504,13 +541,17 @@ namespace LibFopSLop.Tests
                 _http.DelayAsync = static (_, _) => Task.CompletedTask;
             }
 
-            public async Task ConnectAsync(SecondLifeClient client, CancellationToken token)
+            public async Task ConnectAsync(SecondLifeClient client, CancellationToken token, byte simAccess = 0)
             {
                 var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
                 var opener = await Simulator.ExpectAsync(MessageId.UseCircuitCode, token);
                 Simulator.Ack(100, opener.Sequence);
                 await Simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
-                Simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                // Include the RegionInfo2 region id so region-scoped revokes have a target, as on the live grid.
+                var handshakeBody = new byte[207 + 16];
+                handshakeBody[4] = simAccess; // RegionFlags U32, SimAccess U8
+                GridFixture.RegionId.TryWriteBytes(handshakeBody.AsSpan(207), bigEndian: true, out _);
+                Simulator.Send(MessageId.RegionHandshake, 101, handshakeBody);
                 var handshake = await Simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
                 Simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(Agent));
                 Simulator.Ack(103, handshake.Sequence);
