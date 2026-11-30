@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
@@ -11,6 +12,7 @@ namespace LibFopSLop.Client
         private const int MaxOutfitEntries = 256;
         private const int TrashFolder = 14;
         private readonly SemaphoreSlim _outfitEditGate = new(1);
+        private readonly ConcurrentDictionary<Guid, byte> _deactivatedLoginGestures = new();
 
         public async Task<InventoryItem> FetchInventoryItemAsync(Guid id, CancellationToken token)
         {
@@ -30,14 +32,19 @@ namespace LibFopSLop.Client
             return InventoryAis.Id(map, "item_id") == id ? map : throw InventoryAis.Invalid();
         }
 
-        public Task<OutfitChangeResult> ApplyOutfitFolderAsync(Guid id, OutfitFolderMode mode, CancellationToken token)
+        public async Task<OutfitChangeResult> ApplyOutfitFolderAsync(Guid id, OutfitFolderMode mode, CancellationToken token)
         {
-            return EditOutfitAsync(async (snapshot, current, ct) =>
+            var similarIds = new HashSet<Guid>();
+            var loginDeactivations = new List<Guid>();
+            var result = await EditOutfitAsync(async (snapshot, current, ct) =>
             {
                 var root = await FetchInventoryFolderAsync(id, InventorySource.Personal, ct).ConfigureAwait(false);
                 var source = await ReadOutfitTreeAsync(root, snapshot.Folder.Id, ct).ConfigureAwait(false);
-                return OutfitComposition.ApplyFolder(current, source, root.Folder, mode);
-            }, token);
+                var desired = OutfitComposition.ApplyFolder(current, source, root.Folder, mode);
+                return await RemoveSimilarActiveGesturesAsync(current, desired, similarIds, loginDeactivations, ct).ConfigureAwait(false);
+            }, token).ConfigureAwait(false);
+            await SendGestureDeactivationsAsync(similarIds, loginDeactivations, token).ConfigureAwait(false);
+            return result;
         }
 
         public Task<OutfitChangeResult> MoveOutfitClothingLayerAsync(Guid linkId, int index, CancellationToken token)
@@ -78,23 +85,207 @@ namespace LibFopSLop.Client
             }, token);
         }
 
-        public Task<OutfitChangeResult> SetOutfitGestureActiveAsync(Guid itemId, bool active, CancellationToken token)
+        public async Task<OutfitChangeResult> SetOutfitGestureActiveAsync(Guid itemId, bool active, CancellationToken token)
         {
-            return EditOutfitAsync(async (_, current, ct) =>
+            var similarIds = new HashSet<Guid>();
+            var loginDeactivations = new List<Guid>();
+            var result = await EditOutfitAsync(async (_, current, ct) =>
             {
-                var item = await FetchInventoryItemAsync(itemId, ct).ConfigureAwait(false);
-                if (item.AssetType != InventoryAis.Gesture)
+                var details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, ct).ConfigureAwait(false);
+                if (details.Item.AssetType != InventoryAis.Gesture)
                 {
                     throw new InvalidOperationException("The item is not a gesture.");
                 }
-                if (current.Any(entry => entry.TargetId == itemId && entry.IsFolder == false) == active)
+                var isActive = current.Any(entry => entry.TargetId == itemId && entry.IsFolder == false);
+                if (isActive == active)
                 {
                     return current;
                 }
+                if (active == false)
+                {
+                    return OutfitComposition.Normalize(current.Where(entry => entry.TargetId != itemId || entry.IsFolder));
+                }
 
-                var next = active ? current.Append(OutfitEntry.FromItem(item, item.Name, item.Description)) : current.Where(entry => entry.TargetId != itemId || entry.IsFolder);
-                return OutfitComposition.Normalize(next);
+                if (details.AssetId is { } assetId && assetId != Guid.Empty)
+                {
+                    var newGesture = await TryLoadGestureAsync(itemId, assetId, ct).ConfigureAwait(false);
+                    if (newGesture is not null)
+                    {
+                        // Activating a gesture deactivates every active gesture sharing its trigger text or its
+                        // key/mask (LLGestureMgr::deactivateSimilarGestures, llgesturemgr.cpp:353-437).
+                        await FindSimilarActiveGesturesAsync(newGesture, itemId, current, similarIds, loginDeactivations, ct)
+                            .ConfigureAwait(false);
+                    }
+                }
+
+                var retained = current.Where(entry => entry.IsFolder
+                    || (entry.TargetId != itemId && similarIds.Contains(entry.TargetId) == false));
+                return OutfitComposition.Normalize(retained.Append(OutfitEntry.FromItem(details.Item, details.Item.Name, details.Item.Description)));
             }, token);
+
+            await SendGestureDeactivationsAsync(similarIds, loginDeactivations, token).ConfigureAwait(false);
+            return result;
+        }
+
+        private async Task FindSimilarActiveGesturesAsync(GestureFile newGesture, Guid itemId, IReadOnlyList<OutfitEntry> current,
+            HashSet<Guid> similarIds, List<Guid> loginDeactivations, CancellationToken token)
+        {
+            const int MaximumSimilarChecks = 64;
+            foreach (var entry in current.Where(entry => entry.IsFolder == false
+                && entry.AssetType == InventoryAis.Gesture && entry.TargetId != itemId))
+            {
+                if (similarIds.Count >= MaximumSimilarChecks)
+                {
+                    break;
+                }
+                if (await IsSimilarActiveGestureAsync(entry.TargetId, newGesture, token).ConfigureAwait(false) == true)
+                {
+                    similarIds.Add(entry.TargetId);
+                }
+            }
+
+            foreach (var loginGesture in GetLoginActiveGestures())
+            {
+                if (similarIds.Count >= MaximumSimilarChecks)
+                {
+                    break;
+                }
+                if (loginGesture.ItemId == itemId || similarIds.Contains(loginGesture.ItemId) == true
+                    || loginGesture.AssetId == Guid.Empty)
+                {
+                    continue;
+                }
+                var other = await TryLoadGestureAsync(loginGesture.ItemId, loginGesture.AssetId, token).ConfigureAwait(false);
+                if (other is not null && GesturesShareTrigger(other, newGesture) == true)
+                {
+                    similarIds.Add(loginGesture.ItemId);
+                    if (current.Any(entry => entry.IsFolder == false && entry.TargetId == loginGesture.ItemId) == false)
+                    {
+                        loginDeactivations.Add(loginGesture.ItemId);
+                    }
+                }
+            }
+        }
+
+        private async Task<IReadOnlyList<OutfitEntry>> RemoveSimilarActiveGesturesAsync(IReadOnlyList<OutfitEntry> current,
+            IReadOnlyList<OutfitEntry> desired, HashSet<Guid> similarIds, List<Guid> loginDeactivations, CancellationToken token)
+        {
+            const int MaximumAddedGestures = 64;
+            var currentGestures = current.Where(entry => entry.IsFolder == false && entry.AssetType == InventoryAis.Gesture).ToArray();
+            var added = desired.Where(entry => entry.IsFolder == false && entry.AssetType == InventoryAis.Gesture
+                && currentGestures.Any(existing => existing.TargetId == entry.TargetId) == false)
+                .Take(MaximumAddedGestures).ToArray();
+            if (added.Length == 0)
+            {
+                return desired;
+            }
+
+            var removed = new HashSet<Guid>();
+            foreach (var entry in added)
+            {
+                InventoryItemDetails details;
+                try
+                {
+                    details = await FetchInventoryItemDetailsAsync(entry.TargetId, InventorySource.Personal, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is GridException or InvalidOperationException or ObjectException)
+                {
+                    continue;
+                }
+                if (details.AssetId is not { } assetId || assetId == Guid.Empty)
+                {
+                    continue;
+                }
+                var newGesture = await TryLoadGestureAsync(entry.TargetId, assetId, token).ConfigureAwait(false);
+                if (newGesture is null)
+                {
+                    continue;
+                }
+
+                await FindSimilarActiveGesturesAsync(newGesture, entry.TargetId, current, similarIds, loginDeactivations, token)
+                    .ConfigureAwait(false);
+                foreach (var similar in similarIds)
+                {
+                    if (currentGestures.Any(gesture => gesture.TargetId == similar) == true)
+                    {
+                        removed.Add(similar);
+                    }
+                }
+            }
+
+            if (removed.Count == 0)
+            {
+                return desired;
+            }
+
+            return desired.Where(entry => entry.IsFolder || removed.Contains(entry.TargetId) == false).ToArray();
+        }
+
+        private async Task SendGestureDeactivationsAsync(HashSet<Guid> similarIds, List<Guid> loginDeactivations, CancellationToken token)
+        {
+            foreach (var id in similarIds)
+            {
+                _deactivatedLoginGestures[id] = 0;
+            }
+            if (loginDeactivations.Count == 0)
+            {
+                return;
+            }
+            var login = _login ?? throw new InvalidOperationException("Gesture deactivation requires a ready session.");
+            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session,
+                loginDeactivations.Distinct().Select(id => (id, (Guid?)null)).ToArray()))
+            {
+                await QueueOutfitPacketAsync(new OutfitPacket(MessageId.DeactivateGestures, body), token).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<bool> IsSimilarActiveGestureAsync(Guid itemId, GestureFile newGesture, CancellationToken token)
+        {
+            InventoryItemDetails? details;
+            try
+            {
+                details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is GridException or InvalidOperationException or ObjectException)
+            {
+                return false;
+            }
+            if (details.AssetId is not { } assetId || assetId == Guid.Empty)
+            {
+                return false;
+            }
+            var other = await TryLoadGestureAsync(itemId, assetId, token).ConfigureAwait(false);
+            return other is not null && GesturesShareTrigger(other, newGesture) == true;
+        }
+
+        private async Task<GestureFile?> TryLoadGestureAsync(Guid itemId, Guid assetId, CancellationToken token)
+        {
+            try
+            {
+                var login = _login!;
+                // Gesture assets are downloaded from the agent inventory service with an empty object id.
+                var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, login.Agent, Guid.Empty, itemId, assetId, 21);
+                var asset = await DownloadInventoryAssetAsync(parameters, GestureCodec.MaximumAssetBytes, "AbortGestureActivation", token)
+                    .ConfigureAwait(false);
+                return GestureCodec.Decode(asset.Data.Span);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception error) when (error is ObjectException or GridException or FormatException or InvalidOperationException
+                or InventoryAssetTransferException)
+            {
+                // A missing or malformed active gesture does not block activating the new one.
+                return null;
+            }
+        }
+
+        private static bool GesturesShareTrigger(GestureFile first, GestureFile second)
+        {
+            const byte KeyNone = 0xFF;
+            return (first.Trigger.Length > 0 && first.Trigger == second.Trigger)
+                || (first.Key != KeyNone && first.Key == second.Key && first.Mask == second.Mask);
         }
 
         /// <summary>
@@ -103,7 +294,13 @@ namespace LibFopSLop.Client
         /// </summary>
         public IReadOnlyList<LoginGesture> GetLoginActiveGestures()
         {
-            return _login?.Gestures ?? Array.Empty<LoginGesture>();
+            var gestures = _login?.Gestures;
+            if (gestures is null)
+            {
+                return Array.Empty<LoginGesture>();
+            }
+
+            return gestures.Where(gesture => _deactivatedLoginGestures.ContainsKey(gesture.ItemId) == false).ToArray();
         }
 
         /// <summary>

@@ -1,6 +1,8 @@
+using System.Text;
 using System.Threading.Channels;
 using System.Xml.Linq;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -143,15 +145,25 @@ namespace LibFopSLop.Tests
                 simulator.Ack(103, handshake.Sequence);
                 await connecting.WaitAsync(token);
 
+                var activating = client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token);
+                var assetBytes = GestureCodec.Encode(new GestureFile(0xFF, 0, "wave", string.Empty,
+                    [new GestureChatStep("hello")]));
+                var transfer = await simulator.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(transfer.Body.AsSpan(30), out var parameters));
+                Assert.Equal((gesture.TargetId, asset, (short)21), (parameters.ItemId, parameters.AssetId, parameters.AssetType));
+                var transferId = new Guid(transfer.Body.AsSpan(0, 16), bigEndian: true);
+                simulator.Send(MessageId.TransferInfo, 1100, TransferFixture.Info(transferId, assetBytes.Length, parameters).Body);
+                simulator.Send(MessageId.TransferPacket, 1101, TransferFixture.Data(transferId, 0, 1, Encoding.UTF8.GetString(assetBytes)).Body);
+
                 if (conflict)
                 {
-                    await Assert.ThrowsAsync<InvalidOperationException>(() => client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token));
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => activating);
                     Assert.False(written);
                     Assert.Equal(2, readCount);
                     return;
                 }
 
-                var result = await client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token);
+                var result = await activating;
                 Assert.True(result.LinksChanged);
                 Assert.Equal(18, result.CurrentOutfit.Folder.Version);
                 Assert.Equal(gesture.TargetId, Assert.Single(result.CurrentOutfit.Links, link => link.TargetId == gesture.TargetId).TargetId);

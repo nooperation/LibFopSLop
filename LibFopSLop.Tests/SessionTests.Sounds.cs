@@ -145,6 +145,132 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task SoundTriggerHonorsAgentParcelSoundLocalAndTheTargetCellBit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var parcels = client.Subscribe<ParcelPropertiesReceivedEvent>();
+                await using var parcelReader = parcels.ReadAllAsync(token).GetAsyncEnumerator(token);
+                using var triggers = client.Subscribe<SoundTriggeredEvent>();
+                await using var triggerReader = triggers.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // The agent parcel's packed bitmap marks the (120, 130) cell and the parcel flag asks for
+                // local-only audio, so a trigger inside that cell is audible while other cells are silent.
+                var bitmap = new byte[64 * 64 / 8];
+                var agentCell = 32 * 64 + 30;
+                bitmap[agentCell / 8] |= (byte)(1 << (agentCell % 8));
+                grid.Simulator.Send(MessageId.ParcelProperties, 110,
+                    ParcelPropertiesBody(sequenceId: 0, parcelFlags: 1u << 15, bitmap: bitmap));
+                var parcel = await ExpectEventAsync<ParcelPropertiesReceivedEvent>(parcelReader, item => item.Parcel.SequenceId == 0);
+                Assert.True(parcel.Parcel.SoundLocal);
+                Assert.True(parcel.Parcel.ContainsPosition(new Vector3(120.5f, 130.25f, 25)));
+                Assert.False(parcel.Parcel.ContainsPosition(new Vector3(10, 10, 20)));
+                Assert.False(parcel.Parcel.ContainsPosition(new Vector3(300, 10, 20)));
+
+                var insideId = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.SoundTrigger, 111,
+                    SoundTriggerBody(insideId, Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, GridFixture.RegionHandle,
+                        new Vector3(120.5f, 130.25f, 25), 1), PacketFlags.None);
+                var heard = await ExpectEventAsync<SoundTriggeredEvent>(triggerReader, item => item.Sound.SoundId == insideId);
+                Assert.Equal(GridFixture.RegionHandle, heard.Sound.RegionHandle);
+
+                await AssertNoSoundTriggerAsync(client, () => grid.Simulator.Send(MessageId.SoundTrigger, 112,
+                    SoundTriggerBody(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, GridFixture.RegionHandle,
+                        new Vector3(10, 10, 20), 1), PacketFlags.None), token);
+
+                // Without the agent parcel flag, the target cell's PARCEL_SOUND_LOCAL overlay bit is the gate.
+                grid.Simulator.Send(MessageId.ParcelProperties, 113,
+                    ParcelPropertiesBody(sequenceId: 1, parcelFlags: 0, bitmap: new byte[64 * 64 / 8]));
+                await ExpectEventAsync<ParcelPropertiesReceivedEvent>(parcelReader, item => item.Parcel.SequenceId == 1);
+
+                var chunk = new byte[1024];
+                var overlayCell = 2 * 64 + 2;
+                chunk[overlayCell] |= 0x20;
+                grid.Simulator.Send(MessageId.ParcelOverlay, 114, ParcelOverlayBody(0, chunk), PacketFlags.None);
+                await WaitForAsync(() =>
+                    client.Parcels.GetOverlay(GridFixture.RegionHandle)?.IsSoundLocal(new Vector3(10, 10, 0)) == true, token);
+
+                await AssertNoSoundTriggerAsync(client, () => grid.Simulator.Send(MessageId.SoundTrigger, 115,
+                    SoundTriggerBody(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, GridFixture.RegionHandle,
+                        new Vector3(10, 10, 20), 1), PacketFlags.None), token);
+
+                var audibleId = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.SoundTrigger, 116,
+                    SoundTriggerBody(audibleId, Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, GridFixture.RegionHandle,
+                        new Vector3(30, 30, 20), 1), PacketFlags.None);
+                var audible = await ExpectEventAsync<SoundTriggeredEvent>(triggerReader, item => item.Sound.SoundId == audibleId);
+                Assert.Equal(GridFixture.RegionHandle, audible.Sound.RegionHandle);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighborSoundTriggerUsesThatRegionsParcelOverlay()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 120, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                var chunk = new byte[1024];
+                chunk[2 * 64 + 2] |= 0x20;
+                grid.Neighbor.Send(MessageId.ParcelOverlay, 122, ParcelOverlayBody(0, chunk), PacketFlags.None);
+                await WaitForAsync(() =>
+                    client.Parcels.GetOverlay(NeighborHandle)?.IsSoundLocal(new Vector3(10, 10, 0)) == true, token);
+
+                await AssertNoSoundTriggerAsync(client, () => grid.Neighbor.Send(MessageId.SoundTrigger, 123,
+                    SoundTriggerBody(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, NeighborHandle,
+                        new Vector3(10, 10, 20), 1), PacketFlags.None), token);
+
+                using var triggers = client.Subscribe<SoundTriggeredEvent>();
+                await using var reader = triggers.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var audibleId = Guid.NewGuid();
+                grid.Neighbor.Send(MessageId.SoundTrigger, 124,
+                    SoundTriggerBody(audibleId, Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, NeighborHandle,
+                        new Vector3(30, 30, 20), 1), PacketFlags.None);
+                var heard = await ExpectEventAsync<SoundTriggeredEvent>(reader, item => item.Sound.SoundId == audibleId);
+                Assert.Equal(NeighborHandle, heard.Sound.RegionHandle);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static async Task AssertNoSoundTriggerAsync(SecondLifeClient client, Action send, CancellationToken token)
+        {
+            using var subscription = client.Subscribe<SoundTriggeredEvent>();
+            send();
+            using var quiet = CancellationTokenSource.CreateLinkedTokenSource(token);
+            quiet.CancelAfter(TimeSpan.FromMilliseconds(300));
+            await using var enumerator = subscription.ReadAllAsync(quiet.Token).GetAsyncEnumerator(quiet.Token);
+            try
+            {
+                Assert.False(await enumerator.MoveNextAsync());
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        [Fact]
         public void SoundParsersRejectShortOversizedAndMismatchedBodies()
         {
             var position = new Vector3(1, 2, 3);

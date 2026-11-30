@@ -67,10 +67,12 @@ namespace LibFopSLop.Protocol.Wire
             var denyAnonymous = Bool(data, "RegionDenyAnonymous");
             var denyIdentified = Bool(data, "RegionDenyIdentified");
             var denyTransacted = Bool(data, "RegionDenyTransacted");
-            var allowAccess = TryBlock(body, "RegionAllowAccessBlock", out var accessBlock) && Bool(accessBlock, "RegionAllowAccessOverride");
+            // Absent optional blocks default both region overrides to true, as processParcelProperties does.
+            var allowAccess = TryBlock(body, "RegionAllowAccessBlock", out var accessBlock) == false
+                || Bool(accessBlock, "RegionAllowAccessOverride");
             var denyAgeUnverified = TryBlock(body, "AgeVerificationBlock", out var ageBlock) && Bool(ageBlock, "RegionDenyAgeUnverified");
             var environmentVersion = 0;
-            var allowEnvironmentOverride = false;
+            var allowEnvironmentOverride = true;
             if (TryBlock(body, "ParcelEnvironmentBlock", out var environmentBlock) == true)
             {
                 environmentVersion = Int(environmentBlock, "ParcelEnvironmentVersion");

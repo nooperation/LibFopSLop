@@ -28,6 +28,8 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             var activated = false;
+            Guid? similarId = null;
+            var similarActivated = false;
             try
             {
                 var probe = new GestureFile(255, 0, "libfopslop" + nonce, string.Empty, [new GestureChatStep("/libfopslop " + nonce)]);
@@ -61,6 +63,37 @@ namespace LibFopSLop.LiveTests.Features
                 if (savedActive.AssetId != activeAssetId || savedActive.Gesture.Trigger != activeProbe.Trigger)
                 {
                     throw new LiveCheckException("ActiveGestureSaveReadbackMismatch");
+                }
+
+                // A second gesture with the same trigger must deactivate the first one, matching
+                // LLGestureMgr::deactivateSimilarGestures.
+                var similar = await client.Inventory.CreateGestureAsync(folder.Id, "LibFopSLop Similar " + nonce, "same trigger", token);
+                similarId = similar.Id;
+                await client.Inventory.SaveGestureAsync(similar.Id,
+                    new GestureFile(255, 0, activeProbe.Trigger, string.Empty, [new GestureChatStep("/libfopslop2 " + nonce)]), token);
+                await client.Appearance.SetGestureActiveAsync(similar.Id, true, token);
+                similarActivated = true;
+                var afterSimilar = await client.Appearance.FetchCurrentOutfitAsync(token);
+                if (afterSimilar.Links.Any(link => link.IsFolderLink == false && link.TargetId == similar.Id) == false)
+                {
+                    throw new LiveCheckException("SimilarGestureCofLinkMissing");
+                }
+                if (afterSimilar.Links.Any(link => link.IsFolderLink == false && link.TargetId == created.Id) == true)
+                {
+                    throw new LiveCheckException("SimilarGestureDidNotDeactivateExisting");
+                }
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    kind = "gesture-save",
+                    code = "SameTriggerGestureDeactivated",
+                    similarId = similar.Id,
+                }));
+                await client.Appearance.SetGestureActiveAsync(similar.Id, false, token);
+                similarActivated = false;
+                var afterSimilarOff = await client.Appearance.FetchCurrentOutfitAsync(token);
+                if (afterSimilarOff.Links.Any(link => link.IsFolderLink == false && link.TargetId == similar.Id) == true)
+                {
+                    throw new LiveCheckException("SimilarGestureDeactivationCofLinkRemains");
                 }
 
                 await client.Appearance.SetGestureActiveAsync(created.Id, false, token);
@@ -104,7 +137,23 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
 
+                if (similarActivated == true && similarId is { } activeSimilar)
+                {
+                    using var deactivate = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    try
+                    {
+                        await client.Appearance.SetGestureActiveAsync(activeSimilar, false, deactivate.Token);
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or GridException or ObjectException)
+                    {
+                    }
+                }
+
                 await client.Inventory.TrashItemAsync(created.Id, token);
+                if (similarId is { } similarItem)
+                {
+                    await client.Inventory.TrashItemAsync(similarItem, token);
+                }
             }
         }
     }

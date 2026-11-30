@@ -167,6 +167,8 @@ namespace LibFopSLop.Protocol.Wire
         ParcelDwellReply = 0xFFFF00DB,
         ParcelAccessListRequest = 0xFFFF00D7,
         ParcelAccessListReply = 0xFFFF00D8,
+        EjectUser = 0xFFFF00A7,
+        FreezeUser = 0xFFFF00A8,
         DirClassifiedQuery = 0xFFFF0027,
         DirClassifiedReply = 0xFFFF0029,
         AvatarClassifiedReply = 0xFFFF002A,

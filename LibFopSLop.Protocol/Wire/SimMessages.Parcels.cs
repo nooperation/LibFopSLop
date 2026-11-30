@@ -17,6 +17,28 @@ namespace LibFopSLop.Protocol.Wire
         public bool AllowsGroupObjects => (ParcelFlags & (1u << 26)) != 0;
         public bool AllowsVoiceChat => (ParcelFlags & (1u << 29)) != 0;
         public bool RestrictsPushObject => (ParcelFlags & (1u << 21)) != 0;
+        /// <summary>PF_SOUND_LOCAL: sounds inside this parcel are heard only by listeners in this parcel.</summary>
+        public bool SoundLocal => (ParcelFlags & (1u << 15)) != 0;
+
+        private const int BitmapEdge = 64;
+        private const float BitmapGridStepMeters = 4f;
+
+        /// <summary>
+        /// True when the packed selection bitmap marks the region-local parcel cell containing the position,
+        /// matching LLViewerParcelMgr::inAgentParcel's bitmap lookup.
+        /// </summary>
+        public bool ContainsPosition(Vector3 position)
+        {
+            var row = (int)(position.Y / BitmapGridStepMeters);
+            var column = (int)(position.X / BitmapGridStepMeters);
+            if (row is < 0 or >= BitmapEdge || column is < 0 or >= BitmapEdge)
+            {
+                return false;
+            }
+
+            var index = row * BitmapEdge + column;
+            return index / 8 < Bitmap.Length && (Bitmap[index / 8] & (1 << (index % 8))) != 0;
+        }
         public bool UsesAccessList => (ParcelFlags & (1u << 9)) != 0;
         public bool UsesBanList => (ParcelFlags & (1u << 10)) != 0;
         public bool UsesPassList => (ParcelFlags & (1u << 11)) != 0;
@@ -107,6 +129,27 @@ namespace LibFopSLop.Protocol.Wire
             writer.Float32(east);
             writer.Float32(north);
             writer.Bool(snapSelection);
+            return body;
+        }
+
+        /// <summary>EjectUser (Low 167): flags 0 ejects, flags 1 ejects and bans, as callback_eject sends.</summary>
+        internal static byte[] EjectUser(Guid agent, Guid session, Guid target, uint flags)
+        {
+            return ParcelModerationBody(agent, session, target, flags);
+        }
+
+        /// <summary>FreezeUser (Low 168): flags 0 freezes, flags 1 unfreezes, as callback_freeze sends.</summary>
+        internal static byte[] FreezeUser(Guid agent, Guid session, Guid target, uint flags)
+        {
+            return ParcelModerationBody(agent, session, target, flags);
+        }
+
+        private static byte[] ParcelModerationBody(Guid agent, Guid session, Guid target, uint flags)
+        {
+            var body = AgentBody(agent, session, 16 + sizeof(uint));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(target);
+            writer.UInt32(flags);
             return body;
         }
 
@@ -366,18 +409,20 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             // The trailing single blocks were added later; each is read only when the simulator sent it.
+            // LLViewerParcelMgr::processParcelProperties defaults the region access/environment overrides to
+            // true when their blocks are absent (llviewerparcelmgr.cpp:1585-1586,1676-1690).
             var denyAgeUnverified = false;
             if (reader.Remaining > 0 && reader.TryUInt8(out var ageDeny) == true)
             {
                 denyAgeUnverified = ageDeny != 0;
             }
-            var allowAccess = false;
+            var allowAccess = true;
             if (reader.Remaining > 0 && reader.TryUInt8(out var access) == true)
             {
                 allowAccess = access != 0;
             }
             var environmentVersion = 0;
-            var allowEnvironmentOverride = false;
+            var allowEnvironmentOverride = true;
             if (reader.Remaining >= sizeof(int) + sizeof(byte)
                 && reader.TryInt32(out var environment) == true
                 && reader.TryUInt8(out var environmentOverride) == true)

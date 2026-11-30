@@ -93,11 +93,57 @@ namespace LibFopSLop.Client
             };
         }
 
+        private const float RegionWidthMeters = 256f;
+
+        /// <summary>
+        /// LLViewerParcelMgr::canHearSound (llviewerparcelmgr.cpp:813-840): a listener in the same parcel as
+        /// the sound hears it; otherwise a SoundLocal agent parcel silences everything outside that parcel,
+        /// and a SoundLocal bit on the target parcel's overlay cell silences the sound itself.
+        /// </summary>
+        private bool CanHearSound(ulong regionHandle, Vector3 position)
+        {
+            if (IsInAgentParcel(regionHandle, position) == true)
+            {
+                return true;
+            }
+
+            if (CurrentParcel is { SoundLocal: true })
+            {
+                return false;
+            }
+
+            // LLViewerParcelOverlay::parcelFlags returns the requested flags for cells outside the region,
+            // so a position beyond the region edge is treated as sound-local and stays silent.
+            if (position.X is < 0 or >= RegionWidthMeters || position.Y is < 0 or >= RegionWidthMeters)
+            {
+                return false;
+            }
+
+            return GetParcelOverlay(regionHandle)?.IsSoundLocal(position) != true;
+        }
+
+        /// <summary>
+        /// LLViewerParcelMgr::inAgentParcel: the sound must be in the agent's region and in a parcel cell set
+        /// in the agent parcel's packed selection bitmap.
+        /// </summary>
+        private bool IsInAgentParcel(ulong regionHandle, Vector3 position)
+        {
+            return regionHandle == _login?.RegionHandle
+                && CurrentParcel is { } parcel
+                && parcel.ContainsPosition(position);
+        }
+
         private void ObserveSounds(Packet packet)
         {
             switch (packet.Message)
             {
                 case MessageId.SoundTrigger when SimMessages.TryReadSoundTrigger(packet.Body, out var trigger):
+                    // Don't play a trigger the parcel's local-audio setting would silence (llviewermessage.cpp:3789-3791).
+                    if (CanHearSound(trigger.RegionHandle, trigger.Position) == false)
+                    {
+                        break;
+                    }
+
                     // The viewer drops sounds from a muted owner, object or object parent (llviewermessage.cpp:3790-3805).
                     if (IsMuted(trigger.OwnerId, null, ObjectMuteFlags.MuteObjectSounds) == true
                         || IsMuted(trigger.ObjectId) == true

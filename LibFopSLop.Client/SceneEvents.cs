@@ -286,6 +286,20 @@ namespace LibFopSLop.Client
             return id != Guid.Empty && _avatars.ContainsKey(id);
         }
 
+        /// <summary>Returns a tracked avatar row, which carries its region handle and region-local position.</summary>
+        internal bool TryGetAvatar(Guid id, out SceneEntity entity)
+        {
+            entity = null!;
+            if (id == Guid.Empty || _avatars.TryGetValue(id, out var key) == false
+                || _entities.TryGetValue(key, out var tracked) == false || tracked.IsAvatar == false)
+            {
+                return false;
+            }
+
+            entity = tracked.Entity;
+            return true;
+        }
+
         private void Publish(SceneChange change, SceneEntity entity, SceneEntity? previous, bool avatar)
         {
             publish(avatar ? new AvatarChangedEvent(change, entity, previous) : new WorldObjectChangedEvent(change, entity, previous));

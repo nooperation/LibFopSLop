@@ -50,6 +50,36 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ParcelPropertiesDefaultAbsentRegionOverridesToTrue()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var parcels = client.Subscribe<ParcelPropertiesReceivedEvent>();
+                await using var reader = parcels.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // processParcelProperties starts both overrides at true and reads each only when its block exists.
+                grid.Simulator.Send(MessageId.ParcelProperties, 105, ParcelPropertiesBody(sequenceId: 0, allowAccess: null));
+                var defaulted = await ExpectEventAsync<ParcelPropertiesReceivedEvent>(reader, item => item.Parcel.SequenceId == 0);
+                Assert.True(defaulted.Parcel.AllowAccessOverride);
+                Assert.True(defaulted.Parcel.RegionAllowEnvironmentOverride);
+
+                grid.Simulator.Send(MessageId.ParcelProperties, 106, ParcelPropertiesBody(sequenceId: 1, allowAccess: 0));
+                var explicitFalse = await ExpectEventAsync<ParcelPropertiesReceivedEvent>(reader, item => item.Parcel.SequenceId == 1);
+                Assert.False(explicitFalse.Parcel.AllowAccessOverride);
+                Assert.True(explicitFalse.Parcel.RegionAllowEnvironmentOverride);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ParcelDwellCanBeAddressedToANeighbourRegion()
         {
             using var deadline = Watchdog();
@@ -775,7 +805,9 @@ namespace LibFopSLop.Tests
         }
 
         private static byte[] ParcelPropertiesBody(int sequenceId, int localId = 1234, int requestResult = 1,
-            byte allowAccess = 0, bool includeEnvironment = false, int environmentVersion = 0, byte environmentOverride = 0)
+            byte? allowAccess = 0, bool includeEnvironment = false, int environmentVersion = 0, byte environmentOverride = 0,
+            uint? parcelFlags = null, byte[]? bitmap = null, Guid? ownerId = null, bool isGroupOwned = false,
+            Guid? groupId = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -786,8 +818,8 @@ namespace LibFopSLop.Tests
             writer.Write(1);
             writer.Write(0);
             writer.Write(localId);
-            writer.Write(GridFixture.Session.ToByteArray(bigEndian: true));
-            writer.Write((byte)0);
+            writer.Write((ownerId ?? GridFixture.Session).ToByteArray(bigEndian: true));
+            writer.Write((byte)(isGroupOwned ? 1 : 0));
             writer.Write(0u);
             writer.Write(1600000000);
             writer.Write(100);
@@ -798,8 +830,9 @@ namespace LibFopSLop.Tests
             writer.Write(128f);
             writer.Write(128f);
             writer.Write(0f);
-            writer.Write(checked((ushort)8));
-            writer.Write(new byte[8]);
+            var packedBitmap = bitmap ?? new byte[8];
+            writer.Write(checked((ushort)packedBitmap.Length));
+            writer.Write(packedBitmap);
             writer.Write(128);
             writer.Write((byte)1);
             writer.Write(15000);
@@ -812,7 +845,7 @@ namespace LibFopSLop.Tests
             writer.Write(5);
             writer.Write(1f);
             writer.Write(3600);
-            writer.Write((1u << 0) | (1u << 6) | (1u << 25));
+            writer.Write(parcelFlags ?? ((1u << 0) | (1u << 6) | (1u << 25)));
             writer.Write(0);
             foreach (var text in new[] { "Sandbox Island plot", "A fixture parcel", "music.example/stream", "http://media.example" })
             {
@@ -823,7 +856,7 @@ namespace LibFopSLop.Tests
 
             writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
             writer.Write((byte)0);
-            writer.Write(GridFixture.Agent.ToByteArray(bigEndian: true));
+            writer.Write((groupId ?? GridFixture.Agent).ToByteArray(bigEndian: true));
             writer.Write(0);
             writer.Write(0f);
             writer.Write((byte)0);
@@ -836,7 +869,11 @@ namespace LibFopSLop.Tests
             writer.Write((byte)0);
             writer.Write((byte)0);
             writer.Write((byte)0);
-            writer.Write(allowAccess);
+            if (allowAccess is { } access)
+            {
+                writer.Write(access);
+            }
+
             if (includeEnvironment == true)
             {
                 writer.Write(environmentVersion);

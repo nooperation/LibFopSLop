@@ -73,6 +73,9 @@ namespace LibFopSLop.Tests
                 </map></array></map></llsd>
                 """));
             Assert.True(SimMessages.TryReadParcelPropertiesLlsd(body, out var parcel));
+            // processParcelProperties defaults both overrides to true when the blocks are absent.
+            Assert.True(parcel.AllowAccessOverride);
+            Assert.True(parcel.RegionAllowEnvironmentOverride);
             Assert.Equal(SimMessages.LegacyParcelMediaType, parcel.MediaType);
             Assert.Equal(SimMessages.LegacyParcelMediaDescription, parcel.MediaDescription);
             Assert.Equal(1, parcel.MediaLoop);

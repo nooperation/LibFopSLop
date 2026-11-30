@@ -334,6 +334,30 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Freezes or unfreezes an observed other avatar on the parcel containing it, mirroring the viewer's
+        /// Avatar.Freeze (llviewermenu.cpp:3889-3926,4078-4109): the target's overlay cell must be this agent's,
+        /// or the parcel under the target must be owned by the agent or grant GP_LAND_ADMIN through its group.
+        /// Completion means the reliable FreezeUser packet was queued, not that the simulator applied it.
+        /// </summary>
+        public Task FreezeAvatarAsync(Guid avatarId, bool unfreeze = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
+            return _client.GetConnectedSession().FreezeAvatarAsync(avatarId, unfreeze, cancellationToken);
+        }
+
+        /// <summary>
+        /// Ejects an observed other avatar from the parcel containing it, mirroring the viewer's Avatar.Eject
+        /// (llviewermenu.cpp:4012-4109): control is the target overlay cell or GP_LAND_ADMIN on the parcel, and
+        /// ban additionally requires GP_LAND_MANAGE_BANNED. Completion means the reliable EjectUser packet was
+        /// queued, not that the simulator applied it.
+        /// </summary>
+        public Task EjectAvatarAsync(Guid avatarId, bool ban = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
+            return _client.GetConnectedSession().EjectAvatarAsync(avatarId, ban, cancellationToken);
+        }
+
+        /// <summary>
         /// Sends the viewer hover request (HOVERED_PARCEL_SEQ_ID -50000, SnapSelection false) for the point. The reply is
         /// published as ParcelHoveredEvent because it must not replace the agent parcel.
         /// </summary>
