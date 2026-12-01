@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.AttachWindow"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Attach item">
+  <StackPanel Margin="24" Spacing="12">
+    <TextBlock Text="Attach item" FontSize="21" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="ItemText" Classes="muted" TextWrapping="Wrap" />
+    <TextBlock Text="Attachment point" FontWeight="SemiBold" />
+    <ComboBox x:Name="PointBox"
+              AutomationProperties.Name="Attachment point"
+              AutomationProperties.HelpText="Choose where the object attaches on your avatar." />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Attach" IsDefault="True" Click="OnAttachClick" MinWidth="90" />
+    </StackPanel>
+  </StackPanel>
+</Window>

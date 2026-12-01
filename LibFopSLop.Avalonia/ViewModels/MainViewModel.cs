@@ -1,0 +1,900 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Numerics;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public enum SessionState
+    {
+        Disconnected,
+        Connecting,
+        Connected,
+        Disconnecting,
+    }
+
+    /// <summary>Owns the session, the conversation list, and the main window's state.</summary>
+    public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
+    {
+        private readonly ViewerSettings _settings;
+        private readonly SlSessionService _session = new();
+        private readonly DispatcherTimer _worldTimer;
+        private readonly ConversationViewModel _nearbyConversation;
+
+        private CancellationTokenSource? _connectCancellation;
+        private CancellationTokenSource _sessionLifetime = new();
+        private SessionState _state = SessionState.Disconnected;
+        private ConversationViewModel? _selectedConversation;
+        private string _inputText = string.Empty;
+        private string _selfName = "Not signed in";
+        private string _selfUsername = string.Empty;
+        private string _regionName = "No region";
+        private string _positionText = string.Empty;
+        private string _parcelName = "No parcel";
+        private string _parcelSummary = string.Empty;
+        private string _connectionStatus = "Disconnected";
+        private string _statusDetail = "Ready to sign in.";
+        private int? _balance;
+        private bool _isWindowActive = true;
+        private bool _disposed;
+        private LastLocation? _lastLocation;
+        private DateTimeOffset _lastParcelRefresh = DateTimeOffset.MinValue;
+        private bool _parcelRefreshInFlight;
+        private Guid _selfId = Guid.Empty;
+
+        public MainViewModel(ViewerSettings settings, AnnouncementService announcer)
+        {
+            _settings = settings;
+            Announcer = announcer;
+            Login = new LoginViewModel(settings)
+            {
+                ConnectRequested = HandleConnectAsync,
+                CancelRequested = CancelConnect,
+            };
+
+            _nearbyConversation = new ConversationViewModel(ConversationKind.Nearby, Guid.Empty, "Nearby")
+            {
+                IsSelected = true,
+            };
+            Conversations = new ObservableCollection<ConversationViewModel> { _nearbyConversation };
+            _nearbyConversation.PropertyChanged += OnConversationPropertyChanged;
+            Conversations.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasUnreadConversations));
+            _selectedConversation = _nearbyConversation;
+
+            SendCommand = new AsyncRelayCommand(SendCurrentAsync, () => CanSend, ReportError);
+            DisconnectCommand = new AsyncRelayCommand(DisconnectAsync, () => State == SessionState.Connected, ReportError);
+            NextUnreadCommand = new RelayCommand(SelectNextUnread, () => Conversations.Any(conversation => conversation.HasUnread));
+            FocusComposerCommand = new RelayCommand(() => FocusComposerRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowShortcutsCommand = new RelayCommand(() => ShortcutsRequested?.Invoke(this, EventArgs.Empty));
+            ShowPreferencesCommand = new RelayCommand(() => PreferencesRequested?.Invoke(this, EventArgs.Empty));
+            ShowAboutCommand = new RelayCommand(() => AboutRequested?.Invoke(this, EventArgs.Empty));
+            CopyTranscriptCommand = new RelayCommand(CopySelectedTranscript);
+            CloseConversationCommand = new RelayCommand(CloseSelectedConversation, () => SelectedConversation is { Kind: not ConversationKind.Nearby });
+            ShowInventoryCommand = new RelayCommand(() => InventoryRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowMapCommand = new RelayCommand(() => MapRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowSearchCommand = new RelayCommand(() => SearchRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowUploadCommand = new RelayCommand(() => UploadRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            AddFriendCommand = new RelayCommand(() => AddFriendRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowMutesCommand = new RelayCommand(() => MutesRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ExitCommand = new RelayCommand(() => ExitRequested?.Invoke(this, EventArgs.Empty));
+
+            _session.ClientEventReceived += OnClientEvent;
+            _session.SubscriptionFaulted += OnSubscriptionFaulted;
+
+            _worldTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _worldTimer.Tick += (_, _) => UpdateWorldState();
+
+            _radarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _radarTimer.Tick += (_, _) => RefreshRadar();
+            InitializeGroupRosterSync();
+
+            InitializeMovementCommands();
+        }
+
+        public AnnouncementService Announcer { get; }
+
+        public TextureImageService Textures { get; } = new();
+
+        public SecondLifeClient? Client => _session.Client;
+
+        public CancellationToken SessionToken => _sessionLifetime.Token;
+
+        public Guid SelfId => _selfId;
+
+        public LoginViewModel Login { get; }
+
+        public ObservableCollection<ConversationViewModel> Conversations { get; }
+
+        public ViewerSettings Settings => _settings;
+
+        public AsyncRelayCommand SendCommand { get; }
+        public AsyncRelayCommand DisconnectCommand { get; }
+        public RelayCommand NextUnreadCommand { get; }
+        public RelayCommand FocusComposerCommand { get; }
+        public RelayCommand ShowShortcutsCommand { get; }
+        public RelayCommand ShowPreferencesCommand { get; }
+        public RelayCommand ShowAboutCommand { get; }
+        public RelayCommand CopyTranscriptCommand { get; }
+        public RelayCommand CloseConversationCommand { get; }
+        public RelayCommand ShowInventoryCommand { get; }
+        public RelayCommand ShowMapCommand { get; }
+        public RelayCommand ShowSearchCommand { get; }
+        public RelayCommand ShowUploadCommand { get; }
+        public RelayCommand AddFriendCommand { get; }
+        public RelayCommand ShowMutesCommand { get; }
+        public RelayCommand ExitCommand { get; }
+
+        public event EventHandler? FocusComposerRequested;
+        public event EventHandler? InventoryRequested;
+        public event EventHandler? MapRequested;
+        public event EventHandler? SearchRequested;
+        public event EventHandler? UploadRequested;
+        public event EventHandler? AddFriendRequested;
+        public event EventHandler? MutesRequested;
+        public event EventHandler? ExitRequested;
+        public event EventHandler? PreferencesApplied;
+        public event EventHandler? ShortcutsRequested;
+        public event EventHandler? PreferencesRequested;
+        public event EventHandler? AboutRequested;
+        public event EventHandler<string>? TranscriptCopied;
+
+        public SessionState State
+        {
+            get => _state;
+            private set
+            {
+                if (SetProperty(ref _state, value))
+                {
+                    OnPropertyChanged(nameof(IsConnected));
+                    OnPropertyChanged(nameof(IsDisconnected));
+                    OnPropertyChanged(nameof(IsConnecting));
+                    OnPropertyChanged(nameof(IsDisconnecting));
+                    OnPropertyChanged(nameof(ShowLogin));
+                    OnPropertyChanged(nameof(ShowMain));
+                    OnPropertyChanged(nameof(WindowTitle));
+                    OnPropertyChanged(nameof(CanSend));
+                    OnPropertyChanged(nameof(SelfSummary));
+                    OnPropertyChanged(nameof(RegionSummary));
+                    RefreshCommandStates();
+                }
+            }
+        }
+
+        public bool IsConnected => State == SessionState.Connected;
+        public bool IsDisconnected => State == SessionState.Disconnected;
+        public bool IsConnecting => State == SessionState.Connecting;
+        public bool IsDisconnecting => State == SessionState.Disconnecting;
+        public bool ShowLogin => State == SessionState.Disconnected;
+        public bool ShowMain => State != SessionState.Disconnected;
+
+        public bool IsWindowActive
+        {
+            get => _isWindowActive;
+            private set => SetProperty(ref _isWindowActive, value);
+        }
+
+        public string SelfName
+        {
+            get => _selfName;
+            private set
+            {
+                if (SetProperty(ref _selfName, value))
+                {
+                    OnPropertyChanged(nameof(WindowTitle));
+                    OnPropertyChanged(nameof(SelfSummary));
+                }
+            }
+        }
+
+        public string SelfUsername
+        {
+            get => _selfUsername;
+            private set => SetProperty(ref _selfUsername, value);
+        }
+
+        public string SelfSummary => IsConnected ? SelfName : "Not signed in";
+
+        public string RegionName
+        {
+            get => _regionName;
+            private set
+            {
+                if (SetProperty(ref _regionName, value))
+                {
+                    OnPropertyChanged(nameof(WindowTitle));
+                    OnPropertyChanged(nameof(RegionSummary));
+                }
+            }
+        }
+
+        public string RegionSummary => IsConnected ? RegionName : "No region";
+
+        public string PositionText
+        {
+            get => _positionText;
+            private set => SetProperty(ref _positionText, value);
+        }
+
+        public string ParcelName
+        {
+            get => _parcelName;
+            private set
+            {
+                if (SetProperty(ref _parcelName, value))
+                {
+                    OnPropertyChanged(nameof(ParcelSummaryText));
+                }
+            }
+        }
+
+        public string ParcelSummary
+        {
+            get => _parcelSummary;
+            private set
+            {
+                if (SetProperty(ref _parcelSummary, value))
+                {
+                    OnPropertyChanged(nameof(ParcelSummaryText));
+                }
+            }
+        }
+
+        public string ParcelSummaryText => string.IsNullOrEmpty(ParcelSummary) ? ParcelName : $"{ParcelName} · {ParcelSummary}";
+
+        public string ConnectionStatus
+        {
+            get => _connectionStatus;
+            private set => SetProperty(ref _connectionStatus, value);
+        }
+
+        public string StatusDetail
+        {
+            get => _statusDetail;
+            private set => SetProperty(ref _statusDetail, value);
+        }
+
+        public int? Balance
+        {
+            get => _balance;
+            private set
+            {
+                if (SetProperty(ref _balance, value))
+                {
+                    OnPropertyChanged(nameof(BalanceText));
+                }
+            }
+        }
+
+        public string BalanceText => Balance is { } balance ? $"L${balance:N0}" : "L$—";
+
+        public string WindowTitle => State switch
+        {
+            SessionState.Connected => $"{SelfName} in {RegionName} — FopSLop Viewer",
+            SessionState.Connecting => "Connecting — FopSLop Viewer",
+            SessionState.Disconnecting => "Signing out — FopSLop Viewer",
+            _ => "FopSLop Viewer — Second Life text client",
+        };
+
+        public ConversationViewModel? SelectedConversation
+        {
+            get => _selectedConversation;
+            set
+            {
+                if (ReferenceEquals(_selectedConversation, value))
+                {
+                    return;
+                }
+
+                if (_selectedConversation is not null)
+                {
+                    _selectedConversation.IsSelected = false;
+                    _selectedConversation.Draft = InputText;
+                }
+
+                _selectedConversation = value;
+                OnPropertyChanged();
+                if (value is not null)
+                {
+                    value.MarkActive();
+                    SetInputWithoutTyping(value.Draft);
+                    OnPropertyChanged(nameof(InputLabel));
+                    OnPropertyChanged(nameof(ConversationHeader));
+                    OnPropertyChanged(nameof(TranscriptName));
+                }
+
+                CloseConversationCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        public string InputText
+        {
+            get => _inputText;
+            set
+            {
+                if (!SetProperty(ref _inputText, value))
+                {
+                    return;
+                }
+
+                OnPropertyChanged(nameof(CanSend));
+                SendCommand.RaiseCanExecuteChanged();
+                QueueTypingSignal(value);
+            }
+        }
+
+        public string InputLabel => SelectedConversation?.InputLabel ?? "Message";
+        public string ConversationHeader => SelectedConversation?.Title ?? "No conversation";
+        public string TranscriptName => SelectedConversation?.TranscriptName ?? "Chat transcript";
+        public bool CanSend => IsConnected && !string.IsNullOrWhiteSpace(InputText);
+        public bool HasUnreadConversations => Conversations.Any(conversation => conversation.HasUnread);
+
+        public double UiFontSize => Math.Round(14 * _settings.EffectiveUiScale);
+        public double WindowWidth => _settings.WindowWidth;
+        public double WindowHeight => _settings.WindowHeight;
+
+        public string UnreadSummary
+        {
+            get
+            {
+                var unread = Conversations.Where(conversation => conversation.HasUnread).ToArray();
+                if (unread.Length == 0)
+                {
+                    return "No unread conversations.";
+                }
+
+                return $"{unread.Sum(conversation => conversation.UnreadCount)} unread in {string.Join(", ", unread.Select(conversation => conversation.Title))}.";
+            }
+        }
+
+        public void SetWindowActive(bool active)
+        {
+            IsWindowActive = active;
+        }
+
+        private async Task HandleConnectAsync(LoginRequest request)
+        {
+            if (State != SessionState.Disconnected)
+            {
+                return;
+            }
+
+            SaveLoginSettings(request);
+            await ConnectCoreAsync(
+                request.AccountName,
+                LoginCredential.FromPassword(request.Password),
+                request.StartLocation,
+                interactive: true).ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// Connects with a precomputed credential. Used by automation and live tests; the login form
+        /// uses <see cref="HandleConnectAsync"/> instead. Never displayed or persisted.
+        /// </summary>
+        public async Task<bool> ConnectWithCredentialAsync(string accountName, LoginCredential credential, string startLocation)
+        {
+            if (State != SessionState.Disconnected)
+            {
+                return false;
+            }
+
+            return await ConnectCoreAsync(accountName, credential, startLocation, interactive: false).ConfigureAwait(true);
+        }
+
+        private async Task<bool> ConnectCoreAsync(
+            string accountName,
+            LoginCredential credential,
+            string startLocation,
+            bool interactive)
+        {
+            State = SessionState.Connecting;
+            ConnectionStatus = "Connecting";
+            StatusDetail = $"Signing in as {accountName}…";
+            if (interactive == true)
+            {
+                Login.BeginConnecting();
+            }
+
+            Announcer.Announce($"Connecting to Second Life as {accountName}.", AnnouncementPriority.Polite);
+
+            _connectCancellation = new CancellationTokenSource();
+            _sessionLifetime = new CancellationTokenSource();
+            try
+            {
+                await _session.ConnectAsync(
+                    accountName,
+                    credential,
+                    startLocation,
+                    _connectCancellation.Token).ConfigureAwait(true);
+
+                _selfId = _session.SelfId;
+                SelfUsername = accountName;
+                SelfName = accountName;
+                State = SessionState.Connected;
+                ConnectionStatus = "Connected";
+                StatusDetail = "Signed in.";
+                BeginGroupRosterSync();
+                if (!accountName.Contains(' ', StringComparison.Ordinal))
+                {
+                    SelfName = $"{accountName} Resident";
+                }
+
+                AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
+                _worldTimer.Start();
+                _radarTimer.Start();
+                UpdateWorldState();
+                Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
+                _ = InitializeSessionAsync(_sessionLifetime.Token);
+
+                if (interactive && !_settings.RememberPassword)
+                {
+                    Login.ClearSecret();
+                }
+
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                State = SessionState.Disconnected;
+                ConnectionStatus = "Disconnected";
+                StatusDetail = "Sign-in cancelled.";
+                Announcer.Announce("Sign-in cancelled.", AnnouncementPriority.Polite);
+                return false;
+            }
+            catch (Exception exception)
+            {
+                State = SessionState.Disconnected;
+                ConnectionStatus = "Disconnected";
+                var message = ErrorText.Describe(exception);
+                StatusDetail = message;
+                Announcer.Announce(message, AnnouncementPriority.Assertive);
+                if (interactive == true)
+                {
+                    throw;
+                }
+
+                return false;
+            }
+            finally
+            {
+                _connectCancellation?.Dispose();
+                _connectCancellation = null;
+            }
+        }
+
+        private void CancelConnect()
+        {
+            _connectCancellation?.Cancel();
+        }
+
+        private async Task DisconnectAsync()
+        {
+            if (State != SessionState.Connected)
+            {
+                return;
+            }
+
+            State = SessionState.Disconnecting;
+            ConnectionStatus = "Signing out";
+            StatusDetail = "Requesting logout…";
+            Announcer.Announce("Signing out of Second Life.", AnnouncementPriority.Polite);
+            try
+            {
+                var outcome = await _session.DisconnectAsync(_sessionLifetime.Token);
+                StatusDetail = outcome switch
+                {
+                    LogoutOutcome.PeerConfirmed => "Signed out; the region confirmed the logout.",
+                    LogoutOutcome.TimedOut => "Signed out; the region did not confirm before the timeout.",
+                    LogoutOutcome.TransportClosed => "Signed out; the connection closed.",
+                    _ => "Signed out.",
+                };
+            }
+            catch (Exception exception)
+            {
+                StatusDetail = ErrorText.Describe(exception);
+            }
+            finally
+            {
+                EndSessionState("Signed out.");
+                Announcer.Announce("You are signed out.", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void EndSessionState(string detail)
+        {
+            _worldTimer.Stop();
+            _radarTimer.Stop();
+            EndGroupRosterSync();
+            ResetRoster();
+            _sessionLifetime.Cancel();
+            _sessionLifetime.Dispose();
+            _sessionLifetime = new CancellationTokenSource();
+            State = SessionState.Disconnected;
+            ConnectionStatus = "Disconnected";
+            StatusDetail = detail;
+            SelfName = "Not signed in";
+            SelfUsername = string.Empty;
+            _selfId = Guid.Empty;
+            RegionName = "No region";
+            PositionText = string.Empty;
+            ParcelName = "No parcel";
+            ParcelSummary = string.Empty;
+            Balance = null;
+            _lastLocation = null;
+            _lastParcelRefresh = DateTimeOffset.MinValue;
+            Login.EndConnecting();
+            if (_settings.RememberPassword == false)
+            {
+                Login.ClearSecret();
+            }
+        }
+
+        private async Task InitializeSessionAsync(CancellationToken token)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            await ResolveOwnNameAsync(client, token).ConfigureAwait(true);
+            await RefreshBalanceAsync(client, token).ConfigureAwait(true);
+            await InitializeRosterAsync(client, token).ConfigureAwait(true);
+        }
+
+        private async Task ResolveOwnNameAsync(SecondLifeClient client, CancellationToken token)
+        {
+            if (_selfId == Guid.Empty)
+            {
+                return;
+            }
+
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                var name = await client.Names.GetAsync(_selfId, timeout.Token).ConfigureAwait(true);
+                if (!string.IsNullOrWhiteSpace(name.DisplayName) && name.DisplayName != "??")
+                {
+                    SelfName = name.DisplayName;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                // Display names are cosmetic; keep the login name when the lookup is unavailable.
+            }
+        }
+
+        private async Task RefreshBalanceAsync(SecondLifeClient client, CancellationToken token)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                var balance = await client.Money.GetBalanceAsync(timeout.Token).ConfigureAwait(true);
+                Balance = balance.Amount;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                StatusDetail = $"Balance unavailable: {ErrorText.Describe(exception)}";
+            }
+        }
+
+        private void UpdateWorldState()
+        {
+            if (State != SessionState.Connected || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var region = client.Regions.Current;
+                if (region is not null && region.Name != RegionName)
+                {
+                    RegionName = region.Name;
+                    StatusDetail = $"Entered {region.Name}.";
+                    ForceParcelRefresh();
+                }
+
+                var location = client.Avatar.Location;
+                if (location is null)
+                {
+                    return;
+                }
+
+                PositionText = FormattableString.Invariant(
+                    $"{location.Position.X:0}, {location.Position.Y:0}, {location.Position.Z:0}");
+                var cell = new LastLocation(location.RegionHandle, (int)(location.Position.X / 4), (int)(location.Position.Y / 4));
+                UpdateMapProjection();
+                if (_lastLocation is null
+                    || _lastLocation.Value.RegionHandle != cell.RegionHandle
+                    || _lastLocation.Value.CellX != cell.CellX
+                    || _lastLocation.Value.CellY != cell.CellY
+                    || DateTimeOffset.UtcNow - _lastParcelRefresh > TimeSpan.FromSeconds(30))
+                {
+                    _lastLocation = cell;
+                    _ = RefreshParcelAsync(client, location, _sessionLifetime.Token);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // The session closed between the state check and the read.
+            }
+        }
+
+        private void ForceParcelRefresh()
+        {
+            _lastLocation = null;
+        }
+
+        private async Task RefreshParcelAsync(SecondLifeClient client, AvatarLocation location, CancellationToken token)
+        {
+            if (_parcelRefreshInFlight)
+            {
+                return;
+            }
+
+            _parcelRefreshInFlight = true;
+            _lastParcelRefresh = DateTimeOffset.UtcNow;
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                var parcel = await client.Parcels.GetParcelAtAsync(location.Position, timeout.Token).ConfigureAwait(true);
+                ParcelName = string.IsNullOrWhiteSpace(parcel.Name) ? "Unnamed parcel" : parcel.Name;
+                ParcelSummary = $"{parcel.Area:N0} m²";
+                if (parcel.IsGroupOwned && parcel.GroupId != Guid.Empty)
+                {
+                    _ = ResolveGroupOwnerAsync(client, parcel.GroupId, token);
+                }
+                else if (parcel.OwnerId != Guid.Empty)
+                {
+                    _ = ResolveParcelOwnerAsync(client, parcel.OwnerId, token);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                StatusDetail = $"Parcel information unavailable: {ErrorText.Describe(exception)}";
+            }
+            finally
+            {
+                _parcelRefreshInFlight = false;
+            }
+        }
+
+        private async Task ResolveParcelOwnerAsync(SecondLifeClient client, Guid ownerId, CancellationToken token)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                var name = await client.Names.ResolveAgentNameAsync(ownerId, timeout.Token).ConfigureAwait(true);
+                ParcelSummary = $"{ParcelSummary} · owned by {name.FullName}";
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private async Task ResolveGroupOwnerAsync(SecondLifeClient client, Guid groupId, CancellationToken token)
+        {
+            try
+            {
+                var name = client.Names.FindCachedGroupName(groupId)
+                    ?? await client.Names.ResolveGroupNameAsync(groupId, token).ConfigureAwait(true);
+                ParcelSummary = $"{ParcelSummary} · group owned by {name.Name}";
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void SaveLoginSettings(LoginRequest request)
+        {
+            _settings.AccountName = Login.RememberAccount ? request.AccountName : string.Empty;
+            _settings.StartLocation = request.StartLocation;
+            _settings.RememberAccount = Login.RememberAccount;
+            _settings.RememberPassword = Login.RememberPassword && CredentialProtector.IsAvailable;
+            _settings.ProtectedPassword = _settings.RememberPassword
+                ? CredentialProtector.Protect(request.Password)
+                : null;
+            if (Login.RememberPassword && _settings.ProtectedPassword is null)
+            {
+                _settings.RememberPassword = false;
+                Login.RememberPassword = false;
+            }
+
+            _settings.Save();
+        }
+
+        private string SelfWelcomeText()
+        {
+            var region = _session.Client?.Regions.Current?.Name ?? "the start location";
+            return $"You are signed in as {SelfName} in {region}.";
+        }
+
+        private void SetInputWithoutTyping(string text)
+        {
+            if (SetProperty(ref _inputText, text, nameof(InputText)))
+            {
+                SendCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        private void SelectNextUnread()
+        {
+            if (Conversations.Count < 2)
+            {
+                return;
+            }
+
+            var start = SelectedConversation is null ? 0 : Conversations.IndexOf(SelectedConversation);
+            for (var offset = 1; offset <= Conversations.Count; offset++)
+            {
+                var candidate = Conversations[(start + offset) % Conversations.Count];
+                if (candidate.HasUnread == true)
+                {
+                    SelectedConversation = candidate;
+                    FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+                    Announcer.Announce($"{candidate.Title}.", AnnouncementPriority.Polite);
+                    return;
+                }
+            }
+        }
+
+        private void CopySelectedTranscript()
+        {
+            var conversation = SelectedConversation;
+            if (conversation is null)
+            {
+                return;
+            }
+
+            var text = string.Join(Environment.NewLine, conversation.Messages.Select(message => message.CopyText));
+            if (string.IsNullOrEmpty(text))
+            {
+                TranscriptCopied?.Invoke(this, $"No messages in {conversation.Title}.");
+                return;
+            }
+
+            // The window owns the clipboard; this event carries the payload.
+            CopyTranscriptRequested?.Invoke(this, text);
+        }
+
+        private void CloseSelectedConversation()
+        {
+            var conversation = SelectedConversation;
+            if (conversation is null || conversation.Kind == ConversationKind.Nearby)
+            {
+                return;
+            }
+
+            Conversations.Remove(conversation);
+            conversation.PropertyChanged -= OnConversationPropertyChanged;
+            SelectedConversation = _nearbyConversation;
+            Announcer.Announce($"{conversation.Title} closed.", AnnouncementPriority.Polite);
+            OnPropertyChanged(nameof(UnreadSummary));
+            OnPropertyChanged(nameof(HasUnreadConversations));
+            NextUnreadCommand.RaiseCanExecuteChanged();
+        }
+
+        public event EventHandler<string>? CopyTranscriptRequested;
+
+        private void RefreshCommandStates()
+        {
+            SendCommand.RaiseCanExecuteChanged();
+            DisconnectCommand.RaiseCanExecuteChanged();
+            FocusComposerCommand.RaiseCanExecuteChanged();
+            CloseConversationCommand.RaiseCanExecuteChanged();
+            ShowInventoryCommand.RaiseCanExecuteChanged();
+            ShowMapCommand.RaiseCanExecuteChanged();
+            ShowSearchCommand.RaiseCanExecuteChanged();
+            ShowUploadCommand.RaiseCanExecuteChanged();
+            AddFriendCommand.RaiseCanExecuteChanged();
+            ShowMutesCommand.RaiseCanExecuteChanged();
+            RefreshMovementCommandStates();
+        }
+
+        private void OnConversationPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(ConversationViewModel.UnreadCount)
+                or nameof(ConversationViewModel.TabHeader)
+                or nameof(ConversationViewModel.HasUnread))
+            {
+                OnPropertyChanged(nameof(UnreadSummary));
+                OnPropertyChanged(nameof(HasUnreadConversations));
+                NextUnreadCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        private void OnSubscriptionFaulted(object? sender, string message)
+        {
+            StatusDetail = $"An event stream stopped: {message}";
+            Announcer.Announce($"A connection event stream stopped. Some updates may be missing. {message}", AnnouncementPriority.Assertive);
+        }
+
+        public async Task PayAsync(PayRequest request, int amount, string description)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var balance = request.IsObject
+                    ? await client.Money.PayObjectAsync(request.TargetId, amount, description, _sessionLifetime.Token).ConfigureAwait(true)
+                    : await client.Money.GiveAsync(request.TargetId, amount, description, _sessionLifetime.Token).ConfigureAwait(true);
+                Balance = balance.Amount;
+                var text = balance.Success
+                    ? $"Paid L${amount:N0} to {request.TargetName}."
+                    : $"The payment to {request.TargetName} was not confirmed.";
+                AddSystemMessage(text, balance.Success ? ChatMessageKind.Notice : ChatMessageKind.Error);
+                Announcer.Announce(text, balance.Success ? AnnouncementPriority.Polite : AnnouncementPriority.Assertive);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public void ApplyPreferences()
+        {
+            _settings.Save();
+            Announcer.ApplySettings(_settings);
+            OnPropertyChanged(nameof(UiFontSize));
+            PreferencesApplied?.Invoke(this, EventArgs.Empty);
+            Announcer.Announce("Preferences saved.", AnnouncementPriority.Polite);
+        }
+
+        private void ReportError(Exception exception)
+        {
+            var message = ErrorText.Describe(exception);
+            StatusDetail = message;
+            AddSystemMessage(message, ChatMessageKind.Error);
+            Announcer.Announce(message, AnnouncementPriority.Assertive);
+        }
+
+        private void AddSystemMessage(string text, ChatMessageKind kind)
+        {
+            var message = ChatMessage.Create(
+                DateTimeOffset.Now,
+                Guid.Empty,
+                "System",
+                text,
+                kind,
+                isOwn: false,
+                _settings,
+                contextName: null);
+            _nearbyConversation.AddMessage(message, markUnread: false, isActive: true);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_disposed == true)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _worldTimer.Stop();
+            _radarTimer.Stop();
+            _groupRosterSyncTimer.Stop();
+            _session.ClientEventReceived -= OnClientEvent;
+            _session.SubscriptionFaulted -= OnSubscriptionFaulted;
+            _connectCancellation?.Cancel();
+            _connectCancellation?.Dispose();
+            _sessionLifetime.Cancel();
+            _sessionLifetime.Dispose();
+            await _session.TeardownAsync().ConfigureAwait(false);
+            Announcer.Dispose();
+        }
+
+        private readonly record struct LastLocation(ulong RegionHandle, int CellX, int CellY);
+    }
+}

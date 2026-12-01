@@ -1,0 +1,122 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LibFopSLop.Avalonia.Services
+{
+    public enum ViewerTheme
+    {
+        System,
+        Light,
+        Dark,
+        HighContrast,
+    }
+
+    /// <summary>Everything the viewer remembers between runs.</summary>
+    public sealed class ViewerSettings
+    {
+        private static readonly JsonSerializerOptions SerializerOptions = new()
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            Converters = { new JsonStringEnumConverter() },
+        };
+
+        // Account
+        public string AccountName { get; set; } = string.Empty;
+        public string StartLocation { get; set; } = "last";
+        public bool RememberAccount { get; set; } = true;
+        public bool RememberPassword { get; set; }
+        public string? ProtectedPassword { get; set; }
+
+        // Appearance
+        public ViewerTheme Theme { get; set; } = ViewerTheme.System;
+        public double UiScale { get; set; } = 1.0;
+        public bool ShowTimestamps { get; set; } = true;
+        public bool Use24HourClock { get; set; }
+        public bool ShowSeconds { get; set; }
+        public bool AutoScrollTranscript { get; set; } = true;
+        public double WindowWidth { get; set; } = 1180;
+        public double WindowHeight { get; set; } = 760;
+
+        // Accessibility announcements
+        public bool AnnounceChat { get; set; } = true;
+        public bool AnnounceInstantMessages { get; set; } = true;
+        public bool AnnounceSystemMessages { get; set; } = true;
+        public bool AnnounceNotifications { get; set; } = true;
+        public bool AnnounceOnlyWhenUnfocused { get; set; }
+        public bool AnnounceTypingIndicators { get; set; }
+        public bool SelfVoicing { get; set; }
+        public string SelfVoicingVoice { get; set; } = string.Empty;
+        public int SelfVoicingRate { get; set; }
+        public int SelfVoicingVolume { get; set; } = 100;
+        public bool SpeakSentMessages { get; set; }
+
+        // Chat
+        public bool SendTypingIndicators { get; set; } = true;
+        public bool LogChat { get; set; }
+        public string ChatLogDirectory { get; set; } = string.Empty;
+
+        [JsonIgnore]
+        public static string SettingsDirectory =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "Viewer");
+
+        [JsonIgnore]
+        public static string SettingsPath => Path.Combine(SettingsDirectory, "settings.json");
+
+        [JsonIgnore]
+        public string ResolvedChatLogDirectory =>
+            string.IsNullOrWhiteSpace(ChatLogDirectory)
+                ? Path.Combine(SettingsDirectory, "logs")
+                : ChatLogDirectory;
+
+        public static ViewerSettings Load()
+        {
+            try
+            {
+                if (!File.Exists(SettingsPath))
+                {
+                    return new ViewerSettings();
+                }
+
+                var json = File.ReadAllText(SettingsPath);
+                var settings = JsonSerializer.Deserialize<ViewerSettings>(json, SerializerOptions);
+                return settings is null ? new ViewerSettings() : Sanitize(settings);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Debug.WriteLine($"Could not read viewer settings: {exception}");
+                return new ViewerSettings();
+            }
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(SettingsDirectory);
+                var json = JsonSerializer.Serialize(this, SerializerOptions);
+                var temporary = SettingsPath + ".tmp";
+                File.WriteAllText(temporary, json);
+                File.Move(temporary, SettingsPath, overwrite: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Debug.WriteLine($"Could not write viewer settings: {exception}");
+            }
+        }
+
+        public double EffectiveUiScale => Math.Clamp(UiScale, 0.8, 2.5);
+
+        private static ViewerSettings Sanitize(ViewerSettings settings)
+        {
+            settings.UiScale = settings.EffectiveUiScale;
+            settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
+            settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);
+            settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
+            settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);
+            settings.StartLocation = string.IsNullOrWhiteSpace(settings.StartLocation) ? "last" : settings.StartLocation.Trim();
+            return settings;
+        }
+    }
+}

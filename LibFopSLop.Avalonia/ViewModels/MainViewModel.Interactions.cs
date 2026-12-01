@@ -1,0 +1,543 @@
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public sealed partial class MainViewModel
+    {
+        public event EventHandler<ScriptDialogRequest>? ScriptDialogReceived;
+        public event EventHandler<Guid>? ScriptDialogClosed;
+        public event EventHandler<ScriptPermissionRequest>? ScriptPermissionReceived;
+        public event EventHandler<Guid>? ScriptPermissionClosed;
+        public event EventHandler<ConferenceInvitationEvent>? ConferenceInvitationReceived;
+        public event EventHandler<FriendshipOfferEvent>? FriendshipOfferReceived;
+        public event EventHandler<GroupInvitationEvent>? GroupInvitationReceived;
+        public event EventHandler<InventoryOfferEvent>? InventoryOfferReceived;
+        public event EventHandler<CallingCardOfferedEvent>? CallingCardOfferReceived;
+        public event EventHandler<TeleportMessageEvent>? TeleportOfferReceived;
+        public event EventHandler<SimulatorAlertEvent>? SimulatorAlertReceived;
+        public event EventHandler<LoadUrlRequestedEvent>? LoadUrlReceived;
+        public event EventHandler<UrlFloaterRequestedEvent>? UrlFloaterReceived;
+
+        public string ScriptControlsStatus { get; private set; } = string.Empty;
+
+        public async Task ReplyScriptDialogAsync(ScriptDialogRequest request, int buttonIndex)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Scripts.ReplyDialogAsync(request.Id, buttonIndex, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Answered \"{request.ObjectName}\" with button {request.Buttons[buttonIndex]}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task SubmitScriptDialogTextAsync(ScriptDialogRequest request, string text)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Scripts.SubmitTextAsync(request.Id, text, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Submitted text to \"{request.ObjectName}\".", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task MuteScriptDialogAsync(ScriptDialogRequest request)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Scripts.MuteDialogAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Muted dialogs from \"{request.ObjectName}\".", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task DismissScriptDialogAsync(ScriptDialogRequest request)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Scripts.DismissDialogAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Dismissed the dialog from \"{request.ObjectName}\".", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task AnswerScriptPermissionsAsync(ScriptPermissionRequest request, ScriptPermissions granted, bool muteObject = false)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Scripts
+                    .AnswerPermissionsAsync(
+                        request.Id,
+                        granted,
+                        new ScriptPermissionAnswerOptions(MuteObject: muteObject),
+                        _sessionLifetime.Token)
+                    .ConfigureAwait(true);
+                var answer = granted == ScriptPermissions.None ? "denied" : $"granted {DescribePermissions(granted)}";
+                AddSystemMessage($"You {answer} for \"{request.ObjectName}\".", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task MuteScriptPermissionAsync(ScriptPermissionRequest request)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Scripts.MuteRequestAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Muted permission requests from \"{request.ObjectName}\".", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task AcceptConferenceInvitationAsync(ConferenceInvitationEvent invitation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.AcceptConferenceAsync(invitation.ConferenceId, _sessionLifetime.Token).ConfigureAwait(true);
+                GetOrCreateConferenceConversation(invitation.ConferenceId, null, select: true);
+                FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+                Announcer.Announce("Conference joined.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task DeclineConferenceInvitationAsync(ConferenceInvitationEvent invitation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.DeclineConferenceAsync(invitation.ConferenceId, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage("Conference invitation declined.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task RespondToFriendshipOfferAsync(FriendshipOfferEvent offer, bool accept)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (offer.IsOffline == true)
+                {
+                    if (accept)
+                    {
+                        var ownName = string.IsNullOrWhiteSpace(SelfUsername) ? SelfName : SelfUsername;
+                        await client.Friends.AcceptOfflineOfferAsync(offer.SenderId, ownName, _sessionLifetime.Token).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        await client.Friends.DeclineOfflineOfferAsync(offer.SenderId, _sessionLifetime.Token).ConfigureAwait(true);
+                    }
+                }
+                else
+                {
+                    await client.Friends.RespondToOfferAsync(offer.TransactionId, accept, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+
+                AddSystemMessage(
+                    accept ? $"You accepted {offer.SenderName}'s friendship offer." : $"You declined {offer.SenderName}'s friendship offer.",
+                    ChatMessageKind.Notice);
+                if (accept)
+                {
+                    Announcer.Announce($"You are now friends with {offer.SenderName}.", AnnouncementPriority.Polite);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task RespondToGroupInvitationAsync(GroupInvitationEvent invitation, bool accept)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (invitation.IsOffline == true)
+                {
+                    await client.Groups.RespondToOfflineInvitationAsync(invitation.GroupId, accept, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                else
+                {
+                    var pending = invitation.PendingId == Guid.Empty ? invitation.InvitationId : invitation.PendingId;
+                    await client.Groups.RespondToInvitationAsync(pending, accept, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+
+                AddSystemMessage(accept ? "Group invitation accepted." : "Group invitation declined.", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task RespondToInventoryOfferAsync(InventoryOfferEvent offer, bool accept)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                Guid? folder = null;
+                if (accept)
+                {
+                    folder = client.Inventory.GetSkeleton()?.RootId;
+                    if (folder is null)
+                    {
+                        throw new InvalidOperationException("The inventory root is not available yet.");
+                    }
+                }
+
+                await client.Inventory.RespondToOfferAsync(offer.TransactionId, folder, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage(
+                    accept ? $"Accepted the inventory offer from {offer.SenderName}." : $"Declined the inventory offer from {offer.SenderName}.",
+                    ChatMessageKind.Notice);
+                if (accept)
+                {
+                    Announcer.Announce($"Accepted the inventory offer from {offer.SenderName}.", AnnouncementPriority.Polite);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task RespondToCallingCardAsync(CallingCardOfferedEvent offer, bool accept)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (accept)
+                {
+                    var folderId = client.Inventory.GetSkeleton()?.Folders
+                        .FirstOrDefault(folder => folder.PreferredType == 2)?.Id;
+                    if (folderId is { } destination && offer.SourceRegionHandle != 0)
+                    {
+                        await client.CallingCards.AcceptAsync(offer.TransactionId, destination, offer.SourceRegionHandle, _sessionLifetime.Token).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        await client.CallingCards.AcceptAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
+                    }
+                }
+                else if (offer.SourceRegionHandle != 0)
+                {
+                    await client.CallingCards.DeclineAsync(offer.TransactionId, offer.SourceRegionHandle, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.CallingCards.DeclineAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+
+                AddSystemMessage(accept ? "Calling card accepted." : "Calling card declined.", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task AcceptTeleportOfferAsync(TeleportMessageEvent offer)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                StatusDetail = "Accepting teleport offer…";
+                if (offer.Godlike)
+                {
+                    await client.Teleport.ToGodlikeLureAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.Teleport.ToLureAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+
+                Announcer.Announce("Teleport completed.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task DeclineTeleportOfferAsync(TeleportMessageEvent offer)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Teleport.DeclineOfferAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Teleport offer from {offer.SenderName} declined.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private void HandleScriptDialog(ScriptDialogRequestEvent dialog)
+        {
+            var request = dialog.Request;
+            var buttons = string.Join(", ", request.Buttons.Where(button => button != SimMessages.ScriptTextBoxMarker));
+            var text = $"Script dialog from \"{request.ObjectName}\" by {request.OwnerFirstName} {request.OwnerLastName}: {request.Message}"
+                + (string.IsNullOrEmpty(buttons) ? string.Empty : $" Buttons: {buttons}.");
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce(
+                $"Script dialog from {request.ObjectName}. {request.Message}"
+                + (string.IsNullOrEmpty(buttons) ? string.Empty : $" Buttons are {buttons}."),
+                AnnouncementPriority.Assertive);
+            ScriptDialogReceived?.Invoke(this, request);
+        }
+
+        private void HandleScriptDialogClosed(ScriptDialogRequestClosedEvent closed)
+        {
+            ScriptDialogClosed?.Invoke(this, closed.RequestId);
+            if (closed.Code is not ("answered" or "dismissed" or "muted"))
+            {
+                AddSystemMessage($"A script dialog closed: {closed.Code}.", ChatMessageKind.System);
+            }
+        }
+
+        private void HandleScriptPermissionRequest(ScriptPermissionRequestEvent permission)
+        {
+            var request = permission.Request;
+            var text = $"\"{request.ObjectName}\" owned by {request.OwnerName} requests: {DescribePermissions(request.Requested)}.";
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce($"A script named {request.ObjectName} requests {DescribePermissions(request.Requested)}.", AnnouncementPriority.Assertive);
+            ScriptPermissionReceived?.Invoke(this, request);
+        }
+
+        private void HandleScriptPermissionClosed(ScriptPermissionRequestClosedEvent closed)
+        {
+            ScriptPermissionClosed?.Invoke(this, closed.RequestId);
+        }
+
+        private void HandleScriptPermissionRevocation(ScriptPermissionRevocationRequestedEvent revocation)
+        {
+            var text = $"A script revoked {DescribePermissions(revocation.Permissions)} for object {revocation.ObjectId}.";
+            AddSystemMessage(text, ChatMessageKind.System);
+        }
+
+        private void HandleScriptControls(ScriptControlsChangedEvent controls)
+        {
+            var grabbed = controls.Changes.Count(change => change.TakeControls);
+            var released = controls.Changes.Count - grabbed;
+            ScriptControlsStatus = grabbed > 0
+                ? $"A script holds {grabbed} control{(grabbed == 1 ? string.Empty : "s")}."
+                : "No script holds controls.";
+            OnPropertyChanged(nameof(ScriptControlsStatus));
+            if (grabbed > 0 && _settings.AnnounceNotifications)
+            {
+                Announcer.Announce("A script has taken control of your avatar.", AnnouncementPriority.Polite);
+            }
+            else if (released > 0 && _settings.AnnounceNotifications)
+            {
+                Announcer.Announce("A script released avatar controls.", AnnouncementPriority.Polite);
+            }
+        }
+
+        private async void HandleScriptTeleport(ScriptTeleportRequestedEvent request)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var confirmed = await ConfirmAsync(
+                    "Teleport request",
+                    $"The object \"{request.ObjectName}\" wants to teleport you to {request.SimName} at {request.Position.X:0}, {request.Position.Y:0}, {request.Position.Z:0}. Teleport?").ConfigureAwait(true);
+                if (confirmed == false)
+                {
+                    AddSystemMessage("Script teleport declined.", ChatMessageKind.System);
+                    return;
+                }
+
+                var region = await client.Map.GetRegionAsync(request.SimName, _sessionLifetime.Token).ConfigureAwait(true);
+                var handle = RegionsClient.HandleFromGlobal(region.X * 256.0, region.Y * 256.0);
+                await client.Teleport.ToRegionAsync(handle, request.Position, request.LookAt, _sessionLifetime.Token).ConfigureAwait(true);
+                Announcer.Announce($"Teleported to {request.SimName}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private void HandleLoadUrl(LoadUrlRequestedEvent request)
+        {
+            var text = $"{request.ObjectName} requests that you open {request.Url}. {request.Message}";
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce($"{request.ObjectName} requests that you open a web page. {request.Message}", AnnouncementPriority.Polite);
+            LoadUrlReceived?.Invoke(this, request);
+        }
+
+        private void HandleUrlFloater(UrlFloaterRequestedEvent request)
+        {
+            var text = $"The region requests you open {request.Url}.";
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce("The region requests that you open a web page.", AnnouncementPriority.Polite);
+            UrlFloaterReceived?.Invoke(this, request);
+        }
+
+        private void HandleSimulatorAlert(SimulatorAlertEvent alert)
+        {
+            AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);
+            Announcer.Announce(alert.Message, alert.Modal ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+            if (alert.Modal)
+            {
+                SimulatorAlertReceived?.Invoke(this, alert);
+            }
+        }
+
+        private void HandleConferenceInvitation(ConferenceInvitationEvent invitation)
+        {
+            var text = $"{invitation.SenderName} invites you to a conference."
+                + (string.IsNullOrWhiteSpace(invitation.InitialText) ? string.Empty : $" {invitation.InitialText}");
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce(text, AnnouncementPriority.Polite);
+            ConferenceInvitationReceived?.Invoke(this, invitation);
+        }
+
+        private static string DescribePermissions(ScriptPermissions permissions)
+        {
+            if (permissions == ScriptPermissions.None)
+            {
+                return "no permissions";
+            }
+
+            var parts = new List<string>();
+            foreach (ScriptPermissions value in Enum.GetValues<ScriptPermissions>())
+            {
+                if (value == ScriptPermissions.None || (permissions & value) != value)
+                {
+                    continue;
+                }
+
+                parts.Add(value switch
+                {
+                    ScriptPermissions.DebitMoney => "take money",
+                    ScriptPermissions.TakeControls => "take controls",
+                    ScriptPermissions.RemapControls => "remap controls",
+                    ScriptPermissions.TriggerAnimation => "trigger animations",
+                    ScriptPermissions.Attach => "attach items",
+                    ScriptPermissions.ReleaseOwnership => "release ownership",
+                    ScriptPermissions.ChangeLinks => "change links",
+                    ScriptPermissions.AddRemoveJoints => "change joints",
+                    ScriptPermissions.ChangePermissions => "change permissions",
+                    ScriptPermissions.TrackCamera => "track your camera",
+                    ScriptPermissions.ControlCamera => "control your camera",
+                    ScriptPermissions.Teleport => "teleport you",
+                    ScriptPermissions.OverrideAnimations => "override animations",
+                    ScriptPermissions.ForceSit => "force you to sit",
+                    ScriptPermissions.UseGameControls => "use game controls",
+                    _ => value.ToString(),
+                });
+            }
+
+            return parts.Count == 0 ? permissions.ToString() : string.Join(", ", parts);
+        }
+    }
+}

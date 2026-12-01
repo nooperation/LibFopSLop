@@ -1,4 +1,6 @@
 <Solution>
+  <Project Path="LibFopSLop.Avalonia.Tests/LibFopSLop.Avalonia.Tests.csproj" />
+  <Project Path="LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj" />
   <Project Path="LibFopSLop.Cli/LibFopSLop.Cli.csproj" />
   <Project Path="LibFopSLop.Client/LibFopSLop.Client.csproj" />
   <Project Path="LibFopSLop.LiveTests/LibFopSLop.LiveTests.csproj" />

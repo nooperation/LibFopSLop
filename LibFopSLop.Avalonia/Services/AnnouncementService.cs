@@ -1,0 +1,230 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Speech.Synthesis;
+using LibFopSLop.Avalonia.ViewModels;
+
+namespace LibFopSLop.Avalonia.Services
+{
+    public enum AnnouncementPriority
+    {
+        Polite,
+        Assertive,
+    }
+
+    public sealed record Announcement(string Text, AnnouncementPriority Priority);
+
+    /// <summary>
+    /// Delivers screen-reader announcements through Avalonia's UI Automation live region and,
+    /// when enabled, optional self-voicing through SAPI. Call <see cref="Announce"/> on the UI thread.
+    /// </summary>
+    public sealed class AnnouncementService : ObservableObject, IDisposable
+    {
+        private ViewerSettings _settings;
+        private SpeechSynthesizer? _synthesizer;
+        private string _liveText = string.Empty;
+        private string _urgentLiveText = string.Empty;
+        private char _liveSuffix = '​';
+        private char _urgentSuffix = '​';
+        private bool _disposed;
+
+        public AnnouncementService(ViewerSettings settings)
+        {
+            _settings = settings;
+        }
+
+        /// <summary>Bound to a visible TextBlock whose LiveSetting is Polite.</summary>
+        public string LiveText
+        {
+            get => _liveText;
+            private set => SetProperty(ref _liveText, value);
+        }
+
+        /// <summary>Bound to a visible TextBlock whose LiveSetting is Assertive.</summary>
+        public string UrgentLiveText
+        {
+            get => _urgentLiveText;
+            private set => SetProperty(ref _urgentLiveText, value);
+        }
+
+        public event EventHandler<Announcement>? Announced;
+
+        public void Announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            var normalized = NormalizeForSpeech(text);
+            if (priority == AnnouncementPriority.Assertive)
+            {
+                _urgentSuffix = _urgentSuffix == '​' ? '‌' : '​';
+                UrgentLiveText = normalized + _urgentSuffix;
+            }
+            else
+            {
+                _liveSuffix = _liveSuffix == '​' ? '‌' : '​';
+                LiveText = normalized + _liveSuffix;
+            }
+
+            Announced?.Invoke(this, new Announcement(normalized, priority));
+            if (_settings.SelfVoicing == true)
+            {
+                Speak(normalized, priority);
+            }
+        }
+
+        /// <summary>Stops speech immediately, for example when the session closes.</summary>
+        public void CancelSpeech()
+        {
+            if (!OperatingSystem.IsWindows() || _synthesizer is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _synthesizer.SpeakAsyncCancelAll();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        public void ApplySettings(ViewerSettings settings)
+        {
+            _settings = settings;
+            if (settings.SelfVoicing == false)
+            {
+                CancelSpeech();
+            }
+
+            if (_synthesizer is not null && OperatingSystem.IsWindows())
+            {
+                ApplySpeechSettings(_synthesizer);
+            }
+        }
+
+        /// <summary>Installed SAPI voice names. Empty on platforms without SAPI.</summary>
+        public static IReadOnlyList<string> GetInstalledVoices()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return Array.Empty<string>();
+            }
+
+            try
+            {
+                return GetInstalledVoiceNames();
+            }
+            catch (Exception exception) when (exception is PlatformNotSupportedException or InvalidOperationException)
+            {
+                Debug.WriteLine($"Could not enumerate voices: {exception}");
+                return Array.Empty<string>();
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private static IReadOnlyList<string> GetInstalledVoiceNames()
+        {
+            using var synthesizer = new SpeechSynthesizer();
+            return synthesizer.GetInstalledVoices()
+                .Where(voice => voice.Enabled && !string.IsNullOrWhiteSpace(voice.VoiceInfo.Name))
+                .Select(voice => voice.VoiceInfo.Name!)
+                .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+        }
+
+        private void Speak(string text, AnnouncementPriority priority)
+        {
+            if (!OperatingSystem.IsWindows() || _settings.SelfVoicingVolume <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var synthesizer = GetSynthesizer();
+                if (priority == AnnouncementPriority.Assertive)
+                {
+                    synthesizer.SpeakAsyncCancelAll();
+                }
+
+                synthesizer.SpeakAsync(text);
+            }
+            catch (Exception exception) when (exception is PlatformNotSupportedException or InvalidOperationException)
+            {
+                Debug.WriteLine($"Self-voicing failed: {exception}");
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private SpeechSynthesizer GetSynthesizer()
+        {
+            if (_synthesizer is not null)
+            {
+                return _synthesizer;
+            }
+
+            var synthesizer = new SpeechSynthesizer();
+            synthesizer.SetOutputToDefaultAudioDevice();
+            ApplySpeechSettings(synthesizer);
+            _synthesizer = synthesizer;
+            return synthesizer;
+        }
+
+        [SupportedOSPlatform("windows")]
+        private void ApplySpeechSettings(SpeechSynthesizer synthesizer)
+        {
+            synthesizer.Rate = Math.Clamp(_settings.SelfVoicingRate, -10, 10);
+            synthesizer.Volume = Math.Clamp(_settings.SelfVoicingVolume, 0, 100);
+            if (string.IsNullOrWhiteSpace(_settings.SelfVoicingVoice))
+            {
+                return;
+            }
+
+            try
+            {
+                var match = synthesizer.GetInstalledVoices()
+                    .FirstOrDefault(voice => voice.Enabled
+                        && string.Equals(voice.VoiceInfo.Name, _settings.SelfVoicingVoice, StringComparison.OrdinalIgnoreCase));
+                if (match?.VoiceInfo.Name is { Length: > 0 } voiceName)
+                {
+                    synthesizer.SelectVoice(voiceName);
+                }
+            }
+            catch (ArgumentException)
+            {
+                // The remembered voice disappeared with an OS or language-pack change. Keep the default.
+            }
+        }
+
+        private static string NormalizeForSpeech(string text)
+        {
+            return text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed == true)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (OperatingSystem.IsWindows() && _synthesizer is not null)
+            {
+                try
+                {
+                    _synthesizer.SpeakAsyncCancelAll();
+                    _synthesizer.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+
+                _synthesizer = null;
+            }
+        }
+    }
+}

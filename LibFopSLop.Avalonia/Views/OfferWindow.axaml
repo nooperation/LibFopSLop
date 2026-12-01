@@ -1,0 +1,36 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.OfferWindow"
+        Width="600"
+        MinHeight="240"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Notification">
+  <DockPanel Margin="24">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
+      <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+                 AutomationProperties.HeadingLevel="1" />
+      <TextBlock x:Name="SenderText" Classes="muted" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">
+      <Button x:Name="DeclineButton" Content="Decline" IsCancel="True" Click="OnDeclineClick" MinWidth="100"
+              AutomationProperties.Name="Decline" />
+      <Button x:Name="AcceptButton" Content="Accept" Click="OnAcceptClick" MinWidth="100"
+              AutomationProperties.Name="Accept" />
+    </StackPanel>
+
+    <Border Classes="panel" Padding="12" Margin="0,0,0,4">
+      <TextBox x:Name="MessageText"
+               IsReadOnly="True"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               Background="Transparent"
+               BorderThickness="0"
+               MinHeight="90"
+               AutomationProperties.Name="Notification details"
+               AutomationProperties.HelpText="The full text of the offer or notification." />
+    </Border>
+  </DockPanel>
+</Window>

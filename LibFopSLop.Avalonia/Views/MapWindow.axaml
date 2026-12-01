@@ -1,0 +1,108 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:controls="using:LibFopSLop.Avalonia.Controls"
+        x:Class="LibFopSLop.Avalonia.Views.MapWindow"
+        x:DataType="vm:MapViewModel"
+        Title="Map"
+        Width="1040"
+        Height="760"
+        MinWidth="760"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="World map">
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
+      <TextBlock Text="World map" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <TextBox Text="{Binding SearchText, Mode=TwoWay}"
+                 PlaceholderText="Region name"
+                 AutomationProperties.Name="Region name to find" />
+        <Button Grid.Column="1" Content="Find" Command="{Binding FindCommand}" Margin="8,0,0,0" MinWidth="80" />
+        <Button Grid.Column="2" Content="Refresh nearby" Command="{Binding RefreshCommand}" Margin="8,0,0,0" />
+      </Grid>
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <Button Classes="compact" Content="−" Command="{Binding ZoomOutCommand}" MinWidth="34"
+                AutomationProperties.Name="Zoom out" />
+        <TextBlock Text="{Binding ZoomText}" VerticalAlignment="Center" MinWidth="78" />
+        <Button Classes="compact" Content="+" Command="{Binding ZoomInCommand}" MinWidth="34"
+                AutomationProperties.Name="Zoom in" />
+        <Button Classes="compact" Content="Center on me" Command="{Binding CenterOnMeCommand}" Margin="8,0,0,0" />
+        <Button Classes="compact" Content="←" Command="{Binding PanLeftCommand}" MinWidth="34" AutomationProperties.Name="Pan left" />
+        <Button Classes="compact" Content="↑" Command="{Binding PanUpCommand}" MinWidth="34" AutomationProperties.Name="Pan up" />
+        <Button Classes="compact" Content="↓" Command="{Binding PanDownCommand}" MinWidth="34" AutomationProperties.Name="Pan down" />
+        <Button Classes="compact" Content="→" Command="{Binding PanRightCommand}" MinWidth="34" AutomationProperties.Name="Pan right" />
+      </StackPanel>
+      <TextBlock Text="{Binding Status}" Classes="muted"
+                 AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                 TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" Spacing="8">
+      <TextBlock Text="{Binding MapSummary}" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite" />
+      <WrapPanel Orientation="Horizontal">
+        <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0" />
+        <TextBox Text="{Binding TargetX, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                 AutomationProperties.Name="Destination X" />
+        <TextBlock Text="Y" VerticalAlignment="Center" Margin="0,0,4,0" />
+        <TextBox Text="{Binding TargetY, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                 AutomationProperties.Name="Destination Y" />
+        <TextBlock Text="Z" VerticalAlignment="Center" Margin="0,0,4,0" />
+        <TextBox Text="{Binding TargetZ, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                 AutomationProperties.Name="Destination Z" />
+        <Button Content="Teleport" Command="{Binding TeleportCommand}" MinWidth="100"
+                AutomationProperties.Name="Teleport to selected region" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" Margin="8,0,0,0" MinWidth="90" />
+      </WrapPanel>
+    </StackPanel>
+
+    <Grid ColumnDefinitions="*,260">
+      <Border Grid.Column="0" Classes="panel" ClipToBounds="True" Height="470">
+        <controls:MapTileView x:Name="WorldMap"
+                              TileService="{Binding MapTiles}"
+                              CenterRegionX="{Binding CenterRegionX, Mode=TwoWay}"
+                              CenterRegionY="{Binding CenterRegionY, Mode=TwoWay}"
+                              Zoom="{Binding ZoomLevel, Mode=TwoWay}"
+                              Dots="{Binding MapDots}"
+                              Labels="{Binding MapLabels}"
+                              ShowDots="True"
+                              ShowLabels="True"
+                              IsInteractive="True"
+                              RegionClicked="OnRegionClicked"
+                              AutomationProperties.Name="Interactive world map. Drag to pan, use the wheel to zoom, and click to choose a destination." />
+      </Border>
+
+      <Border Grid.Column="1" Classes="panel" Margin="10,0,0,0">
+        <DockPanel Margin="6">
+          <TextBlock DockPanel.Dock="Top"
+                     Text="Regions in view"
+                     FontWeight="SemiBold"
+                     Margin="2,2,2,6" />
+          <ListBox ItemsSource="{Binding Regions}"
+                   SelectedItem="{Binding SelectedRegion, Mode=TwoWay}"
+                   Classes="roster"
+                   AutomationProperties.Name="Map regions"
+                   AutomationProperties.HelpText="Accessible list alternative to the visual map.">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:MapRegionRow">
+                <StackPanel Spacing="1">
+                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                             AutomationProperties.Name="{Binding AccessibleName}" />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="{Binding Coordinates}" Classes="muted" FontSize="12" />
+                    <TextBlock Text="{Binding Maturity}" Classes="muted" FontSize="12" />
+                    <TextBlock Text="{Binding Agents}" Classes="muted" FontSize="12" />
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+    </Grid>
+  </DockPanel>
+</Window>

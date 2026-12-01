@@ -1,0 +1,32 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.FolderPickerWindow"
+        Width="520"
+        Height="560"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Choose destination folder">
+  <DockPanel Margin="18">
+    <TextBlock DockPanel.Dock="Top" Text="Choose a destination folder" FontSize="21" FontWeight="SemiBold"
+               Margin="0,0,0,10" AutomationProperties.HeadingLevel="1" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Choose folder" IsDefault="True" Click="OnChooseClick" MinWidth="120" />
+    </StackPanel>
+    <TreeView x:Name="FolderTree"
+              AutomationProperties.Name="Destination folders">
+      <TreeView.Styles>
+        <Style Selector="TreeViewItem">
+          <Setter Property="IsExpanded" Value="{ReflectionBinding IsExpanded, Mode=TwoWay}" />
+          <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+        </Style>
+      </TreeView.Styles>
+      <TreeView.ItemTemplate>
+        <TreeDataTemplate x:DataType="vm:InventoryTreeNodeViewModel" ItemsSource="{Binding FolderChildren}">
+          <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
+        </TreeDataTemplate>
+      </TreeView.ItemTemplate>
+    </TreeView>
+  </DockPanel>
+</Window>

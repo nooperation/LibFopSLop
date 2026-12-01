@@ -1,0 +1,491 @@
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+
+namespace LibFopSLop.Avalonia.Controls
+{
+    /// <summary>
+    /// A pannable and zoomable Second Life map with region tiles and avatar dots. It is a visual
+    /// companion; every map has a textual summary and list of people elsewhere in the UI.
+    /// </summary>
+    public sealed class MapTileView : Control
+    {
+        public static readonly StyledProperty<MapTileService?> TileServiceProperty =
+            AvaloniaProperty.Register<MapTileView, MapTileService?>(nameof(TileService));
+
+        public static readonly StyledProperty<double> CenterRegionXProperty =
+            AvaloniaProperty.Register<MapTileView, double>(nameof(CenterRegionX), defaultBindingMode: global::Avalonia.Data.BindingMode.TwoWay);
+
+        public static readonly StyledProperty<double> CenterRegionYProperty =
+            AvaloniaProperty.Register<MapTileView, double>(nameof(CenterRegionY), defaultBindingMode: global::Avalonia.Data.BindingMode.TwoWay);
+
+        public static readonly StyledProperty<int> ZoomProperty =
+            AvaloniaProperty.Register<MapTileView, int>(nameof(Zoom), 1, defaultBindingMode: global::Avalonia.Data.BindingMode.TwoWay);
+
+        public static readonly StyledProperty<IReadOnlyList<MapDot>?> DotsProperty =
+            AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapDot>?>(nameof(Dots), Array.Empty<MapDot>());
+
+        public static readonly StyledProperty<IReadOnlyList<MapLabel>?> LabelsProperty =
+            AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapLabel>?>(nameof(Labels), Array.Empty<MapLabel>());
+
+        public static readonly StyledProperty<bool> ShowLabelsProperty =
+            AvaloniaProperty.Register<MapTileView, bool>(nameof(ShowLabels), true);
+
+        public static readonly StyledProperty<bool> ShowDotsProperty =
+            AvaloniaProperty.Register<MapTileView, bool>(nameof(ShowDots), true);
+
+        public static readonly StyledProperty<bool> IsInteractiveProperty =
+            AvaloniaProperty.Register<MapTileView, bool>(nameof(IsInteractive), true);
+
+        private static readonly IBrush OceanBrush = new ImmutableSolidColorBrush(Color.Parse("#0A1824"));
+        private static readonly IBrush PlaceholderBrush = new ImmutableSolidColorBrush(Color.Parse("#102433"));
+        private static readonly IBrush GridBrush = new ImmutableSolidColorBrush(Color.Parse("#22FFFFFF"));
+        private static readonly IBrush SelfBrush = new ImmutableSolidColorBrush(Color.Parse("#45E07E"));
+        private static readonly IBrush FriendBrush = new ImmutableSolidColorBrush(Color.Parse("#4CC9F0"));
+        private static readonly IBrush OtherBrush = new ImmutableSolidColorBrush(Color.Parse("#FFD166"));
+        private static readonly IBrush LabelBackground = new ImmutableSolidColorBrush(Color.Parse("#B3121A22"));
+        private static readonly IBrush LabelForeground = new ImmutableSolidColorBrush(Color.Parse("#FFFFFFFF"));
+        private static readonly IBrush ShadowBrush = new ImmutableSolidColorBrush(Color.Parse("#80000000"));
+        private static readonly Pen SelfPen = new(new ImmutableSolidColorBrush(Colors.White), 2);
+        private static readonly Pen OtherPen = new(new ImmutableSolidColorBrush(Color.Parse("#CC000000")), 1.5);
+
+        private readonly Dictionary<(int Zoom, int X, int Y), Bitmap?> _tileCache = [];
+        private readonly HashSet<(int Zoom, int X, int Y)> _requestedTiles = [];
+        private bool _dragging;
+        private Point _dragStart;
+        private Point _lastPointer;
+        private double _dragStartCenterX;
+        private double _dragStartCenterY;
+
+        public MapTileView()
+        {
+            ClipToBounds = true;
+            Focusable = true;
+        }
+
+        static MapTileView()
+        {
+            AffectsRender<MapTileView>(
+                TileServiceProperty,
+                CenterRegionXProperty,
+                CenterRegionYProperty,
+                ZoomProperty,
+                DotsProperty,
+                LabelsProperty,
+                ShowLabelsProperty,
+                ShowDotsProperty);
+        }
+
+        public MapTileService? TileService
+        {
+            get => GetValue(TileServiceProperty);
+            set => SetValue(TileServiceProperty, value);
+        }
+
+        public double CenterRegionX
+        {
+            get => GetValue(CenterRegionXProperty);
+            set => SetValue(CenterRegionXProperty, value);
+        }
+
+        public double CenterRegionY
+        {
+            get => GetValue(CenterRegionYProperty);
+            set => SetValue(CenterRegionYProperty, value);
+        }
+
+        public int Zoom
+        {
+            get => GetValue(ZoomProperty);
+            set => SetValue(ZoomProperty, value);
+        }
+
+        public IReadOnlyList<MapDot>? Dots
+        {
+            get => GetValue(DotsProperty);
+            set => SetValue(DotsProperty, value);
+        }
+
+        public IReadOnlyList<MapLabel>? Labels
+        {
+            get => GetValue(LabelsProperty);
+            set => SetValue(LabelsProperty, value);
+        }
+
+        public bool ShowLabels
+        {
+            get => GetValue(ShowLabelsProperty);
+            set => SetValue(ShowLabelsProperty, value);
+        }
+
+        public bool ShowDots
+        {
+            get => GetValue(ShowDotsProperty);
+            set => SetValue(ShowDotsProperty, value);
+        }
+
+        public bool IsInteractive
+        {
+            get => GetValue(IsInteractiveProperty);
+            set => SetValue(IsInteractiveProperty, value);
+        }
+
+        public event EventHandler<MapRegionClickedEventArgs>? RegionClicked;
+
+        protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+        {
+            base.OnPropertyChanged(change);
+            if (change.Property == IsInteractiveProperty)
+            {
+                Focusable = IsInteractive;
+            }
+        }
+
+        public override void Render(DrawingContext context)
+        {
+            var bounds = new Rect(Bounds.Size);
+            context.FillRectangle(OceanBrush, bounds);
+            if (Bounds.Width <= 1 || Bounds.Height <= 1)
+            {
+                return;
+            }
+
+            var service = TileService;
+            var zoom = MapTileMath.ClampZoom(Zoom);
+            var scale = MapTileMath.PixelsPerRegion(zoom);
+            var centerX = MapTileMath.ClampRegionCoordinate(CenterRegionX);
+            var centerY = MapTileMath.ClampRegionCoordinate(CenterRegionY);
+            var viewLeft = centerX - Bounds.Width / (2 * scale);
+            var viewTop = centerY + Bounds.Height / (2 * scale);
+
+            DrawTiles(context, service, zoom, scale, viewLeft, viewTop);
+            if (zoom <= 3)
+            {
+                DrawRegionGrid(context, scale, viewLeft, viewTop);
+            }
+
+            DrawLabels(context, scale, viewLeft, viewTop);
+            if (ShowDots == true)
+            {
+                DrawDots(context, scale, viewLeft, viewTop);
+            }
+        }
+
+        private void DrawTiles(DrawingContext context, MapTileService? service, int zoom, double scale, double viewLeft, double viewTop)
+        {
+            var tileRegions = MapTileMath.TileRegions(zoom);
+            var tilePixels = tileRegions * scale;
+            var firstTileX = MapTileMath.AlignToTileSize((int)Math.Floor(viewLeft), tileRegions);
+            var lastRegionX = viewLeft + Bounds.Width / scale;
+            var bottomRegion = viewTop - Bounds.Height / scale;
+            var firstTileY = MapTileMath.AlignToTileSize((int)Math.Floor(bottomRegion), tileRegions);
+            var lastRegionY = viewTop;
+
+            for (var tileX = firstTileX; tileX <= lastRegionX; tileX += tileRegions)
+            {
+                var screenX = (tileX - viewLeft) * scale;
+                for (var tileY = firstTileY; tileY <= lastRegionY; tileY += tileRegions)
+                {
+                    var screenY = (viewTop - (tileY + tileRegions)) * scale;
+                    var destination = new Rect(screenX, screenY, tilePixels, tilePixels);
+                    if (service is null)
+                    {
+                        context.FillRectangle(PlaceholderBrush, destination);
+                        continue;
+                    }
+
+                    var key = (zoom, tileX, tileY);
+                    if (_tileCache.TryGetValue(key, out var tile) == false)
+                    {
+                        context.FillRectangle(PlaceholderBrush, destination);
+                        if (_requestedTiles.Add(key) == true)
+                        {
+                            _ = LoadTileAsync(service, key);
+                        }
+                    }
+                    else if (tile is not null)
+                    {
+                        context.DrawImage(tile, destination);
+                    }
+                    else
+                    {
+                        context.FillRectangle(PlaceholderBrush, destination);
+                    }
+                }
+            }
+        }
+
+        private async Task LoadTileAsync(MapTileService service, (int Zoom, int X, int Y) key)
+        {
+            var tile = await service.GetTileAsync(key.Zoom, key.X, key.Y, CancellationToken.None).ConfigureAwait(true);
+            _tileCache[key] = tile;
+            InvalidateVisual();
+        }
+
+        private void DrawRegionGrid(DrawingContext context, double scale, double viewLeft, double viewTop)
+        {
+            var firstX = (int)Math.Floor(viewLeft);
+            var lastX = (int)Math.Ceiling(viewLeft + Bounds.Width / scale);
+            var firstY = (int)Math.Floor(viewTop - Bounds.Height / scale);
+            var lastY = (int)Math.Ceiling(viewTop);
+            for (var regionX = firstX; regionX <= lastX; regionX++)
+            {
+                var x = (regionX - viewLeft) * scale;
+                context.DrawLine(new Pen(GridBrush, 1), new Point(x, 0), new Point(x, Bounds.Height));
+            }
+
+            for (var regionY = firstY; regionY <= lastY; regionY++)
+            {
+                var y = (viewTop - regionY) * scale;
+                context.DrawLine(new Pen(GridBrush, 1), new Point(0, y), new Point(Bounds.Width, y));
+            }
+        }
+
+        private void DrawLabels(DrawingContext context, double scale, double viewLeft, double viewTop)
+        {
+            if (ShowLabels == false || scale < 48 || Labels is null)
+            {
+                return;
+            }
+
+            foreach (var label in Labels)
+            {
+                var x = (label.RegionX - viewLeft) * scale + 5;
+                var y = (viewTop - label.RegionY - 1) * scale + 5;
+                if (x < -200 || x > Bounds.Width + 200 || y < -40 || y > Bounds.Height + 40)
+                {
+                    continue;
+                }
+
+                var text = new FormattedText(
+                    label.Name,
+                    CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight,
+                    Typeface.Default,
+                    Math.Clamp(scale / 20, 10, 14),
+                    LabelForeground);
+                context.FillRectangle(LabelBackground, new Rect(x - 3, y - 1, text.Width + 6, text.Height + 2), 3);
+                context.DrawText(text, new Point(x, y));
+            }
+        }
+
+        private void DrawDots(DrawingContext context, double scale, double viewLeft, double viewTop)
+        {
+            if (Dots is null)
+            {
+                return;
+            }
+
+            var visible = new List<(MapDot Dot, double X, double Y)>();
+            foreach (var dot in Dots)
+            {
+                var x = (dot.RegionX - viewLeft) * scale;
+                var y = (viewTop - dot.RegionY) * scale;
+                if (x < -30 || x > Bounds.Width + 30 || y < -30 || y > Bounds.Height + 30)
+                {
+                    continue;
+                }
+
+                var brush = dot.IsSelf == true ? SelfBrush : dot.IsFriend == true ? FriendBrush : OtherBrush;
+                var radius = dot.IsSelf == true ? 7 : 5;
+                context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), radius + 3, radius + 3);
+                context.DrawEllipse(brush, dot.IsSelf == true ? SelfPen : OtherPen, new Point(x, y), radius, radius);
+                visible.Add((dot, x, y));
+            }
+
+            // Draw every dot before names so a label background cannot hide another avatar's marker.
+            var occupied = new List<Rect>();
+            foreach (var entry in visible.OrderByDescending(item => item.Dot.IsSelf))
+            {
+                if (entry.Dot.IsSelf == false && (ShowLabels == false || IsInteractive == false))
+                {
+                    continue;
+                }
+
+                var text = new FormattedText(
+                    entry.Dot.IsSelf == true ? "You" : entry.Dot.Name,
+                    CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight,
+                    Typeface.Default,
+                    11,
+                    LabelForeground);
+                var radius = entry.Dot.IsSelf == true ? 7 : 5;
+                if (TryFindLabelOrigin(text, entry.X, entry.Y, radius, occupied, out var origin) == false)
+                {
+                    continue;
+                }
+
+                context.FillRectangle(LabelBackground, new Rect(origin.X - 3, origin.Y - 1, text.Width + 6, text.Height + 2), 3);
+                context.DrawText(text, origin);
+            }
+        }
+
+        private bool TryFindLabelOrigin(
+            FormattedText text,
+            double dotX,
+            double dotY,
+            double radius,
+            List<Rect> occupied,
+            out Point origin)
+        {
+            var candidates = new[]
+            {
+                new Point(dotX + radius + 4, dotY - text.Height / 2),
+                new Point(dotX - radius - 4 - text.Width, dotY - text.Height / 2),
+                new Point(dotX - text.Width / 2, dotY - radius - 4 - text.Height),
+                new Point(dotX - text.Width / 2, dotY + radius + 4),
+            };
+            foreach (var candidate in candidates)
+            {
+                var labelX = Math.Clamp(candidate.X, 2, Math.Max(2, Bounds.Width - text.Width - 8));
+                var labelY = Math.Clamp(candidate.Y, 2, Math.Max(2, Bounds.Height - text.Height - 4));
+                var background = new Rect(labelX - 3, labelY - 1, text.Width + 6, text.Height + 2);
+                var padded = new Rect(background.X - 2, background.Y - 2, background.Width + 4, background.Height + 4);
+                if (occupied.Any(rect => rect.Intersects(padded)))
+                {
+                    continue;
+                }
+
+                occupied.Add(padded);
+                origin = new Point(labelX, labelY);
+                return true;
+            }
+
+            origin = default;
+            return false;
+        }
+
+        protected override void OnPointerPressed(PointerPressedEventArgs e)
+        {
+            base.OnPointerPressed(e);
+            if (IsInteractive == false)
+            {
+                return;
+            }
+
+            var point = e.GetCurrentPoint(this);
+            if (point.Properties.IsLeftButtonPressed == false)
+            {
+                return;
+            }
+
+            Focus();
+            _dragging = true;
+            _dragStart = point.Position;
+            _lastPointer = point.Position;
+            _dragStartCenterX = CenterRegionX;
+            _dragStartCenterY = CenterRegionY;
+            e.Pointer.Capture(this);
+            e.Handled = true;
+        }
+
+        protected override void OnPointerMoved(PointerEventArgs e)
+        {
+            base.OnPointerMoved(e);
+            if (_dragging == false)
+            {
+                return;
+            }
+
+            var point = e.GetCurrentPoint(this);
+            var scale = MapTileMath.PixelsPerRegion(Zoom);
+            var deltaX = (point.Position.X - _lastPointer.X) / scale;
+            var deltaY = (point.Position.Y - _lastPointer.Y) / scale;
+            _lastPointer = point.Position;
+            CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX - deltaX);
+            CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + deltaY);
+            InvalidateVisual();
+            e.Handled = true;
+        }
+
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
+        {
+            base.OnPointerReleased(e);
+            if (_dragging == false)
+            {
+                return;
+            }
+
+            _dragging = false;
+            e.Pointer.Capture(null);
+            var point = e.GetCurrentPoint(this);
+            var moved = Math.Abs(point.Position.X - _dragStart.X) + Math.Abs(point.Position.Y - _dragStart.Y);
+            if (moved < 6)
+            {
+                var scale = MapTileMath.PixelsPerRegion(Zoom);
+                var viewLeft = CenterRegionX - Bounds.Width / (2 * scale);
+                var viewTop = CenterRegionY + Bounds.Height / (2 * scale);
+                var regionX = viewLeft + point.Position.X / scale;
+                var regionY = viewTop - point.Position.Y / scale;
+                if (regionX >= 0 && regionY >= 0)
+                {
+                    RegionClicked?.Invoke(this, new MapRegionClickedEventArgs(regionX, regionY));
+                }
+            }
+
+            e.Handled = true;
+        }
+
+        protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+        {
+            base.OnPointerWheelChanged(e);
+            if (IsInteractive == false)
+            {
+                return;
+            }
+
+            var next = MapTileMath.ClampZoom(Zoom + (e.Delta.Y > 0 ? 1 : -1));
+            if (next != Zoom)
+            {
+                Zoom = next;
+                InvalidateVisual();
+            }
+
+            e.Handled = true;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (IsInteractive == false)
+            {
+                return;
+            }
+
+            var step = Math.Max(1, MapTileMath.TileRegions(Zoom));
+            switch (e.Key)
+            {
+                case Key.Left:
+                    CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX - step);
+                    break;
+                case Key.Right:
+                    CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX + step);
+                    break;
+                case Key.Up:
+                    CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + step);
+                    break;
+                case Key.Down:
+                    CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY - step);
+                    break;
+                case Key.Add or Key.OemPlus:
+                    Zoom = MapTileMath.ClampZoom(Zoom + 1);
+                    break;
+                case Key.Subtract or Key.OemMinus:
+                    Zoom = MapTileMath.ClampZoom(Zoom - 1);
+                    break;
+                default:
+                    return;
+            }
+
+            InvalidateVisual();
+            e.Handled = true;
+        }
+    }
+}

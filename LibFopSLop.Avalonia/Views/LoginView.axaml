@@ -1,0 +1,103 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+             x:Class="LibFopSLop.Avalonia.Views.LoginView"
+             x:DataType="vm:LoginViewModel"
+             AutomationProperties.Name="Sign-in form"
+             Loaded="OnLoaded">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <Border MaxWidth="620"
+            Padding="32"
+            Margin="24"
+            CornerRadius="12"
+            Background="{DynamicResource ViewerCardBackground}"
+            BorderBrush="{DynamicResource ViewerCardBorder}"
+            BorderThickness="1"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center">
+      <StackPanel Spacing="14">
+        <TextBlock Text="FopSLop Viewer"
+                   FontSize="30"
+                   FontWeight="SemiBold"
+                   AutomationProperties.HeadingLevel="1" />
+        <TextBlock Text="A keyboard-first, screen-reader-friendly Second Life text client."
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource ViewerMutedForeground}" />
+
+        <Separator Margin="0,6" />
+
+        <TextBlock Text="Account name" FontWeight="SemiBold" />
+        <TextBox x:Name="AccountNameBox"
+                 Text="{Binding AccountName}"
+                 PlaceholderText="First Last"
+                 AutomationProperties.Name="Second Life account name"
+                 AutomationProperties.HelpText="Enter the avatar's first and last name, for example First Last."
+                 AutomationProperties.IsRequiredForForm="True" />
+
+        <TextBlock Text="Password" FontWeight="SemiBold" />
+        <TextBox x:Name="PasswordBox"
+                 Text="{Binding Password}"
+                 PasswordChar="●"
+                 RevealPassword="False"
+                 PlaceholderText="Password"
+                 AutomationProperties.Name="Account password"
+                 AutomationProperties.HelpText="Your password is sent only to the Second Life login service and is never stored unless you ask to remember it."
+                 AutomationProperties.IsRequiredForForm="True"
+                 KeyDown="OnPasswordKeyDown" />
+
+        <TextBlock Text="Start location" FontWeight="SemiBold" />
+        <TextBox Text="{Binding StartLocation}"
+                 PlaceholderText="last"
+                 AutomationProperties.Name="Start location"
+                 AutomationProperties.HelpText="Accepts last, home, or a location such as Sandbox Island slash 128 slash 128 slash 25." />
+
+        <CheckBox Content="Remember _account name"
+                  IsChecked="{Binding RememberAccount}"
+                  AutomationProperties.Name="Remember account name"
+                  AutomationProperties.HelpText="Saves the account name between runs." />
+        <CheckBox Content="Remember _password"
+                  IsChecked="{Binding RememberPassword}"
+                  IsEnabled="{Binding CanRememberPassword}"
+                  AutomationProperties.Name="Remember password"
+                  AutomationProperties.HelpText="{Binding RememberPasswordHelp}" />
+        <TextBlock Text="{Binding RememberPasswordHelp}"
+                   TextWrapping="Wrap"
+                   FontSize="12"
+                   Foreground="{DynamicResource ViewerMutedForeground}" />
+
+        <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,8,0,0">
+          <Button Content="_Connect"
+                  IsDefault="True"
+                  Command="{Binding ConnectCommand}"
+                  MinWidth="120"
+                  AutomationProperties.Name="Connect to Second Life"
+                  AutomationProperties.HelpText="Signs in and enters the start location." />
+          <Button Content="Ca_ncel"
+                  IsCancel="True"
+                  Command="{Binding CancelCommand}"
+                  IsVisible="{Binding IsBusy}"
+                  AutomationProperties.Name="Cancel connection" />
+        </StackPanel>
+
+        <TextBlock Text="{Binding StatusText}"
+                   IsVisible="{Binding IsBusy}"
+                   TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.Name="Connection status" />
+
+        <TextBlock Text="{Binding ErrorMessage}"
+                   IsVisible="{Binding HasError}"
+                   TextWrapping="Wrap"
+                   Foreground="{DynamicResource ViewerErrorForeground}"
+                   AutomationProperties.LiveSetting="Assertive"
+                   AutomationProperties.Name="Sign-in error" />
+
+        <Separator Margin="0,6" />
+        <TextBlock TextWrapping="Wrap"
+                   FontSize="12"
+                   Foreground="{DynamicResource ViewerMutedForeground}"
+                   Text="Tip: every command in the viewer is reachable from the menu bar and from the keyboard. Press F1 after signing in to hear or read the shortcut list." />
+      </StackPanel>
+    </Border>
+  </ScrollViewer>
+</UserControl>

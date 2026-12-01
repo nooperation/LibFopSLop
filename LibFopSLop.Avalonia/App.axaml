@@ -1,0 +1,61 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LibFopSLop.Avalonia.App"
+             RequestedThemeVariant="Default">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+          <SolidColorBrush x:Key="ViewerWindowBackground" Color="#F3F4F7" />
+          <SolidColorBrush x:Key="ViewerPanelBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ViewerPanelBorder" Color="#D6D9E0" />
+          <SolidColorBrush x:Key="ViewerCardBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ViewerCardBorder" Color="#C9CDD6" />
+          <SolidColorBrush x:Key="ViewerForeground" Color="#1B1B1F" />
+          <SolidColorBrush x:Key="ViewerMutedForeground" Color="#565C6B" />
+          <SolidColorBrush x:Key="ViewerAccent" Color="#0F6CBD" />
+          <SolidColorBrush x:Key="ViewerErrorForeground" Color="#A4262C" />
+          <SolidColorBrush x:Key="ViewerWarningForeground" Color="#7A4B00" />
+          <SolidColorBrush x:Key="ViewerSuccessForeground" Color="#1B6E3C" />
+          <SolidColorBrush x:Key="ViewerChatBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ViewerChatMineBackground" Color="#E8F1FD" />
+          <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#FFF7E0" />
+          <SolidColorBrush x:Key="ViewerUnreadBackground" Color="#DCE9FB" />
+          <SolidColorBrush x:Key="ViewerSelectionBackground" Color="#CBE1FA" />
+          <SolidColorBrush x:Key="ViewerFocusBorder" Color="#0F6CBD" />
+          <SolidColorBrush x:Key="ViewerDangerBackground" Color="#FDECEC" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="ViewerWindowBackground" Color="#16181D" />
+          <SolidColorBrush x:Key="ViewerPanelBackground" Color="#1E2128" />
+          <SolidColorBrush x:Key="ViewerPanelBorder" Color="#3A3F4B" />
+          <SolidColorBrush x:Key="ViewerCardBackground" Color="#1E2128" />
+          <SolidColorBrush x:Key="ViewerCardBorder" Color="#454B59" />
+          <SolidColorBrush x:Key="ViewerForeground" Color="#F2F3F5" />
+          <SolidColorBrush x:Key="ViewerMutedForeground" Color="#AAB1BE" />
+          <SolidColorBrush x:Key="ViewerAccent" Color="#6EA8FE" />
+          <SolidColorBrush x:Key="ViewerErrorForeground" Color="#FF8A80" />
+          <SolidColorBrush x:Key="ViewerWarningForeground" Color="#FFC46B" />
+          <SolidColorBrush x:Key="ViewerSuccessForeground" Color="#7DDCA4" />
+          <SolidColorBrush x:Key="ViewerChatBackground" Color="#1E2128" />
+          <SolidColorBrush x:Key="ViewerChatMineBackground" Color="#24344A" />
+          <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#2B2A20" />
+          <SolidColorBrush x:Key="ViewerUnreadBackground" Color="#2C3E57" />
+          <SolidColorBrush x:Key="ViewerSelectionBackground" Color="#34506F" />
+          <SolidColorBrush x:Key="ViewerFocusBorder" Color="#6EA8FE" />
+          <SolidColorBrush x:Key="ViewerDangerBackground" Color="#3A2224" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <LinearGradientBrush x:Key="ViewerBrandGradient" StartPoint="0%,0%" EndPoint="100%,0%">
+        <GradientStop Color="#0F6CBD" Offset="0" />
+        <GradientStop Color="#5B4BB7" Offset="0.55" />
+        <GradientStop Color="#B64E86" Offset="1" />
+      </LinearGradientBrush>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <Fluent2Theme />
+    <StyleInclude Source="avares://LibFopSLop.Avalonia/Styles/ViewerStyles.axaml" />
+  </Application.Styles>
+</Application>

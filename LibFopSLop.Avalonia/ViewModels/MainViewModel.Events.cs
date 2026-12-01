@@ -1,0 +1,436 @@
+using System.Collections.ObjectModel;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public sealed partial class MainViewModel
+    {
+        private void OnClientEvent(object? sender, ClientEvent clientEvent)
+        {
+            switch (clientEvent)
+            {
+                case ConnectionEvent connection:
+                    HandleConnectionStage(connection);
+                    break;
+                case ConnectionFailureEvent failure:
+                    StatusDetail = $"Connection failed during {failure.Stage} ({failure.Code}).";
+                    break;
+                case RegionEnteredEvent entered:
+                    HandleRegionEntered(entered);
+                    break;
+                case LogoutEvent logout:
+                    HandleLogout(logout);
+                    break;
+                case SimulatorKickEvent kick:
+                    _ = HandleForcedDisconnectAsync($"You were disconnected by the region: {kick.Reason}");
+                    break;
+                case FrozenStateChangedEvent frozen:
+                    AddSystemMessage(frozen.Frozen ? "You have been frozen by the region." : "You are no longer frozen.", ChatMessageKind.Notice);
+                    Announcer.Announce(frozen.Frozen ? "You have been frozen by the region." : "You are no longer frozen.", AnnouncementPriority.Assertive);
+                    break;
+                case AvatarChangedEvent avatarChanged:
+                    HandleAvatarChanged(avatarChanged);
+                    break;
+                case SceneClearedEvent:
+                    ClearAvatarRadar();
+                    break;
+
+                case NearbyChatEvent chat:
+                    HandleNearbyChat(chat);
+                    break;
+                case NearbyChatTypingEvent typing:
+                    HandleNearbyTyping(typing);
+                    break;
+                case InstantMessageReceivedEvent instant:
+                    HandleInstantMessage(instant);
+                    break;
+                case InstantMessageTypingEvent typing:
+                    HandleInstantMessageTyping(typing);
+                    break;
+                case GroupChatMessageEvent groupChat:
+                    HandleGroupChat(groupChat);
+                    break;
+                case ConferenceMessageReceivedEvent conferenceMessage:
+                    HandleConferenceMessage(conferenceMessage);
+                    break;
+                case SystemInstantMessageEvent system:
+                    HandleSystemMessage(system.Text, system.SenderName, system.Dialog);
+                    break;
+                case InstantMessageNoticeEvent notice:
+                    HandleSystemMessage(
+                        string.IsNullOrWhiteSpace(notice.Url) ? notice.Text : $"{notice.Text} ({notice.Url})",
+                        notice.SenderName,
+                        notice.Dialog);
+                    break;
+                case ObjectInstantMessageEvent objectMessage:
+                    HandleObjectMessage(objectMessage);
+                    break;
+                case DoNotDisturbMessageEvent doNotDisturb:
+                    HandleDoNotDisturb(doNotDisturb);
+                    break;
+                case ChatDeliveryUnconfirmedEvent:
+                    AddSystemMessage("The simulator did not confirm a recent chat delivery.", ChatMessageKind.Error);
+                    break;
+                case ChatSessionStartedEvent started:
+                    HandleConferenceStarted(started);
+                    break;
+                case ConferenceInvitationAcceptedEvent accepted:
+                    GetOrCreateConferenceConversation(accepted.SessionId, null, select: false);
+                    AddSystemMessage("You joined a conference.", ChatMessageKind.System);
+                    break;
+                case ConferenceInvitationEvent invitation:
+                    HandleConferenceInvitation(invitation);
+                    break;
+                case ChatSessionForceClosedEvent closed:
+                    HandleConferenceClosed(closed);
+                    break;
+                case ChatSessionEventFailedEvent failed:
+                    AddSystemMessage($"Conference {failed.Event} failed: {failed.Error}", ChatMessageKind.Error);
+                    break;
+
+                case GroupNoticeEvent groupNotice:
+                    HandleGroupNotice(groupNotice);
+                    break;
+                case GroupNoticePageEvent noticePage:
+                    HandleGroupNoticePage(noticePage);
+                    break;
+                case RequestedGroupNoticeEvent requestedNotice:
+                    GroupNoticeDetailReceived?.Invoke(this, requestedNotice.Notice);
+                    break;
+                case GroupInvitationEvent groupInvitation:
+                    HandleGroupInvitation(groupInvitation);
+                    break;
+                case GroupMembershipEvent membership:
+                    HandleGroupMembership(membership);
+                    break;
+                case GroupMembershipEndedEvent membershipEnded:
+                    HandleGroupMembershipEnded(membershipEnded);
+                    break;
+                case ActiveGroupEvent activeGroup:
+                    HandleActiveGroup(activeGroup);
+                    break;
+
+                case FriendshipOfferEvent friendshipOffer:
+                    HandleFriendshipOffer(friendshipOffer);
+                    break;
+                case FriendshipAcceptedEvent friendshipAccepted:
+                    HandleFriendshipAccepted(friendshipAccepted);
+                    break;
+                case FriendshipDeclinedEvent friendshipDeclined:
+                    AddSystemMessage($"{friendshipDeclined.SenderName} declined your friendship offer.", ChatMessageKind.Notice);
+                    Announcer.Announce($"{friendshipDeclined.SenderName} declined your friendship offer.", AnnouncementPriority.Polite);
+                    break;
+                case FriendshipTerminatedEvent friendshipEnded:
+                    HandleFriendshipTerminated(friendshipEnded);
+                    break;
+                case FriendOnlineEvent online:
+                    HandleFriendPresence(online.AgentIds, online: true);
+                    break;
+                case FriendOfflineEvent offline:
+                    HandleFriendPresence(offline.AgentIds, online: false);
+                    break;
+                case FriendRightsChangedEvent rights:
+                    HandleFriendRights(rights);
+                    break;
+                case FriendLocationEvent location:
+                    HandleFriendLocation(location);
+                    break;
+                case FriendCoarseLocationEvent coarseLocation:
+                    HandleFriendCoarseLocation(coarseLocation);
+                    break;
+                case CallingCardOfferedEvent cardOffer:
+                    HandleCallingCardOffer(cardOffer);
+                    break;
+                case CallingCardResponseEvent cardResponse:
+                    AddSystemMessage(cardResponse.Accepted ? "The calling card was accepted." : "The calling card was declined.", ChatMessageKind.Notice);
+                    break;
+                case InventoryOfferEvent inventoryOffer:
+                    HandleInventoryOffer(inventoryOffer);
+                    break;
+                case InventoryOfferResponseEvent inventoryOfferResponse:
+                    HandleInventoryOfferResponse(inventoryOfferResponse);
+                    break;
+                case InventoryOfferHandledEvent inventoryOfferHandled:
+                    AddSystemMessage(
+                        inventoryOfferHandled.Accepted ? "The inventory offer was accepted." : "The inventory offer was declined.",
+                        ChatMessageKind.Notice);
+                    break;
+
+                case ScriptDialogRequestEvent dialog:
+                    HandleScriptDialog(dialog);
+                    break;
+                case ScriptDialogRequestClosedEvent dialogClosed:
+                    HandleScriptDialogClosed(dialogClosed);
+                    break;
+                case ScriptPermissionRequestEvent permission:
+                    HandleScriptPermissionRequest(permission);
+                    break;
+                case ScriptPermissionRequestClosedEvent permissionClosed:
+                    HandleScriptPermissionClosed(permissionClosed);
+                    break;
+                case ScriptControlsChangedEvent controls:
+                    HandleScriptControls(controls);
+                    break;
+                case ScriptControlReleaseRequestedEvent:
+                    AddSystemMessage("You released the controls taken by a script.", ChatMessageKind.System);
+                    break;
+                case ScriptPermissionRevocationRequestedEvent revocation:
+                    HandleScriptPermissionRevocation(revocation);
+                    break;
+                case ScriptTeleportRequestedEvent scriptTeleport:
+                    HandleScriptTeleport(scriptTeleport);
+                    break;
+                case LoadUrlRequestedEvent loadUrl:
+                    HandleLoadUrl(loadUrl);
+                    break;
+                case UrlFloaterRequestedEvent floater:
+                    HandleUrlFloater(floater);
+                    break;
+                case SimulatorAlertEvent alert:
+                    HandleSimulatorAlert(alert);
+                    break;
+                case SimulatorErrorEvent error:
+                    AddSystemMessage($"{error.System}: {error.Message} (code {error.Code}).", ChatMessageKind.Error);
+                    Announcer.Announce($"{error.System}: {error.Message}", AnnouncementPriority.Assertive);
+                    break;
+                case FeatureDisabledEvent disabled:
+                    AddSystemMessage($"The grid reported that a feature is disabled: {disabled.ErrorMessage}", ChatMessageKind.Notice);
+                    break;
+
+                case TeleportMessageEvent teleportMessage:
+                    HandleTeleportMessage(teleportMessage);
+                    break;
+                case TeleportLureBlockedEvent blocked:
+                    HandleTeleportLureBlocked(blocked);
+                    break;
+                case TeleportProgressEvent progress:
+                    HandleTeleportProgress(progress);
+                    break;
+                case RemoteTeleportStartedEvent:
+                    StatusDetail = "Teleport started.";
+                    Announcer.Announce("Teleport started.", AnnouncementPriority.Polite);
+                    break;
+                case RemoteTeleportAcceptedEvent acceptedTeleport:
+                    HandleRemoteTeleportAccepted(acceptedTeleport);
+                    break;
+                case RemoteTeleportCancelledEvent cancelledTeleport:
+                    StatusDetail = $"Teleport cancelled ({cancelledTeleport.Code}).";
+                    Announcer.Announce("The teleport was cancelled.", AnnouncementPriority.Polite);
+                    break;
+                case LocalTeleportCompletedEvent local:
+                    HandleLocalTeleportCompleted(local);
+                    break;
+                case LocalTeleportUnconfirmedEvent unconfirmed:
+                    StatusDetail = $"Local teleport not confirmed ({unconfirmed.Code}).";
+                    break;
+                case RegionTransitionStartedEvent transition:
+                    StatusDetail = $"Entering a new region ({transition.Kind}).";
+                    break;
+
+                case MoneyBalanceUpdatedEvent money:
+                    Balance = money.Balance.Amount;
+                    break;
+                case ObjectPayPriceEvent payPrice:
+                    HandleObjectPayPrice(payPrice);
+                    break;
+
+                case ParcelPropertiesReceivedEvent parcel:
+                    HandleParcelProperties(parcel);
+                    break;
+                case SimStatsReceivedEvent stats:
+                    HandleSimStats(stats);
+                    break;
+                case WorldTimeReceivedEvent worldTime:
+                    HandleWorldTime(worldTime);
+                    break;
+                case RegionEconomyEvent economy:
+                    HandleRegionEconomy(economy);
+                    break;
+
+                case AgentNamesResolvedEvent names:
+                    HandleResolvedAgentNames(names);
+                    break;
+                case GroupNamesResolvedEvent groupNames:
+                    HandleResolvedGroupNames(groupNames);
+                    break;
+                case DisplayNameUpdatedEvent displayName:
+                    HandleDisplayNameUpdated(displayName);
+                    break;
+                case DisplayNameRefreshedEvent refreshed:
+                    HandleDisplayNameRefreshed(refreshed);
+                    break;
+
+                case InventoryFolderNotifiedEvent:
+                case InventoryItemNotifiedEvent:
+                case InventoryItemRemovedEvent:
+                case InventoryItemsMovedEvent:
+                case InventoryFoldersRemovedEvent:
+                case InventoryAisDeltaEvent:
+                    HandleInventoryNotification();
+                    break;
+
+                case SelfAppearanceReceivedEvent:
+                    StatusDetail = "Appearance applied.";
+                    break;
+                case HomeLocationUpdatedEvent home:
+                    HandleHomeLocationUpdated(home);
+                    break;
+            }
+        }
+
+        private void HandleConnectionStage(ConnectionEvent connection)
+        {
+            var text = connection.Stage switch
+            {
+                ConnectionStage.Authenticating => "Authenticating with the grid…",
+                ConnectionStage.LoginAccepted => "Login accepted; requesting capabilities…",
+                ConnectionStage.SeedGranted => "Capabilities granted; opening the simulator circuit…",
+                ConnectionStage.CircuitEstablished => "Simulator circuit established.",
+                ConnectionStage.RegionHandshakeReceived => "Region handshake received.",
+                ConnectionStage.RegionHandshakeAcknowledged => "Region handshake acknowledged.",
+                ConnectionStage.MovementRequested => "Confirming the initial position…",
+                ConnectionStage.MovementConfirmed => "Position confirmed.",
+                ConnectionStage.RegionEntered => "Region entered.",
+                ConnectionStage.Disconnecting => "Signing out…",
+                ConnectionStage.Closed => "Connection closed.",
+                _ => connection.Stage.ToString(),
+            };
+            StatusDetail = text;
+            if (State == SessionState.Connecting)
+            {
+                ConnectionStatus = "Connecting";
+                Login.ReportStage(text);
+            }
+
+            if (connection.Stage == ConnectionStage.Closed && State == SessionState.Connected)
+            {
+                _ = HandleForcedDisconnectAsync("The connection to the region closed.");
+            }
+        }
+
+        private void HandleRegionEntered(RegionEnteredEvent entered)
+        {
+            var previous = RegionName;
+            RegionName = entered.Name;
+            ForceParcelRefresh();
+            if (State == SessionState.Connected)
+            {
+                AddSystemMessage($"Entered region {entered.Name}.", ChatMessageKind.System);
+                if (previous != "No region" && previous != entered.Name)
+                {
+                    Announcer.Announce($"Entered region {entered.Name}.", AnnouncementPriority.Polite);
+                }
+            }
+        }
+
+        private void HandleLogout(LogoutEvent logout)
+        {
+            if (State == SessionState.Connecting || State == SessionState.Connected)
+            {
+                _ = HandleForcedDisconnectAsync(logout.Outcome switch
+                {
+                    LogoutOutcome.TimedOut => "The session ended without a logout confirmation.",
+                    LogoutOutcome.TransportClosed => "The connection closed.",
+                    _ => "You have been signed out.",
+                });
+            }
+        }
+
+        private async Task HandleForcedDisconnectAsync(string reason)
+        {
+            if (State is SessionState.Disconnected or SessionState.Disconnecting)
+            {
+                return;
+            }
+
+            State = SessionState.Disconnecting;
+            ConnectionStatus = "Disconnected";
+            AddSystemMessage(reason, ChatMessageKind.Error);
+            Announcer.Announce(reason, AnnouncementPriority.Assertive);
+            await _session.TeardownAsync().ConfigureAwait(true);
+            EndSessionState(reason);
+        }
+
+        private void HandleSystemMessage(string text, string sender, InstantDialog dialog)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            var kind = dialog switch
+            {
+                InstantDialog.DoNotDisturb or InstantDialog.MessageBox => ChatMessageKind.Notice,
+                _ => ChatMessageKind.System,
+            };
+            AddSystemMessage(text, kind);
+            if (_settings.AnnounceSystemMessages == true)
+            {
+                Announcer.Announce(text, AnnouncementPriority.Polite);
+            }
+        }
+
+        private void HandleObjectMessage(ObjectInstantMessageEvent message)
+        {
+            var sender = string.IsNullOrWhiteSpace(message.ObjectName) ? "Object" : message.ObjectName;
+            var kind = message.IsAlert ? ChatMessageKind.Error : ChatMessageKind.Notice;
+            AddMessageTo(_nearbyConversation, sender, message.ObjectId ?? Guid.Empty, message.Text, kind, markUnread: true, isOwn: false);
+            if (_settings.AnnounceNotifications == true)
+            {
+                Announcer.Announce(
+                    message.IsAlert ? $"Alert from {sender}: {message.Text}" : $"{sender} says: {message.Text}",
+                    message.IsAlert ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+            }
+        }
+
+        private void HandleDoNotDisturb(DoNotDisturbMessageEvent message)
+        {
+            var conversation = GetOrCreateDirectConversation(message.SenderId, message.SenderName, select: false);
+            AddMessageTo(conversation, message.SenderName, message.SenderId, message.Text, ChatMessageKind.Notice, markUnread: false, isOwn: false);
+            if (_settings.AnnounceNotifications == true)
+            {
+                Announcer.Announce($"{message.SenderName} is away: {message.Text}", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void HandleConferenceStarted(ChatSessionStartedEvent started)
+        {
+            var conversation = GetOrCreateConferenceConversation(started.SessionId, null, select: false);
+            AddMessageTo(conversation, "System", Guid.Empty, "The conference session started.", ChatMessageKind.System, markUnread: false, isOwn: false);
+        }
+
+        private void HandleConferenceClosed(ChatSessionForceClosedEvent closed)
+        {
+            var conversation = Conversations.FirstOrDefault(candidate =>
+                candidate.Kind == ConversationKind.Conference && candidate.TargetId == closed.SessionId);
+            if (conversation is not null)
+            {
+                AddMessageTo(conversation, "System", Guid.Empty, $"The conference ended: {closed.Reason}", ChatMessageKind.System, markUnread: false, isOwn: false);
+            }
+
+            if (_settings.AnnounceNotifications == true)
+            {
+                Announcer.Announce($"A conference ended: {closed.Reason}", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void HandleParcelProperties(ParcelPropertiesReceivedEvent parcel)
+        {
+            if (parcel.Parcel.RequestResult != 0)
+            {
+                return;
+            }
+
+            ParcelName = string.IsNullOrWhiteSpace(parcel.Parcel.Name) ? "Unnamed parcel" : parcel.Parcel.Name;
+            ParcelSummary = $"{parcel.Parcel.Area:N0} m²";
+        }
+
+        private void HandleHomeLocationUpdated(HomeLocationUpdatedEvent home)
+        {
+            StatusDetail = "Home location updated.";
+        }
+    }
+}

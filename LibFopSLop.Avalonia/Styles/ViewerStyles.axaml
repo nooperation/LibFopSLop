@@ -1,0 +1,119 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style Selector="TextBlock.heading">
+    <Setter Property="FontSize" Value="18" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
+  </Style>
+  <Style Selector="TextBlock.subheading">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.muted">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerMutedForeground}" />
+  </Style>
+  <Style Selector="TextBlock.error">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerErrorForeground}" />
+  </Style>
+  <Style Selector="TextBlock.warning">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerWarningForeground}" />
+  </Style>
+  <Style Selector="Border.panel">
+    <Setter Property="Background" Value="{DynamicResource ViewerPanelBackground}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerPanelBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="BoxShadow" Value="0 2 10 0 #16000000" />
+  </Style>
+  <Style Selector="Border.toolbar">
+    <Setter Property="Background" Value="{DynamicResource ViewerPanelBackground}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerPanelBorder}" />
+    <Setter Property="BorderThickness" Value="0,0,0,1" />
+    <Setter Property="Padding" Value="10,6" />
+  </Style>
+  <Style Selector="Button.compact">
+    <Setter Property="Padding" Value="10,4" />
+    <Setter Property="MinHeight" Value="28" />
+  </Style>
+  <Style Selector="ListBox.chat">
+    <Setter Property="Background" Value="{DynamicResource ViewerChatBackground}" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="ListBox.chat ListBoxItem">
+    <Setter Property="Padding" Value="10,5" />
+    <Setter Property="MinHeight" Value="28" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleText}" />
+  </Style>
+  <Style Selector="ListBox.roster ListBoxItem">
+    <Setter Property="Padding" Value="8,5" />
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+  </Style>
+  <Style Selector="TextBlock.chatText">
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <Style Selector="TextBlock.sender">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <!-- High-contrast surface overrides. Fluent2 supplies the dark control chrome; these
+       rules keep the text client's own surfaces and text at maximum contrast. -->
+  <Style Selector="Window.high-contrast">
+    <Setter Property="Background" Value="#000000" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast TextBlock">
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast TextBlock.muted">
+    <Setter Property="Foreground" Value="#E6E6E6" />
+  </Style>
+  <Style Selector="Window.high-contrast TextBox">
+    <Setter Property="Background" Value="#000000" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+    <Setter Property="BorderBrush" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast Border.panel">
+    <Setter Property="Background" Value="#000000" />
+    <Setter Property="BorderBrush" Value="#FFFFFF" />
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
+  <Style Selector="Window.high-contrast Border.toolbar">
+    <Setter Property="Background" Value="#000000" />
+    <Setter Property="BorderBrush" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast ListBox">
+    <Setter Property="Background" Value="#000000" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast ListBoxItem">
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast Button">
+    <Setter Property="BorderBrush" Value="#FFFFFF" />
+  </Style>
+  <Style Selector="Window.high-contrast Menu">
+    <Setter Property="Background" Value="#000000" />
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
+
+  <Style Selector="ScrollBar">
+    <Setter Property="AllowAutoHide" Value="False" />
+    <Setter Property="MinWidth" Value="16" />
+    <Setter Property="MinHeight" Value="16" />
+  </Style>
+  <Style Selector="ScrollBar:vertical">
+    <Setter Property="Width" Value="16" />
+  </Style>
+  <Style Selector="ScrollBar:horizontal">
+    <Setter Property="Height" Value="16" />
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ Thumb">
+    <Setter Property="MinHeight" Value="42" />
+  </Style>
+  <Style Selector="ScrollBar:horizontal /template/ Thumb">
+    <Setter Property="MinWidth" Value="42" />
+  </Style>
+</Styles>

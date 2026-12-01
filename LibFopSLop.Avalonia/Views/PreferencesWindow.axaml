@@ -1,0 +1,131 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.PreferencesWindow"
+        x:DataType="vm:PreferencesViewModel"
+        Title="Preferences"
+        Width="720"
+        Height="680"
+        MinWidth="560"
+        MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Preferences">
+  <DockPanel Margin="20">
+    <TextBlock DockPanel.Dock="Top"
+               Text="Preferences"
+               FontSize="24"
+               FontWeight="SemiBold"
+               Margin="0,0,0,12"
+               AutomationProperties.HeadingLevel="1" />
+
+    <StackPanel DockPanel.Dock="Bottom"
+                Orientation="Horizontal"
+                HorizontalAlignment="Right"
+                Spacing="8"
+                Margin="0,12,0,0">
+      <Button Content="Test announcement"
+              Command="{Binding TestAnnouncementCommand}"
+              AutomationProperties.HelpText="Speaks a test sentence using the saved self-voicing settings and updates the live region." />
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Save" IsDefault="True" Click="OnSaveClick" MinWidth="90"
+              AutomationProperties.Name="Save preferences" />
+    </StackPanel>
+
+    <TabControl AutomationProperties.Name="Preference categories">
+      <TabItem Header="Appearance" AutomationProperties.Name="Appearance preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="Theme" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding ThemeOptions}"
+                      SelectedIndex="{Binding ThemeIndex}"
+                      AutomationProperties.Name="Theme"
+                      AutomationProperties.HelpText="Choose follow system, light, dark, or high contrast." />
+            <TextBlock Text="Text size" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding ScaleOptions}"
+                      SelectedIndex="{Binding ScaleIndex}"
+                      AutomationProperties.Name="Text size"
+                      AutomationProperties.HelpText="Scales all text in the viewer. This also works with a screen reader zoom." />
+            <TextBlock Text="Transcript" Classes="subheading" />
+            <CheckBox Content="Show timestamps in transcripts"
+                      IsChecked="{Binding ShowTimestamps}"
+                      AutomationProperties.Name="Show timestamps" />
+            <CheckBox Content="Use a 24-hour clock"
+                      IsChecked="{Binding Use24HourClock}"
+                      AutomationProperties.Name="Use 24 hour clock" />
+            <CheckBox Content="Show seconds in timestamps"
+                      IsChecked="{Binding ShowSeconds}"
+                      AutomationProperties.Name="Show seconds" />
+            <CheckBox Content="Automatically scroll to new messages"
+                      IsChecked="{Binding AutoScroll}"
+                      AutomationProperties.Name="Automatically scroll transcripts" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Accessibility" AutomationProperties.Name="Accessibility preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="Screen-reader announcements" Classes="subheading" />
+            <TextBlock Text="Announcements use the UI Automation live region. Screen readers that support live regions speak them without moving focus."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <CheckBox Content="Announce nearby and group chat" IsChecked="{Binding AnnounceChat}"
+                      AutomationProperties.Name="Announce nearby and group chat" />
+            <CheckBox Content="Announce instant messages" IsChecked="{Binding AnnounceInstantMessages}"
+                      AutomationProperties.Name="Announce instant messages" />
+            <CheckBox Content="Announce system messages" IsChecked="{Binding AnnounceSystemMessages}"
+                      AutomationProperties.Name="Announce system messages" />
+            <CheckBox Content="Announce notifications and offers" IsChecked="{Binding AnnounceNotifications}"
+                      AutomationProperties.Name="Announce notifications" />
+            <CheckBox Content="Only announce when the viewer is not the active window" IsChecked="{Binding AnnounceOnlyWhenUnfocused}"
+                      AutomationProperties.Name="Only announce when the viewer is inactive" />
+            <CheckBox Content="Announce typing indicators" IsChecked="{Binding AnnounceTypingIndicators}"
+                      AutomationProperties.Name="Announce typing indicators" />
+            <Separator />
+            <TextBlock Text="Self-voicing (Windows)" Classes="subheading" />
+            <TextBlock Text="Self-voicing reads announcements through a Windows speech voice. It supplements a screen reader; it does not read the rest of the interface."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <CheckBox Content="Enable self-voicing" IsChecked="{Binding SelfVoicing}"
+                      AutomationProperties.Name="Enable self-voicing" />
+            <TextBlock Text="Voice" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding Voices}" SelectedIndex="{Binding VoiceIndex}"
+                      AutomationProperties.Name="Speech voice" />
+            <TextBlock Text="Rate" FontWeight="SemiBold" />
+            <Slider Minimum="-10" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                    Value="{Binding Rate}"
+                    AutomationProperties.Name="Speech rate"
+                    AutomationProperties.HelpText="Minus ten is slowest, zero is normal, ten is fastest." />
+            <TextBlock Text="Volume" FontWeight="SemiBold" />
+            <Slider Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                    Value="{Binding Volume}"
+                    AutomationProperties.Name="Speech volume" />
+            <CheckBox Content="Also announce messages that you send" IsChecked="{Binding SpeakSentMessages}"
+                      AutomationProperties.Name="Announce sent messages" />
+            <TextBlock Text="The test button uses the last saved settings. Select Save first to hear unsaved changes."
+                       Classes="muted"
+                       TextWrapping="Wrap"
+                       FontSize="12" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Chat" AutomationProperties.Name="Chat preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <CheckBox Content="Send typing indicators" IsChecked="{Binding SendTypingIndicators}"
+                      AutomationProperties.Name="Send typing indicators"
+                      AutomationProperties.HelpText="Tells the other resident when you are typing." />
+            <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
+                      AutomationProperties.Name="Log conversations" />
+            <TextBlock Text="Log folder" FontWeight="SemiBold" />
+            <TextBox Text="{Binding ChatLogDirectory}"
+                     AutomationProperties.Name="Chat log folder"
+                     AutomationProperties.HelpText="Folder where local chat logs are written when logging is enabled." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

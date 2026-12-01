@@ -1,0 +1,527 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        xmlns:models="using:LibFopSLop.Avalonia.Models"
+        xmlns:controls="using:LibFopSLop.Avalonia.Controls"
+        x:Class="LibFopSLop.Avalonia.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="{Binding WindowTitle}"
+        Width="1180"
+        Height="760"
+        MinWidth="760"
+        MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        FontSize="{Binding UiFontSize}"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="FopSLop Viewer main window"
+        Activated="OnWindowActivated"
+        Deactivated="OnWindowDeactivated"
+        Closing="OnWindowClosing">
+  <Window.KeyBindings>
+    <KeyBinding Gesture="F8" Command="{Binding FocusComposerCommand}" />
+    <KeyBinding Gesture="Ctrl+U" Command="{Binding NextUnreadCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+C" Command="{Binding CopyTranscriptCommand}" />
+    <KeyBinding Gesture="Ctrl+D" Command="{Binding DisconnectCommand}" />
+    <KeyBinding Gesture="Ctrl+," Command="{Binding ShowPreferencesCommand}" />
+    <KeyBinding Gesture="Ctrl+I" Command="{Binding ShowInventoryCommand}" />
+    <KeyBinding Gesture="Ctrl+M" Command="{Binding ShowMapCommand}" />
+    <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowSearchCommand}" />
+    <KeyBinding Gesture="F1" Command="{Binding ShowShortcutsCommand}" />
+  </Window.KeyBindings>
+
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Height="3" Background="{DynamicResource ViewerBrandGradient}" />
+    <Menu DockPanel.Dock="Top" AutomationProperties.Name="Main menu">
+      <MenuItem Header="_File">
+        <MenuItem Header="_Disconnect" Command="{Binding DisconnectCommand}" InputGesture="Ctrl+D" />
+        <MenuItem Header="_Upload asset…" Command="{Binding ShowUploadCommand}" />
+        <Separator />
+        <MenuItem Header="E_xit" Command="{Binding ExitCommand}" />
+      </MenuItem>
+      <MenuItem Header="_View">
+        <MenuItem Header="Focus _message box" Command="{Binding FocusComposerCommand}" InputGesture="F8" />
+        <MenuItem Header="_Next unread conversation" Command="{Binding NextUnreadCommand}" InputGesture="Ctrl+U" />
+        <MenuItem Header="Copy _transcript" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
+        <MenuItem Header="_Inventory browser" Command="{Binding ShowInventoryCommand}" InputGesture="Ctrl+I" />
+        <MenuItem Header="_Map" Command="{Binding ShowMapCommand}" InputGesture="Ctrl+M" />
+        <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+F" />
+        <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
+        <Separator />
+        <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
+        <Separator />
+        <MenuItem Header="P_references" Command="{Binding ShowPreferencesCommand}" InputGesture="Ctrl+," />
+      </MenuItem>
+      <MenuItem Header="_Help">
+        <MenuItem Header="Keyboard _shortcuts" Command="{Binding ShowShortcutsCommand}" InputGesture="F1" />
+        <MenuItem Header="_About FopSLop Viewer" Command="{Binding ShowAboutCommand}" />
+      </MenuItem>
+    </Menu>
+
+    <Border DockPanel.Dock="Top" Classes="toolbar" IsVisible="{Binding ShowMain}">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="Status:" Classes="muted" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding ConnectionStatus}" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="Avatar:" Classes="muted" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding SelfSummary}" VerticalAlignment="Center" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="Region:" Classes="muted" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="{Binding PositionText}" Classes="muted" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" VerticalAlignment="Center"
+                     AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}'}" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+          <Button Classes="compact" Content="Next unread" Command="{Binding NextUnreadCommand}"
+                  AutomationProperties.HelpText="Selects the next conversation with unread messages." />
+          <Button Classes="compact" Content="Copy transcript" Command="{Binding CopyTranscriptCommand}"
+                  AutomationProperties.HelpText="Copies every message in the selected conversation to the clipboard." />
+          <Button Classes="compact" Content="Preferences" Command="{Binding ShowPreferencesCommand}" />
+          <Button Classes="compact" Content="Disconnect" Command="{Binding DisconnectCommand}"
+                  IsVisible="{Binding IsConnected}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Border DockPanel.Dock="Bottom"
+            Background="{DynamicResource ViewerPanelBackground}"
+            BorderBrush="{DynamicResource ViewerPanelBorder}"
+            BorderThickness="0,1,0,0"
+            Padding="10,4">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="14">
+          <TextBlock Text="{Binding StatusDetail}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                     AutomationProperties.Name="{Binding StatusDetail, StringFormat='Status: {0}'}" />
+          <TextBlock Text="{Binding UnreadSummary}" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                     AutomationProperties.Name="{Binding UnreadSummary, StringFormat='Unread: {0}'}" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Announcer.UrgentLiveText}"
+                     Foreground="{DynamicResource ViewerErrorForeground}"
+                     AutomationProperties.LiveSetting="Assertive"
+                     TextWrapping="NoWrap"
+                     TextTrimming="CharacterEllipsis"
+                     MaxWidth="220"
+                     VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Announcer.LiveText}"
+                     Classes="muted"
+                     AutomationProperties.LiveSetting="Polite"
+                     TextWrapping="NoWrap"
+                     TextTrimming="CharacterEllipsis"
+                     MaxWidth="220"
+                     VerticalAlignment="Center" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Grid>
+      <Panel IsVisible="{Binding ShowLogin}">
+        <views:LoginView x:Name="LoginView" DataContext="{Binding Login}" />
+      </Panel>
+
+      <Grid IsVisible="{Binding ShowMain}" ColumnDefinitions="300,5,*,5,300">
+        <Border Grid.Column="0" Classes="panel" Margin="8" CornerRadius="8">
+          <TabControl AutomationProperties.Name="Viewer panels">
+            <TabControl.Styles>
+              <Style Selector="TabItem">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Padding" Value="8,4" />
+                <Setter Property="MinHeight" Value="28" />
+              </Style>
+            </TabControl.Styles>
+            <TabItem Header="Friends" AutomationProperties.Name="Friends panel">
+              <DockPanel Margin="8">
+                <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+                  <TextBlock Text="Friends" Classes="heading" AutomationProperties.HeadingLevel="2" />
+                  <TextBlock Text="{Binding FriendsSummary}" Classes="muted" TextWrapping="Wrap" />
+                  <Button Classes="compact" Content="Add friend…" Command="{Binding AddFriendCommand}"
+                          HorizontalAlignment="Left"
+                          AutomationProperties.Name="Add friend by name" />
+                </StackPanel>
+                <ListBox ItemsSource="{Binding Friends}"
+                         Classes="roster"
+                         AutomationProperties.Name="Friends list"
+                         AutomationProperties.HelpText="Press the chat button to open an instant message conversation.">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:FriendViewModel">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                          <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                          <Button Classes="compact" Content="Chat" Command="{Binding InstantMessageCommand}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Chat with {0}'}" />
+                          <Button Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Profile of {0}'}" />
+                          <Button Classes="compact" Content="Rights" Command="{Binding RightsCommand}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Friend rights for {0}'}" />
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </TabItem>
+
+            <TabItem Header="Groups" AutomationProperties.Name="Groups panel">
+              <DockPanel Margin="8">
+                <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+                  <TextBlock Text="Groups" Classes="heading" AutomationProperties.HeadingLevel="2" />
+                  <TextBlock Text="{Binding GroupsSummary}" Classes="muted" TextWrapping="Wrap" />
+                </StackPanel>
+                <ListBox ItemsSource="{Binding Groups}"
+                         Classes="roster"
+                         AutomationProperties.Name="Groups list">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:GroupViewModel">
+                      <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,0,0">
+                          <Button Classes="compact" Content="Chat" Command="{Binding OpenChatCommand}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Group chat for {0}'}" />
+                          <Button Classes="compact" Content="Info" Command="{Binding InfoCommand}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Group info for {0}'}" />
+                          <Button Classes="compact" Content="Notices" Command="{Binding NoticesCommand}"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Notices for {0}'}" />
+                        </StackPanel>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </TabItem>
+
+            <TabItem Header="World" AutomationProperties.Name="World panel">
+              <ScrollViewer>
+                <StackPanel Margin="8" Spacing="8">
+                  <TextBlock Text="World" Classes="heading" AutomationProperties.HeadingLevel="2" />
+                  <TextBlock Text="{Binding RegionName}" FontWeight="SemiBold"
+                             AutomationProperties.Name="{Binding RegionName, StringFormat='Region {0}'}" />
+                  <TextBlock Text="{Binding ParcelSummaryText}" TextWrapping="Wrap"
+                             AutomationProperties.Name="{Binding ParcelSummaryText, StringFormat='Parcel: {0}'}" />
+                  <TextBlock Text="{Binding PositionText}" Classes="muted"
+                             AutomationProperties.Name="{Binding PositionText, StringFormat='Position {0}'}" />
+                  <TextBlock Text="{Binding WorldTimeText}" Classes="muted"
+                             AutomationProperties.Name="{Binding WorldTimeText, StringFormat='World time {0}'}" />
+                  <Separator />
+                  <TextBlock Text="Selected object" Classes="subheading" />
+                  <StackPanel Spacing="4" IsVisible="{Binding HasSelectedRadarObject}">
+                    <TextBlock Text="{Binding SelectedRadarObject.DisplayName}" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding SelectedRadarObject.Description}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding SelectedRadarObject.DistanceText}" Classes="muted" />
+                    <WrapPanel Orientation="Horizontal">
+                      <Button Classes="compact" Content="Touch" Command="{Binding SelectedRadarObject.TouchCommand}" Margin="0,0,6,6" />
+                      <Button Classes="compact" Content="Sit" Command="{Binding SelectedRadarObject.SitCommand}" Margin="0,0,6,6" />
+                      <Button Classes="compact" Content="Pay" Command="{Binding SelectedRadarObject.PayCommand}" Margin="0,0,6,6" />
+                      <Button Classes="compact" Content="Take" Command="{Binding SelectedRadarObject.TakeCommand}" Margin="0,0,6,6" />
+                    </WrapPanel>
+                  </StackPanel>
+                  <Separator />
+                  <TextBlock Text="Movement" Classes="subheading" />
+                  <TextBlock Text="{Binding MovementModeText}" Classes="muted" />
+                  <WrapPanel Orientation="Horizontal">
+                    <Button Classes="compact" Content="Forward" Command="{Binding MoveForwardCommand}" Margin="0,0,6,6"
+                            AutomationProperties.Name="Step forward" />
+                    <Button Classes="compact" Content="Back" Command="{Binding MoveBackwardCommand}" Margin="0,0,6,6"
+                            AutomationProperties.Name="Step backward" />
+                    <Button Classes="compact" Content="Left" Command="{Binding MoveLeftCommand}" Margin="0,0,6,6"
+                            AutomationProperties.Name="Step left" />
+                    <Button Classes="compact" Content="Right" Command="{Binding MoveRightCommand}" Margin="0,0,6,6"
+                            AutomationProperties.Name="Step right" />
+                    <Button Classes="compact" Content="Turn left" Command="{Binding TurnLeftCommand}" Margin="0,0,6,6" />
+                    <Button Classes="compact" Content="Turn right" Command="{Binding TurnRightCommand}" Margin="0,0,6,6" />
+                    <Button Classes="compact" Content="Jump" Command="{Binding JumpCommand}" Margin="0,0,6,6" />
+                    <Button Classes="compact" Content="Fly / stop flying" Command="{Binding FlyCommand}" Margin="0,0,6,6" />
+                    <Button Classes="compact" Content="Run / walk" Command="{Binding RunCommand}" Margin="0,0,6,6" />
+                    <Button Classes="compact" Content="Stand" Command="{Binding StandCommand}" Margin="0,0,6,6" />
+                    <Button Classes="compact" Content="Sit on ground" Command="{Binding SitGroundCommand}" Margin="0,0,6,6" />
+                  </WrapPanel>
+                  <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
+                             AutomationProperties.LiveSetting="Polite" />
+
+                  <TextBlock Text="Local teleport (current region)" Classes="subheading" />
+                  <WrapPanel Orientation="Horizontal">
+                    <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox Text="{Binding LocalX, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                             AutomationProperties.Name="Local teleport X" />
+                    <TextBlock Text="Y" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox Text="{Binding LocalY, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                             AutomationProperties.Name="Local teleport Y" />
+                    <TextBlock Text="Z" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <TextBox Text="{Binding LocalZ, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                             AutomationProperties.Name="Local teleport Z" />
+                    <Button Classes="compact" Content="Teleport" Command="{Binding LocalTeleportCommand}"
+                            AutomationProperties.Name="Teleport within the region" />
+                  </WrapPanel>
+
+                  <TextBlock Text="Teleport to a region" Classes="subheading" />
+                  <TextBlock Text="Enter a region name, or Region/X/Y/Z, for example Sandbox Island/128/128/25."
+                             Classes="muted" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBox Text="{Binding TeleportDestination, Mode=TwoWay}"
+                             AutomationProperties.Name="Region teleport destination"
+                             AutomationProperties.HelpText="Region name, or region name followed by X, Y, and Z coordinates." />
+                    <Button Grid.Column="1" Classes="compact" Content="Teleport" Margin="8,0,0,0"
+                            Command="{Binding RegionTeleportCommand}" />
+                  </Grid>
+                  <Button Classes="compact" Content="Go home" Command="{Binding HomeCommand}"
+                          AutomationProperties.Name="Teleport home" />
+
+                  <Separator />
+                  <TextBlock Text="Diagnostics" Classes="subheading" />
+                  <TextBlock Text="{Binding SimStatsText}" TextWrapping="Wrap" Classes="muted" />
+                  <TextBlock Text="{Binding RegionEconomyText}" TextWrapping="Wrap" Classes="muted" />
+                  <TextBlock Text="{Binding ScriptControlsStatus}" TextWrapping="Wrap" Classes="muted" />
+                </StackPanel>
+              </ScrollViewer>
+            </TabItem>
+
+            <TabItem Header="Inventory" AutomationProperties.Name="Inventory panel">
+              <StackPanel Margin="8" Spacing="8">
+                <TextBlock Text="Inventory" Classes="heading" AutomationProperties.HeadingLevel="2" />
+                <TextBlock Text="Browse folders, read and edit notecards and scripts, wear items, attach objects, and rezz objects in the world."
+                           TextWrapping="Wrap"
+                           Classes="muted" />
+                <Button Content="Open inventory browser…"
+                        Command="{Binding ShowInventoryCommand}"
+                        AutomationProperties.Name="Open inventory browser"
+                        AutomationProperties.HelpText="Opens the full inventory window." />
+              </StackPanel>
+            </TabItem>
+          </TabControl>
+        </Border>
+
+        <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" />
+
+        <Grid Grid.Column="2" RowDefinitions="Auto,*,Auto" Margin="0,8,0,8">
+          <Border Grid.Row="0" Classes="panel" Padding="12,8" CornerRadius="8,8,0,0">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding ConversationHeader}" Classes="heading" AutomationProperties.HeadingLevel="2" />
+                <TextBlock Text="{Binding UnreadSummary}" Classes="muted" FontSize="12" />
+                <TextBox Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
+                         PlaceholderText="Find in transcript (Escape clears)"
+                         FontSize="12"
+                         Margin="0,2,0,0"
+                         AutomationProperties.Name="Find in transcript"
+                         AutomationProperties.HelpText="Filters the visible messages in the selected conversation. Escape clears the filter."
+                         KeyDown="OnTranscriptFilterKeyDown" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button Classes="compact" Content="Next unread" Command="{Binding NextUnreadCommand}" />
+                <Button Classes="compact" Content="Close tab" Command="{Binding CloseConversationCommand}" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <TabControl Grid.Row="1"
+                      ItemsSource="{Binding Conversations}"
+                      SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
+                      AutomationProperties.Name="Conversations"
+                      Margin="0,1">
+            <TabControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:ConversationViewModel">
+                <TextBlock Text="{Binding TabHeader}"
+                           AutomationProperties.Name="{Binding AccessibleTabName}"
+                           MaxWidth="220"
+                           TextTrimming="CharacterEllipsis" />
+              </DataTemplate>
+            </TabControl.ItemTemplate>
+            <TabControl.ContentTemplate>
+              <DataTemplate x:DataType="vm:ConversationViewModel">
+                <Grid RowDefinitions="*,Auto" Background="{DynamicResource ViewerChatBackground}">
+                  <TextBlock Grid.Row="0"
+                             Text="{Binding EmptyState}"
+                             IsVisible="{Binding IsEmpty}"
+                             Classes="muted"
+                             TextWrapping="Wrap"
+                             Margin="16"
+                             VerticalAlignment="Center"
+                             AutomationProperties.Name="Empty transcript" />
+                  <ListBox Grid.Row="0"
+                           x:Name="TranscriptList"
+                           ItemsSource="{Binding DisplayMessages}"
+                           Classes="chat"
+                           AutomationProperties.Name="{Binding TranscriptName}"
+                           AutomationProperties.HelpText="Use the arrow keys to read messages. Press Control Shift C to copy the whole transcript."
+                           Margin="1"
+                           ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                      <DataTemplate x:DataType="models:ChatMessage">
+                        <Border Background="{Binding MessageBackground}"
+                                BorderBrush="{Binding AccentBrush}"
+                                BorderThickness="3,0,0,0"
+                                CornerRadius="4"
+                                Padding="8,4"
+                                Margin="4,1,4,1">
+                          <TextBlock Text="{Binding DisplayText}"
+                                     Classes="chatText"
+                                     AutomationProperties.Name="{Binding AccessibleText}" />
+                        </Border>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                  <TextBlock Grid.Row="1"
+                             Text="{Binding TypingText}"
+                             IsVisible="{Binding HasTyping}"
+                             Classes="muted"
+                             AutomationProperties.LiveSetting="Polite"
+                             Margin="12,4"
+                             FontStyle="Italic" />
+                </Grid>
+              </DataTemplate>
+            </TabControl.ContentTemplate>
+          </TabControl>
+
+          <Border Grid.Row="2" Classes="panel" Padding="12" CornerRadius="0,0,8,8">
+            <StackPanel Spacing="6">
+              <TextBlock Text="{Binding InputLabel}" FontWeight="SemiBold" AutomationProperties.Name="Message destination" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox x:Name="Composer"
+                         Text="{Binding InputText, Mode=TwoWay}"
+                         AcceptsReturn="False"
+                         TextWrapping="Wrap"
+                         MinHeight="56"
+                         MaxHeight="140"
+                         VerticalContentAlignment="Top"
+                         AutomationProperties.Name="{Binding InputLabel}"
+                         AutomationProperties.HelpText="Type a message and press Enter to send. Start with a slash for commands. Press F1 for keyboard shortcuts."
+                         KeyDown="OnComposerKeyDown" />
+                <Button Grid.Column="1"
+                        Content="Send"
+                        Command="{Binding SendCommand}"
+                        IsDefault="True"
+                        Margin="8,0,0,0"
+                        MinWidth="90"
+                        VerticalAlignment="Stretch"
+                        AutomationProperties.Name="Send message"
+                        AutomationProperties.HelpText="Sends the typed message to the selected conversation." />
+              </Grid>
+              <TextBlock Text="Enter sends · Slash commands: /help · F8 focuses this box · F1 lists shortcuts"
+                         Classes="muted"
+                         FontSize="12"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <GridSplitter Grid.Column="3" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" />
+
+        <Border Grid.Column="4" Classes="panel" Margin="8" CornerRadius="8">
+          <DockPanel Margin="8">
+            <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
+              <TextBlock Text="Nearby people" Classes="heading" AutomationProperties.HeadingLevel="2" />
+              <TextBlock Text="{Binding NearbySummary}" Classes="muted" TextWrapping="Wrap" />
+              <TextBox Text="{Binding NearbyFilter, Mode=TwoWay}"
+                       PlaceholderText="Filter nearby people and objects"
+                       AutomationProperties.Name="Filter nearby people"
+                       AutomationProperties.HelpText="Shows only people and objects whose names or descriptions contain this text." />
+            </StackPanel>
+
+            <Expander DockPanel.Dock="Top"
+                      Header="Local map"
+                      IsExpanded="True"
+                      Margin="0,0,0,8"
+                      AutomationProperties.Name="Local map">
+              <StackPanel Spacing="4">
+                <Border CornerRadius="6" ClipToBounds="True" Height="200">
+                  <controls:MapTileView Height="200"
+                                        TileService="{Binding MapTiles}"
+                                        CenterRegionX="{Binding SelfMapRegionX}"
+                                        CenterRegionY="{Binding SelfMapRegionY}"
+                                        Zoom="1"
+                                        Dots="{Binding MapDots}"
+                                        Labels="{Binding MapLabels}"
+                                        ShowDots="True"
+                                        ShowLabels="False"
+                                        IsInteractive="False"
+                                        AutomationProperties.Name="Local map showing you and nearby avatars" />
+                </Border>
+                <TextBlock Text="{Binding LocalMapSummary}"
+                           Classes="muted"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="Green: you · Blue: friend · Amber: another resident"
+                           Classes="muted"
+                           FontSize="10"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+            </Expander>
+
+            <Expander DockPanel.Dock="Bottom"
+                      Header="Nearby objects"
+                      IsExpanded="False"
+                      Margin="0,8,0,0"
+                      AutomationProperties.Name="Nearby objects">
+              <ListBox ItemsSource="{Binding FilteredNearbyObjects}"
+                       Classes="roster"
+                       Height="220"
+                       AutomationProperties.Name="Nearby objects"
+                       AutomationProperties.HelpText="Objects observed in this region. Select one and use Details or Sit.">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RadarObjectViewModel">
+                    <Grid ColumnDefinitions="*,Auto">
+                      <StackPanel Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                        <Button Classes="compact" Content="Details" Command="{Binding DetailsCommand}"
+                                AutomationProperties.Name="{Binding DisplayName, StringFormat='Details for {0}'}" />
+                        <Button Classes="compact" Content="Sit" Command="{Binding SitCommand}"
+                                AutomationProperties.Name="{Binding DisplayName, StringFormat='Sit on {0}'}" />
+                      </StackPanel>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Expander>
+
+            <ListBox ItemsSource="{Binding FilteredNearbyAvatars}"
+                     Classes="roster"
+                     AutomationProperties.Name="Nearby people"
+                     AutomationProperties.HelpText="People currently tracked in this region. Start an instant message or open a profile.">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:RadarAvatarViewModel">
+                  <Grid ColumnDefinitions="Auto,*">
+                    <Border Width="38"
+                            Height="38"
+                            CornerRadius="19"
+                            Background="{Binding InitialBrush}"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Top">
+                      <TextBlock Text="{Binding Initial}"
+                                 Foreground="White"
+                                 FontWeight="Bold"
+                                 FontSize="16"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 AutomationProperties.AccessibilityView="Raw" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="2">
+                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" />
+                      <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+                        <Button Classes="compact" Content="Chat" Command="{Binding InstantMessageCommand}" Margin="0,0,4,0"
+                                AutomationProperties.Name="{Binding Name, StringFormat='Chat with {0}'}" />
+                        <Button Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
+                                AutomationProperties.Name="{Binding Name, StringFormat='Profile of {0}'}" />
+                      </WrapPanel>
+                    </StackPanel>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Border>
+      </Grid>
+    </Grid>
+  </DockPanel>
+</Window>

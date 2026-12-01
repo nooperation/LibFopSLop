@@ -1,0 +1,441 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Numerics;
+using System.ComponentModel;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public sealed class MapRegionRow
+    {
+        public MapRegionRow(MapRegion region)
+        {
+            Region = region;
+        }
+
+        public MapRegion Region { get; }
+        public string Name => string.IsNullOrWhiteSpace(Region.Name) ? "(unnamed region)" : Region.Name;
+        public string Coordinates => $"{Region.X}, {Region.Y}";
+        public string Maturity => Region.Access switch
+        {
+            13 => "PG",
+            21 => "Mature",
+            42 => "Adult",
+            _ => "Unknown maturity",
+        };
+
+        public string Agents => Region.Agents == 0 ? "No agents" : $"{Region.Agents} agents";
+        public string AccessibleName => $"{Name}, grid {Coordinates}, {Maturity}, {Agents}";
+    }
+
+    /// <summary>Region map browsing and teleporting.</summary>
+    public sealed class MapViewModel : ObservableObject
+    {
+        private readonly MainViewModel _owner;
+        private MapRegionRow? _selectedRegion;
+        private string _searchText = string.Empty;
+        private string _status = "Loading map…";
+        private string _errorMessage = string.Empty;
+        private bool _isBusy;
+        private string _targetX = "128";
+        private string _targetY = "128";
+        private string _targetZ = "25";
+        private IReadOnlyList<MapLabel> _mapLabels = Array.Empty<MapLabel>();
+        private IReadOnlyList<MapDot> _mapDots;
+        private double _centerRegionX;
+        private double _centerRegionY;
+        private int _zoomLevel = 2;
+        private int _targetRegionX;
+        private int _targetRegionY;
+
+        public MapViewModel(MainViewModel owner)
+        {
+            _owner = owner;
+            _mapDots = owner.MapDots;
+            RefreshCommand = new AsyncRelayCommand(LoadAroundCurrentRegionAsync, () => !IsBusy, ReportError);
+            FindCommand = new AsyncRelayCommand(FindRegionAsync, () => !IsBusy && SearchText.Trim().Length > 0, ReportError);
+            TeleportCommand = new AsyncRelayCommand(TeleportAsync, () => IsBusy == false, ReportError);
+            ZoomInCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel + 1), () => ZoomLevel < MapTileMath.MaximumZoom);
+            ZoomOutCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel - 1), () => ZoomLevel > MapTileMath.MinimumZoom);
+            CenterOnMeCommand = new RelayCommand(CenterOnSelf, () => _owner.SelfMapRegionX > 0 || _owner.SelfMapRegionY > 0);
+            PanLeftCommand = new RelayCommand(() => CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX - PanStep));
+            PanRightCommand = new RelayCommand(() => CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX + PanStep));
+            PanUpCommand = new RelayCommand(() => CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + PanStep));
+            PanDownCommand = new RelayCommand(() => CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY - PanStep));
+            _owner.PropertyChanged += OnOwnerPropertyChanged;
+        }
+
+        private double PanStep => Math.Max(1, MapTileMath.TileRegions(ZoomLevel));
+
+        public MapTileService MapTiles => _owner.MapTiles;
+
+        public IReadOnlyList<MapDot> MapDots
+        {
+            get => _mapDots;
+            private set => SetProperty(ref _mapDots, value);
+        }
+
+        public IReadOnlyList<MapLabel> MapLabels
+        {
+            get => _mapLabels;
+            private set => SetProperty(ref _mapLabels, value);
+        }
+
+        public double CenterRegionX
+        {
+            get => _centerRegionX;
+            set
+            {
+                if (SetProperty(ref _centerRegionX, MapTileMath.ClampRegionCoordinate(value)))
+                {
+                    OnPropertyChanged(nameof(MapSummary));
+                }
+            }
+        }
+
+        public double CenterRegionY
+        {
+            get => _centerRegionY;
+            set
+            {
+                if (SetProperty(ref _centerRegionY, MapTileMath.ClampRegionCoordinate(value)))
+                {
+                    OnPropertyChanged(nameof(MapSummary));
+                }
+            }
+        }
+
+        public int ZoomLevel
+        {
+            get => _zoomLevel;
+            set
+            {
+                var next = MapTileMath.ClampZoom(value);
+                if (SetProperty(ref _zoomLevel, next))
+                {
+                    OnPropertyChanged(nameof(ZoomText));
+                    OnPropertyChanged(nameof(MapSummary));
+                    ZoomInCommand.RaiseCanExecuteChanged();
+                    ZoomOutCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string ZoomText => $"Zoom {ZoomLevel} of {MapTileMath.MaximumZoom}";
+
+        public string MapSummary => $"{SelectedSummary} {ZoomText}. {MapDots.Count} dots. Drag to pan or use the arrow buttons; use the mouse wheel or plus and minus to zoom.";
+
+        public RelayCommand ZoomInCommand { get; }
+        public RelayCommand ZoomOutCommand { get; }
+        public RelayCommand CenterOnMeCommand { get; }
+        public RelayCommand PanLeftCommand { get; }
+        public RelayCommand PanRightCommand { get; }
+        public RelayCommand PanUpCommand { get; }
+        public RelayCommand PanDownCommand { get; }
+
+        public ObservableCollection<MapRegionRow> Regions { get; } = [];
+
+        public MapRegionRow? SelectedRegion
+        {
+            get => _selectedRegion;
+            set
+            {
+                if (SetProperty(ref _selectedRegion, value))
+                {
+                    if (value is not null)
+                    {
+                        _targetRegionX = value.Region.X;
+                        _targetRegionY = value.Region.Y;
+                    }
+
+                    OnPropertyChanged(nameof(SelectedSummary));
+                    OnPropertyChanged(nameof(MapSummary));
+                    TeleportCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string SelectedSummary => SelectedRegion is null
+            ? "No region selected."
+            : $"{SelectedRegion.Name}, grid {SelectedRegion.Coordinates}, {SelectedRegion.Maturity}, {SelectedRegion.Agents}.";
+
+        public string SearchText
+        {
+            get => _searchText;
+            set
+            {
+                if (SetProperty(ref _searchText, value))
+                {
+                    FindCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string Status
+        {
+            get => _status;
+            private set => SetProperty(ref _status, value);
+        }
+
+        public string ErrorMessage
+        {
+            get => _errorMessage;
+            private set
+            {
+                if (SetProperty(ref _errorMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasError));
+                }
+            }
+        }
+
+        public bool HasError => ErrorMessage.Length > 0;
+
+        public bool IsBusy
+        {
+            get => _isBusy;
+            private set
+            {
+                if (SetProperty(ref _isBusy, value))
+                {
+                    RefreshCommand.RaiseCanExecuteChanged();
+                    FindCommand.RaiseCanExecuteChanged();
+                    TeleportCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string TargetX
+        {
+            get => _targetX;
+            set => SetProperty(ref _targetX, value);
+        }
+
+        public string TargetY
+        {
+            get => _targetY;
+            set => SetProperty(ref _targetY, value);
+        }
+
+        public string TargetZ
+        {
+            get => _targetZ;
+            set => SetProperty(ref _targetZ, value);
+        }
+
+        public AsyncRelayCommand RefreshCommand { get; }
+        public AsyncRelayCommand FindCommand { get; }
+        public AsyncRelayCommand TeleportCommand { get; }
+
+        private void OnOwnerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(MainViewModel.MapDots))
+            {
+                MapDots = _owner.MapDots;
+                OnPropertyChanged(nameof(MapSummary));
+                CenterOnMeCommand.RaiseCanExecuteChanged();
+            }
+        }
+
+        private void CenterOnSelf()
+        {
+            if (_owner.SelfMapRegionX <= 0 && _owner.SelfMapRegionY <= 0)
+            {
+                return;
+            }
+
+            CenterRegionX = _owner.SelfMapRegionX;
+            CenterRegionY = _owner.SelfMapRegionY;
+            Status = "Centred the map on your avatar.";
+        }
+
+        public void SelectMapPoint(double regionX, double regionY)
+        {
+            var gridX = (int)Math.Floor(regionX);
+            var gridY = (int)Math.Floor(regionY);
+            var row = Regions.FirstOrDefault(candidate => candidate.Region.X == gridX && candidate.Region.Y == gridY);
+            if (row is not null)
+            {
+                SelectedRegion = row;
+            }
+
+            _targetRegionX = gridX;
+            _targetRegionY = gridY;
+            TargetX = ((regionX - gridX) * 256).ToString("0", CultureInfo.InvariantCulture);
+            TargetY = ((regionY - gridY) * 256).ToString("0", CultureInfo.InvariantCulture);
+            Status = row is null
+                ? $"Selected map point {gridX}, {gridY}."
+                : $"Selected {row.Name} at {TargetX}, {TargetY}.";
+        }
+
+        public async Task LoadAroundCurrentRegionAsync()
+        {
+            var client = _owner.Client;
+            if (client is null)
+            {
+                Status = "Sign in to Second Life first.";
+                return;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            Status = "Loading nearby map regions…";
+            try
+            {
+                var current = client.Regions.Current;
+                if (current is null)
+                {
+                    Status = "The current region is not known yet.";
+                    return;
+                }
+
+                var gridX = (int)((current.Handle >> 32) / 256);
+                var gridY = (int)((current.Handle & 0xFFFF_FFFF) / 256);
+                var minX = (ushort)Math.Max(0, gridX - 6);
+                var minY = (ushort)Math.Max(0, gridY - 6);
+                var maxX = (ushort)Math.Min(ushort.MaxValue, gridX + 6);
+                var maxY = (ushort)Math.Min(ushort.MaxValue, gridY + 6);
+                var regions = (await client.Map.GetRegionsAsync(minX, minY, maxX, maxY, _owner.SessionToken).ConfigureAwait(true)).ToList();
+                if (regions.All(region => region.X != gridX || region.Y != gridY))
+                {
+                    try
+                    {
+                        var currentRegion = await client.Map.GetRegionAsync(current.Name, _owner.SessionToken).ConfigureAwait(true);
+                        regions.Add(currentRegion);
+                    }
+                    catch (Exception)
+                    {
+                        // The square query still gives a useful map even when the current region lookup fails.
+                    }
+                }
+
+                Regions.Clear();
+                foreach (var region in regions.OrderBy(region => Math.Abs(region.X - gridX) + Math.Abs(region.Y - gridY)))
+                {
+                    Regions.Add(new MapRegionRow(region));
+                }
+
+                MapLabels = Regions
+                    .Select(row => new MapLabel(row.Region.X, row.Region.Y, row.Name))
+                    .ToArray();
+                CenterRegionX = gridX + 0.5;
+                CenterRegionY = gridY + 0.5;
+                SelectedRegion = Regions.FirstOrDefault(row =>
+                    string.Equals(row.Name, current.Name, StringComparison.CurrentCultureIgnoreCase))
+                    ?? Regions.FirstOrDefault();
+                Status = $"{Regions.Count} regions loaded around {current.Name}.";
+                _owner.Announcer.Announce($"{Regions.Count} map regions loaded.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "The map could not be loaded.";
+                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private async Task FindRegionAsync()
+        {
+            var client = _owner.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            Status = $"Looking up {SearchText}…";
+            try
+            {
+                var region = await client.Map.GetRegionAsync(SearchText.Trim(), _owner.SessionToken).ConfigureAwait(true);
+                var existing = Regions.FirstOrDefault(row => row.Region.X == region.X && row.Region.Y == region.Y);
+                if (existing is null)
+                {
+                    existing = new MapRegionRow(region);
+                    Regions.Insert(0, existing);
+                }
+
+                MapLabels = Regions
+                    .Select(row => new MapLabel(row.Region.X, row.Region.Y, row.Name))
+                    .ToArray();
+                CenterRegionX = region.X + 0.5;
+                CenterRegionY = region.Y + 0.5;
+                SelectedRegion = existing;
+                Status = $"{region.Name} is at grid {region.X}, {region.Y}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "The region was not found.";
+                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private async Task TeleportAsync()
+        {
+            var client = _owner.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            if (!float.TryParse(TargetX, NumberStyles.Float, CultureInfo.InvariantCulture, out var x)
+                || !float.TryParse(TargetY, NumberStyles.Float, CultureInfo.InvariantCulture, out var y)
+                || !float.TryParse(TargetZ, NumberStyles.Float, CultureInfo.InvariantCulture, out var z)
+                || x is < 0 or >= 256 || y is < 0 or >= 256 || z < 0)
+            {
+                ErrorMessage = "Enter numeric X and Y between 0 and 256, and a non-negative Z.";
+                return;
+            }
+
+            var targetX = _targetRegionX;
+            var targetY = _targetRegionY;
+            if (targetX == 0 && targetY == 0 && SelectedRegion is { } selected)
+            {
+                targetX = selected.Region.X;
+                targetY = selected.Region.Y;
+            }
+
+            var targetRow = Regions.FirstOrDefault(row => row.Region.X == targetX && row.Region.Y == targetY);
+            var targetName = targetRow?.Name ?? $"{targetX}, {targetY}";
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            Status = $"Teleporting to {targetName}…";
+            try
+            {
+                var handle = RegionsClient.HandleFromGlobal(targetX * 256.0, targetY * 256.0);
+                var entered = await client.Teleport
+                    .ToRegionAsync(handle, new Vector3(x, y, z), Vector3.UnitX, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                Status = $"Arrived in {entered.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "Teleport failed.";
+                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private void ReportError(Exception exception)
+        {
+            ErrorMessage = ErrorText.Describe(exception);
+        }
+    }
+}

@@ -1,0 +1,819 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Avalonia.Views;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia;
+
+public partial class MainWindow : Window
+{
+    private readonly HashSet<ConversationViewModel> _hookedConversations = [];
+    private readonly Queue<Func<Task>> _interactionQueue = new();
+    private MainViewModel? _viewModel;
+    private bool _allowClose;
+    private bool _interactionRunning;
+    private readonly Dictionary<Guid, ScriptDialogWindow> _scriptDialogWindows = [];
+    private readonly Dictionary<Guid, ScriptPermissionWindow> _scriptPermissionWindows = [];
+    private InventoryWindow? _inventoryWindow;
+    private MapWindow? _mapWindow;
+    private SearchWindow? _searchWindow;
+    private UploadWindow? _uploadWindow;
+    private MutesWindow? _mutesWindow;
+    private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
+
+    public MainWindow()
+    {
+        InitializeComponent();
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (DataContext is MainViewModel viewModel && !ReferenceEquals(_viewModel, viewModel))
+        {
+            Attach(viewModel);
+        }
+    }
+
+    private void Attach(MainViewModel viewModel)
+    {
+        _viewModel = viewModel;
+        viewModel.FocusComposerRequested += OnFocusComposerRequested;
+        viewModel.CopyTranscriptRequested += OnCopyTranscriptRequested;
+        viewModel.TranscriptCopied += OnTranscriptCopied;
+        viewModel.ShortcutsRequested += OnShortcutsRequested;
+        viewModel.AboutRequested += OnAboutRequested;
+        viewModel.PreferencesRequested += OnPreferencesRequested;
+        viewModel.ScrollToLatest += OnScrollToLatest;
+        viewModel.ConfirmAsync = ShowConfirmAsync;
+        viewModel.ExitRequested += (_, _) => Close();
+        viewModel.ResidentProfileRequested += OnResidentProfileRequested;
+        viewModel.FriendRightsRequested += OnFriendRightsRequested;
+        viewModel.InventoryRequested += OnInventoryRequested;
+        viewModel.MapRequested += OnMapRequested;
+        viewModel.SearchRequested += OnSearchRequested;
+        viewModel.MutesRequested += OnMutesRequested;
+        viewModel.UploadRequested += OnUploadRequested;
+        viewModel.AddFriendRequested += OnAddFriendRequested;
+        viewModel.GroupInfoRequested += OnGroupInfoRequested;
+        viewModel.GroupNoticesRequested += OnGroupNoticesRequested;
+        viewModel.PayRequested += OnPayRequested;
+        viewModel.ScriptDialogReceived += OnScriptDialogReceived;
+        viewModel.ScriptDialogClosed += OnScriptDialogClosed;
+        viewModel.ScriptPermissionReceived += OnScriptPermissionReceived;
+        viewModel.ScriptPermissionClosed += OnScriptPermissionClosed;
+        viewModel.FriendshipOfferReceived += OnFriendshipOfferReceived;
+        viewModel.GroupInvitationReceived += OnGroupInvitationReceived;
+        viewModel.InventoryOfferReceived += OnInventoryOfferReceived;
+        viewModel.CallingCardOfferReceived += OnCallingCardOfferReceived;
+        viewModel.ConferenceInvitationReceived += OnConferenceInvitationReceived;
+        viewModel.TeleportOfferReceived += OnTeleportOfferReceived;
+        viewModel.SimulatorAlertReceived += OnSimulatorAlertReceived;
+        viewModel.LoadUrlReceived += OnLoadUrlReceived;
+        viewModel.UrlFloaterReceived += OnUrlFloaterReceived;
+        viewModel.Conversations.CollectionChanged += OnConversationsChanged;
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
+
+        foreach (var conversation in viewModel.Conversations)
+        {
+            HookConversation(conversation);
+        }
+
+        // A maximized window can persist a width larger than the current working area. Clamp the
+        // restored size and centre it so the nearby column never starts off-screen.
+        var screen = Screens.Primary;
+        var screenScale = screen?.Scaling ?? 1;
+        var availableWidth = screen is null
+            ? viewModel.Settings.WindowWidth
+            : Math.Max(760, screen.WorkingArea.Width / screenScale - 48);
+        var availableHeight = screen is null
+            ? viewModel.Settings.WindowHeight
+            : Math.Max(480, screen.WorkingArea.Height / screenScale - 48);
+        Width = Math.Clamp(viewModel.Settings.WindowWidth, 760, availableWidth);
+        Height = Math.Clamp(viewModel.Settings.WindowHeight, 480, availableHeight);
+        Opened += (_, _) =>
+        {
+            if (viewModel.ShowLogin == true)
+            {
+                var login = this.FindControl<LoginView>("LoginView");
+                login?.FocusFirstField();
+            }
+        };
+    }
+
+    private void OnConversationsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.NewItems is not null)
+        {
+            foreach (ConversationViewModel conversation in e.NewItems)
+            {
+                HookConversation(conversation);
+            }
+        }
+
+        if (e.OldItems is not null)
+        {
+            foreach (ConversationViewModel conversation in e.OldItems)
+            {
+                conversation.DisplayMessages.CollectionChanged -= OnMessagesChanged;
+                _hookedConversations.Remove(conversation);
+            }
+        }
+    }
+
+    private void HookConversation(ConversationViewModel conversation)
+    {
+        if (_hookedConversations.Add(conversation))
+        {
+            conversation.DisplayMessages.CollectionChanged += OnMessagesChanged;
+        }
+    }
+
+    private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (sender is ConversationViewModel conversation)
+        {
+            ScrollConversationToEnd(conversation);
+        }
+    }
+
+    private void OnScrollToLatest(object? sender, ConversationViewModel conversation)
+    {
+        ScrollConversationToEnd(conversation);
+    }
+
+    private void ScrollConversationToEnd(ConversationViewModel conversation)
+    {
+        if (_viewModel is not { } viewModel || !viewModel.Settings.AutoScrollTranscript || conversation.DisplayMessages.Count == 0)
+        {
+            return;
+        }
+
+        void ScrollNow()
+        {
+            var list = this.GetVisualDescendants()
+                .OfType<ListBox>()
+                .FirstOrDefault(candidate => ReferenceEquals(candidate.DataContext, conversation));
+            if (list is null || conversation.DisplayMessages.Count == 0)
+            {
+                return;
+            }
+
+            list.ScrollIntoView(conversation.DisplayMessages[^1]);
+            var scrollViewer = list.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+            scrollViewer?.ScrollToEnd();
+        }
+
+        Dispatcher.UIThread.Post(ScrollNow, DispatcherPriority.Background);
+        // The first post can run before the tab's item container is realized; retry once after layout.
+        DispatcherTimer.RunOnce(ScrollNow, TimeSpan.FromMilliseconds(150));
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.SelectedConversation)
+            && _viewModel?.SelectedConversation is { } conversation)
+        {
+            ScrollConversationToEnd(conversation);
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.State) && _viewModel is { } viewModel)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (viewModel.IsConnected == true)
+                {
+                    Composer.Focus();
+                }
+                else if (viewModel.ShowLogin == true)
+                {
+                    this.FindControl<LoginView>("LoginView")?.FocusFirstField();
+                }
+            }, DispatcherPriority.Background);
+        }
+    }
+
+    private void OnFocusComposerRequested(object? sender, EventArgs e)
+    {
+        Composer.Focus();
+        Composer.CaretIndex = Composer.Text?.Length ?? 0;
+    }
+
+    private async void OnCopyTranscriptRequested(object? sender, string text)
+    {
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null)
+        {
+            _viewModel?.Announcer.Announce("The clipboard is not available.", AnnouncementPriority.Assertive);
+            return;
+        }
+
+        try
+        {
+            await clipboard.SetTextAsync(text);
+            _viewModel?.Announcer.Announce("Transcript copied to the clipboard.", AnnouncementPriority.Polite);
+        }
+        catch (Exception exception)
+        {
+            _viewModel?.Announcer.Announce($"Could not copy the transcript: {exception.Message}", AnnouncementPriority.Assertive);
+        }
+    }
+
+    private void OnTranscriptCopied(object? sender, string message)
+    {
+        _viewModel?.Announcer.Announce(message, AnnouncementPriority.Polite);
+    }
+
+    private void OnShortcutsRequested(object? sender, EventArgs e)
+    {
+        // Menu commands fire while the menu popup is still closing; open dialogs after it settles.
+        Dispatcher.UIThread.Post(() =>
+        {
+            var window = new ShortcutsWindow();
+            window.Show(this);
+        }, DispatcherPriority.Background);
+    }
+
+    private void OnAboutRequested(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            var window = new AboutWindow();
+            window.ShowDialog(this);
+        }, DispatcherPriority.Background);
+    }
+
+    private void OnPreferencesRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            var window = new PreferencesWindow(_viewModel);
+            window.ShowDialog(this);
+        }, DispatcherPriority.Background);
+    }
+
+    private async Task<bool> ShowConfirmAsync(string title, string message)
+    {
+        var window = new ConfirmWindow(title, message);
+        return await window.ShowDialog<bool>(this);
+    }
+
+    private void OnTranscriptFilterKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _viewModel?.SelectedConversation is { } conversation)
+        {
+            conversation.FilterText = string.Empty;
+            e.Handled = true;
+        }
+    }
+
+    private void OnComposerKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            return;
+        }
+
+        if (_viewModel?.SendCommand.CanExecute(null) == true)
+        {
+            _viewModel.SendCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnWindowActivated(object? sender, EventArgs e)
+    {
+        _viewModel?.SetWindowActive(true);
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        _viewModel?.SetWindowActive(false);
+    }
+
+    private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_allowClose || _viewModel is null)
+        {
+            return;
+        }
+
+        e.Cancel = true;
+        _viewModel.Settings.WindowWidth = Math.Max(760, Bounds.Width);
+        _viewModel.Settings.WindowHeight = Math.Max(480, Bounds.Height);
+        _viewModel.Settings.Save();
+        try
+        {
+            await _viewModel.DisposeAsync();
+        }
+        catch (Exception)
+        {
+        }
+
+        _allowClose = true;
+        Close();
+    }
+
+    private void OnExitClick(object? sender, EventArgs e)
+    {
+        Close();
+    }
+
+    private void EnqueueInteraction(Func<Task> show)
+    {
+        _interactionQueue.Enqueue(show);
+        if (_interactionRunning)
+        {
+            return;
+        }
+
+        _interactionRunning = true;
+        _ = ProcessInteractionsAsync();
+    }
+
+    private async Task ProcessInteractionsAsync()
+    {
+        try
+        {
+            while (_interactionQueue.TryDequeue(out var next))
+            {
+                try
+                {
+                    await next();
+                }
+                catch (Exception exception)
+                {
+                    _viewModel?.Announcer.Announce($"A notification could not be shown: {exception.Message}", AnnouncementPriority.Assertive);
+                }
+            }
+        }
+        finally
+        {
+            _interactionRunning = false;
+        }
+    }
+
+    private async Task<bool> ShowOfferAsync(
+        string title,
+        string heading,
+        string message,
+        string sender = "",
+        string acceptLabel = "Accept",
+        string declineLabel = "Decline",
+        bool showAccept = true,
+        bool showDecline = true)
+    {
+        var window = new OfferWindow(title, heading, message, sender, acceptLabel, declineLabel, showAccept, showDecline);
+        return await window.ShowDialog<bool>(this);
+    }
+
+    private void OnScriptDialogReceived(object? sender, ScriptDialogRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var window = new ScriptDialogWindow(_viewModel, request);
+        _scriptDialogWindows[request.Id] = window;
+        window.Closed += (_, _) => _scriptDialogWindows.Remove(request.Id);
+        window.Show(this);
+    }
+
+    private void OnScriptDialogClosed(object? sender, Guid requestId)
+    {
+        if (_scriptDialogWindows.Remove(requestId, out var window))
+        {
+            window.CloseBecauseClosedOnServer();
+        }
+    }
+
+    private void OnScriptPermissionReceived(object? sender, ScriptPermissionRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var window = new ScriptPermissionWindow(_viewModel, request);
+        _scriptPermissionWindows[request.Id] = window;
+        window.Closed += (_, _) => _scriptPermissionWindows.Remove(request.Id);
+        window.Show(this);
+    }
+
+    private void OnScriptPermissionClosed(object? sender, Guid requestId)
+    {
+        if (_scriptPermissionWindows.Remove(requestId, out var window))
+        {
+            window.CloseBecauseClosedOnServer();
+        }
+    }
+
+    private void OnResidentProfileRequested(object? sender, MainViewModel.ProfileRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var window = new ProfileWindow(_viewModel, request.AgentId, request.Name);
+        window.Show(this);
+    }
+
+    private void OnFriendRightsRequested(object? sender, FriendViewModel friend)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            var window = new FriendRightsWindow(_viewModel, friend);
+            window.ShowDialog(this);
+        }, DispatcherPriority.Background);
+    }
+
+    private void OnInventoryRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_inventoryWindow is not null)
+        {
+            _inventoryWindow.Activate();
+            return;
+        }
+
+        _inventoryWindow = new InventoryWindow(_viewModel);
+        _inventoryWindow.Closed += (_, _) => _inventoryWindow = null;
+        _inventoryWindow.Show(this);
+    }
+
+    private void OnMapRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_mapWindow is not null)
+        {
+            _mapWindow.Activate();
+            return;
+        }
+
+        _mapWindow = new MapWindow(_viewModel);
+        _mapWindow.Closed += (_, _) => _mapWindow = null;
+        _mapWindow.Show(this);
+    }
+
+    private void OnSearchRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_searchWindow is not null)
+        {
+            _searchWindow.Activate();
+            return;
+        }
+
+        _searchWindow = new SearchWindow(_viewModel);
+        _searchWindow.Closed += (_, _) => _searchWindow = null;
+        _searchWindow.Show(this);
+    }
+
+    private async void OnAddFriendRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var name = await new TextPromptWindow(
+            "Add friend",
+            "Resident name (First Last)").ShowDialog<string?>(this);
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            await _viewModel.OfferFriendshipByNameAsync(name);
+        }
+    }
+
+    private void OnMutesRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_mutesWindow is not null)
+        {
+            _mutesWindow.Activate();
+            return;
+        }
+
+        _mutesWindow = new MutesWindow(_viewModel);
+        _mutesWindow.Closed += (_, _) => _mutesWindow = null;
+        _mutesWindow.Show(this);
+    }
+
+    private void OnUploadRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_uploadWindow is not null)
+        {
+            _uploadWindow.Activate();
+            return;
+        }
+
+        _uploadWindow = new UploadWindow(_viewModel);
+        _uploadWindow.Closed += (_, _) => _uploadWindow = null;
+        _uploadWindow.Show(this);
+    }
+
+    private void OnGroupInfoRequested(object? sender, MainViewModel.GroupRequest request)
+    {
+        ShowGroupWindow(request, initialTab: 0);
+    }
+
+    private void OnGroupNoticesRequested(object? sender, MainViewModel.GroupRequest request)
+    {
+        ShowGroupWindow(request, initialTab: 2);
+    }
+
+    private void ShowGroupWindow(MainViewModel.GroupRequest request, int initialTab)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_groupWindows.TryGetValue(request.GroupId, out var existing))
+        {
+            existing.Activate();
+            existing.SelectTab(initialTab);
+            return;
+        }
+
+        var window = new GroupWindow(_viewModel, request.GroupId, request.Name, initialTab);
+        _groupWindows[request.GroupId] = window;
+        window.Closed += (_, _) => _groupWindows.Remove(request.GroupId);
+        window.Show(this);
+    }
+
+    private void OnPayRequested(object? sender, MainViewModel.PayRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var suggested = request.SuggestedAmount > 0
+                ? request.SuggestedAmount
+                : request.IsObject ? _viewModel.GetObjectPayPrice(request.TargetId) : 0;
+            var window = new PayWindow(request.TargetName, _viewModel.BalanceText, suggested);
+            var result = await window.ShowDialog<PayWindowResult?>(this);
+            if (result is not null)
+            {
+                await _viewModel.PayAsync(request, result.Amount, result.Description);
+            }
+        });
+    }
+
+    private void OnFriendshipOfferReceived(object? sender, FriendshipOfferEvent offer)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var accept = await ShowOfferAsync(
+                "Friendship offer",
+                $"{offer.SenderName} wants to be your friend",
+                string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
+                offer.IsOffline ? "This offer was delivered offline." : string.Empty);
+            await _viewModel.RespondToFriendshipOfferAsync(offer, accept);
+        });
+    }
+
+    private void OnGroupInvitationReceived(object? sender, GroupInvitationEvent invitation)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var payable = invitation.Fee > 0;
+            var message = (string.IsNullOrWhiteSpace(invitation.Text) ? "You are invited to join a group." : invitation.Text)
+                + (payable
+                    ? $"\n\nJoining costs L${invitation.Fee}. Paid group invitations cannot be accepted by this viewer; decline and join through the official viewer if you want to pay."
+                    : "\n\nJoining is free.");
+            var accept = await ShowOfferAsync(
+                "Group invitation",
+                $"{invitation.SenderName} invites you to a group",
+                message,
+                showAccept: !payable,
+                acceptLabel: "Join group");
+            await _viewModel.RespondToGroupInvitationAsync(invitation, accept);
+        });
+    }
+
+    private void OnInventoryOfferReceived(object? sender, InventoryOfferEvent offer)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var accept = await ShowOfferAsync(
+                "Inventory offer",
+                $"{offer.SenderName} offers you an item",
+                string.IsNullOrWhiteSpace(offer.Text) ? "An inventory item was offered." : offer.Text,
+                $"Asset type {offer.AssetType}. Accept to move it into your inventory.",
+                acceptLabel: "Accept into inventory");
+            await _viewModel.RespondToInventoryOfferAsync(offer, accept);
+        });
+    }
+
+    private void OnCallingCardOfferReceived(object? sender, CallingCardOfferedEvent offer)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var name = string.IsNullOrWhiteSpace(offer.SourceName) ? "A resident" : offer.SourceName;
+            var accept = await ShowOfferAsync(
+                "Calling card",
+                $"{name} offers you a calling card",
+                "Accepting adds the calling card to your inventory.",
+                acceptLabel: "Accept calling card");
+            await _viewModel.RespondToCallingCardAsync(offer, accept);
+        });
+    }
+
+    private void OnConferenceInvitationReceived(object? sender, ConferenceInvitationEvent invitation)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var accept = await ShowOfferAsync(
+                "Conference invitation",
+                $"{invitation.SenderName} invites you to a conference",
+                string.IsNullOrWhiteSpace(invitation.InitialText) ? "Join the conference chat?" : invitation.InitialText,
+                acceptLabel: "Join conference");
+            if (accept)
+            {
+                await _viewModel.AcceptConferenceInvitationAsync(invitation);
+            }
+            else
+            {
+                await _viewModel.DeclineConferenceInvitationAsync(invitation);
+            }
+        });
+    }
+
+    private void OnTeleportOfferReceived(object? sender, TeleportMessageEvent offer)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        EnqueueInteraction(async () =>
+        {
+            var destination = offer.RegionPosition is { } position
+                ? $"Destination: {position.X:0}, {position.Y:0}, {position.Z:0}."
+                : string.Empty;
+            var accept = await ShowOfferAsync(
+                "Teleport offer",
+                $"{offer.SenderName} offers you a teleport",
+                string.IsNullOrWhiteSpace(offer.Text) ? destination : $"{offer.Text}\n\n{destination}",
+                offer.RequiresMaturityIncrease
+                    ? "This destination requires raising your maturity preference."
+                    : string.Empty,
+                acceptLabel: "Teleport now");
+            if (accept)
+            {
+                await _viewModel.AcceptTeleportOfferAsync(offer);
+            }
+            else
+            {
+                await _viewModel.DeclineTeleportOfferAsync(offer);
+            }
+        });
+    }
+
+    private void OnSimulatorAlertReceived(object? sender, SimulatorAlertEvent alert)
+    {
+        EnqueueInteraction(async () =>
+        {
+            await ShowOfferAsync(
+                "Region alert",
+                "The region sent an alert",
+                alert.Message,
+                showAccept: true,
+                showDecline: false,
+                acceptLabel: "OK");
+        });
+    }
+
+    private void OnLoadUrlReceived(object? sender, LoadUrlRequestedEvent request)
+    {
+        EnqueueInteraction(async () =>
+        {
+            var open = await ShowOfferAsync(
+                "Web page request",
+                $"{request.ObjectName} wants to open a web page",
+                $"{request.Message}\n\n{request.Url}",
+                "Only open this page if you trust the object's owner. Opening a page can reveal that you visited it.",
+                acceptLabel: "Open page",
+                declineLabel: "Not now");
+            if (open)
+            {
+                await OpenWebPageAsync(request.Url);
+            }
+        });
+    }
+
+    private void OnUrlFloaterReceived(object? sender, UrlFloaterRequestedEvent request)
+    {
+        EnqueueInteraction(async () =>
+        {
+            var open = await ShowOfferAsync(
+                "Web page request",
+                "The region wants to open a web page",
+                request.Url,
+                "Only open this page if you trust the region.",
+                acceptLabel: "Open page",
+                declineLabel: "Not now");
+            if (open)
+            {
+                await OpenWebPageAsync(request.Url);
+            }
+        });
+    }
+
+    private async Task OpenWebPageAsync(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            _viewModel?.Announcer.Announce("The requested web address is not a valid HTTP or HTTPS address.", AnnouncementPriority.Assertive);
+            return;
+        }
+
+        var launcher = TopLevel.GetTopLevel(this)?.Launcher;
+        if (launcher is null)
+        {
+            _viewModel?.Announcer.Announce("This platform cannot open a web browser from the viewer.", AnnouncementPriority.Assertive);
+            return;
+        }
+
+        try
+        {
+            await launcher.LaunchUriAsync(uri);
+            _viewModel?.Announcer.Announce("Opened the web page in the default browser.", AnnouncementPriority.Polite);
+        }
+        catch (Exception exception)
+        {
+            _viewModel?.Announcer.Announce($"Could not open the web page: {exception.Message}", AnnouncementPriority.Assertive);
+        }
+    }
+}

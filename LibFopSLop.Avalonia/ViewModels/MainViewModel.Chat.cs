@@ -1,0 +1,1070 @@
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public sealed partial class MainViewModel
+    {
+        private DateTimeOffset _nextTypingSignal = DateTimeOffset.MinValue;
+        private DateTimeOffset _typingStopAt = DateTimeOffset.MinValue;
+        private bool _typingSent;
+        private ConversationViewModel? _typingConversation;
+
+        private async Task SendCurrentAsync()
+        {
+            var text = InputText.Trim();
+            if (text.Length == 0 || !IsConnected)
+            {
+                return;
+            }
+
+            if (await TryHandleLocalCommandAsync(text))
+            {
+                InputText = string.Empty;
+                return;
+            }
+
+            var conversation = SelectedConversation ?? _nearbyConversation;
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var token = _sessionLifetime.Token;
+            await StopTypingAsync().ConfigureAwait(true);
+            try
+            {
+                var kind = ChatMessageKind.Nearby;
+                switch (conversation.Kind)
+                {
+                    case ConversationKind.Nearby:
+                        await client.Chat.SendNearbyAsync(text, token).ConfigureAwait(true);
+                        break;
+                    case ConversationKind.Direct:
+                        await client.Chat.SendDirectAsync(conversation.TargetId, text, token).ConfigureAwait(true);
+                        kind = ChatMessageKind.Direct;
+                        break;
+                    case ConversationKind.Group:
+                        await client.Groups.SendChatAsync(conversation.TargetId, text, token).ConfigureAwait(true);
+                        kind = ChatMessageKind.Group;
+                        break;
+                    case ConversationKind.Conference:
+                        await client.Chat.SendConferenceMessageAsync(conversation.TargetId, text, token).ConfigureAwait(true);
+                        kind = ChatMessageKind.Conference;
+                        break;
+                }
+
+                AddOwnMessage(conversation, text, kind);
+                conversation.Draft = string.Empty;
+                InputText = string.Empty;
+            }
+            catch (Exception exception)
+            {
+                var message = ErrorText.Describe(exception);
+                AddMessageTo(conversation, "System", Guid.Empty, message, ChatMessageKind.Error, markUnread: false, isOwn: false);
+                StatusDetail = message;
+                Announcer.Announce(message, AnnouncementPriority.Assertive);
+            }
+        }
+
+        private void AddOwnMessage(ConversationViewModel conversation, string text, ChatMessageKind kind)
+        {
+            var message = ChatMessage.Create(
+                DateTimeOffset.Now,
+                _selfId,
+                SelfName,
+                text,
+                kind,
+                isOwn: true,
+                _settings,
+                conversation.Title);
+            conversation.AddMessage(message, markUnread: false, isActive: true);
+            ChatLogService.Append(_settings, conversation.Title, message);
+            if (_settings.SpeakSentMessages == true)
+            {
+                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
+            }
+        }
+
+        private void AddMessageTo(
+            ConversationViewModel conversation,
+            string senderName,
+            Guid senderId,
+            string text,
+            ChatMessageKind kind,
+            bool markUnread,
+            bool isOwn,
+            bool updateTitleFromSender = false)
+        {
+            var message = ChatMessage.Create(
+                DateTimeOffset.Now,
+                senderId,
+                senderName,
+                text,
+                kind,
+                isOwn,
+                _settings,
+                conversation.Title);
+            var isActive = ReferenceEquals(conversation, SelectedConversation);
+            conversation.AddMessage(message, markUnread && !isActive, isActive, updateTitleFromSender);
+            ChatLogService.Append(_settings, conversation.Title, message);
+            ScrollToLatest?.Invoke(this, conversation);
+        }
+
+        public event EventHandler<ConversationViewModel>? ScrollToLatest;
+
+        private ConversationViewModel GetOrCreateDirectConversation(Guid senderId, string senderName, bool select)
+        {
+            var existing = Conversations.FirstOrDefault(conversation =>
+                conversation.Kind == ConversationKind.Direct && conversation.TargetId == senderId);
+            if (existing is not null)
+            {
+                if (existing.Title == "Unknown resident" && !string.IsNullOrWhiteSpace(senderName))
+                {
+                    existing.Title = senderName;
+                }
+
+                if (select == true)
+                {
+                    SelectedConversation = existing;
+                }
+
+                return existing;
+            }
+
+            var conversation = new ConversationViewModel(
+                ConversationKind.Direct,
+                senderId,
+                string.IsNullOrWhiteSpace(senderName) ? "Unknown resident" : senderName);
+            AddConversation(conversation, select);
+            return conversation;
+        }
+
+        private ConversationViewModel GetOrCreateGroupConversation(Guid groupId, bool select)
+        {
+            var existing = Conversations.FirstOrDefault(conversation =>
+                conversation.Kind == ConversationKind.Group && conversation.TargetId == groupId);
+            if (existing is not null)
+            {
+                if (select == true)
+                {
+                    SelectedConversation = existing;
+                }
+
+                return existing;
+            }
+
+            var title = _session.Client?.Names.FindCachedGroupName(groupId)?.Name ?? "Group";
+            var conversation = new ConversationViewModel(ConversationKind.Group, groupId, title);
+            AddConversation(conversation, select);
+            if (title == "Group")
+            {
+                _ = ResolveGroupTitleAsync(conversation, groupId);
+            }
+
+            return conversation;
+        }
+
+        private ConversationViewModel GetOrCreateConferenceConversation(Guid conferenceId, string? title, bool select)
+        {
+            var existing = Conversations.FirstOrDefault(conversation =>
+                conversation.Kind == ConversationKind.Conference && conversation.TargetId == conferenceId);
+            if (existing is not null)
+            {
+                if (select == true)
+                {
+                    SelectedConversation = existing;
+                }
+
+                return existing;
+            }
+
+            var conversation = new ConversationViewModel(
+                ConversationKind.Conference,
+                conferenceId,
+                string.IsNullOrWhiteSpace(title) ? "Conference" : title);
+            AddConversation(conversation, select);
+            return conversation;
+        }
+
+        private void AddConversation(ConversationViewModel conversation, bool select)
+        {
+            Conversations.Add(conversation);
+            conversation.PropertyChanged += OnConversationPropertyChanged;
+            if (select == true)
+            {
+                SelectedConversation = conversation;
+            }
+
+            OnPropertyChanged(nameof(HasUnreadConversations));
+            OnPropertyChanged(nameof(UnreadSummary));
+        }
+
+        private async Task ResolveGroupTitleAsync(ConversationViewModel conversation, Guid groupId)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var name = await client.Names.ResolveGroupNameAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
+                if (!string.IsNullOrWhiteSpace(name.Name) && conversation.Title == "Group")
+                {
+                    conversation.Title = name.Name;
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void HandleNearbyChat(NearbyChatEvent chat)
+        {
+            if (chat.Source == ChatSource.Agent && chat.SourceId == _selfId)
+            {
+                return;
+            }
+
+            var isSystem = chat.Source is ChatSource.System or ChatSource.Region or ChatSource.Teleport;
+            var kind = isSystem
+                ? ChatMessageKind.System
+                : chat.Kind switch
+                {
+                    NearbyChatKind.Whisper => ChatMessageKind.Whisper,
+                    NearbyChatKind.Shout => ChatMessageKind.Shout,
+                    NearbyChatKind.Debug or NearbyChatKind.Region => ChatMessageKind.System,
+                    _ => ChatMessageKind.Nearby,
+                };
+            var sender = isSystem
+                ? string.IsNullOrWhiteSpace(chat.SenderName) ? "System" : chat.SenderName
+                : string.IsNullOrWhiteSpace(chat.SenderName) ? "Object" : chat.SenderName;
+
+            AddMessageTo(
+                _nearbyConversation,
+                sender,
+                chat.SourceId,
+                chat.Text,
+                kind,
+                markUnread: true,
+                isOwn: false);
+
+            if (isSystem == true)
+            {
+                AnnounceSystemMessage(ChatMessage.Create(
+                    DateTimeOffset.Now, chat.SourceId, sender, chat.Text, kind, false, _settings));
+            }
+            else
+            {
+                AnnounceChatMessage(_nearbyConversation, sender, chat.SourceId, chat.Text, kind);
+            }
+        }
+
+        private void AnnounceChatMessage(
+            ConversationViewModel conversation,
+            string sender,
+            Guid senderId,
+            string text,
+            ChatMessageKind kind)
+        {
+            if (_settings.AnnounceChat == false)
+            {
+                return;
+            }
+
+            if (_settings.AnnounceOnlyWhenUnfocused && IsWindowActive)
+            {
+                return;
+            }
+
+            var message = ChatMessage.Create(DateTimeOffset.Now, senderId, sender, text, kind, false, _settings, conversation.Title);
+            Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
+        }
+
+        private void AnnounceSystemMessage(ChatMessage message, bool urgent = false)
+        {
+            if (_settings.AnnounceSystemMessages == false)
+            {
+                return;
+            }
+
+            if (urgent == false && _settings.AnnounceOnlyWhenUnfocused == true && IsWindowActive == true)
+            {
+                return;
+            }
+
+            Announcer.Announce(message.AccessibleText, urgent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+        }
+
+        private void HandleInstantMessage(InstantMessageReceivedEvent message)
+        {
+            if (message.SenderId == _selfId)
+            {
+                return;
+            }
+
+            var conversation = GetOrCreateDirectConversation(message.SenderId, message.SenderName, select: false);
+            var sender = message.IsOffline ? $"{message.SenderName} (offline)" : message.SenderName;
+            AddMessageTo(
+                conversation,
+                sender,
+                message.SenderId,
+                message.Text,
+                ChatMessageKind.Direct,
+                markUnread: true,
+                isOwn: false);
+
+            if (_settings.AnnounceInstantMessages == false)
+            {
+                return;
+            }
+
+            if (_settings.AnnounceOnlyWhenUnfocused && IsWindowActive)
+            {
+                return;
+            }
+
+            var chatMessage = ChatMessage.Create(
+                DateTimeOffset.Now,
+                message.SenderId,
+                sender,
+                message.Text,
+                ChatMessageKind.Direct,
+                false,
+                _settings);
+            Announcer.Announce(chatMessage.AccessibleText, AnnouncementPriority.Polite);
+        }
+
+        private void HandleGroupChat(GroupChatMessageEvent message)
+        {
+            if (message.SenderId == _selfId)
+            {
+                return;
+            }
+
+            var conversation = GetOrCreateGroupConversation(message.GroupId, select: false);
+            AddMessageTo(
+                conversation,
+                message.SenderName,
+                message.SenderId,
+                message.Text,
+                ChatMessageKind.Group,
+                markUnread: true,
+                isOwn: false);
+            AnnounceChatMessage(conversation, message.SenderName, message.SenderId, message.Text, ChatMessageKind.Group);
+        }
+
+        private void HandleConferenceMessage(ConferenceMessageReceivedEvent message)
+        {
+            if (message.SenderId == _selfId)
+            {
+                return;
+            }
+
+            var conversation = GetOrCreateConferenceConversation(message.ConferenceId, null, select: false);
+            AddMessageTo(
+                conversation,
+                message.SenderName,
+                message.SenderId,
+                message.Text,
+                ChatMessageKind.Conference,
+                markUnread: true,
+                isOwn: false);
+            AnnounceChatMessage(conversation, message.SenderName, message.SenderId, message.Text, ChatMessageKind.Conference);
+        }
+
+        private void HandleInstantMessageTyping(InstantMessageTypingEvent typing)
+        {
+            if (typing.SenderId == _selfId)
+            {
+                return;
+            }
+
+            var conversation = Conversations.FirstOrDefault(candidate =>
+                candidate.Kind == ConversationKind.Direct && candidate.TargetId == typing.SenderId);
+            if (conversation is null)
+            {
+                return;
+            }
+
+            conversation.SetTyping(typing.SenderName, typing.IsTyping);
+            if (typing.IsTyping && _settings.AnnounceTypingIndicators)
+            {
+                Announcer.Announce($"{typing.SenderName} is typing.", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void HandleNearbyTyping(NearbyChatTypingEvent typing)
+        {
+            if (typing.SourceId == _selfId)
+            {
+                return;
+            }
+
+            // Typing in nearby chat is only meaningful while the nearby tab is active.
+            if (typing.Typing && _settings.AnnounceTypingIndicators && ReferenceEquals(SelectedConversation, _nearbyConversation))
+            {
+                var name = _session.Client?.Names.FindCachedAgentName(typing.SourceId)?.FullName ?? "Someone nearby";
+                Announcer.Announce($"{name} is typing nearby.", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void QueueTypingSignal(string text)
+        {
+            if (IsConnected == false || _settings.SendTypingIndicators == false || SelectedConversation is null)
+            {
+                return;
+            }
+
+            var conversation = SelectedConversation;
+            if (conversation.Kind is ConversationKind.Group or ConversationKind.Conference)
+            {
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            if (string.IsNullOrEmpty(text))
+            {
+                _ = StopTypingAsync();
+                return;
+            }
+
+            _typingStopAt = now.AddSeconds(6);
+            if (now < _nextTypingSignal)
+            {
+                return;
+            }
+
+            _nextTypingSignal = now.AddSeconds(3);
+            _typingSent = true;
+            _typingConversation = conversation;
+            _ = SendTypingAsync(conversation, typing: true);
+        }
+
+        private async Task SendTypingAsync(ConversationViewModel conversation, bool typing)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (conversation.Kind == ConversationKind.Direct)
+                {
+                    await client.Chat.SetTypingAsync(conversation.TargetId, typing, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                else if (conversation.Kind == ConversationKind.Nearby)
+                {
+                    await client.Chat.SendTypingAsync(typing, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Typing indicators are best-effort.
+            }
+        }
+
+        private async Task StopTypingAsync()
+        {
+            if (_typingSent == false || _typingConversation is null)
+            {
+                return;
+            }
+
+            var conversation = _typingConversation;
+            _typingSent = false;
+            _typingConversation = null;
+            _nextTypingSignal = DateTimeOffset.MinValue;
+            _typingStopAt = DateTimeOffset.MinValue;
+            await SendTypingAsync(conversation, typing: false).ConfigureAwait(true);
+        }
+
+        private void ExpireTyping()
+        {
+            if (_typingSent && DateTimeOffset.UtcNow >= _typingStopAt)
+            {
+                _ = StopTypingAsync();
+            }
+        }
+
+        private async Task<bool> TryHandleLocalCommandAsync(string text)
+        {
+            if (!text.StartsWith('/'))
+            {
+                return false;
+            }
+
+            var space = text.IndexOf(' ');
+            var command = (space < 0 ? text[1..] : text[1..space]).ToLowerInvariant();
+            var argument = space < 0 ? string.Empty : text[(space + 1)..].Trim();
+            var conversation = SelectedConversation ?? _nearbyConversation;
+
+            switch (command)
+            {
+                case "say":
+                    if (argument.Length == 0)
+                    {
+                        AddLocalInfo(conversation, "Usage: /say text");
+                        return true;
+                    }
+
+                    await SendNearbyKindAsync(argument, NearbyChatKind.Normal).ConfigureAwait(true);
+                    return true;
+                case "shout":
+                    if (argument.Length == 0)
+                    {
+                        AddLocalInfo(conversation, "Usage: /shout text");
+                        return true;
+                    }
+
+                    await SendNearbyKindAsync(argument, NearbyChatKind.Shout).ConfigureAwait(true);
+                    return true;
+                case "whisper":
+                    if (argument.Length == 0)
+                    {
+                        AddLocalInfo(conversation, "Usage: /whisper text");
+                        return true;
+                    }
+
+                    await SendNearbyKindAsync(argument, NearbyChatKind.Whisper).ConfigureAwait(true);
+                    return true;
+                case "help":
+                    AddLocalInfo(conversation, GetCommandHelp());
+                    return true;
+                case "pos":
+                    AddLocalInfo(conversation, $"Region {RegionName}, position {PositionText}.");
+                    return true;
+                case "region":
+                    AddLocalInfo(conversation, $"Region {RegionName}. Parcel {ParcelSummaryText}. Position {PositionText}.");
+                    return true;
+                case "balance":
+                    var client = _session.Client;
+                    if (client is not null)
+                    {
+                        _ = RefreshBalanceAsync(client, _sessionLifetime.Token);
+                        AddLocalInfo(conversation, $"Current balance is {BalanceText}. Refreshing from the grid.");
+                    }
+
+                    return true;
+                case "clear":
+                    conversation.ClearTranscript();
+                    AddLocalInfo(conversation, "Transcript cleared.");
+                    return true;
+                case "close":
+                    CloseSelectedConversation();
+                    return true;
+                case "next":
+                    SelectNextUnread();
+                    return true;
+                case "who":
+                    AddLocalInfo(conversation, BuildNearbySummary());
+                    return true;
+                case "im":
+                    await HandleImCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "reply":
+                    await HandleReplyCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "tp":
+                    if (argument.Length == 0)
+                    {
+                        AddLocalInfo(conversation, "Usage: /tp Region/X/Y/Z, or /tp home.");
+                        return true;
+                    }
+
+                    if (string.Equals(argument, "home", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await GoHomeAsync().ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        await TeleportToDestinationAsync(argument).ConfigureAwait(true);
+                    }
+
+                    return true;
+                case "home":
+                    await GoHomeAsync().ConfigureAwait(true);
+                    return true;
+                case "pay":
+                    await HandlePayCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "profile":
+                    await HandleProfileCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "addfriend":
+                    await HandleAddFriendCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "friends":
+                    AddLocalInfo(conversation, BuildFriendsSummary());
+                    return true;
+                case "groups":
+                    AddLocalInfo(conversation, BuildGroupsSummary());
+                    return true;
+                case "search":
+                    await HandleSearchCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "sit":
+                    await SitGroundAsync().ConfigureAwait(true);
+                    return true;
+                case "stand":
+                    await StandAsync().ConfigureAwait(true);
+                    return true;
+                case "fly":
+                    await ToggleFlyAsync().ConfigureAwait(true);
+                    return true;
+                case "run":
+                    await ToggleRunAsync().ConfigureAwait(true);
+                    return true;
+                case "jump":
+                    await JumpAsync().ConfigureAwait(true);
+                    return true;
+                default:
+                    AddLocalInfo(conversation, $"Unknown command \"/{command}\". Use /help for the command list.");
+                    return true;
+            }
+        }
+
+        private async Task SendNearbyKindAsync(string text, NearbyChatKind kind)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.SendNearbyAsync(text, kind, _sessionLifetime.Token).ConfigureAwait(true);
+                var messageKind = kind switch
+                {
+                    NearbyChatKind.Shout => ChatMessageKind.Shout,
+                    NearbyChatKind.Whisper => ChatMessageKind.Whisper,
+                    _ => ChatMessageKind.Nearby,
+                };
+                AddOwnMessage(_nearbyConversation, text, messageKind);
+                InputText = string.Empty;
+            }
+            catch (Exception exception)
+            {
+                var message = ErrorText.Describe(exception);
+                AddLocalInfo(SelectedConversation ?? _nearbyConversation, message, ChatMessageKind.Error);
+                Announcer.Announce(message, AnnouncementPriority.Assertive);
+            }
+        }
+
+        private void AddLocalInfo(ConversationViewModel conversation, string text, ChatMessageKind kind = ChatMessageKind.System)
+        {
+            AddMessageTo(conversation, "System", Guid.Empty, text, kind, markUnread: false, isOwn: false);
+        }
+
+        private string GetCommandHelp()
+        {
+            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /home, /sit, /stand, /fly, /run, /jump. Status: /pos, /region, /who, /balance, /clear, /next, /close, /help. Messages without a slash go to the selected conversation.";
+        }
+
+        private string BuildNearbySummary()
+        {
+            if (NearbyAvatars.Count == 0)
+            {
+                return "No other avatars tracked nearby yet.";
+            }
+
+            var names = NearbyAvatars
+                .OrderBy(avatar => avatar.Distance ?? double.MaxValue)
+                .Take(20)
+                .Select(avatar => $"{avatar.DisplayName} ({avatar.DistanceText})");
+            return $"{NearbyAvatars.Count} other avatars nearby: {string.Join("; ", names)}.";
+        }
+
+        private string BuildFriendsSummary()
+        {
+            if (Friends.Count == 0)
+            {
+                return "No friends are loaded yet.";
+            }
+
+            var list = Friends.Take(40).Select(friend => $"{friend.Name} ({(friend.Online ? "online" : "offline")})");
+            return $"{Friends.Count} friends. {string.Join("; ", list)}{(Friends.Count > 40 ? "; and more." : ".")}";
+        }
+
+        private string BuildGroupsSummary()
+        {
+            if (Groups.Count == 0)
+            {
+                return "No groups are loaded yet.";
+            }
+
+            var list = Groups.Take(40).Select(group => group.IsActive ? $"{group.Name} (active)" : group.Name);
+            return $"{Groups.Count} groups: {string.Join("; ", list)}{(Groups.Count > 40 ? "; and more." : ".")}";
+        }
+
+        private async Task HandleImCommandAsync(string argument, ConversationViewModel fallback)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var tokens = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0)
+            {
+                AddLocalInfo(fallback, "Usage: /im First Last [message]");
+                return;
+            }
+
+            string nameQuery;
+            string message;
+            if (tokens.Length == 1)
+            {
+                nameQuery = tokens[0];
+                message = string.Empty;
+            }
+            else
+            {
+                nameQuery = $"{tokens[0]} {tokens[1]}";
+                message = tokens.Length > 2 ? string.Join(' ', tokens[2..]) : string.Empty;
+            }
+
+            var resolved = await ResolveResidentAsync(nameQuery).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddLocalInfo(fallback, $"No resident named {nameQuery} was found.");
+                return;
+            }
+
+            var conversation = GetOrCreateDirectConversation(target.Id, target.Name, select: true);
+            if (message.Length == 0)
+            {
+                FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+                AddLocalInfo(conversation, $"Instant message conversation with {target.Name} opened.");
+                return;
+            }
+
+            try
+            {
+                await client.Chat.SendDirectAsync(target.Id, message, _sessionLifetime.Token).ConfigureAwait(true);
+                AddOwnMessage(conversation, message, ChatMessageKind.Direct);
+            }
+            catch (Exception exception)
+            {
+                AddLocalInfo(conversation, ErrorText.Describe(exception), ChatMessageKind.Error);
+            }
+        }
+
+        private async Task HandleReplyCommandAsync(string argument, ConversationViewModel fallback)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(fallback, "Usage: /reply message");
+                return;
+            }
+
+            var conversation = Conversations.LastOrDefault(candidate => candidate.Kind == ConversationKind.Direct);
+            if (conversation is null)
+            {
+                AddLocalInfo(fallback, "There is no recent instant message conversation to reply to.");
+                return;
+            }
+
+            try
+            {
+                await client.Chat.SendDirectAsync(conversation.TargetId, argument, _sessionLifetime.Token).ConfigureAwait(true);
+                AddOwnMessage(conversation, argument, ChatMessageKind.Direct);
+            }
+            catch (Exception exception)
+            {
+                AddLocalInfo(conversation, ErrorText.Describe(exception), ChatMessageKind.Error);
+            }
+        }
+
+        private async Task HandlePayCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            var tokens = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2)
+            {
+                AddLocalInfo(conversation, "Usage: /pay First Last amount, or /pay amount First Last.");
+                return;
+            }
+
+            int amount;
+            string nameQuery;
+            if (int.TryParse(tokens[0], out amount) && amount > 0)
+            {
+                nameQuery = string.Join(' ', tokens[1..]);
+            }
+            else if (int.TryParse(tokens[^1], out amount) && amount > 0)
+            {
+                nameQuery = string.Join(' ', tokens[..^1]);
+            }
+            else
+            {
+                AddLocalInfo(conversation, "Usage: /pay First Last amount, or /pay amount First Last.");
+                return;
+            }
+
+            var objectMatch = NearbyObjects.FirstOrDefault(candidate =>
+                string.Equals(candidate.DisplayName, nameQuery, StringComparison.CurrentCultureIgnoreCase));
+            if (objectMatch is not null)
+            {
+                RequestPayAsync(objectMatch.ObjectId, objectMatch.DisplayName, isObject: true);
+                return;
+            }
+
+            var resolved = await ResolveResidentAsync(nameQuery).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddLocalInfo(conversation, $"No resident or nearby object named {nameQuery} was found.");
+                return;
+            }
+
+            PayRequested?.Invoke(this, new PayRequest(target.Id, target.Name, IsObject: false, SuggestedAmount: amount));
+        }
+
+        private async Task HandleProfileCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            if (argument.Length == 0)
+            {
+                RequestResidentProfile(SelfId, SelfName);
+                return;
+            }
+
+            var resolved = await ResolveResidentAsync(argument).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddLocalInfo(conversation, $"No resident named {argument} was found.");
+                return;
+            }
+
+            RequestResidentProfile(target.Id, target.Name);
+        }
+
+        private async Task HandleAddFriendCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(conversation, "Usage: /addfriend First Last");
+                return;
+            }
+
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var resolved = await ResolveResidentAsync(argument).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddLocalInfo(conversation, $"No resident named {argument} was found.");
+                return;
+            }
+
+            try
+            {
+                await client.Friends.OfferAsync(target.Id, "Would you like to be friends?", _sessionLifetime.Token).ConfigureAwait(true);
+                AddLocalInfo(conversation, $"Friendship offer sent to {target.Name}.");
+                Announcer.Announce($"Friendship offer sent to {target.Name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                AddLocalInfo(conversation, ErrorText.Describe(exception), ChatMessageKind.Error);
+            }
+        }
+
+        private async Task HandleSearchCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(conversation, "Usage: /search name");
+                return;
+            }
+
+            try
+            {
+                var people = await client.Directory.FindPeopleAsync(argument, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                if (people.Count == 0)
+                {
+                    AddLocalInfo(conversation, $"No residents matched {argument}.");
+                    return;
+                }
+
+                var matches = people.Take(10).Select(person =>
+                    $"{person.DisplayName}{(person.Online ? " (online)" : string.Empty)}");
+                AddLocalInfo(conversation, $"Search results: {string.Join("; ", matches)}. Use /im or /profile with a full name.");
+            }
+            catch (Exception exception)
+            {
+                AddLocalInfo(conversation, ErrorText.Describe(exception), ChatMessageKind.Error);
+            }
+        }
+
+        public async Task<bool> MuteResidentByNameAsync(string query)
+        {
+            var client = _session.Client;
+            if (client is null || string.IsNullOrWhiteSpace(query))
+            {
+                return false;
+            }
+
+            var resolved = await ResolveResidentAsync(query).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddSystemMessage($"No resident named {query} was found.", ChatMessageKind.Notice);
+                Announcer.Announce($"No resident named {query} was found.", AnnouncementPriority.Assertive);
+                return false;
+            }
+
+            try
+            {
+                await client.Chat.AddServerMuteAsync(target.Id, target.Name, ObjectMuteType.Agent, 0, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Muted {target.Name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Muted {target.Name}.", AnnouncementPriority.Polite);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+                return false;
+            }
+        }
+
+        public async Task OfferInventoryItemToAsync(Guid itemId, string residentName)
+        {
+            var client = _session.Client;
+            if (client is null || itemId == Guid.Empty)
+            {
+                return;
+            }
+
+            var resolved = await ResolveResidentAsync(residentName).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddSystemMessage($"No resident named {residentName} was found.", ChatMessageKind.Notice);
+                Announcer.Announce($"No resident named {residentName} was found.", AnnouncementPriority.Assertive);
+                return;
+            }
+
+            try
+            {
+                await client.Inventory.OfferItemAsync(target.Id, itemId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Inventory offer sent to {target.Name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Inventory offer sent to {target.Name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task OfferFriendshipByNameAsync(string query)
+        {
+            var client = _session.Client;
+            if (client is null || string.IsNullOrWhiteSpace(query))
+            {
+                return;
+            }
+
+            var resolved = await ResolveResidentAsync(query).ConfigureAwait(true);
+            if (resolved is not { } target)
+            {
+                AddSystemMessage($"No resident named {query} was found.", ChatMessageKind.Notice);
+                Announcer.Announce($"No resident named {query} was found.", AnnouncementPriority.Assertive);
+                return;
+            }
+
+            try
+            {
+                await client.Friends.OfferAsync(target.Id, "Would you like to be friends?", _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Friendship offer sent to {target.Name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Friendship offer sent to {target.Name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task<(Guid Id, string Name)?> ResolveResidentAsync(string query)
+        {
+            var client = _session.Client;
+            if (client is null || string.IsNullOrWhiteSpace(query))
+            {
+                return null;
+            }
+
+            var needle = query.Trim();
+            var localFriend = Friends.FirstOrDefault(friend =>
+                string.Equals(friend.Name, needle, StringComparison.CurrentCultureIgnoreCase));
+            if (localFriend is not null)
+            {
+                return (localFriend.AgentId, localFriend.Name);
+            }
+
+            var nearby = NearbyAvatars.FirstOrDefault(avatar =>
+                string.Equals(avatar.Name, needle, StringComparison.CurrentCultureIgnoreCase));
+            if (nearby is not null)
+            {
+                return (nearby.AgentId, nearby.Name);
+            }
+
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                var search = await client.Names.SearchAsync(needle, timeout.Token).ConfigureAwait(true);
+                if (search.Matches.Count > 0)
+                {
+                    var match = search.Matches.FirstOrDefault(candidate =>
+                                    string.Equals(candidate.DisplayName, needle, StringComparison.CurrentCultureIgnoreCase)
+                                    || string.Equals(candidate.Username.Replace('.', ' '), needle, StringComparison.CurrentCultureIgnoreCase))
+                                ?? search.Matches[0];
+                    var name = string.IsNullOrWhiteSpace(match.DisplayName) || match.DisplayName == "??"
+                        ? match.Username.Replace('.', ' ')
+                        : match.DisplayName;
+                    return (match.AgentId, name);
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                var people = await client.Directory.FindPeopleAsync(needle, cancellationToken: timeout.Token).ConfigureAwait(true);
+                var match = people.FirstOrDefault(candidate =>
+                                string.Equals(candidate.DisplayName, needle, StringComparison.CurrentCultureIgnoreCase))
+                            ?? people.FirstOrDefault();
+                if (match is not null)
+                {
+                    return (match.AgentId, match.DisplayName);
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
+        }
+    }
+}

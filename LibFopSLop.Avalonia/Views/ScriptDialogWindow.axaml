@@ -1,0 +1,52 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.ScriptDialogWindow"
+        Width="660"
+        MinHeight="340"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Script dialog">
+  <DockPanel Margin="24">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
+      <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+                 AutomationProperties.HeadingLevel="1" />
+      <TextBlock x:Name="SenderText" Classes="muted" TextWrapping="Wrap" />
+      <TextBlock x:Name="ExpiryText" Classes="muted" FontSize="12" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,14,0,0">
+      <StackPanel x:Name="TextAnswerPanel" IsVisible="False" Spacing="6">
+        <TextBlock Text="Your answer" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox x:Name="TextAnswer" MaxLength="250"
+                   AutomationProperties.Name="Text answer"
+                   AutomationProperties.HelpText="Up to 250 characters." />
+          <Button Grid.Column="1" Content="Submit" Click="OnSubmitClick" Margin="8,0,0,0" MinWidth="90"
+                  AutomationProperties.Name="Submit text answer" />
+        </Grid>
+      </StackPanel>
+      <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Dialog error" />
+      <WrapPanel x:Name="ButtonsPanel" Orientation="Horizontal" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Mute object" Click="OnMuteClick"
+                AutomationProperties.Name="Mute this object"
+                AutomationProperties.HelpText="Stops dialogs from this object." />
+        <Button Content="Ignore" Click="OnIgnoreClick"
+                AutomationProperties.Name="Ignore this dialog"
+                AutomationProperties.HelpText="Dismisses the dialog without replying." />
+      </StackPanel>
+    </StackPanel>
+
+    <Border Classes="panel" Padding="12" MinHeight="120">
+      <TextBox x:Name="MessageText"
+               IsReadOnly="True"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               Background="Transparent"
+               BorderThickness="0"
+               AutomationProperties.Name="Script dialog message" />
+    </Border>
+  </DockPanel>
+</Window>

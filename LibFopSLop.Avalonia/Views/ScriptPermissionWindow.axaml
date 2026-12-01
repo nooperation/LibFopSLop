@@ -1,0 +1,39 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.ScriptPermissionWindow"
+        Width="680"
+        MinHeight="380"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Script permission request">
+  <DockPanel Margin="24">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
+      <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+                 AutomationProperties.HeadingLevel="1" />
+      <TextBlock x:Name="SenderText" Classes="muted" TextWrapping="Wrap" />
+      <TextBlock Text="Tick only the permissions you want to grant. Nothing is granted unless you choose Allow checked permissions."
+                 Classes="muted"
+                 TextWrapping="Wrap"
+                 Margin="0,6,0,0" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,14,0,0">
+      <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Permission error" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Mute object" Click="OnMuteClick"
+                AutomationProperties.Name="Mute this object" />
+        <Button x:Name="DenyButton" Content="Deny" Click="OnDenyClick" MinWidth="100"
+                AutomationProperties.Name="Deny all permissions"
+                AutomationProperties.HelpText="Denies the request without granting anything." />
+        <Button Content="Allow checked permissions" Click="OnAllowClick" MinWidth="180"
+                AutomationProperties.Name="Allow checked permissions" />
+      </StackPanel>
+    </StackPanel>
+
+    <ScrollViewer MaxHeight="360">
+      <StackPanel x:Name="PermissionsPanel" Spacing="10" Margin="0,4" />
+    </ScrollViewer>
+  </DockPanel>
+</Window>

@@ -77,6 +77,9 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "event-info"] or ["--bots", "2", "--feature", "event-info"] => (2, "event-info"),
                 ["--feature", "self-appearance"] or ["--bots", "2", "--feature", "self-appearance"] => (2, "self-appearance"),
                 ["--feature", "nearby-chat"] or ["--bots", "2", "--feature", "nearby-chat"] => (2, "nearby-chat"),
+                ["--feature", "gui-peer-chat"] => (1, "gui-peer-chat"),
+                ["--feature", "inventory-skeleton"] => (1, "inventory-skeleton"),
+                ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
                 ["--feature", "chat-conference"] or ["--bots", "2", "--feature", "chat-conference"] => (2, "chat-conference"),
                 ["--feature", "object-hover-text"] or ["--bots", "2", "--feature", "object-hover-text"] => (2, "object-hover-text"),
                 ["--feature", "mute-chat"] or ["--bots", "2", "--feature", "mute-chat"] => (2, "mute-chat"),
@@ -155,7 +158,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|inventory-skeleton"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -192,7 +195,8 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var settings = await SmokeCredentials.ReadSmokeProfilesAsync(botCount == 2, false, token);
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch";
+            var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
             {
@@ -206,7 +210,7 @@ namespace LibFopSLop.LiveTests
 
             var first = settings.First;
             var second = settings.Second;
-            if (first is null || (botCount == 2 && second is null))
+            if (first is null || (needsSecondProfile && second is null))
             {
                 WriteStatus("failure", "SmokeCredentialsMissingOrInvalid");
                 return 2;
@@ -220,6 +224,11 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
+            if (feature is "gui-peer-chat" or "gui-peer-watch")
+            {
+                // The GUI window owns the first account; this mode is only the peer that talks to it.
+                profiles = [second!];
+            }
             if (second is not null
                 && string.Equals(SmokeCredentials.NormalizeAccountName(first.Username), SmokeCredentials.NormalizeAccountName(second.Username), StringComparison.OrdinalIgnoreCase) == true)
             {
@@ -228,7 +237,7 @@ namespace LibFopSLop.LiveTests
             }
 
             // Nearby chat is off by default to keep logs quiet; the chat-sensitive features opt back in.
-            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit";
+            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit" or "gui-peer-chat" or "gui-peer-watch";
             var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: receiveChat)).ToArray();
             if (mutedId is { } muted)
             {
@@ -461,6 +470,106 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "nearby-chat")
                 {
                     await NearbyChatChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "gui-peer-watch")
+                {
+                    using var chats = clients[0].Subscribe<NearbyChatEvent>();
+                    Console.WriteLine("{\"kind\":\"gui-peer-watch\",\"code\":\"Watching\"}");
+                    var received = false;
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                    using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+                    try
+                    {
+                        await foreach (var chat in chats.ReadAllAsync(stop.Token))
+                        {
+                            if (chat.Text.Contains("GUI outbound smoke", StringComparison.Ordinal))
+                            {
+                                Console.WriteLine(JsonSerializer.Serialize(new
+                                {
+                                    kind = "gui-peer-watch",
+                                    code = "Received",
+                                    text = chat.Text,
+                                    sender = chat.SenderName,
+                                    kindReceived = chat.Kind.ToString(),
+                                }));
+                                received = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (deadline.IsCancellationRequested && token.IsCancellationRequested == false)
+                    {
+                    }
+
+                    if (received == false)
+                    {
+                        throw new LiveCheckException("OutboundGUI chat was not received by the peer.");
+                    }
+                }
+                else if (feature == "inventory-skeleton")
+                {
+                    var skeleton = clients[0].Inventory.GetSkeleton();
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "inventory-skeleton",
+                        skeletonNull = skeleton is null,
+                        folderCount = skeleton?.Folders.Count,
+                        rootId = skeleton?.RootId,
+                        rootFolderPresent = skeleton?.Folders.Any(folder => folder.Id == skeleton.RootId),
+                        directChildren = skeleton?.Folders.Count(folder => folder.ParentId == skeleton.RootId),
+                        emptyParentChildren = skeleton?.Folders.Count(folder => folder.ParentId == Guid.Empty),
+                        parentGroups = skeleton?.Folders.GroupBy(folder => folder.ParentId)
+                            .OrderByDescending(group => group.Count())
+                            .Take(8)
+                            .Select(group => new { parent = group.Key, count = group.Count() })
+                            .ToArray(),
+                        loginFolders = skeleton?.Folders.Take(10).Select(folder => folder.Name).ToArray(),
+                    }));
+                    if (skeleton is not null)
+                    {
+                        var root = await clients[0].Inventory.FetchFolderAsync(skeleton.RootId, cancellationToken: token);
+                        var childFolders = root.Folders;
+                        var rootReport = new
+                        {
+                            kind = "inventory-root",
+                            rootFolders = childFolders.Count,
+                            rootItems = root.Items.Count,
+                            rootLinks = root.Links.Count,
+                            folderNames = childFolders.Take(50).Select(folder => folder.Name).ToArray(),
+                        };
+                        Console.WriteLine(JsonSerializer.Serialize(rootReport));
+                    }
+                }
+                else if (feature == "gui-peer-chat")
+                {
+                    var nonce = Guid.NewGuid().ToString("N")[..8];
+                    var line = "GUI live smoke shout " + nonce;
+                    var position = clients[0].Avatar.Location;
+                    await clients[0].Chat.SendNearbyAsync(line, NearbyChatKind.Shout, token);
+                    WriteStatus("gui-peer-chat", "Sent", 1);
+
+                    var imLine = "GUI live smoke IM " + nonce;
+                    string? targetName = null;
+                    try
+                    {
+                        var people = await clients[0].Directory.FindPeopleAsync(first.Username, cancellationToken: token);
+                        var target = people.FirstOrDefault();
+                        if (target is not null)
+                        {
+                            targetName = target.DisplayName;
+                            await clients[0].Chat.SendDirectAsync(target.AgentId, imLine, token);
+                        }
+                    }
+                    catch (Exception error)
+                    {
+                        WriteStatus("gui-peer-chat", "IMFailed:" + error.GetType().Name, 1);
+                    }
+
+                    Console.WriteLine("{\"kind\":\"gui-peer-chat\",\"text\":\"" + line
+                        + "\",\"imText\":\"" + imLine + "\",\"target\":\"" + (targetName ?? string.Empty)
+                        + "\",\"position\":\"" + (position is null ? "unknown" : FormattableString.Invariant($"{position.Position.X:0},{position.Position.Y:0},{position.Position.Z:0}"))
+                        + "\"}");
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
                 }
                 else if (feature == "chat-conference")
                 {

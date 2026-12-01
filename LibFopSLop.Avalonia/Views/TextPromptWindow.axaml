@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.TextPromptWindow"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Text input">
+  <StackPanel Margin="24" Spacing="12">
+    <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+               AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="LabelText" FontWeight="SemiBold" />
+    <TextBox x:Name="ValueBox" AutomationProperties.Name="Value" />
+    <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Input error" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="90" />
+    </StackPanel>
+  </StackPanel>
+</Window>

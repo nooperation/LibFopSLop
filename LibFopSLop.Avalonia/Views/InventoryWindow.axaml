@@ -1,0 +1,214 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.InventoryWindow"
+        x:DataType="vm:InventoryViewModel"
+        Title="Inventory"
+        Width="1140"
+        Height="780"
+        MinWidth="820"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Inventory browser">
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+      <TextBlock Text="Inventory" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="{Binding Status}" Classes="muted"
+                 AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                 TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="8">
+      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
+    </StackPanel>
+
+    <TabControl>
+      <TabItem Header="Inventory" AutomationProperties.Name="Inventory tree">
+        <Grid ColumnDefinitions="*,300" Margin="0,8,0,0">
+          <DockPanel Grid.Column="0" Margin="0,0,12,0">
+            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+              <Button Classes="compact" Content="New folder" Command="{Binding NewFolderCommand}" Margin="0,0,6,6" />
+              <Button Classes="compact" Content="New notecard" Command="{Binding NewNotecardCommand}" Margin="0,0,6,6" />
+              <Button Classes="compact" Content="New script" Command="{Binding NewScriptCommand}" Margin="0,0,6,6" />
+              <Button Classes="compact" Content="Refresh" Command="{Binding RefreshCommand}" Margin="0,0,6,6" />
+              <Button Classes="compact" Content="Empty Trash" Command="{Binding PurgeTrashCommand}" Margin="0,0,6,6" />
+            </WrapPanel>
+
+            <TextBox Text="{Binding FilterText, Mode=TwoWay}"
+                     PlaceholderText="Filter loaded folders and items"
+                     Margin="0,0,0,6"
+                     AutomationProperties.Name="Filter loaded folders and items"
+                     AutomationProperties.HelpText="Filters the folders and items that have already loaded. Expand a folder to load more items." />
+            <TextBlock Text="{Binding FilterStatus}"
+                       Classes="muted"
+                       FontSize="12"
+                       IsVisible="{Binding HasFilter}"
+                       Margin="0,0,0,6"
+                       AutomationProperties.LiveSetting="Polite" />
+
+            <Border Classes="panel" Padding="4">
+              <TreeView x:Name="InventoryTree"
+                        ItemsSource="{Binding Roots}"
+                        SelectedItem="{Binding SelectedNode, Mode=TwoWay}"
+                        DoubleTapped="OnTreeDoubleTapped"
+                        KeyDown="OnTreeKeyDown"
+                        AutomationProperties.Name="Inventory folders and items"
+                        AutomationProperties.HelpText="Use the arrow keys to move through folders. Right expands a folder and loads its items. Press Enter to open or toggle an item.">
+                <TreeView.Styles>
+                  <Style Selector="TreeViewItem">
+                    <Setter Property="IsExpanded" Value="{ReflectionBinding IsExpanded, Mode=TwoWay}" />
+                    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+                    <Setter Property="IsVisible" Value="{ReflectionBinding IsVisible}" />
+                  </Style>
+                </TreeView.Styles>
+                <TreeView.ItemTemplate>
+                  <TreeDataTemplate x:DataType="vm:InventoryTreeNodeViewModel"
+                                    ItemsSource="{Binding Children}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
+                      <Border Width="24" Height="24"
+                              CornerRadius="5"
+                              Background="{Binding GlyphBrush}"
+                              VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Glyph}"
+                                   Foreground="White"
+                                   FontWeight="Bold"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                      </Border>
+                      <StackPanel Grid.Column="1" Margin="8,0,0,0" Spacing="1">
+                        <TextBlock Text="{Binding Name}"
+                                   FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.Name="{Binding AccessibleName}" />
+                        <TextBlock Text="{Binding SecondaryText}"
+                                   Classes="muted"
+                                   FontSize="12"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <Border Grid.Column="2"
+                              IsVisible="{Binding IsWorn}"
+                              Background="{DynamicResource ViewerSuccessForeground}"
+                              CornerRadius="4"
+                              Padding="6,2"
+                              VerticalAlignment="Center"
+                              Margin="8,0,0,0">
+                        <TextBlock Text="Worn" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                      </Border>
+                    </Grid>
+                  </TreeDataTemplate>
+                </TreeView.ItemTemplate>
+              </TreeView>
+            </Border>
+          </DockPanel>
+
+          <Border Grid.Column="1" Classes="panel" Padding="12">
+            <ScrollViewer>
+              <StackPanel Spacing="8">
+                <TextBlock Text="{Binding SelectedSummary}"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="Select a folder or item in the tree." Classes="muted"
+                           IsVisible="{Binding !HasSelection}" />
+                <Border Height="1" Background="{DynamicResource ViewerPanelBorder}" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="compact" Content="Open" Command="{Binding OpenSelectedCommand}" Margin="0,0,6,6"
+                          AutomationProperties.Name="Open selected item or folder" />
+                  <Button Classes="compact" Content="Wear / Add" Command="{Binding WearSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Wear &amp; Replace" Command="{Binding WearReplaceSelectedCommand}" Margin="0,0,6,6"
+                          AutomationProperties.Name="Wear and replace layers" />
+                  <Button Classes="compact" Content="Attach" Command="{Binding AttachSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Rez" Command="{Binding RezSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Gesture on / off" Command="{Binding ToggleGestureSelectedCommand}" Margin="0,0,6,6"
+                          AutomationProperties.Name="Toggle selected gesture" />
+                  <Button Classes="compact" Content="Details" Command="{Binding DetailsSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Load more" Command="{Binding LoadMoreSelectedCommand}" Margin="0,0,6,6" />
+                </WrapPanel>
+                <Border Height="1" Background="{DynamicResource ViewerPanelBorder}" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="compact" Content="Rename…" Command="{Binding RenameSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Move…" Command="{Binding MoveSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Copy…" Command="{Binding CopySelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Offer…" Command="{Binding OfferSelectedCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Move to Trash" Command="{Binding TrashSelectedCommand}" Margin="0,0,6,6" />
+                </WrapPanel>
+                <Border Height="1" Background="{DynamicResource ViewerPanelBorder}" />
+                <TextBlock Text="Saved outfit" FontWeight="SemiBold" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="compact" Content="Wear outfit" Command="{Binding WearFolderReplaceCommand}" Margin="0,0,6,6"
+                          AutomationProperties.Name="Wear selected saved outfit, replacing the current outfit" />
+                  <Button Classes="compact" Content="Add outfit" Command="{Binding WearFolderAddCommand}" Margin="0,0,6,6"
+                          AutomationProperties.Name="Add selected saved outfit to the current outfit" />
+                </WrapPanel>
+                <Border Classes="panel" Padding="8" IsVisible="{Binding HasItemDetails}">
+                  <TextBox Text="{Binding ItemDetails}"
+                           IsReadOnly="True"
+                           AcceptsReturn="True"
+                           TextWrapping="Wrap"
+                           Background="Transparent"
+                           BorderThickness="0"
+                           MaxHeight="220"
+                           AutomationProperties.Name="Selected item details" />
+                </Border>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="Current Outfit" AutomationProperties.Name="Current outfit">
+        <Grid ColumnDefinitions="*,300" Margin="0,8,0,0">
+          <DockPanel Grid.Column="0" Margin="0,0,12,0">
+            <TextBlock DockPanel.Dock="Top"
+                       Text="{Binding OutfitStatus}"
+                       Classes="muted"
+                       Margin="0,0,0,8"
+                       AutomationProperties.LiveSetting="Polite" />
+            <Border Classes="panel" Padding="4">
+              <ListBox ItemsSource="{Binding CurrentOutfit}"
+                       SelectedItem="{Binding SelectedOutfitEntry, Mode=TwoWay}"
+                       Classes="roster"
+                       AutomationProperties.Name="Worn items"
+                       AutomationProperties.HelpText="Select a worn item to take it off, replace it, or deactivate a gesture.">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem">
+                    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+                  </Style>
+                </ListBox.Styles>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:OutfitEntryViewModel">
+                    <StackPanel Spacing="1" Margin="0,2">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                 AutomationProperties.Name="{Binding AccessibleName}" />
+                      <TextBlock Text="{Binding KindText}" Classes="muted" FontSize="12" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+          </DockPanel>
+
+          <Border Grid.Column="1" Classes="panel" Padding="12">
+            <ScrollViewer>
+              <StackPanel Spacing="8">
+                <TextBlock Text="{Binding SelectedOutfitSummary}" TextWrapping="Wrap" />
+                <Button Content="Take off" Command="{Binding TakeOffOutfitCommand}"
+                        AutomationProperties.Name="Take off selected worn item" />
+                <Button Content="Replace with selected inventory item" Command="{Binding ReplaceOutfitCommand}"
+                        AutomationProperties.Name="Replace selected worn item with the item selected in the Inventory tab"
+                        AutomationProperties.HelpText="Select an inventory item first, then use this button." />
+                <Button Content="Deactivate gesture" Command="{Binding DeactivateOutfitGestureCommand}" />
+                <Button Content="Refresh outfit" Command="{Binding RefreshOutfitCommand}" />
+                <TextBlock Text="To replace a worn item, select the replacement in the Inventory tab, return here, select the worn item, and choose Replace."
+                           Classes="muted"
+                           TextWrapping="Wrap"
+                           FontSize="12" />
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

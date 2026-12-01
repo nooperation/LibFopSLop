@@ -1,0 +1,1171 @@
+using System.Collections.ObjectModel;
+using System.Numerics;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public sealed partial class MainViewModel
+    {
+        private readonly DispatcherTimer _radarTimer;
+        private readonly DispatcherTimer _groupRosterSyncTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+        private readonly Dictionary<Guid, FriendViewModel> _friendMap = [];
+        private readonly Dictionary<Guid, GroupViewModel> _groupMap = [];
+        private readonly Dictionary<Guid, RadarAvatarViewModel> _avatarMap = [];
+        private readonly Dictionary<Guid, SceneEntity> _avatarPositions = [];
+        private readonly Dictionary<Guid, RadarObjectViewModel> _objectMap = [];
+        private DateTimeOffset _lastRadarNameResolution = DateTimeOffset.MinValue;
+        private Guid _activeGroupId = Guid.Empty;
+        private RadarObjectViewModel? _selectedRadarObject;
+        private bool _rosterLoaded;
+        private bool _groupRosterSynced;
+        private string _nearbyFilter = string.Empty;
+
+        private void InitializeGroupRosterSync()
+        {
+            _groupRosterSyncTimer.Tick += (_, _) =>
+            {
+                _groupRosterSyncTimer.Stop();
+                _groupRosterSynced = true;
+            };
+        }
+
+        private void BeginGroupRosterSync()
+        {
+            _groupRosterSynced = false;
+            _groupRosterSyncTimer.Stop();
+            _groupRosterSyncTimer.Start();
+        }
+
+        private void ExtendGroupRosterSyncQuietPeriod()
+        {
+            _groupRosterSyncTimer.Stop();
+            _groupRosterSyncTimer.Start();
+        }
+
+        private void EndGroupRosterSync()
+        {
+            _groupRosterSyncTimer.Stop();
+            _groupRosterSynced = false;
+        }
+
+        public ObservableCollection<FriendViewModel> Friends { get; } = [];
+        public ObservableCollection<GroupViewModel> Groups { get; } = [];
+        public ObservableCollection<RadarAvatarViewModel> NearbyAvatars { get; } = [];
+        public ObservableCollection<RadarObjectViewModel> NearbyObjects { get; } = [];
+        public ObservableCollection<RadarAvatarViewModel> FilteredNearbyAvatars { get; } = [];
+        public ObservableCollection<RadarObjectViewModel> FilteredNearbyObjects { get; } = [];
+
+        public string NearbyFilter
+        {
+            get => _nearbyFilter;
+            set
+            {
+                if (SetProperty(ref _nearbyFilter, value))
+                {
+                    RebuildNearbyFilteredCollections();
+                }
+            }
+        }
+
+        /// <summary>The object selected in the Nearby tab; its details are shown in the Object details pane.</summary>
+        public RadarObjectViewModel? SelectedRadarObject
+        {
+            get => _selectedRadarObject;
+            private set
+            {
+                if (SetProperty(ref _selectedRadarObject, value))
+                {
+                    OnPropertyChanged(nameof(HasSelectedRadarObject));
+                }
+            }
+        }
+
+        public bool HasSelectedRadarObject => SelectedRadarObject is not null;
+
+        public string FriendsSummary
+        {
+            get
+            {
+                var online = Friends.Count(friend => friend.Online);
+                return Friends.Count == 0 ? "No friends loaded." : $"{online} online of {Friends.Count} friends.";
+            }
+        }
+
+        public string GroupsSummary => Groups.Count == 0 ? "No groups loaded." : $"{Groups.Count} group memberships.";
+
+        public string NearbySummary
+        {
+            get
+            {
+                var avatars = NearbyAvatars.Count;
+                var objects = NearbyObjects.Count;
+                if (avatars == 0 && objects == 0)
+                {
+                    return "No nearby avatars or objects tracked yet.";
+                }
+
+                return $"{avatars} avatar{(avatars == 1 ? string.Empty : "s")}, {objects} object{(objects == 1 ? string.Empty : "s")} nearby.";
+            }
+        }
+
+        public Func<string, string, Task<bool>>? ConfirmAsync { get; set; }
+
+        public event EventHandler<ProfileRequest>? ResidentProfileRequested;
+        public event EventHandler<FriendViewModel>? FriendRightsRequested;
+        public event EventHandler<GroupRequest>? GroupInfoRequested;
+        public event EventHandler<GroupRequest>? GroupNoticesRequested;
+        public event EventHandler<PayRequest>? PayRequested;
+        public event EventHandler<GroupNoticesPayload>? GroupNoticesUpdated;
+        public event EventHandler<GroupNoticeEvent>? GroupNoticeDetailReceived;
+
+        public sealed record ProfileRequest(Guid AgentId, string Name);
+        public sealed record GroupRequest(Guid GroupId, string Name);
+        public sealed record PayRequest(Guid TargetId, string TargetName, bool IsObject, int SuggestedAmount = 0);
+        public sealed record GroupNoticesPayload(Guid GroupId, string GroupName, IReadOnlyList<GroupNoticeSummary> Notices);
+
+        private async Task InitializeRosterAsync(SecondLifeClient client, CancellationToken token)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                await RefreshFriendsAsync(client, timeout.Token).ConfigureAwait(true);
+                await RefreshGroupsAsync(client, timeout.Token).ConfigureAwait(true);
+                _rosterLoaded = true;
+                RefreshRadar();
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                StatusDetail = $"Some people or group data could not be loaded: {ErrorText.Describe(exception)}";
+            }
+        }
+
+        private async Task RefreshFriendsAsync(SecondLifeClient client, CancellationToken token)
+        {
+            IReadOnlyList<Buddy> buddies;
+            try
+            {
+                buddies = client.Friends.Buddies;
+            }
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+
+            var seen = new HashSet<Guid>();
+            var unresolved = new List<Guid>();
+            foreach (var buddy in buddies)
+            {
+                seen.Add(buddy.AgentId);
+                if (!_friendMap.TryGetValue(buddy.AgentId, out var friend))
+                {
+                    var cached = client.Names.FindCachedAgentName(buddy.AgentId)?.FullName;
+                    if (string.IsNullOrWhiteSpace(cached))
+                    {
+                        unresolved.Add(buddy.AgentId);
+                    }
+
+                    friend = new FriendViewModel(
+                        this,
+                        buddy.AgentId,
+                        cached ?? "Resolving name…",
+                        buddy.Online,
+                        buddy.RightsTo,
+                        buddy.RightsFrom);
+                    _friendMap.Add(buddy.AgentId, friend);
+                    Friends.Add(friend);
+                }
+                else
+                {
+                    friend.UpdatePresence(buddy.Online);
+                    friend.UpdateRights(buddy.RightsTo, buddy.RightsFrom);
+                }
+            }
+
+            foreach (var stale in _friendMap.Keys.Where(id => !seen.Contains(id)).ToArray())
+            {
+                var friend = _friendMap[stale];
+                _friendMap.Remove(stale);
+                Friends.Remove(friend);
+            }
+
+            SortFriends();
+            NotifyRosterSummaries();
+            if (unresolved.Count > 0)
+            {
+                await ResolveFriendNamesAsync(client, unresolved, token).ConfigureAwait(true);
+            }
+        }
+
+        private async Task ResolveFriendNamesAsync(SecondLifeClient client, IReadOnlyList<Guid> ids, CancellationToken token)
+        {
+            try
+            {
+                var names = await client.Names.ResolveAgentNamesAsync(ids, token).ConfigureAwait(true);
+                foreach (var name in names)
+                {
+                    if (_friendMap.TryGetValue(name.AgentId, out var friend))
+                    {
+                        friend.UpdateName(name.FullName);
+                    }
+                }
+
+                SortFriends();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void SortFriends()
+        {
+            var ordered = Friends
+                .OrderByDescending(friend => friend.Online)
+                .ThenBy(friend => friend.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+            for (var index = 0; index < ordered.Length; index++)
+            {
+                var current = Friends.IndexOf(ordered[index]);
+                if (current != index)
+                {
+                    Friends.Move(current, index);
+                }
+            }
+        }
+
+        private async Task RefreshGroupsAsync(SecondLifeClient client, CancellationToken token)
+        {
+            IReadOnlyList<GroupMembershipEvent> memberships;
+            try
+            {
+                memberships = client.Groups.Memberships;
+            }
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+
+            var active = client.Groups.ActiveGroup?.GroupId ?? _activeGroupId;
+            var seen = new HashSet<Guid>();
+            foreach (var membership in memberships)
+            {
+                seen.Add(membership.GroupId);
+                if (!_groupMap.TryGetValue(membership.GroupId, out var group))
+                {
+                    group = new GroupViewModel(
+                        this,
+                        membership.GroupId,
+                        membership.Name,
+                        membership.GroupPowers,
+                        membership.Contribution,
+                        membership.AcceptNotices,
+                        membership.GroupId == active);
+                    _groupMap.Add(membership.GroupId, group);
+                    Groups.Add(group);
+                }
+                else
+                {
+                    group.UpdateMembership(
+                        membership.Name,
+                        membership.GroupPowers,
+                        membership.Contribution,
+                        membership.AcceptNotices);
+                    group.IsActive = membership.GroupId == active;
+                }
+            }
+
+            foreach (var stale in _groupMap.Keys.Where(id => !seen.Contains(id)).ToArray())
+            {
+                var group = _groupMap[stale];
+                _groupMap.Remove(stale);
+                Groups.Remove(group);
+            }
+
+            SortGroups();
+            NotifyRosterSummaries();
+            _ = client.Groups.RequestActiveAsync(token);
+        }
+
+        private void SortGroups()
+        {
+            var ordered = Groups
+                .OrderByDescending(group => group.IsActive)
+                .ThenBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+            for (var index = 0; index < ordered.Length; index++)
+            {
+                var current = Groups.IndexOf(ordered[index]);
+                if (current != index)
+                {
+                    Groups.Move(current, index);
+                }
+            }
+        }
+
+        /// <summary>Refreshes the Nearby radar from the observed scene snapshot. Called every two seconds.</summary>
+        private void RefreshRadar()
+        {
+            if (State != SessionState.Connected || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var self = client.Avatar.Location;
+                var observed = client.Objects.GetObserved();
+                var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
+                var seenAvatars = new HashSet<Guid>();
+                var seenObjects = new HashSet<Guid>();
+
+                foreach (var entity in _avatarPositions.Values)
+                {
+                    if (currentRegion != 0 && entity.RegionHandle != currentRegion)
+                    {
+                        continue;
+                    }
+
+                    seenAvatars.Add(entity.Id);
+                    var name = client.Names.FindCachedAgentName(entity.Id)?.FullName ?? string.Empty;
+                    var distance = DistanceBetween(self, entity.Position);
+                    var positionText = FormatPosition(entity.Position);
+                    if (_avatarMap.TryGetValue(entity.Id, out var avatar))
+                    {
+                        avatar.Update(name, positionText, distance, _friendMap.ContainsKey(entity.Id), entity.Position);
+                    }
+                    else
+                    {
+                        avatar = new RadarAvatarViewModel(this, entity.Id, name);
+                        avatar.Update(name, positionText, distance, _friendMap.ContainsKey(entity.Id), entity.Position);
+                        _avatarMap.Add(entity.Id, avatar);
+                        NearbyAvatars.Add(avatar);
+                    }
+                }
+
+                foreach (var entity in observed)
+                {
+                    if (currentRegion != 0 && entity.RegionHandle != currentRegion)
+                    {
+                        continue;
+                    }
+
+                    if (entity.Pcode == 47 || entity.Pcode is 95 or 111 or 255)
+                    {
+                        continue;
+                    }
+
+                    seenObjects.Add(entity.Id);
+                    var objectName = entity.Properties?.Name ?? entity.Text ?? string.Empty;
+                    var description = entity.Properties?.Description ?? string.Empty;
+                    var objectDistance = DistanceBetween(self, entity.Position);
+                    var objectPosition = FormatPosition(entity.Position);
+                    if (_objectMap.TryGetValue(entity.Id, out var radarObject))
+                    {
+                        radarObject.Update(objectName, description, objectPosition, objectDistance, string.Empty);
+                    }
+                    else
+                    {
+                        radarObject = new RadarObjectViewModel(this, entity.Id, entity.LocalId, objectName, description);
+                        radarObject.Update(objectName, description, objectPosition, objectDistance, string.Empty);
+                        _objectMap.Add(entity.Id, radarObject);
+                        NearbyObjects.Add(radarObject);
+                    }
+                }
+
+                RemoveStale(NearbyAvatars, _avatarMap, seenAvatars);
+                RemoveStale(NearbyObjects, _objectMap, seenObjects);
+                RebuildNearbyFilteredCollections();
+                UpdateMapProjection();
+                NotifyRosterSummaries();
+                ResolveRadarNames(client);
+                ExpireTyping();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            catch (Exception exception)
+            {
+                StatusDetail = $"Nearby list update failed: {ErrorText.Describe(exception)}";
+            }
+        }
+
+        private void HandleAvatarChanged(AvatarChangedEvent changed)
+        {
+            if (changed.Entity.Id == _selfId)
+            {
+                return;
+            }
+
+            if (changed.Change == SceneChange.Removed)
+            {
+                _avatarPositions.Remove(changed.Entity.Id);
+                if (_avatarMap.Remove(changed.Entity.Id, out var removed))
+                {
+                    NearbyAvatars.Remove(removed);
+                    FilteredNearbyAvatars.Remove(removed);
+                    NotifyRosterSummaries();
+                }
+
+                return;
+            }
+
+            if (changed.Entity.Position is not null)
+            {
+                _avatarPositions[changed.Entity.Id] = changed.Entity;
+            }
+        }
+
+        private void ClearAvatarRadar()
+        {
+            _avatarPositions.Clear();
+            _avatarMap.Clear();
+            NearbyAvatars.Clear();
+            FilteredNearbyAvatars.Clear();
+            FilteredNearbyObjects.Clear();
+            ClearMapProjection();
+            NotifyRosterSummaries();
+        }
+
+        private static void RemoveStale<T>(
+            ObservableCollection<T> collection,
+            Dictionary<Guid, T> map,
+            HashSet<Guid> seen)
+            where T : class
+        {
+            var staleKeys = map.Where(pair => !seen.Contains(pair.Key)).Select(pair => pair.Key).ToArray();
+            foreach (var key in staleKeys)
+            {
+                if (map.Remove(key, out var item))
+                {
+                    collection.Remove(item);
+                }
+            }
+        }
+
+        private void RebuildNearbyFilteredCollections()
+        {
+            var filter = NearbyFilter.Trim();
+            var avatars = NearbyAvatars
+                .Where(avatar => filter.Length == 0
+                    || avatar.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                    || avatar.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
+                .ToArray();
+            var objects = NearbyObjects
+                .Where(radarObject => filter.Length == 0
+                    || radarObject.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                    || radarObject.Description.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
+                .ToArray();
+            SyncCollection(FilteredNearbyAvatars, avatars);
+            SyncCollection(FilteredNearbyObjects, objects);
+        }
+
+        /// <summary>
+        /// Applies a desired list without clearing the collection, so a screen-reader user's current
+        /// Nearby selection is not destroyed by the two-second radar refresh.
+        /// </summary>
+        private static void SyncCollection<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
+            where T : class
+        {
+            var desiredSet = new HashSet<T>(desired);
+            for (var index = target.Count - 1; index >= 0; index--)
+            {
+                if (!desiredSet.Contains(target[index]))
+                {
+                    target.RemoveAt(index);
+                }
+            }
+
+            for (var index = 0; index < desired.Count; index++)
+            {
+                var item = desired[index];
+                var existing = target.IndexOf(item);
+                if (existing < 0)
+                {
+                    target.Insert(Math.Min(index, target.Count), item);
+                }
+                else if (existing != index)
+                {
+                    target.Move(existing, index);
+                }
+            }
+
+            while (target.Count > desired.Count)
+            {
+                target.RemoveAt(target.Count - 1);
+            }
+        }
+
+        private void ResolveRadarNames(SecondLifeClient client)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastRadarNameResolution < TimeSpan.FromSeconds(5))
+            {
+                return;
+            }
+
+            var unknown = NearbyAvatars
+                .Where(avatar => avatar.DisplayName == "Resolving name…")
+                .Select(avatar => avatar.AgentId)
+                .Take(100)
+                .ToArray();
+            if (unknown.Length == 0)
+            {
+                return;
+            }
+
+            _lastRadarNameResolution = now;
+            _ = ResolveRadarNamesAsync(client, unknown);
+        }
+
+        private async Task ResolveRadarNamesAsync(SecondLifeClient client, IReadOnlyList<Guid> ids)
+        {
+            try
+            {
+                var names = await client.Names.ResolveAgentNamesAsync(ids, _sessionLifetime.Token).ConfigureAwait(true);
+                foreach (var name in names)
+                {
+                    if (_avatarMap.TryGetValue(name.AgentId, out var avatar))
+                    {
+                        avatar.Update(name.FullName, avatar.PositionText, avatar.Distance, _friendMap.ContainsKey(name.AgentId), avatar.Position);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static double? DistanceBetween(AvatarLocation? self, Vector3? position)
+        {
+            if (self is null || position is null)
+            {
+                return null;
+            }
+
+            return Vector3.Distance(self.Position, position.Value);
+        }
+
+        private static string FormatPosition(Vector3? position)
+        {
+            return position is { } value
+                ? FormattableString.Invariant($"{value.X:0}, {value.Y:0}, {value.Z:0}")
+                : string.Empty;
+        }
+
+        private void NotifyRosterSummaries()
+        {
+            OnPropertyChanged(nameof(FriendsSummary));
+            OnPropertyChanged(nameof(GroupsSummary));
+            OnPropertyChanged(nameof(NearbySummary));
+        }
+
+        private void ResetRoster()
+        {
+            _friendMap.Clear();
+            _groupMap.Clear();
+            _avatarMap.Clear();
+            _avatarPositions.Clear();
+            _objectMap.Clear();
+            Friends.Clear();
+            Groups.Clear();
+            NearbyAvatars.Clear();
+            NearbyObjects.Clear();
+            FilteredNearbyAvatars.Clear();
+            FilteredNearbyObjects.Clear();
+            SelectedRadarObject = null;
+            _activeGroupId = Guid.Empty;
+            _rosterLoaded = false;
+            _lastRadarNameResolution = DateTimeOffset.MinValue;
+            ClearMapProjection();
+            NotifyRosterSummaries();
+        }
+
+        public void OpenDirectMessage(Guid agentId, string name)
+        {
+            if (!IsConnected || agentId == Guid.Empty)
+            {
+                return;
+            }
+
+            var conversation = GetOrCreateDirectConversation(agentId, name, select: true);
+            FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+            Announcer.Announce($"Instant messages with {conversation.Title}.", AnnouncementPriority.Polite);
+        }
+
+        public void RequestFriendRights(FriendViewModel friend)
+        {
+            if (IsConnected == true)
+            {
+                FriendRightsRequested?.Invoke(this, friend);
+            }
+        }
+
+        public void RequestResidentProfile(Guid agentId, string name)
+        {
+            if (IsConnected && agentId != Guid.Empty)
+            {
+                ResidentProfileRequested?.Invoke(this, new ProfileRequest(agentId, name));
+            }
+        }
+
+        public void RequestGroupInfo(Guid groupId, string name)
+        {
+            if (IsConnected && groupId != Guid.Empty)
+            {
+                GroupInfoRequested?.Invoke(this, new GroupRequest(groupId, name));
+            }
+        }
+
+        public void RequestGroupNotices(Guid groupId, string name)
+        {
+            if (!IsConnected || groupId == Guid.Empty)
+            {
+                return;
+            }
+
+            GroupNoticesRequested?.Invoke(this, new GroupRequest(groupId, name));
+            var client = _session.Client;
+            if (client is not null)
+            {
+                _ = RequestNoticesAsync(client, groupId, name);
+            }
+        }
+
+        private async Task RequestNoticesAsync(SecondLifeClient client, Guid groupId, string groupName)
+        {
+            try
+            {
+                await client.Groups.RequestNoticeHistoryAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                AddSystemMessage($"Could not request notices for {groupName}: {ErrorText.Describe(exception)}", ChatMessageKind.Error);
+            }
+        }
+
+        public void RequestPayAsync(Guid targetId, string targetName, bool isObject = false)
+        {
+            if (IsConnected && targetId != Guid.Empty)
+            {
+                PayRequested?.Invoke(this, new PayRequest(targetId, targetName, isObject));
+            }
+        }
+
+        public async Task OfferTeleportToAsync(Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Teleport.OfferAsync(agentId, "Would you like to teleport to me?", _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Teleport offer sent to {name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Teleport offer sent to {name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task TrackFriendAsync(FriendViewModel friend)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Friends.TrackAsync(friend.AgentId, _sessionLifetime.Token).ConfigureAwait(true);
+                friend.UpdateLocation("Tracking…", tracked: true);
+                AddSystemMessage($"Tracking {friend.Name}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task TerminateFriendshipAsync(FriendViewModel friend)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Remove {friend.Name}?",
+                $"This ends the friendship for both of you. {friend.Name} will be removed from your friends list.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Friends.TerminateAsync(friend.AgentId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Friendship with {friend.Name} ended.", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public Task OpenGroupChatAsync(GroupViewModel group)
+        {
+            return OpenGroupChatByIdAsync(group.GroupId, group.Name);
+        }
+
+        public async Task OpenGroupChatByIdAsync(Guid groupId, string groupName)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var conversation = GetOrCreateGroupConversation(groupId, select: true);
+            FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+            Announcer.Announce($"Group chat for {conversation.Title}.", AnnouncementPriority.Polite);
+            try
+            {
+                await client.Groups.StartChatAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                AddSystemMessage($"Could not start group chat for {groupName}: {ErrorText.Describe(exception)}", ChatMessageKind.Error);
+            }
+        }
+
+        public Task ActivateGroupAsync(GroupViewModel group)
+        {
+            return ActivateGroupByIdAsync(group.GroupId, group.Name);
+        }
+
+        public async Task ActivateGroupByIdAsync(Guid groupId, string groupName)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Groups.ActivateAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
+                SetActiveGroup(groupId);
+                AddSystemMessage($"{groupName} is now your active group.", ChatMessageKind.Notice);
+                Announcer.Announce($"{groupName} is now your active group.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public Task LeaveGroupAsync(GroupViewModel group)
+        {
+            return LeaveGroupByIdAsync(group.GroupId, group.Name);
+        }
+
+        public async Task LeaveGroupByIdAsync(Guid groupId, string groupName)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Leave {groupName}?",
+                "You will stop receiving this group's chat and notices. You can rejoin later if the group allows it.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Groups.LeaveAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
+                if (_groupMap.Remove(groupId, out var group))
+                {
+                    Groups.Remove(group);
+                }
+
+                AddSystemMessage($"You left {groupName}.", ChatMessageKind.Notice);
+                NotifyRosterSummaries();
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task TouchObjectAsync(RadarObjectViewModel radarObject)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.RequestTouchAsync(radarObject.ObjectId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Touched {radarObject.DisplayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task SitOnObjectAsync(RadarObjectViewModel radarObject)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Movement.SitOnAsync(radarObject.ObjectId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested to sit on {radarObject.DisplayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task TakeObjectAsync(RadarObjectViewModel radarObject)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Take {radarObject.DisplayName}?",
+                "Taking transfers the object to your inventory if you have permission. This can remove it from the region.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.DeRezAsync(
+                    [radarObject.ObjectId],
+                    ObjectDeRezDestination.TakeIntoAgentInventory,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested to take {radarObject.DisplayName}. Check your inventory.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public void ShowObjectDetails(RadarObjectViewModel radarObject)
+        {
+            SelectedRadarObject = radarObject;
+            var text = string.IsNullOrWhiteSpace(radarObject.Description)
+                ? $"{radarObject.DisplayName}, local id {radarObject.LocalId}, {radarObject.DistanceText}."
+                : $"{radarObject.DisplayName}: {radarObject.Description}. Local id {radarObject.LocalId}, {radarObject.DistanceText}.";
+            AddSystemMessage(text, ChatMessageKind.System);
+            Announcer.Announce(text, AnnouncementPriority.Polite);
+        }
+
+        private void SetActiveGroup(Guid groupId)
+        {
+            _activeGroupId = groupId;
+            foreach (var group in Groups)
+            {
+                group.IsActive = group.GroupId == groupId;
+            }
+
+            SortGroups();
+            NotifyRosterSummaries();
+        }
+
+        private void HandleGroupMembership(GroupMembershipEvent membership)
+        {
+            if (!_groupMap.TryGetValue(membership.GroupId, out var group))
+            {
+                group = new GroupViewModel(
+                    this,
+                    membership.GroupId,
+                    membership.Name,
+                    membership.GroupPowers,
+                    membership.Contribution,
+                    membership.AcceptNotices,
+                    membership.GroupId == _activeGroupId);
+                _groupMap.Add(membership.GroupId, group);
+                Groups.Add(group);
+                SortGroups();
+                if (_groupRosterSynced == true)
+                {
+                    AddSystemMessage($"Joined group {membership.Name}.", ChatMessageKind.Notice);
+                    Announcer.Announce($"You joined the group {membership.Name}.", AnnouncementPriority.Polite);
+                }
+                else
+                {
+                    ExtendGroupRosterSyncQuietPeriod();
+                }
+            }
+            else
+            {
+                group.UpdateMembership(
+                    membership.Name,
+                    membership.GroupPowers,
+                    membership.Contribution,
+                    membership.AcceptNotices);
+                if (_groupRosterSynced == false)
+                {
+                    ExtendGroupRosterSyncQuietPeriod();
+                }
+            }
+
+            NotifyRosterSummaries();
+        }
+
+        private void HandleGroupMembershipEnded(GroupMembershipEndedEvent ended)
+        {
+            if (_groupMap.Remove(ended.GroupId, out var group))
+            {
+                Groups.Remove(group);
+                if (_groupRosterSynced == true)
+                {
+                    AddSystemMessage($"Left group {group.Name}.", ChatMessageKind.Notice);
+                }
+                else
+                {
+                    ExtendGroupRosterSyncQuietPeriod();
+                }
+
+                NotifyRosterSummaries();
+            }
+        }
+
+        private void HandleActiveGroup(ActiveGroupEvent active)
+        {
+            SetActiveGroup(active.GroupId);
+            if (!string.IsNullOrWhiteSpace(active.GroupName))
+            {
+                AddSystemMessage($"Active group is now {active.GroupName}.", ChatMessageKind.System);
+            }
+        }
+
+        private void HandleGroupNotice(GroupNoticeEvent notice)
+        {
+            var groupName = _groupMap.TryGetValue(notice.GroupId, out var group) ? group.Name : "Group";
+            var summary = notice.HasAttachment ? $"{notice.Subject} (with attachment)" : notice.Subject;
+            AddSystemMessage($"Group notice from {groupName}, {notice.SenderName}: {summary}", ChatMessageKind.Notice);
+            if (_settings.AnnounceNotifications == true)
+            {
+                Announcer.Announce($"Group notice from {groupName}: {notice.Subject}. {notice.Text}", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void HandleGroupNoticePage(GroupNoticePageEvent page)
+        {
+            var groupName = _groupMap.TryGetValue(page.GroupId, out var group) ? group.Name : "Group";
+            GroupNoticesUpdated?.Invoke(this, new GroupNoticesPayload(page.GroupId, groupName, page.Notices));
+        }
+
+        private void HandleGroupInvitation(GroupInvitationEvent invitation)
+        {
+            var fee = invitation.Fee > 0 ? $" Joining costs L${invitation.Fee}." : string.Empty;
+            var text = $"{invitation.SenderName} invited you to join a group. {invitation.Text}{fee}";
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce(text, AnnouncementPriority.Polite);
+            GroupInvitationReceived?.Invoke(this, invitation);
+        }
+
+        private void HandleFriendshipOffer(FriendshipOfferEvent offer)
+        {
+            var text = $"{offer.SenderName} wants to be your friend: {offer.Text}";
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce($"{offer.SenderName} sent a friendship offer.", AnnouncementPriority.Polite);
+            FriendshipOfferReceived?.Invoke(this, offer);
+        }
+
+        private void HandleFriendshipAccepted(FriendshipAcceptedEvent accepted)
+        {
+            AddSystemMessage($"{accepted.SenderName} accepted your friendship offer.", ChatMessageKind.Notice);
+            Announcer.Announce($"{accepted.SenderName} accepted your friendship offer.", AnnouncementPriority.Polite);
+            if (_session.Client is { } client)
+            {
+                _ = RefreshFriendsAsync(client, _sessionLifetime.Token);
+            }
+        }
+
+        private void HandleFriendshipTerminated(FriendshipTerminatedEvent ended)
+        {
+            if (_friendMap.Remove(ended.OtherId, out var friend))
+            {
+                Friends.Remove(friend);
+                AddSystemMessage($"{friend.Name} ended your friendship.", ChatMessageKind.Notice);
+                Announcer.Announce($"{friend.Name} ended your friendship.", AnnouncementPriority.Polite);
+                NotifyRosterSummaries();
+            }
+        }
+
+        private void HandleFriendPresence(IReadOnlyList<Guid> agentIds, bool online)
+        {
+            var changed = new List<string>();
+            foreach (var id in agentIds)
+            {
+                if (_friendMap.TryGetValue(id, out var friend))
+                {
+                    if (friend.Online != online)
+                    {
+                        friend.UpdatePresence(online);
+                        changed.Add(friend.Name);
+                    }
+                }
+            }
+
+            if (changed.Count > 0)
+            {
+                SortFriends();
+                NotifyRosterSummaries();
+            }
+
+            if (!_rosterLoaded && _session.Client is { } client)
+            {
+                _ = RefreshFriendsAsync(client, _sessionLifetime.Token);
+            }
+        }
+
+        private void HandleFriendRights(FriendRightsChangedEvent rights)
+        {
+            // The rights push is authoritative only as a whole roster snapshot; re-read the buddy list.
+            if (_session.Client is { } client)
+            {
+                _ = RefreshFriendsAsync(client, _sessionLifetime.Token);
+            }
+        }
+
+        private void HandleFriendLocation(FriendLocationEvent location)
+        {
+            if (_friendMap.TryGetValue(location.PreyId, out var friend))
+            {
+                friend.UpdateLocation($"Approximate location {location.GlobalX:0}, {location.GlobalY:0}", tracked: true);
+            }
+        }
+
+        private void HandleFriendCoarseLocation(FriendCoarseLocationEvent location)
+        {
+            if (_friendMap.TryGetValue(location.PreyId, out var friend))
+            {
+                friend.UpdateLocation($"Near {location.GlobalX:0}, {location.GlobalY:0}", tracked: true);
+            }
+        }
+
+        private void HandleCallingCardOffer(CallingCardOfferedEvent offer)
+        {
+            AddSystemMessage("A resident offered you a calling card.", ChatMessageKind.Notice);
+            Announcer.Announce("A resident offered you a calling card.", AnnouncementPriority.Polite);
+            CallingCardOfferReceived?.Invoke(this, offer);
+        }
+
+        private void HandleInventoryOffer(InventoryOfferEvent offer)
+        {
+            var text = $"{offer.SenderName} offered you an inventory item: {offer.Text}";
+            AddSystemMessage(text, ChatMessageKind.Notice);
+            Announcer.Announce(text, AnnouncementPriority.Polite);
+            InventoryOfferReceived?.Invoke(this, offer);
+        }
+
+        private void HandleInventoryOfferResponse(InventoryOfferResponseEvent response)
+        {
+            var name = _friendMap.TryGetValue(response.SenderId, out var friend) ? friend.Name : "The resident";
+            AddSystemMessage(
+                response.Accepted ? $"{name} accepted your inventory offer." : $"{name} declined your inventory offer.",
+                ChatMessageKind.Notice);
+        }
+
+        private void HandleResolvedAgentNames(AgentNamesResolvedEvent names)
+        {
+            foreach (var name in names.Names)
+            {
+                if (_friendMap.TryGetValue(name.AgentId, out var friend))
+                {
+                    friend.UpdateName(name.FullName);
+                }
+
+                if (_avatarMap.TryGetValue(name.AgentId, out var avatar))
+                {
+                    avatar.Update(name.FullName, avatar.PositionText, avatar.Distance, _friendMap.ContainsKey(name.AgentId));
+                }
+            }
+
+            SortFriends();
+        }
+
+        private void HandleResolvedGroupNames(GroupNamesResolvedEvent names)
+        {
+            foreach (var name in names.Names)
+            {
+                if (_groupMap.TryGetValue(name.GroupId, out var group))
+                {
+                    group.UpdateMembership(name.Name, group.Powers, group.Contribution, group.AcceptNotices);
+                }
+
+                foreach (var conversation in Conversations.Where(candidate =>
+                    candidate.Kind == ConversationKind.Group && candidate.TargetId == name.GroupId))
+                {
+                    if (conversation.Title == "Group")
+                    {
+                        conversation.Title = name.Name;
+                    }
+                }
+            }
+        }
+
+        private void HandleDisplayNameUpdated(DisplayNameUpdatedEvent update)
+        {
+            ApplyDisplayName(update.Update.Name);
+        }
+
+        private void HandleDisplayNameRefreshed(DisplayNameRefreshedEvent refreshed)
+        {
+            ApplyDisplayName(refreshed.Name);
+        }
+
+        private void ApplyDisplayName(AvatarDisplayName name)
+        {
+            if (_friendMap.TryGetValue(name.AgentId, out var friend) && !string.IsNullOrWhiteSpace(name.DisplayName))
+            {
+                friend.UpdateName(name.DisplayName);
+                SortFriends();
+            }
+
+            if (_avatarMap.TryGetValue(name.AgentId, out var avatar) && !string.IsNullOrWhiteSpace(name.DisplayName))
+            {
+                avatar.Update(name.DisplayName, avatar.PositionText, avatar.Distance, _friendMap.ContainsKey(name.AgentId), avatar.Position);
+            }
+
+            if (name.AgentId == _selfId && !string.IsNullOrWhiteSpace(name.DisplayName))
+            {
+                SelfName = name.DisplayName;
+            }
+        }
+    }
+}

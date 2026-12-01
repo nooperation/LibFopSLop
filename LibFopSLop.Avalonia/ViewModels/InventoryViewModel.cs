@@ -1,0 +1,1432 @@
+using System.Collections.ObjectModel;
+using System.Numerics;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    public static class InventoryText
+    {
+        public static string AssetKind(int? assetType, int? inventoryType)
+        {
+            var type = inventoryType ?? assetType;
+            return type switch
+            {
+                0 => "Texture",
+                1 => "Sound",
+                2 => "Calling card",
+                3 => "Landmark",
+                5 or 18 => "Clothing",
+                6 => "Object",
+                7 => "Notecard",
+                10 => "Script",
+                13 => "Body part",
+                20 => "Animation",
+                21 => "Gesture",
+                25 => "Material",
+                _ => $"Item ({type?.ToString() ?? "unknown"})",
+            };
+        }
+    }
+
+    public sealed record InventoryEditorRequest(Guid ItemId, string Name, EditorKind Kind, InventorySource Source);
+
+    /// <summary>
+    /// Second Life style inventory: one tree containing folders and their items, lazy folder loading with
+    /// paged item rows for huge inventories, and a Current Outfit tab with wear, replace, attach, and gesture state.
+    /// </summary>
+    public sealed class InventoryViewModel : ObservableObject
+    {
+        public const int ItemPageSize = 200;
+
+        private readonly MainViewModel _owner;
+        private readonly HashSet<Guid> _wornItemIds = [];
+        private InventoryTreeNodeViewModel? _selectedNode;
+        private OutfitEntryViewModel? _selectedOutfitEntry;
+        private string _status = "Loading inventory…";
+        private string _outfitStatus = "Current outfit has not loaded yet.";
+        private string _filterText = string.Empty;
+        private string _errorMessage = string.Empty;
+        private string _itemDetails = string.Empty;
+        private bool _isBusy;
+        private bool _isOutfitBusy;
+
+        public InventoryViewModel(MainViewModel owner)
+        {
+            _owner = owner;
+            RefreshCommand = new AsyncRelayCommand(InitializeAsync, () => !IsBusy, ReportError);
+            NewFolderCommand = new AsyncRelayCommand(NewFolderAsync, () => CanCreateInSelectedFolder, ReportError);
+            NewNotecardCommand = new AsyncRelayCommand(NewNotecardAsync, () => CanCreateInSelectedFolder, ReportError);
+            NewScriptCommand = new AsyncRelayCommand(NewScriptAsync, () => CanCreateInSelectedFolder, ReportError);
+            PurgeTrashCommand = new AsyncRelayCommand(PurgeTrashAsync, () => _owner.IsConnected && !IsBusy, ReportError);
+            OpenSelectedCommand = new AsyncRelayCommand(OpenSelectedAsync, () => SelectedNode is not null, ReportError);
+            WearSelectedCommand = new AsyncRelayCommand(WearSelectedAsync, CanWearSelected, ReportError);
+            WearReplaceSelectedCommand = new AsyncRelayCommand(WearReplaceSelectedAsync, CanWearReplaceSelected, ReportError);
+            AttachSelectedCommand = new AsyncRelayCommand(AttachSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal }, ReportError);
+            RezSelectedCommand = new AsyncRelayCommand(RezSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal }, ReportError);
+            ToggleGestureSelectedCommand = new AsyncRelayCommand(ToggleGestureSelectedAsync, () => SelectedNode is { IsItem: true, IsGesture: true, Source: InventorySource.Personal }, ReportError);
+            RenameSelectedCommand = new AsyncRelayCommand(RenameSelectedAsync, CanRenameSelected, ReportError);
+            TrashSelectedCommand = new AsyncRelayCommand(TrashSelectedAsync, () => SelectedNode is { IsItem: true, Source: InventorySource.Personal }, ReportError);
+            DetailsSelectedCommand = new AsyncRelayCommand(DetailsSelectedAsync, () => SelectedNode is { IsItem: true }, ReportError);
+            MoveSelectedCommand = new AsyncRelayCommand(MoveSelectedAsync, CanMoveSelected, ReportError);
+            CopySelectedCommand = new AsyncRelayCommand(CopySelectedAsync, CanMoveSelected, ReportError);
+            OfferSelectedCommand = new AsyncRelayCommand(OfferSelectedAsync, () => SelectedNode is { IsItem: true, Source: InventorySource.Personal }, ReportError);
+            LoadMoreSelectedCommand = new AsyncRelayCommand(LoadMoreSelectedAsync, () => SelectedNode is { IsLoadMore: true }, ReportError);
+            WearFolderReplaceCommand = new AsyncRelayCommand(WearFolderReplaceAsync, () => IsSelectedSavedOutfit, ReportError);
+            WearFolderAddCommand = new AsyncRelayCommand(WearFolderAddAsync, () => IsSelectedSavedOutfit, ReportError);
+            RefreshOutfitCommand = new AsyncRelayCommand(RefreshOutfitAsync, () => _owner.IsConnected && !IsOutfitBusy, ReportError);
+            TakeOffOutfitCommand = new AsyncRelayCommand(TakeOffOutfitAsync, () => SelectedOutfitEntry is not null && !IsOutfitBusy, ReportError);
+            ReplaceOutfitCommand = new AsyncRelayCommand(ReplaceOutfitAsync, () => SelectedOutfitEntry is not null && CanReplaceWithSelectedItem && !IsOutfitBusy, ReportError);
+            DeactivateOutfitGestureCommand = new AsyncRelayCommand(DeactivateOutfitGestureAsync, () => SelectedOutfitEntry?.IsGesture == true && !IsOutfitBusy, ReportError);
+        }
+
+        public ObservableCollection<InventoryTreeNodeViewModel> Roots { get; } = [];
+        public ObservableCollection<OutfitEntryViewModel> CurrentOutfit { get; } = [];
+
+        public InventoryTreeNodeViewModel? SelectedNode
+        {
+            get => _selectedNode;
+            set
+            {
+                if (SetProperty(ref _selectedNode, value))
+                {
+                    if (value is { IsFolder: true, IsExpanded: true } and { IsLoaded: false })
+                    {
+                        EnsureFolderLoaded(value);
+                    }
+
+                    OnPropertyChanged(nameof(HasSelection));
+                    OnPropertyChanged(nameof(SelectedSummary));
+                    OnPropertyChanged(nameof(CanCreateInSelectedFolder));
+                    OnPropertyChanged(nameof(IsSelectedSavedOutfit));
+                    OnPropertyChanged(nameof(CanReplaceWithSelectedItem));
+                    RaiseNodeCommands();
+                }
+            }
+        }
+
+        public OutfitEntryViewModel? SelectedOutfitEntry
+        {
+            get => _selectedOutfitEntry;
+            set
+            {
+                if (SetProperty(ref _selectedOutfitEntry, value))
+                {
+                    OnPropertyChanged(nameof(SelectedOutfitSummary));
+                    OnPropertyChanged(nameof(HasSelectedOutfitEntry));
+                    RaiseOutfitCommands();
+                }
+            }
+        }
+
+        public bool HasSelection => SelectedNode is not null;
+        public bool HasSelectedOutfitEntry => SelectedOutfitEntry is not null;
+
+        public string SelectedSummary => SelectedNode is null
+            ? "No item selected."
+            : $"{SelectedNode.Name}. {SelectedNode.KindText}.{(SelectedNode.IsWorn == true ? " Worn." : string.Empty)} {SelectedNode.Description}";
+
+        public string SelectedOutfitSummary => SelectedOutfitEntry is null
+            ? "Select a worn item to take it off or replace it."
+            : $"{SelectedOutfitEntry.Name}. {SelectedOutfitEntry.KindText}.";
+
+        public bool CanCreateInSelectedFolder => SelectedFolderForCreate is { Source: InventorySource.Personal };
+
+        public bool IsSelectedSavedOutfit => SelectedNode is
+        {
+            IsFolder: true,
+            Source: InventorySource.Personal,
+            PreferredType: 47,
+        };
+
+        public bool CanReplaceWithSelectedItem => SelectedOutfitEntry is not null
+            && SelectedNode is { IsItem: true, IsLink: false, IsFolderLink: false, Source: InventorySource.Personal };
+
+        private InventoryTreeNodeViewModel? SelectedFolderForCreate => SelectedNode switch
+        {
+            { IsFolder: true } folder => folder,
+            { IsItem: true } item => item.ParentFolder,
+            _ => null,
+        };
+
+        public string Status
+        {
+            get => _status;
+            private set => SetProperty(ref _status, value);
+        }
+
+        public string OutfitStatus
+        {
+            get => _outfitStatus;
+            private set => SetProperty(ref _outfitStatus, value);
+        }
+
+        public string FilterText
+        {
+            get => _filterText;
+            set
+            {
+                if (SetProperty(ref _filterText, value))
+                {
+                    ApplyFilter();
+                    OnPropertyChanged(nameof(HasFilter));
+                    OnPropertyChanged(nameof(FilterStatus));
+                }
+            }
+        }
+
+        public bool HasFilter => FilterText.Trim().Length > 0;
+
+        public string FilterStatus => HasFilter
+            ? "Filtering loaded folders and items. Expand folders to load more items."
+            : string.Empty;
+
+        public string ErrorMessage
+        {
+            get => _errorMessage;
+            private set
+            {
+                if (SetProperty(ref _errorMessage, value))
+                {
+                    OnPropertyChanged(nameof(HasError));
+                }
+            }
+        }
+
+        public bool HasError => ErrorMessage.Length > 0;
+
+        public string ItemDetails
+        {
+            get => _itemDetails;
+            private set
+            {
+                if (SetProperty(ref _itemDetails, value))
+                {
+                    OnPropertyChanged(nameof(HasItemDetails));
+                }
+            }
+        }
+
+        public bool HasItemDetails => ItemDetails.Length > 0;
+
+        public bool IsBusy
+        {
+            get => _isBusy;
+            private set
+            {
+                if (SetProperty(ref _isBusy, value))
+                {
+                    RefreshCommand.RaiseCanExecuteChanged();
+                    PurgeTrashCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public bool IsOutfitBusy
+        {
+            get => _isOutfitBusy;
+            private set
+            {
+                if (SetProperty(ref _isOutfitBusy, value))
+                {
+                    RefreshOutfitCommand.RaiseCanExecuteChanged();
+                    TakeOffOutfitCommand.RaiseCanExecuteChanged();
+                    ReplaceOutfitCommand.RaiseCanExecuteChanged();
+                    DeactivateOutfitGestureCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public AsyncRelayCommand RefreshCommand { get; }
+        public AsyncRelayCommand NewFolderCommand { get; }
+        public AsyncRelayCommand NewNotecardCommand { get; }
+        public AsyncRelayCommand NewScriptCommand { get; }
+        public AsyncRelayCommand PurgeTrashCommand { get; }
+        public AsyncRelayCommand OpenSelectedCommand { get; }
+        public AsyncRelayCommand WearSelectedCommand { get; }
+        public AsyncRelayCommand WearReplaceSelectedCommand { get; }
+        public AsyncRelayCommand AttachSelectedCommand { get; }
+        public AsyncRelayCommand RezSelectedCommand { get; }
+        public AsyncRelayCommand ToggleGestureSelectedCommand { get; }
+        public AsyncRelayCommand RenameSelectedCommand { get; }
+        public AsyncRelayCommand TrashSelectedCommand { get; }
+        public AsyncRelayCommand DetailsSelectedCommand { get; }
+        public AsyncRelayCommand MoveSelectedCommand { get; }
+        public AsyncRelayCommand CopySelectedCommand { get; }
+        public AsyncRelayCommand OfferSelectedCommand { get; }
+        public AsyncRelayCommand LoadMoreSelectedCommand { get; }
+        public AsyncRelayCommand WearFolderReplaceCommand { get; }
+        public AsyncRelayCommand WearFolderAddCommand { get; }
+        public AsyncRelayCommand RefreshOutfitCommand { get; }
+        public AsyncRelayCommand TakeOffOutfitCommand { get; }
+        public AsyncRelayCommand ReplaceOutfitCommand { get; }
+        public AsyncRelayCommand DeactivateOutfitGestureCommand { get; }
+
+        public Func<string, string, string, Task<string?>>? PromptTextAsync { get; set; }
+        public Func<string, Task<AttachmentPoint?>>? PromptAttachmentAsync { get; set; }
+        public Func<IReadOnlyList<InventoryTreeNodeViewModel>, Task<InventoryTreeNodeViewModel?>>? PickFolderAsync { get; set; }
+        public event EventHandler<InventoryEditorRequest>? OpenEditorRequested;
+
+        public async Task InitializeAsync()
+        {
+            if (_owner.Client is null)
+            {
+                Status = "Sign in to Second Life first.";
+                return;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            ItemDetails = string.Empty;
+            SelectedNode = null;
+            SelectedOutfitEntry = null;
+            Status = "Loading inventory…";
+            try
+            {
+                Roots.Clear();
+                var client = _owner.Client;
+                var personal = BuildSkeleton(client.Inventory.GetSkeleton(InventorySource.Personal), InventorySource.Personal, "My Inventory");
+                if (personal is not null)
+                {
+                    Roots.Add(personal);
+                }
+
+                try
+                {
+                    var library = BuildSkeleton(client.Inventory.GetSkeleton(InventorySource.Library), InventorySource.Library, "Library");
+                    if (library is not null)
+                    {
+                        Roots.Add(library);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Library inventory is optional on some grids.
+                }
+
+                var target = Roots.FirstOrDefault();
+                if (target is not null)
+                {
+                    SelectedNode = target;
+                    await LoadFolderAsync(target).ConfigureAwait(true);
+                    target.IsExpanded = true;
+                }
+
+                Status = $"Inventory loaded. {Roots.Count} root folder{(Roots.Count == 1 ? string.Empty : "s")}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                await RefreshOutfitAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "Inventory could not be loaded.";
+                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private InventoryTreeNodeViewModel? BuildSkeleton(InventorySkeleton? skeleton, InventorySource source, string fallbackName)
+        {
+            if (skeleton is null)
+            {
+                return null;
+            }
+
+            var rootFolder = skeleton.Folders.FirstOrDefault(folder => folder.Id == skeleton.RootId);
+            var root = InventoryTreeNodeViewModel.Folder(
+                this,
+                skeleton.RootId,
+                Guid.Empty,
+                string.IsNullOrWhiteSpace(rootFolder?.Name) ? fallbackName : rootFolder.Name,
+                source,
+                rootFolder?.PreferredType ?? 8);
+
+            var byParent = skeleton.Folders
+                .Where(folder => folder.Id != skeleton.RootId)
+                .GroupBy(folder => folder.ParentId)
+                .ToDictionary(group => group.Key, group => group.ToList());
+            var visited = new HashSet<Guid> { skeleton.RootId };
+            AddChildren(root, byParent, visited, source, depth: 0);
+
+            // Attach any folder whose parent was absent so nothing silently disappears.
+            foreach (var orphan in skeleton.Folders.Where(folder => !visited.Contains(folder.Id)))
+            {
+                root.AddSubfolder(CreateNode(orphan, byParent, visited, source, 0, root));
+            }
+
+            return root;
+        }
+
+        private void AddChildren(
+            InventoryTreeNodeViewModel parent,
+            Dictionary<Guid, List<InventoryFolder>> byParent,
+            HashSet<Guid> visited,
+            InventorySource source,
+            int depth)
+        {
+            if (depth > 64 || !byParent.TryGetValue(parent.Id, out var children))
+            {
+                return;
+            }
+
+            foreach (var folder in children.OrderBy(folder => folder.Name, StringComparer.CurrentCultureIgnoreCase))
+            {
+                if (!visited.Add(folder.Id))
+                {
+                    continue;
+                }
+
+                parent.AddSubfolder(CreateNode(folder, byParent, visited, source, depth + 1, parent));
+            }
+        }
+
+        private InventoryTreeNodeViewModel CreateNode(
+            InventoryFolder folder,
+            Dictionary<Guid, List<InventoryFolder>> byParent,
+            HashSet<Guid> visited,
+            InventorySource source,
+            int depth,
+            InventoryTreeNodeViewModel parent)
+        {
+            var node = InventoryTreeNodeViewModel.Folder(
+                this,
+                folder.Id,
+                folder.ParentId,
+                string.IsNullOrWhiteSpace(folder.Name) ? "(unnamed folder)" : folder.Name,
+                source,
+                folder.PreferredType,
+                parent);
+            AddChildren(node, byParent, visited, source, depth);
+            return node;
+        }
+
+        public void EnsureFolderLoaded(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsFolder == true && node.IsLoaded == false && node.IsLoading == false)
+            {
+                _ = LoadFolderAsync(node);
+            }
+        }
+
+        private async Task LoadFolderAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is not { } client || node.IsFolder == false || node.IsLoading == true)
+            {
+                return;
+            }
+
+            node.IsLoading = true;
+            ErrorMessage = string.Empty;
+            Status = $"Loading {node.Name}…";
+            try
+            {
+                var contents = await client.Inventory.FetchFolderAsync(node.Id, node.Source, _owner.SessionToken).ConfigureAwait(true);
+                AddFetchedChildren(node, contents.Folders);
+                node.AddItems(contents.Items, contents.Links, ItemPageSize, reset: true);
+                ApplyWornMarks(node);
+                ApplyFilter();
+                Status = DescribeFolderContents(node);
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = $"Could not load {node.Name}.";
+                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+            }
+            finally
+            {
+                node.IsLoading = false;
+            }
+        }
+
+        private static string DescribeFolderContents(InventoryTreeNodeViewModel node)
+        {
+            var total = node.AllItems.Count + node.AllLinks.Count;
+            if (node.HasMoreItems == true)
+            {
+                return $"{node.Name}: {total} items, showing the first {node.ItemNodes.Count}.";
+            }
+
+            return $"{node.Name}: {total} item{(total == 1 ? string.Empty : "s")}.";
+        }
+
+        private void AddFetchedChildren(InventoryTreeNodeViewModel parent, IReadOnlyList<InventoryFolder> children)
+        {
+            foreach (var child in children)
+            {
+                if (FindFolder(child.Id) is not null)
+                {
+                    continue;
+                }
+
+                parent.AddSubfolder(InventoryTreeNodeViewModel.Folder(
+                    this,
+                    child.Id,
+                    child.ParentId,
+                    string.IsNullOrWhiteSpace(child.Name) ? "(unnamed folder)" : child.Name,
+                    parent.Source,
+                    child.PreferredType,
+                    parent));
+            }
+        }
+
+        private InventoryTreeNodeViewModel? FindFolder(Guid folderId)
+        {
+            foreach (var root in Roots)
+            {
+                var found = FindFolder(root, folderId);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private static InventoryTreeNodeViewModel? FindFolder(InventoryTreeNodeViewModel node, Guid folderId)
+        {
+            if (node.IsFolder == true && node.Id == folderId)
+            {
+                return node;
+            }
+
+            foreach (var child in node.Subfolders)
+            {
+                var found = FindFolder(child, folderId);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private InventoryTreeNodeViewModel? FindTrashFolder()
+        {
+            foreach (var root in Roots.Where(root => root.Source == InventorySource.Personal))
+            {
+                var found = FindTrash(root);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private static InventoryTreeNodeViewModel? FindTrash(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsTrash == true)
+            {
+                return node;
+            }
+
+            foreach (var child in node.Subfolders)
+            {
+                var found = FindTrash(child);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private async Task<string?> PromptAsync(string title, string label, string initial = "")
+        {
+            if (PromptTextAsync is null)
+            {
+                return null;
+            }
+
+            return await PromptTextAsync(title, label, initial).ConfigureAwait(true);
+        }
+
+        public async Task ActivateNodeAsync(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsLoadMore == true)
+            {
+                SelectedNode = node;
+                await LoadMoreAsync(node).ConfigureAwait(true);
+                return;
+            }
+
+            if (node.IsFolder == true)
+            {
+                node.IsExpanded = !node.IsExpanded;
+                return;
+            }
+
+            await OpenItemAsync(node).ConfigureAwait(true);
+        }
+
+        public async Task OpenItemAsync(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsNotecard == true || node.IsScript == true)
+            {
+                var kind = node.IsScript == true ? EditorKind.Script : EditorKind.Notecard;
+                OpenEditorRequested?.Invoke(this, new InventoryEditorRequest(node.TargetId, node.Name, kind, node.Source));
+                return;
+            }
+
+            await ShowItemDetailsAsync(node).ConfigureAwait(true);
+        }
+
+        private async Task OpenSelectedAsync()
+        {
+            if (SelectedNode is { } node)
+            {
+                await ActivateNodeAsync(node).ConfigureAwait(true);
+            }
+        }
+
+        private bool CanWearSelected()
+        {
+            return SelectedNode is { IsItem: true, IsWearable: true, Source: InventorySource.Personal }
+                || SelectedNode is { IsItem: true, IsWearable: true, Source: InventorySource.Library };
+        }
+
+        private bool CanWearReplaceSelected()
+        {
+            return SelectedNode is { IsItem: true, IsWearable: true, Source: InventorySource.Personal };
+        }
+
+        private async Task WearSelectedAsync()
+        {
+            await WearAsync(replace: false).ConfigureAwait(true);
+        }
+
+        private async Task WearReplaceSelectedAsync()
+        {
+            await WearAsync(replace: true).ConfigureAwait(true);
+        }
+
+        private async Task WearAsync(bool replace)
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { IsItem: true } node)
+            {
+                return;
+            }
+
+            if (node.Source == InventorySource.Library)
+            {
+                await WearLibraryItemAsync(node).ConfigureAwait(true);
+                return;
+            }
+
+            try
+            {
+                var result = node.IsGesture == true
+                    ? await client.Appearance.SetGestureActiveAsync(node.TargetId, true, _owner.SessionToken).ConfigureAwait(true)
+                    : await client.Appearance.AddItemAsync(node.TargetId, replace, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = node.IsGesture == true
+                    ? $"Activated gesture {node.Name}."
+                    : $"{(replace ? "Replaced with" : "Wearing or adding")} {node.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task WearLibraryItemAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            var destination = FindWearableDestinationFolder(node.Item);
+            if (destination is null)
+            {
+                Status = "A Clothing, Body Parts, Animation, or Gestures folder is required to wear a Library item.";
+                return;
+            }
+
+            try
+            {
+                var (item, outfit) = await client.Appearance.WearLibraryItemAsync(
+                    node.TargetId,
+                    destination.Id,
+                    _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(outfit.CurrentOutfit);
+                Status = $"Copied {item.Name} into {destination.Name} and started wearing it.";
+                _owner.Announcer.Announce($"Wearing {item.Name}.", AnnouncementPriority.Polite);
+                if (destination.IsLoaded == true)
+                {
+                    await LoadFolderAsync(destination).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private InventoryTreeNodeViewModel? FindWearableDestinationFolder(InventoryItem? item)
+        {
+            var preferredType = (item?.InventoryType ?? item?.AssetType) switch
+            {
+                13 => 13,
+                20 => 20,
+                21 => 21,
+                _ => 5,
+            };
+            foreach (var root in Roots.Where(root => root.Source == InventorySource.Personal))
+            {
+                var found = FindFolderByPreferredType(root, preferredType);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return Roots.FirstOrDefault(root => root.Source == InventorySource.Personal);
+        }
+
+        private static InventoryTreeNodeViewModel? FindFolderByPreferredType(InventoryTreeNodeViewModel node, int preferredType)
+        {
+            if (node.IsFolder == true && node.PreferredType == preferredType)
+            {
+                return node;
+            }
+
+            foreach (var child in node.Subfolders)
+            {
+                var found = FindFolderByPreferredType(child, preferredType);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private async Task AttachSelectedAsync()
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { IsItem: true } node || PromptAttachmentAsync is null)
+            {
+                return;
+            }
+
+            var point = await PromptAttachmentAsync(node.Name).ConfigureAwait(true);
+            if (point is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Appearance.AttachItemAsync(node.TargetId, point.Value, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+                Status = $"Attached {node.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                await RefreshOutfitAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task RezSelectedAsync()
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { IsItem: true } node)
+            {
+                return;
+            }
+
+            var location = client.Avatar.Location;
+            if (location is null)
+            {
+                Status = "The region has not reported your position yet.";
+                return;
+            }
+
+            try
+            {
+                var placement = new InventoryObjectPlacement(location.Position + new Vector3(2, 0, 0));
+                await client.Objects.RezInventoryAsync(node.TargetId, placement, _owner.SessionToken).ConfigureAwait(true);
+                Status = $"Rezzed {node.Name}.";
+                _owner.Announcer.Announce($"Rezzed {node.Name} nearby.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task ToggleGestureSelectedAsync()
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { IsItem: true, IsGesture: true } node)
+            {
+                return;
+            }
+
+            try
+            {
+                var active = node.IsWorn == false;
+                var result = await client.Appearance.SetGestureActiveAsync(node.TargetId, active, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = $"{(active ? "Activated" : "Deactivated")} gesture {node.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private bool CanRenameSelected()
+        {
+            return SelectedNode switch
+            {
+                { IsFolder: true, Source: InventorySource.Personal } => true,
+                { IsItem: true, IsLink: false, Source: InventorySource.Personal } => true,
+                _ => false,
+            };
+        }
+
+        private async Task RenameSelectedAsync()
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { } node)
+            {
+                return;
+            }
+
+            var name = await PromptAsync("Rename", "New name", node.Name).ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(name) || name == node.Name)
+            {
+                return;
+            }
+
+            try
+            {
+                if (node.IsFolder == true)
+                {
+                    await client.Inventory.RenameFolderAsync(node.Id, name, _owner.SessionToken).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.Inventory.UpdateItemMetadataAsync(node.TargetId, name, null, _owner.SessionToken).ConfigureAwait(true);
+                }
+
+                node.ApplyRename(name);
+                Status = $"Renamed to {name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task TrashSelectedAsync()
+        {
+            if (_owner.Client is not { } client || _owner.ConfirmAsync is null || SelectedNode is not { IsItem: true } node)
+            {
+                return;
+            }
+
+            var confirmed = await _owner.ConfirmAsync(
+                $"Move {node.Name} to Trash?",
+                "The item stays in Trash until you empty it, but it disappears from its folder.").ConfigureAwait(true);
+            if (confirmed == false)
+            {
+                return;
+            }
+
+            try
+            {
+                if (node.IsLink == true)
+                {
+                    await client.Inventory.RemoveItemLinkAsync(node.ParentId, node.LinkId, _owner.SessionToken).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.Inventory.TrashItemAsync(node.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                }
+
+                Status = $"Moved {node.Name} to Trash.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                var parent = node.ParentFolder;
+                if (parent is not null)
+                {
+                    SelectedNode = parent;
+                    await LoadFolderAsync(parent).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task DetailsSelectedAsync()
+        {
+            if (SelectedNode is { IsItem: true } node)
+            {
+                await ShowItemDetailsAsync(node).ConfigureAwait(true);
+            }
+        }
+
+        private async Task ShowItemDetailsAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var details = await client.Inventory.FetchItemDetailsAsync(node.TargetId, node.Source, _owner.SessionToken).ConfigureAwait(true);
+                ItemDetails = FormatDetails(details);
+                Status = $"Details for {node.Name}.";
+                _owner.Announcer.Announce(ItemDetails, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private static string FormatDetails(InventoryItemDetails details)
+        {
+            var lines = new List<string>
+            {
+                $"Name: {details.Item.Name}",
+                $"Description: {details.Item.Description}",
+                $"Kind: {InventoryText.AssetKind(details.Item.AssetType, details.Item.InventoryType)}",
+            };
+            if (details.AssetId is { } asset)
+            {
+                lines.Add($"Asset: {asset}");
+            }
+
+            if (details.CreatorId is { } creator)
+            {
+                lines.Add($"Creator: {creator}");
+            }
+
+            if (details.OwnerId is { } owner)
+            {
+                lines.Add($"Owner: {owner}");
+            }
+
+            if (details.CreatedAt is { } created)
+            {
+                lines.Add($"Created: {created.LocalDateTime:d}");
+            }
+
+            if (details.OwnerMask is { } ownerMask)
+            {
+                lines.Add($"Owner permissions: {ownerMask:X}");
+            }
+
+            if (details.SaleType is { } sale)
+            {
+                lines.Add($"Sale: {sale} for L${details.SalePrice ?? 0}");
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+
+        private bool CanMoveSelected()
+        {
+            return SelectedNode is { IsItem: true, IsLink: false, Source: InventorySource.Personal };
+        }
+
+        private Task MoveSelectedAsync() => MoveOrCopyAsync(copy: false);
+        private Task CopySelectedAsync() => MoveOrCopyAsync(copy: true);
+
+        private async Task MoveOrCopyAsync(bool copy)
+        {
+            var client = _owner.Client;
+            if (client is null || PickFolderAsync is null || SelectedNode is not { IsItem: true } node)
+            {
+                return;
+            }
+
+            var personalRoots = Roots.Where(root => root.Source == InventorySource.Personal).ToArray();
+            var destination = await PickFolderAsync(personalRoots).ConfigureAwait(true);
+            if (destination is null)
+            {
+                return;
+            }
+
+            if (destination.Id == node.ParentId)
+            {
+                Status = "The item is already in that folder.";
+                return;
+            }
+
+            try
+            {
+                if (copy == true)
+                {
+                    await client.Inventory.CopyItemAsync(node.TargetId, destination.Id, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.Inventory.MoveItemAsync(node.TargetId, destination.Id, _owner.SessionToken).ConfigureAwait(true);
+                }
+
+                Status = $"{(copy ? "Copied" : "Moved")} {node.Name} to {destination.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                if (node.ParentFolder is { } sourceFolder)
+                {
+                    SelectedNode = sourceFolder;
+                    await LoadFolderAsync(sourceFolder).ConfigureAwait(true);
+                }
+
+                if (destination.IsLoaded == true)
+                {
+                    await LoadFolderAsync(destination).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task OfferSelectedAsync()
+        {
+            if (SelectedNode is not { IsItem: true } node)
+            {
+                return;
+            }
+
+            var name = await PromptAsync("Offer item", "Resident name (First Last)").ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            await _owner.OfferInventoryItemToAsync(node.TargetId, name).ConfigureAwait(true);
+            Status = $"Inventory offer sent to {name}.";
+        }
+
+        private async Task LoadMoreSelectedAsync()
+        {
+            if (SelectedNode is { IsLoadMore: true } node)
+            {
+                await LoadMoreAsync(node).ConfigureAwait(true);
+            }
+        }
+
+        private Task LoadMoreAsync(InventoryTreeNodeViewModel loadMore)
+        {
+            var folder = loadMore.ParentFolder;
+            if (folder is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            folder.AppendItemPage(ItemPageSize);
+            ApplyWornMarks(folder);
+            ApplyFilter();
+            Status = DescribeFolderContents(folder);
+            SelectedNode = folder.Children.LastOrDefault(child => child.IsLoadMore == true) ?? folder;
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            RaiseNodeCommands();
+            return Task.CompletedTask;
+        }
+
+        private async Task NewFolderAsync()
+        {
+            if (_owner.Client is not { } client || SelectedFolderForCreate is not { } folder)
+            {
+                return;
+            }
+
+            var name = await PromptAsync("New folder", "Folder name").ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            try
+            {
+                var created = await client.Inventory.CreateFolderAsync(folder.Id, name, _owner.SessionToken).ConfigureAwait(true);
+                Status = $"Created folder {name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                await LoadFolderAsync(folder).ConfigureAwait(true);
+                var node = folder.Subfolders.FirstOrDefault(child => child.Id == created.Id);
+                if (node is not null)
+                {
+                    node.IsExpanded = true;
+                    SelectedNode = node;
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task NewNotecardAsync()
+        {
+            await CreateEditorItemAsync(EditorKind.Notecard).ConfigureAwait(true);
+        }
+
+        private async Task NewScriptAsync()
+        {
+            await CreateEditorItemAsync(EditorKind.Script).ConfigureAwait(true);
+        }
+
+        private async Task CreateEditorItemAsync(EditorKind kind)
+        {
+            if (_owner.Client is not { } client || SelectedFolderForCreate is not { } folder)
+            {
+                return;
+            }
+
+            var name = await PromptAsync(kind == EditorKind.Notecard ? "New notecard" : "New script", "Name").ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            try
+            {
+                var item = kind == EditorKind.Notecard
+                    ? await client.Inventory.CreateNotecardAsync(folder.Id, name, cancellationToken: _owner.SessionToken).ConfigureAwait(true)
+                    : await client.Inventory.CreateScriptAsync(folder.Id, name, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+                Status = $"Created {name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                await LoadFolderAsync(folder).ConfigureAwait(true);
+                var node = FindItemNode(folder, item.Id);
+                if (node is not null)
+                {
+                    SelectedNode = node;
+                }
+
+                OpenEditorRequested?.Invoke(this, new InventoryEditorRequest(item.Id, item.Name, kind, InventorySource.Personal));
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private static InventoryTreeNodeViewModel? FindItemNode(InventoryTreeNodeViewModel folder, Guid itemId)
+        {
+            foreach (var child in folder.ItemNodes)
+            {
+                if (child.IsItem == true && child.TargetId == itemId)
+                {
+                    return child;
+                }
+            }
+
+            return null;
+        }
+
+        private async Task PurgeTrashAsync()
+        {
+            if (_owner.Client is not { } client || _owner.ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var trash = FindTrashFolder();
+            if (trash is null)
+            {
+                Status = "The Trash folder was not found.";
+                return;
+            }
+
+            var confirmed = await _owner.ConfirmAsync(
+                "Empty Trash?",
+                "Every item in your Trash folder will be permanently deleted. This cannot be undone.").ConfigureAwait(true);
+            if (confirmed == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Inventory.PurgeTrashAsync(_owner.SessionToken).ConfigureAwait(true);
+                Status = "Trash emptied.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                if (trash.IsLoaded == true)
+                {
+                    await LoadFolderAsync(trash).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task WearFolderReplaceAsync()
+        {
+            await WearFolderAsync(OutfitFolderMode.Replace).ConfigureAwait(true);
+        }
+
+        private async Task WearFolderAddAsync()
+        {
+            await WearFolderAsync(OutfitFolderMode.Add).ConfigureAwait(true);
+        }
+
+        private async Task WearFolderAsync(OutfitFolderMode mode)
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { IsFolder: true } folder)
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await client.Appearance.ApplyFolderAsync(folder.Id, mode, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = $"{(mode == OutfitFolderMode.Replace ? "Wearing" : "Added")} outfit folder {folder.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task RefreshOutfitAsync()
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            IsOutfitBusy = true;
+            try
+            {
+                var contents = await client.Appearance.FetchCurrentOutfitAsync(_owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(contents);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+            finally
+            {
+                IsOutfitBusy = false;
+            }
+        }
+
+        private void ApplyOutfitContents(InventoryContents contents)
+        {
+            CurrentOutfit.Clear();
+            SelectedOutfitEntry = null;
+            _wornItemIds.Clear();
+            foreach (var link in contents.Links)
+            {
+                var item = link.Item;
+                var name = string.IsNullOrWhiteSpace(link.Name) ? item?.Name ?? "Unnamed item" : link.Name;
+                var kind = "Worn item";
+                if (link.IsFolderLink == true)
+                {
+                    kind = "Folder link";
+                }
+                else if (item is not null)
+                {
+                    kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
+                }
+
+                CurrentOutfit.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item));
+                _wornItemIds.Add(link.TargetId);
+            }
+
+            if (contents.Links.Count == 0)
+            {
+                foreach (var item in contents.Items)
+                {
+                    var kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
+                    CurrentOutfit.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item));
+                    _wornItemIds.Add(item.Id);
+                }
+            }
+
+            foreach (var root in Roots)
+            {
+                root.RefreshWornState(_wornItemIds);
+            }
+
+            OutfitStatus = CurrentOutfit.Count == 0
+                ? "Current outfit is empty."
+                : $"Current outfit: {CurrentOutfit.Count} worn item{(CurrentOutfit.Count == 1 ? string.Empty : "s")}.";
+            OnPropertyChanged(nameof(SelectedSummary));
+            RaiseNodeCommands();
+            RaiseOutfitCommands();
+        }
+
+        private void ApplyWornMarks(InventoryTreeNodeViewModel node)
+        {
+            node.RefreshWornState(_wornItemIds);
+        }
+
+        private void ApplyFilter()
+        {
+            var filter = FilterText.Trim();
+            foreach (var root in Roots)
+            {
+                FilterNode(root, filter, showAll: false);
+            }
+        }
+
+        private static bool FilterNode(InventoryTreeNodeViewModel node, string filter, bool showAll)
+        {
+            if (filter.Length == 0)
+            {
+                node.IsVisible = true;
+                foreach (var child in node.Children)
+                {
+                    FilterNode(child, filter, showAll: false);
+                }
+
+                return true;
+            }
+
+            if (node.IsLoadMore == true)
+            {
+                node.IsVisible = false;
+                return false;
+            }
+
+            var selfMatch = node.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                || node.Description.Contains(filter, StringComparison.CurrentCultureIgnoreCase);
+            if (node.IsItem == true)
+            {
+                node.IsVisible = showAll || selfMatch;
+                return node.IsVisible;
+            }
+
+            var anyChildVisible = false;
+            foreach (var child in node.Children.ToArray())
+            {
+                if (FilterNode(child, filter, showAll || selfMatch) == true)
+                {
+                    anyChildVisible = true;
+                }
+            }
+
+            node.IsVisible = showAll || selfMatch || anyChildVisible;
+            return node.IsVisible;
+        }
+
+        private async Task TakeOffOutfitAsync()
+        {
+            if (_owner.Client is not { } client || SelectedOutfitEntry is not { } entry)
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await client.Appearance.RemoveItemAsync(entry.LinkId, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = $"Took off {entry.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task ReplaceOutfitAsync()
+        {
+            if (_owner.Client is not { } client
+                || SelectedOutfitEntry is not { } entry
+                || SelectedNode is not { IsItem: true, IsLink: false } item)
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await client.Appearance.ReplaceItemAsync(entry.LinkId, item.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = $"Replaced {entry.Name} with {item.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task DeactivateOutfitGestureAsync()
+        {
+            if (_owner.Client is not { } client || SelectedOutfitEntry is not { IsGesture: true } entry)
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await client.Appearance.SetGestureActiveAsync(entry.ItemId, false, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = $"Deactivated gesture {entry.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private void RaiseNodeCommands()
+        {
+            NewFolderCommand.RaiseCanExecuteChanged();
+            NewNotecardCommand.RaiseCanExecuteChanged();
+            NewScriptCommand.RaiseCanExecuteChanged();
+            OpenSelectedCommand.RaiseCanExecuteChanged();
+            WearSelectedCommand.RaiseCanExecuteChanged();
+            WearReplaceSelectedCommand.RaiseCanExecuteChanged();
+            AttachSelectedCommand.RaiseCanExecuteChanged();
+            RezSelectedCommand.RaiseCanExecuteChanged();
+            ToggleGestureSelectedCommand.RaiseCanExecuteChanged();
+            RenameSelectedCommand.RaiseCanExecuteChanged();
+            TrashSelectedCommand.RaiseCanExecuteChanged();
+            DetailsSelectedCommand.RaiseCanExecuteChanged();
+            MoveSelectedCommand.RaiseCanExecuteChanged();
+            CopySelectedCommand.RaiseCanExecuteChanged();
+            OfferSelectedCommand.RaiseCanExecuteChanged();
+            LoadMoreSelectedCommand.RaiseCanExecuteChanged();
+            WearFolderReplaceCommand.RaiseCanExecuteChanged();
+            WearFolderAddCommand.RaiseCanExecuteChanged();
+            ReplaceOutfitCommand.RaiseCanExecuteChanged();
+        }
+
+        private void RaiseOutfitCommands()
+        {
+            TakeOffOutfitCommand.RaiseCanExecuteChanged();
+            ReplaceOutfitCommand.RaiseCanExecuteChanged();
+            DeactivateOutfitGestureCommand.RaiseCanExecuteChanged();
+        }
+
+        private void ReportError(Exception exception)
+        {
+            ErrorMessage = ErrorText.Describe(exception);
+            Status = "The inventory operation failed.";
+            _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+        }
+    }
+}

@@ -7,7 +7,9 @@ The library targets `net11.0` and is split into two projects:
 - **LibFopSLop.Protocol** - LLUDP messages, LLSD, login, capabilities, HTTP services, and file transfer.
 - **LibFopSLop.Client** - the session model and the feature clients described in this document.
 
-Rendering, user interface, voice, and asset decoding are out of scope.
+The library itself does not render, decode assets for display, or handle voice. A companion desktop
+text client, **FopSLop Viewer**, lives in `LibFopSLop.Avalonia`; see
+[LibFopSLop.Avalonia/README.md](LibFopSLop.Avalonia/README.md).
 
 ## Requirements
 

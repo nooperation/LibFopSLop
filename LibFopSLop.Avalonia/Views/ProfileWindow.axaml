@@ -1,0 +1,142 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ProfileWindow"
+        x:DataType="vm:ProfileViewModel"
+        Title="{Binding WindowTitle}"
+        Width="700"
+        Height="680"
+        MinWidth="520"
+        MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Resident profile">
+  <DockPanel Margin="20">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
+      <TextBlock Text="{Binding DisplayName}" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <StackPanel Orientation="Horizontal" Spacing="14">
+        <TextBlock Text="{Binding Online}" Classes="muted" />
+        <TextBlock Text="{Binding MemberSince}" Classes="muted" />
+        <TextBlock Text="{Binding Status}" Classes="muted"
+                   AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.Name="Profile status" />
+      </StackPanel>
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                 TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive"
+                 AutomationProperties.Name="Profile error" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
+      <Button Content="Reload" Command="{Binding LoadCommand}" />
+      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
+    </StackPanel>
+
+    <TabControl AutomationProperties.Name="Profile sections">
+      <TabItem Header="About" AutomationProperties.Name="About tab">
+        <DockPanel Margin="8">
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="Save description" Command="{Binding SaveAboutCommand}"
+                    IsVisible="{Binding CanEditAbout}" />
+          </StackPanel>
+          <Grid ColumnDefinitions="Auto,*">
+            <StackPanel Width="176" Spacing="6" Margin="0,0,14,0">
+              <Border Classes="panel" Padding="4" IsVisible="{Binding HasAvatarImage}">
+                <Image Source="{Binding AvatarImage}"
+                       Width="164"
+                       Height="164"
+                       Stretch="Uniform"
+                       AutomationProperties.Name="{Binding AvatarImageAlt}" />
+              </Border>
+              <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoAvatarImage}">
+                <TextBlock Text="No profile picture available."
+                           Classes="muted"
+                           TextWrapping="Wrap"
+                           AutomationProperties.Name="No profile picture available" />
+              </Border>
+              <TextBlock Text="{Binding ImageStatus}"
+                         Classes="muted"
+                         FontSize="12"
+                         TextWrapping="Wrap"
+                         AutomationProperties.LiveSetting="Polite"
+                         AutomationProperties.Name="Profile picture status" />
+            </StackPanel>
+            <TextBox Grid.Column="1"
+                     Text="{Binding About, Mode=TwoWay}"
+                     IsReadOnly="{Binding IsAboutReadOnly}"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     AutomationProperties.Name="Profile description"
+                     AutomationProperties.HelpText="For your own profile this text is editable. Use Save description to publish changes." />
+          </Grid>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="First Life" AutomationProperties.Name="First life tab">
+        <DockPanel Margin="8">
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="Save first life" Command="{Binding SaveFirstLifeCommand}"
+                    IsVisible="{Binding IsSelf}" />
+          </StackPanel>
+          <Grid ColumnDefinitions="Auto,*">
+            <StackPanel Width="176" Spacing="6" Margin="0,0,14,0">
+              <Border Classes="panel" Padding="4" IsVisible="{Binding HasFirstLifeImage}">
+                <Image Source="{Binding FirstLifeImage}"
+                       Width="164"
+                       Height="164"
+                       Stretch="Uniform"
+                       AutomationProperties.Name="{Binding FirstLifeImageAlt}" />
+              </Border>
+              <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoFirstLifeImage}">
+                <TextBlock Text="No first life picture available."
+                           Classes="muted"
+                           TextWrapping="Wrap"
+                           AutomationProperties.Name="No first life picture available" />
+              </Border>
+            </StackPanel>
+            <TextBox Grid.Column="1"
+                     Text="{Binding FirstLifeAbout, Mode=TwoWay}"
+                     IsReadOnly="{Binding IsFirstLifeReadOnly}"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     AutomationProperties.Name="First life description" />
+          </Grid>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="Groups" AutomationProperties.Name="Groups tab">
+        <TextBox Text="{Binding Groups}"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 Margin="8"
+                 AutomationProperties.Name="Groups listed in the profile" />
+      </TabItem>
+
+      <TabItem Header="Picks" AutomationProperties.Name="Picks tab">
+        <TextBox Text="{Binding Picks}"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 Margin="8"
+                 AutomationProperties.Name="Picks listed in the profile" />
+      </TabItem>
+
+      <TabItem Header="Notes" AutomationProperties.Name="Notes tab">
+        <DockPanel Margin="8">
+          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+            <TextBlock Text="Private notes are visible only to you." Classes="muted" />
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="Save notes" Command="{Binding SaveNotesCommand}" />
+          </StackPanel>
+          <TextBox Text="{Binding Notes, Mode=TwoWay}"
+                   IsReadOnly="{Binding IsNotesReadOnly}"
+                   AcceptsReturn="True"
+                   TextWrapping="Wrap"
+                   AutomationProperties.Name="Private notes about this resident" />
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

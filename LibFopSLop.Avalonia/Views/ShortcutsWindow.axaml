@@ -1,0 +1,31 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.ShortcutsWindow"
+        Title="Keyboard shortcuts"
+        Width="720"
+        Height="620"
+        MinWidth="520"
+        MinHeight="400"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Keyboard shortcuts">
+  <DockPanel Margin="20">
+    <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,12">
+      <TextBlock Text="Keyboard shortcuts" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Every action in FopSLop Viewer is reachable without a mouse."
+                 Classes="muted"
+                 TextWrapping="Wrap" />
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
+      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100"
+              AutomationProperties.Name="Close keyboard shortcuts" />
+    </StackPanel>
+    <TextBox x:Name="ShortcutText"
+             IsReadOnly="True"
+             AcceptsReturn="True"
+             TextWrapping="Wrap"
+             FontFamily="Consolas, Cascadia Mono, monospace"
+             AutomationProperties.Name="Keyboard shortcut list"
+             AutomationProperties.HelpText="Each line names a shortcut and what it does." />
+  </DockPanel>
+</Window>

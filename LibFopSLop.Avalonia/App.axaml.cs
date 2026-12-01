@@ -1,0 +1,141 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Interactivity;
+using Avalonia.Markup.Xaml;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Protocol.Http;
+
+namespace LibFopSLop.Avalonia;
+
+public partial class App : Application
+{
+    private static ViewerTheme _currentTheme = ViewerTheme.System;
+
+    public override void Initialize()
+    {
+        AvaloniaXamlLoader.Load(this);
+    }
+
+    public override void OnFrameworkInitializationCompleted()
+    {
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            var settings = ViewerSettings.Load();
+            var announcer = new AnnouncementService(settings);
+            var viewModel = new MainViewModel(settings, announcer);
+            var window = new MainWindow { DataContext = viewModel };
+            Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) => ApplyWindowTheme(openedWindow));
+            ApplyTheme(settings.Theme, window);
+            viewModel.PreferencesApplied += (_, _) => ApplyTheme(settings.Theme, window);
+            desktop.MainWindow = window;
+#if DEBUG
+            TryAutoLogin(viewModel);
+#endif
+        }
+
+        base.OnFrameworkInitializationCompleted();
+    }
+
+#if DEBUG
+    /// <summary>
+    /// Debug-only automation hook for the live GUI smoke test. The digest is already password-equivalent,
+    /// is read from the process environment, is never displayed, and is only present in local test runs.
+    /// </summary>
+    private static void TryAutoLogin(MainViewModel viewModel)
+    {
+        var user = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_USER");
+        var digestText = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DIGEST");
+        var start = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_START");
+        if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(digestText))
+        {
+            return;
+        }
+
+        byte[] digest;
+        try
+        {
+            digest = Convert.FromBase64String(digestText);
+        }
+        catch (FormatException)
+        {
+            viewModel.Announcer.Announce("The test login digest is not valid base64.", AnnouncementPriority.Assertive);
+            return;
+        }
+
+        if (digest.Length == 0)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                var credential = LoginCredential.FromDigest(digest);
+                await viewModel.ConnectWithCredentialAsync(
+                    user,
+                    credential,
+                    string.IsNullOrWhiteSpace(start) ? "last" : start);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(digest);
+            }
+        }, DispatcherPriority.Background);
+    }
+#endif
+
+    /// <summary>Applies the saved theme to the whole application and the high-contrast window class.</summary>
+    public static void ApplyTheme(ViewerTheme theme, Window? window = null)
+    {
+        if (Current is null)
+        {
+            return;
+        }
+
+        _currentTheme = theme;
+        Current.RequestedThemeVariant = theme switch
+        {
+            ViewerTheme.Light => ThemeVariant.Light,
+            ViewerTheme.Dark => ThemeVariant.Dark,
+            ViewerTheme.HighContrast => ThemeVariant.Dark,
+            _ => ThemeVariant.Default,
+        };
+
+        foreach (var openWindow in Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
+                     ? desktop.Windows
+                     : (IEnumerable<Window>)Array.Empty<Window>())
+        {
+            SetHighContrast(openWindow, theme == ViewerTheme.HighContrast);
+        }
+
+        if (window is not null)
+        {
+            SetHighContrast(window, theme == ViewerTheme.HighContrast);
+        }
+    }
+
+    private static void ApplyWindowTheme(Window window)
+    {
+        SetHighContrast(window, _currentTheme == ViewerTheme.HighContrast);
+    }
+
+    private static void SetHighContrast(Window window, bool enabled)
+    {
+        if (enabled)
+        {
+            if (!window.Classes.Contains("high-contrast"))
+            {
+                window.Classes.Add("high-contrast");
+            }
+        }
+        else
+        {
+            window.Classes.Remove("high-contrast");
+        }
+    }
+}

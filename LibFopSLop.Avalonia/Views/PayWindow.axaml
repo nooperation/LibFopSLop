@@ -1,0 +1,32 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.PayWindow"
+        Title="Pay"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Pay Linden dollars">
+  <StackPanel Margin="24" Spacing="12">
+    <TextBlock Text="Pay Linden dollars" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="TargetText" TextWrapping="Wrap" FontWeight="SemiBold" />
+    <TextBlock x:Name="BalanceText" Classes="muted" />
+    <TextBlock Text="Amount in Linden dollars" FontWeight="SemiBold" />
+    <TextBox x:Name="AmountBox" AutomationProperties.Name="Payment amount"
+             AutomationProperties.HelpText="A whole number of Linden dollars greater than zero." />
+    <TextBlock Text="Description" FontWeight="SemiBold" />
+    <TextBox x:Name="DescriptionBox" AutomationProperties.Name="Payment description" />
+    <TextBlock Text="Payments are immediate and cannot be undone. Confirm that the recipient name is correct before paying."
+               Classes="warning"
+               TextWrapping="Wrap" />
+    <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Payment error" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Pay" IsDefault="True" Click="OnPayClick" MinWidth="90"
+              AutomationProperties.Name="Send payment"
+              AutomationProperties.HelpText="Spends Linden dollars immediately." />
+    </StackPanel>
+  </StackPanel>
+</Window>

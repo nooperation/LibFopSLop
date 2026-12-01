@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.AboutWindow"
+        Title="About FopSLop Viewer"
+        Width="620"
+        Height="520"
+        MinWidth="460"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="About FopSLop Viewer">
+  <DockPanel Margin="24">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100"
+              AutomationProperties.Name="Close about window" />
+    </StackPanel>
+    <ScrollViewer>
+      <StackPanel Spacing="12">
+        <TextBlock Text="FopSLop Viewer" FontSize="28" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+        <TextBlock Text="A keyboard-first, screen-reader-first Second Life text client."
+                   FontSize="16"
+                   TextWrapping="Wrap" />
+        <TextBlock TextWrapping="Wrap"
+                   Text="FopSLop Viewer is built with Avalonia and speaks the Second Life grid protocol directly through LibFopSLop. It does not render the 3D world, does not decode assets, and does not use LibreMetaverse or OpenMetaverse." />
+        <TextBlock Text="Accessibility" FontSize="18" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2" />
+        <TextBlock TextWrapping="Wrap"
+                   Text="Every control has an automation name and help text. New chat, instant messages, notifications, and system messages are delivered through a UI Automation live region and can also be self-voiced on Windows. Transcripts are ordinary focusable lists: use the arrow keys to read them, or Control Shift C to copy the whole conversation." />
+        <TextBlock Text="Second Life is a trademark of Linden Research, Inc. This viewer is not affiliated with or endorsed by Linden Lab."
+                   Classes="muted"
+                   TextWrapping="Wrap"
+                   FontSize="12" />
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

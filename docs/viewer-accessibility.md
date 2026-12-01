@@ -1,0 +1,169 @@
+# FopSLop Viewer accessibility guide
+
+This guide is for screen-reader users, keyboard-only users, and anyone configuring FopSLop Viewer
+for low-vision use. The viewer is built with Avalonia and exposes Windows UI Automation (UIA).
+
+## Screen readers on Windows
+
+FopSLop Viewer works with screen readers that consume UIA, including Narrator and NVDA. The live
+regions used for announcements are polite and assertive UIA live regions. Start the screen reader
+before or after launching the viewer; both orders work.
+
+When you sign in, focus moves to the message box automatically. The status bar and toolbar are
+ordinary text and are read with the screen reader's browse commands. Lists and transcripts are
+focusable; use the arrow keys to move through rows, and Page Up/Page Down to move by view.
+
+## The main window in reading order
+
+1. Menu bar: File, View, Help.
+2. Toolbar: status, avatar, region, position, balance, and window actions.
+3. Left panel tabs: Friends, Groups, World, Inventory.
+4. Centre conversation area: selected tab header, unread summary, transcript find field, transcript,
+   typing indicator, and the message box.
+5. Right panel: the local map (a visual companion with a textual summary), Nearby people and its
+   filter, the people list, and the collapsible Nearby objects list.
+6. Status bar: current status, unread summary, polite announcement, and urgent announcement.
+
+The two primary elements are deliberately large and central:
+
+- The **message box** sits below the transcript and is focused after sign-in.
+- **Nearby people** is always visible on the right. Each person has a name, distance, Chat, and
+  Profile button.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| F1 | Open the keyboard shortcut list. |
+| F8 | Focus the message box. |
+| Ctrl+U | Select the next unread conversation. |
+| Ctrl+D | Disconnect. |
+| Ctrl+Shift+C | Copy the selected transcript. |
+| Ctrl+, | Open Preferences. |
+| Ctrl+I | Open the inventory browser. |
+| Ctrl+M | Open the map. |
+| Ctrl+F | Open directory search. |
+| Enter | Send the message (when the composer or Send button is focused). |
+| Escape | Close a dialog without the destructive action, or clear the transcript find field. |
+| Tab / Shift+Tab | Move between controls. |
+| Arrow keys | Move through lists and read transcript rows. |
+| Alt+letter | Open menu items by access key. |
+
+## Announcements and self-voicing
+
+Preferences → Accessibility controls what is announced:
+
+- Nearby and group chat
+- Instant messages
+- System messages
+- Notifications and offers
+- Only announce when the viewer is not the active window
+- Typing indicators
+- Messages you send
+
+Self-voicing is optional and Windows-only. It uses the installed SAPI voices and reads the same
+announcement text as the live region. It supplements a screen reader; it does not narrate focus
+changes or the rest of the interface. Choose a voice, rate (-10 to 10), and volume, then Save. The
+Test announcement button uses the last saved settings.
+
+The bottom-right status area shows the most recent polished announcement and the most recent urgent
+announcement with ellipsis; the full text is still delivered to UIA. The most recent messages remain
+available in the transcripts.
+
+## Reading and sending chat
+
+- Focus the transcript list and use Up/Down to read messages. Each row's accessible name includes
+  the sender, message kind, time (when timestamps are enabled), and text.
+- The find field above the transcript filters the visible messages. Escape clears it.
+- The message box is labelled with its destination, for example "Message to nearby chat" or
+  "Message to nopbot Resident". Press Enter or activate Send.
+- Slash commands are text commands. Type `/help` for the list, or see the README.
+- Opening a new IM tab does not steal focus. The tab header includes the unread count, and Ctrl+U
+  jumps to the next unread conversation.
+
+## Local map and world map
+
+The local map at the top of the right panel is a small picture of the current region with dots for
+you and the other avatars. Its accessible name, the nearby list, and the local-map summary below it
+carry the same information as text. The compact map labels only the "You" dot so names do not pile
+up; every other person is still listed below with a name, distance, Chat, and Profile button.
+
+The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
+and teleport coordinates. The region list is the complete accessible alternative: move through it
+with the arrow keys and read the name, grid coordinates, maturity, and agent count for each region.
+Selecting a region updates the teleport target. The map picture itself is not required to use any
+map action.
+
+## Inventory and Current Outfit
+
+The inventory browser (Ctrl+I) is one tree containing both folders and items, like the official
+viewer. Folders load their items when expanded; folders with more than 200 rows add a "Load more
+items" row. Each row's accessible name includes its kind and whether it is worn. The filter field
+searches the folders and items that have already loaded; expand a folder to load more.
+
+The Current Outfit tab lists every worn item and its kind. Select a worn item to take it off, replace
+it with an item selected in the Inventory tab, or deactivate a gesture. Saved-outfit folders can be
+worn or added from the inventory action panel. Every wear, remove, replace, and attach refreshes the
+outfit and the worn indicators.
+
+## Nearby people and objects
+
+The right panel lists people currently observed in the region, sorted by the order the scene
+reported them, with distance in metres. Filter by name or ignore the filter. Each row has:
+
+- **Chat** to open or select a direct conversation.
+- **Profile** to open the resident profile window with About, First Life, Groups, Picks, and Notes.
+
+Nearby objects are in the collapsible "Nearby objects" section at the bottom of the panel. Use
+Details to write object information to the transcript and select it for the World panel, or Sit to
+request sitting.
+
+## Dialogs and consent
+
+- Script permission dialogs list each requested permission as a checkbox with its own help text.
+  Nothing is granted by default. Choosing "Allow checked permissions" grants only the checked
+  permissions. Closing the dialog or choosing Deny sends a denial. Mute stops further prompts.
+- Script dialogs, offers, and teleport requests have explicit buttons; closing an offer counts as
+  declining. Destructive confirmations focus No by default.
+- Simulator alerts are shown as a modal message with a single OK action.
+
+## Low vision
+
+Preferences → Appearance offers:
+
+- Follow the system theme, light, dark, or high contrast.
+- Text size from 100% to 200%.
+- Transcript timestamps, 24-hour clock, and seconds.
+- Automatic scrolling of transcripts.
+
+High contrast uses black surfaces, white text, and stronger borders while keeping the Fluent control
+chrome in its dark variant. The high-contrast window class is applied to windows opened after
+startup as well as the main window. Screen readers are unaffected by the visual theme.
+
+## Known accessibility limitations
+
+- Password fields are ordinary UIA edit controls; some screen readers may echo typed characters.
+  Type carefully if this matters to you.
+- Profile pictures are decoded and displayed; the image elements have accessible names such as
+  "Profile picture of" and "First life picture of". Object images, animations, and sounds are not
+  displayed.
+- The graphical maps are visual companions. Every map action is available from the region list,
+  nearby list, summaries, and coordinate fields, but the map picture itself has no per-dot UIA
+  children.
+- Typing indicators are announced only when the corresponding preference is enabled.
+- Group membership rows that arrive during the initial login sync update the Groups list without
+  producing "You are now a member…" transcript notices or announcements. Genuine joins and leaves
+  later in the session are still announced.
+- The viewer cannot narrate another application or the desktop; use one screen reader for the whole
+  system.
+- If the grid requires multi-factor authentication or new terms, sign-in stops with an explanation
+  and the official viewer or website must be used first.
+
+## Verification
+
+The accessibility tree was inspected with Windows UI Automation. The live smoke test
+(`tools/gui-live-smoke.ps1`) drives the real window through UIA, verifies the login form, connected
+main window, inventory tree, world map, preferences, outgoing and incoming nearby chat, incoming IM,
+and transcript copy on the live grid. Live checks also exercised wearing a clothing item, taking it
+off, replacing a worn hairbase with another inventory item, loading the next inventory page, and
+reading the Current Outfit list through UIA.

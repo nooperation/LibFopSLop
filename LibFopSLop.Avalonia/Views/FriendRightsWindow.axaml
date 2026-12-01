@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.FriendRightsWindow"
+        Width="580"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Friend rights">
+  <StackPanel Margin="24" Spacing="12">
+    <TextBlock x:Name="HeadingText" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"
+               AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="Choose what this friend is allowed to see or do. These rights are granted by you."
+               TextWrapping="Wrap" Classes="muted" />
+    <CheckBox x:Name="OnlineCheck" Content="Can see when I am online"
+              AutomationProperties.Name="Friend can see when I am online" />
+    <CheckBox x:Name="MapCheck" Content="Can see my location on the map"
+              AutomationProperties.Name="Friend can see my map location" />
+    <CheckBox x:Name="ModifyCheck" Content="Can modify my objects"
+              AutomationProperties.Name="Friend can modify my objects" />
+    <TextBlock x:Name="GrantedText" Classes="muted" TextWrapping="Wrap" />
+    <TextBlock x:Name="ErrorLabel" Classes="error" IsVisible="False" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Rights error" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Save rights" IsDefault="True" Click="OnSaveClick" MinWidth="110"
+              AutomationProperties.Name="Save friend rights" />
+    </StackPanel>
+  </StackPanel>
+</Window>
