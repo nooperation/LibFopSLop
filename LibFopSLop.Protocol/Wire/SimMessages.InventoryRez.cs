@@ -88,7 +88,8 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] UpdateTaskInventory(Guid agentId, Guid sessionId, uint localId, SimInventoryItem item)
+        internal static byte[] UpdateTaskInventory(Guid agentId, Guid sessionId, uint localId, SimInventoryItem item,
+            Guid assetTransactionId = default)
         {
             const byte InventoryItemKey = 0;
             var strings = StringPayloadSize(item.Name, terminateEmpty: true) + StringPayloadSize(item.Description, terminateEmpty: true);
@@ -96,11 +97,11 @@ namespace LibFopSLop.Protocol.Wire
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.UInt32(localId);
             writer.UInt8(InventoryItemKey);
-            WriteInventoryItem(ref writer, item);
+            WriteInventoryItem(ref writer, item, assetTransactionId);
             return body;
         }
 
-        private static void WriteInventoryItem(ref FieldWriter writer, SimInventoryItem item)
+        private static void WriteInventoryItem(ref FieldWriter writer, SimInventoryItem item, Guid assetTransactionId = default)
         {
             writer.Guid(item.ItemId);
             writer.Guid(item.FolderId);
@@ -113,7 +114,7 @@ namespace LibFopSLop.Protocol.Wire
             writer.UInt32(item.EveryoneMask);
             writer.UInt32(item.NextOwnerMask);
             writer.Bool(false); // Individual ownership, not group ownership.
-            writer.Guid(Guid.Empty); // No newly uploaded asset transaction.
+            writer.Guid(assetTransactionId); // Newly uploaded asset transaction, or null for an unchanged asset.
             writer.UInt8(unchecked((byte)item.AssetType));
             writer.UInt8(unchecked((byte)item.InventoryType));
             writer.UInt32(item.Flags);

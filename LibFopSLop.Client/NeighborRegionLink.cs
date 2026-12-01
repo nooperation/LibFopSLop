@@ -70,6 +70,10 @@ namespace LibFopSLop.Client
 
         /// <summary>The handshake's SimAccess byte (PG/Mature/Adult) when the region announced it.</summary>
         public byte SimAccess { get; private set; }
+        /// <summary>The handshake's sim owner id, used by the estate-manager land gates.</summary>
+        public Guid SimOwner { get; private set; }
+        /// <summary>True when the handshake reported this agent as an estate manager.</summary>
+        public bool IsEstateManager { get; private set; }
         public bool HandshakeReceived { get; private set; }
 
         private TimeSpan Now => _time.GetElapsedTime(_started);
@@ -137,6 +141,8 @@ namespace LibFopSLop.Client
                     RegionName = handshake.SimName;
                     RegionFlags = handshake.RegionFlagsExtended ?? handshake.RegionFlags;
                     SimAccess = handshake.SimAccess;
+                    SimOwner = handshake.SimOwner;
+                    IsEstateManager = handshake.IsEstateManager;
                     Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session), true, true);
                     _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags));
                     break;

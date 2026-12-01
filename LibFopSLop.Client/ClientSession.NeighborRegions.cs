@@ -196,6 +196,9 @@ namespace LibFopSLop.Client
                 case MessageId.GenericStreamingMessage when _ready == true && _closing == false:
                     ObserveGenericStreamingMessage(packet, regionHandle);
                     break;
+                case MessageId.EstateOwnerMessage when _ready == true && _closing == false:
+                    ObserveEstateOwnerMessage(packet, regionHandle);
+                    break;
                 case MessageId.LoadURL when _ready == true && _closing == false:
                     ObserveLoadUrl(packet);
                     break;

@@ -89,6 +89,7 @@ namespace LibFopSLop.Protocol.Http
             {
                 Inventory = ReadInventory(fields, "inventory-root", "inventory-skeleton"),
                 Library = ReadInventory(fields, "inventory-lib-root", "inventory-skel-lib"),
+                LibraryOwnerId = ReadLibraryOwner(fields),
                 Benefits = ReadBenefits(fields),
                 Gestures = ReadGestures(fields),
                 EventCategories = ReadEventCategories(fields),

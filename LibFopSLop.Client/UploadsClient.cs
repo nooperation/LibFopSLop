@@ -56,11 +56,41 @@ namespace LibFopSLop.Client
             }, cancellationToken);
         }
 
+        /// <summary>
+        /// Uploads a caller-encoded JPEG2000 snapshot as a texture asset with inventory_type "snapshot" into the
+        /// snapshot folder, using the viewer's full-permission next-owner mask (llsnapshotlivepreview.cpp:1060-1074).
+        /// Empty or non-printable names/descriptions are substituted/stripped exactly as the upload layer does.
+        /// </summary>
+        public Task<UploadedAsset> UploadSnapshotAsync(ReadOnlyMemory<byte> jpeg2000, string? name = null,
+            string? description = null, Guid? folderId = null, CancellationToken cancellationToken = default)
+        {
+            return UploadAsync(new AssetUploadRequest(AssetUploadKind.Snapshot, jpeg2000)
+            {
+                Name = name ?? string.Empty,
+                Description = description ?? string.Empty,
+                FolderId = folderId,
+                Permissions = new AssetUploadPermissions(0, 0, 0x7FFFFFFF),
+            }, cancellationToken);
+        }
+
         /// <summary>Uploads one asset with explicit permissions and expected cost; the balance is checked before any request is sent.</summary>
         public Task<UploadedAsset> UploadAsync(AssetUploadRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
             return _client.GetConnectedSession().UploadAssetAsync(request, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends a snapshot postcard through SendPostcard (llpostcard.cpp:35-65; llviewerassetupload.cpp:854-980):
+        /// the postcard fields and global position go to the capability, the JPEG bytes to the returned uploader, and
+        /// "state" = "complete" reports success. Returns false on a missing capability or upload failure.
+        /// </summary>
+        public Task<bool> SendPostcardAsync(string toEmail, string fromName, string subject, string message,
+            ReadOnlyMemory<byte> jpegBytes, double globalX, double globalY, double globalZ,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SendPostcardAsync(toEmail, fromName, subject, message, jpegBytes,
+                globalX, globalY, globalZ, cancellationToken);
         }
     }
 }

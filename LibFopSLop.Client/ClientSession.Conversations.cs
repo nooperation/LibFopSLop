@@ -15,12 +15,38 @@ namespace LibFopSLop.Client
     /// <summary>The accept-invitation reply body carries the session's speaker state; the viewer seeds its speaker manager from it.</summary>
     public sealed record ConferenceInvitationAcceptedEvent(Guid SessionId, LlsdXml.Value? Speakers) : ClientEvent;
 
+    /// <summary>
+    /// A successful ChatterBoxSessionStartReply for a group or conference session. Speakers is the reply's
+    /// agent_info map and SessionInfo its session_info map, the same body parts the viewer's speaker manager reads.
+    /// </summary>
+    public sealed record ChatSessionStartedEvent(Guid SessionId, LlsdXml.Value? Speakers, LlsdXml.Value? SessionInfo) : ClientEvent;
+
+    /// <summary>A failed ChatterBoxSessionEventReply, carrying the viewer's event and error strings.</summary>
+    public sealed record ChatSessionEventFailedEvent(Guid SessionId, string Event, string Error) : ClientEvent;
+
+    /// <summary>The session and voice state from a ChatterBoxSessionUpdate's info map.</summary>
+    public sealed record ChatSessionUpdatedEvent(Guid SessionId, LlsdXml.Value Info) : ClientEvent;
+
+    /// <summary>A ForceCloseChatterBoxSession notice for a session this client had joined or was invited to.</summary>
+    public sealed record ChatSessionForceClosedEvent(Guid SessionId, string Reason) : ClientEvent;
+
+    /// <summary>
+    /// One agent row from a ChatterBox agent-list update. InSession is false for a LEAVE; moderator and
+    /// text-mute state are the last values the server sent for that agent.
+    /// </summary>
+    public sealed record ChatSessionParticipant(Guid AgentId, bool InSession, bool? IsModerator, bool? MutedText);
+
+    /// <summary>The rows changed by one ChatterBoxSessionAgentListUpdates body, after applying them.</summary>
+    public sealed record ChatSessionParticipantsChangedEvent(Guid SessionId, IReadOnlyList<ChatSessionParticipant> Changes) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         private readonly string _accountName;
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<Guid>> _conferenceStarts = new();
         private readonly ConcurrentDictionary<Guid, ConferenceState> _conferences = new();
         private readonly ConcurrentDictionary<Guid, Guid> _teleportOffers = new();
+        private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, ChatParticipantState>> _chatParticipants = new();
+        private readonly ConcurrentDictionary<Guid, PendingChatUpdates> _pendingChatUpdates = new();
 
         public Guid AgentId => _login!.Agent;
 
@@ -102,6 +128,7 @@ namespace LibFopSLop.Client
             {
                 await QueueGroupInstantAsync(id, id, InstantDialog.SessionLeave, _accountName, string.Empty, token).ConfigureAwait(false);
                 _conferences.TryRemove(new KeyValuePair<Guid, ConferenceState>(id, ConferenceState.Leaving));
+                ClearChatSessionParticipants(id);
             }
             finally
             {
@@ -133,7 +160,7 @@ namespace LibFopSLop.Client
                 var fields = new Dictionary<string, LlsdXml.Value>
                 {
                     ["params"] = new LlsdXml.Array(invitees.Select(id => (LlsdXml.Value)new LlsdXml.Scalar<Guid>(id)).ToArray()),
-                    ["alt_params"] = VoiceServerTypes(),
+                    ["alt_params"] = VoiceServerTypes(ConferenceVoiceServerType()),
                 };
                 try
                 {
@@ -297,6 +324,14 @@ namespace LibFopSLop.Client
             });
         }
 
+        private string ConferenceVoiceServerType()
+        {
+            // The viewer defaults the empty VoiceServerType setting to the voice module negotiated for the
+            // region (llimview.cpp:441-448); a headless client has no voice module, so use the region's
+            // advertised type when the SimulatorFeatures document has arrived.
+            return _simulatorFeatures?.VoiceServerType is { Length: > 0 } type ? type : "webrtc";
+        }
+
         public async Task AcceptConferenceAsync(Guid id, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -307,7 +342,20 @@ namespace LibFopSLop.Client
 
             try
             {
-                var response = await PostConferenceAsync("accept invitation", id, new Dictionary<string, LlsdXml.Value>(), token).ConfigureAwait(false);
+                CapabilityResponse response;
+                try
+                {
+                    response = await PostConferenceAsync("accept invitation", id, new Dictionary<string, LlsdXml.Value>(), token).ConfigureAwait(false);
+                }
+                catch (GridException error) when (error.HttpStatus == 404)
+                {
+                    // chatterBoxInvitationCoro treats 404 as session_does_not_exist and drops the invitation
+                    // (llimview.cpp:539-553).
+                    _conferences.TryRemove(new KeyValuePair<Guid, ConferenceState>(id, ConferenceState.Accepting));
+                    ClearChatSessionParticipants(id);
+                    throw new ConferenceException("SessionDoesNotExist");
+                }
+
                 LlsdXml.Value? speakers = null;
                 if (response.Body.Length > 0)
                 {
@@ -325,6 +373,13 @@ namespace LibFopSLop.Client
                 {
                     throw new ConferenceException("ConferenceClosed");
                 }
+
+                // chatterBoxInvitationCoro seeds the speaker manager from the accept body and then applies
+                // any updates that arrived while the invitation was pending (llimview.cpp:518-580).
+                var agentInfo = (speakers as LlsdXml.Map)?.Entries.GetValueOrDefault("agent_info");
+                var seeded = SeedChatSessionParticipants(id, agentInfo);
+                ApplyPendingChatUpdates(id, seeded);
+                PublishChatSessionParticipants(id, seeded);
             }
             finally
             {
@@ -337,7 +392,10 @@ namespace LibFopSLop.Client
             fields.Add("method", new LlsdXml.Scalar<string>(method));
             fields.Add("session-id", new LlsdXml.Scalar<Guid>(id));
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
-            return SendCapabilityAsync("ChatSessionRequest", HttpMethod.Post, token, body, LlsdXml.MediaType, null);
+            // A 404 from ChatSessionRequest is a session-level answer (session_does_not_exist), not an expired
+            // grant, so do not re-seed and retry the verb behind the caller's back (llimview.cpp:539-553).
+            return SendCapabilityAsync("ChatSessionRequest", HttpMethod.Post, token, body, LlsdXml.MediaType, null,
+                refreshOnExpired: false);
         }
 
         private uint? SendInstantMessage(SendChat request, LoginData login)
@@ -754,36 +812,93 @@ namespace LibFopSLop.Client
                     var temporaryId = ConversationId(body, "temp_session_id");
                     var sessionId = ConversationId(body, "session_id");
                     var success = body.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<bool> { Data: true };
-                    if (CompleteGroupStart(temporaryId, sessionId, success))
+                    var error = ConversationText(body, "error") ?? string.Empty;
+                    var groupStart = _groupStarts.ContainsKey(temporaryId);
+                    var conferenceStart = _conferenceStarts.TryGetValue(temporaryId, out var start);
+                    if (!success || sessionId == Guid.Empty)
+                    {
+                        CompleteGroupStart(temporaryId, sessionId, success, error);
+                        if (conferenceStart)
+                        {
+                            start!.TrySetException(new ConferenceException("ConferenceStartRejected") { Detail = error });
+                        }
+
+                        break;
+                    }
+
+                    if (!groupStart && !conferenceStart)
                     {
                         break;
                     }
 
-                    if (!_conferenceStarts.TryGetValue(temporaryId, out var start))
-                    {
-                        break;
-                    }
-
-                    if (success && sessionId != Guid.Empty)
+                    if (!groupStart)
                     {
                         _conferences[sessionId] = ConferenceState.Joined;
-                        start.TrySetResult(sessionId);
+                    }
+
+                    var agentInfo = body.Entries.GetValueOrDefault("agent_info");
+                    _events.TryWrite(new ChatSessionStartedEvent(sessionId, agentInfo,
+                        body.Entries.GetValueOrDefault("session_info")));
+                    var seeded = SeedChatSessionParticipants(sessionId, agentInfo);
+                    ApplyPendingChatUpdates(sessionId, seeded);
+                    PublishChatSessionParticipants(sessionId, seeded);
+                    if (_services.AutoFetchConferenceHistory && body.Entries.ContainsKey("session_info"))
+                    {
+                        FetchConferenceHistoryInBackground(sessionId);
+                    }
+
+                    if (groupStart)
+                    {
+                        CompleteGroupStart(temporaryId, sessionId, true, error);
                     }
                     else
                     {
-                        start.TrySetException(new ConferenceException("ConferenceStartRejected"));
+                        start!.TrySetResult(sessionId);
                     }
 
+                    break;
+                case "ChatterBoxSessionEventReply":
+                    var failedSession = ConversationId(body, "session_id");
+                    var eventSucceeded = body.Entries.GetValueOrDefault("success") is LlsdXml.Scalar<bool> { Data: true };
+                    if (!eventSucceeded && (_conferences.ContainsKey(failedSession)
+                        || _groupChats.Any(pair => pair.Value == failedSession)))
+                    {
+                        // The viewer reports the failure only for a session it knows (llimview.cpp:2374-2396).
+                        _events.TryWrite(new ChatSessionEventFailedEvent(failedSession,
+                            ConversationText(body, "event") ?? string.Empty,
+                            ConversationText(body, "error") ?? string.Empty));
+                    }
+
+                    break;
+                case "ChatterBoxSessionUpdate":
+                    var updatedSession = ConversationId(body, "session_id");
+                    var info = body.Entries.GetValueOrDefault("info");
+                    if (info is not null && (_conferences.ContainsKey(updatedSession)
+                        || _groupChats.Any(pair => pair.Value == updatedSession)))
+                    {
+                        _events.TryWrite(new ChatSessionUpdatedEvent(updatedSession, info));
+                    }
+
+                    break;
+                case "ChatterBoxSessionAgentListUpdates":
+                    ObserveChatSessionAgentListUpdates(body);
                     break;
                 case "ChatterBoxInvitation":
                     PublishConferenceInvitation(body);
                     break;
                 case "ForceCloseChatterBoxSession":
                     var closed = ConversationId(body, "session_id");
-                    _conferences.TryRemove(closed, out _);
+                    var wasKnown = _conferences.TryRemove(closed, out _)
+                        || _groupChats.Any(pair => pair.Value == closed);
                     foreach (var group in _groupChats.Where(pair => pair.Value == closed))
                     {
                         _groupChats.TryRemove(group);
+                    }
+
+                    ClearChatSessionParticipants(closed);
+                    if (wasKnown)
+                    {
+                        _events.TryWrite(new ChatSessionForceClosedEvent(closed, ConversationText(body, "reason") ?? string.Empty));
                     }
 
                     break;
@@ -800,24 +915,329 @@ namespace LibFopSLop.Client
         {
             var id = ConversationId(body, "session_id");
             string? text = null;
+            var offline = false;
+            DateTimeOffset? sentAt = null;
+            var sessionName = string.Empty;
+            var hasInstantMessage = false;
             if (body.Entries.GetValueOrDefault("instantmessage") is LlsdXml.Map instant && instant.Entries.GetValueOrDefault("message_params") is LlsdXml.Map parameters)
             {
+                hasInstantMessage = true;
                 body = parameters;
                 id = ConversationId(body, "id");
                 text = ConversationText(body, "message");
+                offline = ConversationInt(body, "offline") == 1;
+                var timestamp = ConversationInt(body, "timestamp");
+                if (timestamp > 0)
+                {
+                    try
+                    {
+                        sentAt = DateTimeOffset.FromUnixTimeSeconds(timestamp);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                    }
+                }
+
+                if (body.Entries.GetValueOrDefault("data") is LlsdXml.Map data
+                    && data.Entries.GetValueOrDefault("binary_bucket") is LlsdXml.Scalar<ReadOnlyMemory<byte>> bucket)
+                {
+                    sessionName = BinaryBucketText(bucket.Data.Span);
+                }
             }
             else if (!body.Entries.ContainsKey("immediate"))
             {
                 return;
             }
+            else
+            {
+                // The immediate form carries the session name directly instead of in a binary bucket.
+                sessionName = ConversationText(body, "session_name") ?? string.Empty;
+            }
 
             var sender = ConversationId(body, "from_id");
-            if (id == Guid.Empty || sender == Guid.Empty || sender == AgentId || !_conferences.TryAdd(id, ConferenceState.Invited))
+            if (id == Guid.Empty || sender == Guid.Empty || sender == AgentId)
             {
                 return;
             }
 
-            _events.TryWrite(new ConferenceInvitationEvent(id, sender, ConversationText(body, "from_name") ?? string.Empty, text));
+            // The viewer returns before adding a DND invitation (llimview.cpp:4380-4388).
+            if (hasInstantMessage && IsDoNotDisturb)
+            {
+                return;
+            }
+
+            // A session id that belongs to a group chat is handled by the group path, not as an ad-hoc conference.
+            if (_groupChats.ContainsKey(id) || _groupChats.Any(pair => pair.Value == id))
+            {
+                return;
+            }
+
+            if (!_conferences.TryAdd(id, ConferenceState.Invited))
+            {
+                return;
+            }
+
+            var name = ConversationText(body, "from_name") ?? string.Empty;
+            _events.TryWrite(new ConferenceInvitationEvent(id, sender, name, text)
+            {
+                IsOffline = offline,
+                SentAt = sentAt,
+                SessionName = sessionName,
+            });
+
+            // The viewer accepts from a non-muted sender; muted invitations are shown but not accepted.
+            if (_services.AutoAcceptConferenceInvitations && IsMuted(sender, name, ObjectMuteFlags.DontMuteTextChat) == false)
+            {
+                AutoAcceptConferenceInvitation(id);
+            }
+        }
+
+        private void AutoAcceptConferenceInvitation(Guid id)
+        {
+            var context = _regionContext;
+            if (context is null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await AcceptConferenceAsync(id, context.Token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is ConferenceException or GridException or OperationCanceledException or InvalidOperationException)
+                {
+                }
+            });
+        }
+
+        private void FetchConferenceHistoryInBackground(Guid session)
+        {
+            var context = _regionContext;
+            if (context is null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await FetchConferenceHistoryAsync(session, context.Token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is GridException or OperationCanceledException or InvalidOperationException)
+                {
+                }
+            });
+        }
+
+        private static string BinaryBucketText(ReadOnlySpan<byte> bytes)
+        {
+            var terminator = bytes.IndexOf((byte)0);
+            return Encoding.UTF8.GetString(terminator >= 0 ? bytes[..terminator] : bytes);
+        }
+
+        /// <summary>
+        /// Applies a ChatterBoxSessionAgentListUpdates body. The viewer's speaker manager consumes
+        /// agent_updates (transition ENTER/LEAVE plus is_moderator/mutes.text) when present and otherwise the
+        /// legacy updates map; updates that arrive before the session exists are queued and applied when its
+        /// start or accept reply seeds the speakers (llspeakers.cpp:681-830, llimview.cpp:3823-3955).
+        /// </summary>
+        private void ObserveChatSessionAgentListUpdates(LlsdXml.Map body)
+        {
+            var session = ConversationId(body, "session_id");
+            if (session == Guid.Empty)
+            {
+                return;
+            }
+
+            var agentUpdates = body.Entries.GetValueOrDefault("agent_updates") as LlsdXml.Map;
+            var legacyUpdates = body.Entries.GetValueOrDefault("updates") as LlsdXml.Map;
+            if (_conferences.ContainsKey(session) || _groupChats.Any(pair => pair.Value == session))
+            {
+                PublishChatSessionParticipants(session, ApplyChatSessionUpdates(session, agentUpdates, legacyUpdates));
+                return;
+            }
+
+            var pending = _pendingChatUpdates.GetOrAdd(session, _ => new PendingChatUpdates());
+            if (agentUpdates is not null)
+            {
+                foreach (var (key, value) in agentUpdates.Entries)
+                {
+                    if (Guid.TryParse(key, out var agent) && value is LlsdXml.Map data)
+                    {
+                        pending.AgentUpdates[agent] = (ConversationText(data, "transition"),
+                            data.Entries.GetValueOrDefault("info") as LlsdXml.Map);
+                    }
+                }
+            }
+
+            if (agentUpdates is null && legacyUpdates is not null)
+            {
+                foreach (var (key, value) in legacyUpdates.Entries)
+                {
+                    if (Guid.TryParse(key, out var agent))
+                    {
+                        pending.LegacyUpdates[agent] = (value as LlsdXml.Scalar<string>)?.Data ?? string.Empty;
+                    }
+                }
+            }
+        }
+
+        private List<ChatSessionParticipant> ApplyChatSessionUpdates(Guid session, LlsdXml.Map? agentUpdates, LlsdXml.Map? legacyUpdates)
+        {
+            var changes = new List<ChatSessionParticipant>();
+            if (agentUpdates is not null)
+            {
+                foreach (var (key, value) in agentUpdates.Entries)
+                {
+                    if (Guid.TryParse(key, out var agent) && value is LlsdXml.Map data
+                        && ApplyChatSessionUpdate(session, agent, ConversationText(data, "transition"),
+                            data.Entries.GetValueOrDefault("info") as LlsdXml.Map) is { } change)
+                    {
+                        changes.Add(change);
+                    }
+                }
+            }
+            else if (legacyUpdates is not null)
+            {
+                foreach (var (key, value) in legacyUpdates.Entries)
+                {
+                    if (Guid.TryParse(key, out var agent)
+                        && ApplyChatSessionUpdate(session, agent, (value as LlsdXml.Scalar<string>)?.Data, null) is { } change)
+                    {
+                        changes.Add(change);
+                    }
+                }
+            }
+
+            return changes;
+        }
+
+        private ChatSessionParticipant? ApplyChatSessionUpdate(Guid session, Guid agent, string? transition, LlsdXml.Map? info)
+        {
+            var participants = _chatParticipants.GetOrAdd(session, _ => new ConcurrentDictionary<Guid, ChatParticipantState>());
+            participants.TryGetValue(agent, out var before);
+            ChatParticipantState next;
+            if (transition == "ENTER")
+            {
+                next = (before ?? new ChatParticipantState(true, null, null)) with { InSession = true };
+            }
+            else if (transition == "LEAVE")
+            {
+                if (before is null)
+                {
+                    return null;
+                }
+
+                next = before with { InSession = false };
+            }
+            else
+            {
+                // An info-only row updates a speaker that exists; the viewer's findSpeaker returning null skips it.
+                if (before is null)
+                {
+                    return null;
+                }
+
+                next = before;
+            }
+
+            if (info is not null)
+            {
+                if (ConversationBool(info, "is_moderator") is { } moderator)
+                {
+                    next = next with { IsModerator = moderator };
+                }
+
+                if (info.Entries.GetValueOrDefault("mutes") is LlsdXml.Map mutes
+                    && ConversationBool(mutes, "text") is { } muted)
+                {
+                    next = next with { MutedText = muted };
+                }
+            }
+
+            participants[agent] = next;
+            return new ChatSessionParticipant(agent, next.InSession, next.IsModerator, next.MutedText);
+        }
+
+        private List<ChatSessionParticipant> SeedChatSessionParticipants(Guid session, LlsdXml.Value? agentInfo)
+        {
+            var changes = new List<ChatSessionParticipant>();
+            if (agentInfo is not LlsdXml.Map agents)
+            {
+                return changes;
+            }
+
+            foreach (var (key, value) in agents.Entries)
+            {
+                if (Guid.TryParse(key, out var agent)
+                    && ApplyChatSessionUpdate(session, agent, "ENTER", value as LlsdXml.Map) is { } change)
+                {
+                    changes.Add(change);
+                }
+            }
+
+            return changes;
+        }
+
+        private void ApplyPendingChatUpdates(Guid session, List<ChatSessionParticipant> changes)
+        {
+            if (!_pendingChatUpdates.TryRemove(session, out var pending))
+            {
+                return;
+            }
+
+            if (pending.AgentUpdates.Count > 0)
+            {
+                foreach (var (agent, update) in pending.AgentUpdates)
+                {
+                    if (ApplyChatSessionUpdate(session, agent, update.Transition, update.Info) is { } change)
+                    {
+                        changes.Add(change);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var (agent, transition) in pending.LegacyUpdates)
+                {
+                    if (ApplyChatSessionUpdate(session, agent, transition, null) is { } change)
+                    {
+                        changes.Add(change);
+                    }
+                }
+            }
+        }
+
+        private void PublishChatSessionParticipants(Guid session, List<ChatSessionParticipant> changes)
+        {
+            if (changes.Count > 0)
+            {
+                _events.TryWrite(new ChatSessionParticipantsChangedEvent(session, changes.AsReadOnly()));
+            }
+        }
+
+        /// <summary>The agents currently in a known group or conference chat session, ordered by id.</summary>
+        internal IReadOnlyList<ChatSessionParticipant> GetChatSessionParticipants(Guid session)
+        {
+            if (!_chatParticipants.TryGetValue(session, out var participants))
+            {
+                return [];
+            }
+
+            return participants
+                .Where(pair => pair.Value.InSession)
+                .OrderBy(pair => pair.Key)
+                .Select(pair => new ChatSessionParticipant(pair.Key, true, pair.Value.IsModerator, pair.Value.MutedText))
+                .ToArray();
+        }
+
+        private void ClearChatSessionParticipants(Guid session)
+        {
+            _chatParticipants.TryRemove(session, out _);
+            _pendingChatUpdates.TryRemove(session, out _);
         }
 
         /// <summary>
@@ -913,6 +1333,14 @@ namespace LibFopSLop.Client
             Accepting,
             Joined,
             Leaving,
+        }
+
+        private sealed record ChatParticipantState(bool InSession, bool? IsModerator, bool? MutedText);
+
+        private sealed class PendingChatUpdates
+        {
+            public Dictionary<Guid, (string? Transition, LlsdXml.Map? Info)> AgentUpdates { get; } = [];
+            public Dictionary<Guid, string> LegacyUpdates { get; } = [];
         }
     }
 }

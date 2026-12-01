@@ -18,6 +18,27 @@ namespace LibFopSLop.Client
         BlockExperience = 1 << 4,
     }
 
+    /// <summary>ParcelReturnObjects/ParcelSelectObjects ReturnType values from llparcel.h:97-102.</summary>
+    public enum ParcelReturnType : uint
+    {
+        Owner = 1u << 1,
+        Group = 1u << 2,
+        Other = 1u << 3,
+        List = 1u << 4,
+        Sell = 1u << 5,
+    }
+
+    /// <summary>ModifyLand ModifyBlock.Action values from lltoolbrush.cpp:69-78.</summary>
+    public enum ParcelTerrainAction : byte
+    {
+        Level = 0,
+        Raise = 1,
+        Lower = 2,
+        Smooth = 3,
+        Noise = 4,
+        Revert = 5,
+    }
+
     /// <summary>One access/ban entry, or one experience key for the experience sections.</summary>
     public sealed record ParcelAccessEntry(Guid Id, int Time, uint Flags);
 
@@ -474,6 +495,318 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Replaces one parcel access section with the viewer's ParcelAccessListUpdate, resending the complete
+        /// list in its chunks (up to 48 rows per packet; an empty section sends the null placeholder row).
+        /// Access requires the land access panel's GP_LAND_MANAGE_ALLOWED and the region access override, ban
+        /// requires GP_LAND_MANAGE_BANNED, and experience sections require GP_LAND_OPTIONS. The parcel owner id
+        /// cannot appear in an access or ban list. Completion means every chunk was queued, not that the
+        /// simulator applied the list.
+        /// </summary>
+        public Task UpdateAccessListAsync(int parcelLocalId, ParcelAccessListKind kind,
+            IReadOnlyList<ParcelAccessEntry> entries, ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+            if (kind is not (ParcelAccessListKind.Access or ParcelAccessListKind.Ban
+                or ParcelAccessListKind.AllowExperience or ParcelAccessListKind.BlockExperience))
+            {
+                throw new ArgumentOutOfRangeException(nameof(kind), "Select exactly one access-list section.");
+            }
+
+            ArgumentNullException.ThrowIfNull(entries);
+            return _client.GetConnectedSession().UpdateParcelAccessListAsync(parcelLocalId, regionHandle, kind,
+                entries, cancellationToken);
+        }
+
+        /// <summary>
+        /// Returns the parcel's owner, group-set, other or owner-list objects with ParcelReturnObjects
+        /// (llfloaterland.cpp:1383-1421,1444-1518). The viewer highlights the affected set with
+        /// ParcelSelectObjects and asks for confirmation first; callers can mirror that with
+        /// <see cref="SelectObjectsAsync"/>. Owner/group/other need the matching GP_LAND_RETURN_* power,
+        /// the list form needs any of the three, and a list must name at least one owner. Completion means
+        /// the reliable packet was queued, not that the simulator returned the objects.
+        /// </summary>
+        public Task ReturnObjectsAsync(int parcelLocalId, ParcelReturnType type,
+            IReadOnlyList<Guid>? ownerIds = null, ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+            if (type is not (ParcelReturnType.Owner or ParcelReturnType.Group or ParcelReturnType.Other
+                or ParcelReturnType.List))
+            {
+                throw new ArgumentOutOfRangeException(nameof(type), type, "Select owner, group, other or list objects.");
+            }
+
+            return _client.GetConnectedSession().ReturnParcelObjectsAsync(parcelLocalId, regionHandle, type,
+                ownerIds, cancellationToken);
+        }
+
+        /// <summary>
+        /// Highlights parcel objects with ParcelSelectObjects, using the Objects panel's owner/group/other/list
+        /// filters and their return powers, or the sell-land RT_SELL filter (llfloaterland.cpp:173,1762-1811;
+        /// llfloatersellland.cpp:433-443). RT_SELL requires no auction id and either a resale-enabled region
+        /// where the agent has GP_LAND_SET_SALE_INFO modifiability, or estate-manager rights on the region
+        /// owner's parcel. The list form carries owner ids; the other filters send the viewer's null
+        /// placeholder row. This is a selection request only; it mutates no parcel state.
+        /// </summary>
+        public Task SelectObjectsAsync(int parcelLocalId, ParcelReturnType type,
+            IReadOnlyList<Guid>? ownerIds = null, ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+            if (type is not (ParcelReturnType.Owner or ParcelReturnType.Group or ParcelReturnType.Other
+                or ParcelReturnType.List or ParcelReturnType.Sell))
+            {
+                throw new ArgumentOutOfRangeException(nameof(type), type, "Select owner, group, other, list or sell objects.");
+            }
+
+            return _client.GetConnectedSession().SelectParcelObjectsAsync(parcelLocalId, regionHandle, type,
+                ownerIds, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets the parcel's auto-return time for other objects with ParcelSetOtherCleanTime
+        /// (llfloaterland.cpp:1365-1381,1850-1861). The Objects panel enables the control when any of the
+        /// three return powers is modifiable, and its commit only sends when the value changed from the
+        /// parcel's current clean time, which this call mirrors. Completion means a change was queued or
+        /// the parcel already held the value.
+        /// </summary>
+        public Task SetOtherCleanTimeAsync(int parcelLocalId, int otherCleanTime, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().SetParcelOtherCleanTimeAsync(parcelLocalId, regionHandle,
+                otherCleanTime, cancellationToken);
+        }
+
+        /// <summary>
+        /// Abandons the whole parcel to public land with ParcelRelease (llviewerparcelmgr.cpp:1099-1135;
+        /// Low 212 Unencoded). The Abandon Land button requires isParcelOwnedByAgent with GP_LAND_RELEASE
+        /// (llpanelland.cpp:161-171), and the local id identifies the whole parcel that selection would
+        /// release. Completion means the reliable packet was queued, not that the simulator released it.
+        /// </summary>
+        public Task ReleaseParcelAsync(int parcelLocalId, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().ReleaseParcelAsync(parcelLocalId, regionHandle, cancellationToken);
+        }
+
+        /// <summary>
+        /// Deeds the parcel to its own group with ParcelDeedToGroup (llviewerparcelmgr.cpp:1268-1298;
+        /// Low 207 Unencoded). The Deed button requires the parcel's PF_ALLOW_DEED_TO_GROUP flag, a
+        /// non-null parcel group, no existing group ownership and GP_LAND_DEED in that group
+        /// (llfloaterland.cpp:740-755); the group sent is the parcel's group, as deedAlertCB does.
+        /// Completion means the reliable packet was queued.
+        /// </summary>
+        public Task DeedParcelToGroupAsync(int parcelLocalId, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().DeedParcelToGroupAsync(parcelLocalId, regionHandle, cancellationToken);
+        }
+
+        /// <summary>
+        /// Subdivides the region-local rectangle out of one parcel with ParcelDivide (llviewerparcelmgr.cpp:2414-2466;
+        /// Low 211 Unencoded). The Subdivide button needs GP_LAND_DIVIDE_JOIN, and for mainland parcels that
+        /// allow parcel changes is enough; otherwise only an estate manager on the region owner's parcel, or
+        /// one who also holds the power, may divide (llpanelland.cpp:161-186). The selection request marks
+        /// the rectangle as partial, matching startDivideLand's whole-parcel refusal.
+        /// </summary>
+        public Task DivideParcelAsync(float west, float south, float east, float north, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            ValidateParcelBounds(west, south, east, north);
+            return _client.GetConnectedSession().DivideParcelAsync(regionHandle, west, south, east, north,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Joins the parcels covered by the region-local rectangle with ParcelJoin (llviewerparcelmgr.cpp:2471-2529;
+        /// Low 210 Unencoded). The rectangle must be larger than PARCEL_UNIT_AREA (16 m²) and the selection
+        /// request must report multiple parcels, matching the Join button and startJoinLand; parcel ownership
+        /// is enforced by the simulator, as in the viewer.
+        /// </summary>
+        public Task JoinParcelsAsync(float west, float south, float east, float north, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            ValidateParcelBounds(west, south, east, north);
+            if ((east - west) * (north - south) <= 16f)
+            {
+                throw new ParcelException("ParcelJoinAreaTooSmall");
+            }
+
+            return _client.GetConnectedSession().JoinParcelsAsync(regionHandle, west, south, east, north,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Claims the region-local rectangle of public land with ParcelClaim (llviewerparcelmgr.cpp:1227-1258;
+        /// llfloaterbuyland.cpp:382; Low 209 Zerocoded). The selection request must resolve to public land and
+        /// not span multiple parcels, matching the Buy Land button; a group claim needs GP_LAND_DEED in the
+        /// active group. The simulator charges the grid's claim price, so this is never run live by the audit.
+        /// Completion means the reliable packet was queued, not that the claim was granted.
+        /// </summary>
+        public Task ClaimParcelAsync(float west, float south, float east, float north, bool forGroup = false,
+            ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            ValidateParcelBounds(west, south, east, north);
+            return _client.GetConnectedSession().ClaimParcelAsync(regionHandle, west, south, east, north,
+                forGroup, cancellationToken);
+        }
+
+        /// <summary>
+        /// Buys a for-sale parcel with ParcelBuy (llviewerparcelmgr.cpp:1227-1258; Low 213 Zerocoded), sending
+        /// the parcel's sale price and area, the active group, and the remove-contribution choice. The gates
+        /// match the personal Buy Land button or the group button's canAgentBuyParcel: for sale, not already
+        /// owned by the buyer, authorized to this agent or open, and GP_LAND_DEED for a group purchase. The
+        /// simulator charges the price, so this is never run live by the audit.
+        /// </summary>
+        public Task BuyParcelAsync(int parcelLocalId, bool forGroup = false, bool removeContribution = false,
+            ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().BuyParcelAsync(parcelLocalId, regionHandle, forGroup,
+                removeContribution, cancellationToken);
+        }
+
+        /// <summary>
+        /// Buys a temporary pass for a parcel with ParcelBuyPass (llviewerparcelmgr.cpp:2609-2625; Low 206
+        /// Unencoded). The Buy Pass button requires a parcel the agent does not own, with PF_USE_PASS_LIST
+        /// and not marked banned by the last collision reply (llfloaterland.cpp:856-857). The simulator
+        /// charges the pass price, so this is never run live by the audit.
+        /// </summary>
+        public Task BuyPassAsync(int parcelLocalId, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().BuyParcelPassAsync(parcelLocalId, regionHandle, cancellationToken);
+        }
+
+        /// <summary>
+        /// Reclaims a parcel to the region owner with ParcelReclaim (llviewerparcelmgr.cpp:2576-2596; Low 208
+        /// Unencoded). Only the region owner may reclaim, and only a non-public parcel owned by someone else.
+        /// </summary>
+        public Task ReclaimParcelAsync(int parcelLocalId, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (parcelLocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().ReclaimParcelAsync(parcelLocalId, regionHandle, cancellationToken);
+        }
+
+        /// <summary>
+        /// Modifies terrain with one ModifyLand packet (lltoolbrush.cpp:114-348; Low 124 Zerocoded, sent
+        /// unreliably). Point mode uses a degenerate rectangle and parcelLocalId -1, while a selection uses
+        /// its rectangle and may pass the selected parcel id. The viewer's gates are applied: a region with
+        /// REGION_FLAGS_BLOCK_TERRAFORM needs estate-manager/region-owner rights, and the parcel under the
+        /// tool must allow terraforming through estate ownership, GP_LAND_ALLOW_EDIT_LAND, the region owner,
+        /// or PF_ALLOW_TERRAFORM. The deprecated brush index is derived from the 1/2/4 m table and the exact
+        /// size travels in ModifyBlockExtended.
+        /// </summary>
+        public Task ModifyLandAsync(ParcelTerrainAction action, float brushSize, float seconds, float height,
+            float west, float south, float east, float north, int parcelLocalId = -1, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            if (Enum.IsDefined(action) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(action), action, "Unknown terrain action.");
+            }
+            if (float.IsFinite(brushSize) == false || brushSize <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(brushSize), brushSize, "The brush size must be finite and positive.");
+            }
+            if (float.IsFinite(seconds) == false || float.IsFinite(height) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(seconds), "Seconds and height must be finite.");
+            }
+            if (west < 0 || south < 0 || east > 256 || north > 256 || west > east || south > north)
+            {
+                throw new ArgumentOutOfRangeException(nameof(west), "The terrain rectangle must be inside the region.");
+            }
+            if (parcelLocalId == 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcelLocalId), parcelLocalId, "Use -1 or a positive parcel id.");
+            }
+
+            return _client.GetConnectedSession().ModifyLandAsync(regionHandle, action, brushSize, seconds, height,
+                west, south, east, north, parcelLocalId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Undoes the last terrain edit on a region with UndoLand (lltoolbrush.cpp:641-654; Low 77 Unencoded,
+        /// sent unreliably). The viewer only offers this for the regions its last brush stroke touched.
+        /// </summary>
+        public Task UndoLandAsync(ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().UndoLandAsync(regionHandle, cancellationToken);
+        }
+
+        /// <summary>
+        /// Writes the parcel's editable state with ParcelPropertiesUpdate (llviewerparcelmgr.cpp:1350-1390):
+        /// the ParcelPropertiesUpdate capability when granted, otherwise the UDP message. Pass the fetched
+        /// record with edits, for example <c>parcel with { Name = "New name" }</c>. The gate allows the direct
+        /// owner, an estate manager/region owner, or a member with GP_LAND_OPTIONS; narrower group powers are
+        /// enforced by the simulator. The capability body mirrors LLParcel::packMessage(LLSD), including the
+        /// media and SeeAVs fields; the UDP fallback mirrors packMessage(LLMessageSystem).
+        /// </summary>
+        public Task UpdateParcelPropertiesAsync(SimParcelProperties parcel, ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(parcel);
+            if (parcel.LocalId <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(parcel), parcel.LocalId, "A positive parcel local id is required.");
+            }
+
+            return _client.GetConnectedSession().UpdateParcelPropertiesAsync(parcel, regionHandle, cancellationToken);
+        }
+
+        private static void ValidateParcelBounds(float west, float south, float east, float north)
+        {
+            if (float.IsFinite(west) == false || float.IsFinite(south) == false
+                || float.IsFinite(east) == false || float.IsFinite(north) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(west), "The parcel rectangle must be finite.");
+            }
+
+            if (west is < 0 or >= 256 || south is < 0 or >= 256 || east is <= 0 or > 256 || north is <= 0 or > 256
+                || west >= east || south >= north)
+            {
+                throw new ArgumentOutOfRangeException(nameof(west), "The parcel rectangle must be inside the region.");
+            }
+        }
+
+        /// <summary>
         /// Requests object owners for a parcel local id from the region that owns it. Replies have no local id, so the
         /// first page completes the call; later pages publish ParcelObjectOwnersReceivedEvent.
         /// </summary>
@@ -532,6 +865,7 @@ namespace LibFopSLop.Client
         private SimParcelProperties? _currentParcel;
         private SimParcelProperties? _selectedParcel;
         private int _agentParcelSequenceId = -1;
+        private bool _collisionBanned;
 
         internal SimParcelProperties? CurrentParcel => Volatile.Read(ref _currentParcel);
         internal SimParcelProperties? SelectedParcel => Volatile.Read(ref _selectedParcel);
@@ -1139,6 +1473,9 @@ namespace LibFopSLop.Client
             if (parcel.SequenceId is CollisionNotInGroupParcelSequenceId or CollisionBannedParcelSequenceId
                 or CollisionNotOnListParcelSequenceId)
             {
+                // LLViewerParcelMgr::processParcelProperties keeps BA_BANNED only for the banned sequence;
+                // the other collision replies are counted as not banned by isCollisionBanned.
+                _collisionBanned = parcel.SequenceId == CollisionBannedParcelSequenceId;
                 _events.TryWrite(new ParcelCollisionReceivedEvent(parcel));
                 return;
             }

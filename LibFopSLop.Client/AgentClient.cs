@@ -39,6 +39,19 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Files an abuse report with a caller-encoded JPEG2000 screenshot through SendUserReportWithScreenshot: the
+        /// report map goes to the capability, the image bytes to the returned uploader, and state=complete is
+        /// required (llfloaterreporter.cpp:873-889; llviewerassetupload.cpp:854-980). The region must grant that
+        /// capability, otherwise GridException.CapabilityNotGranted is reported.
+        /// </summary>
+        public Task ReportAbuseAsync(AbuseReport report, ReadOnlyMemory<byte> screenshotJpeg2000,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(report);
+            return _client.GetConnectedSession().ReportAbuseAsync(report, screenshotJpeg2000, cancellationToken);
+        }
+
+        /// <summary>
         /// Reports the vertical field of view in radians (the viewer's <c>AgentFOV</c>). Values are clamped to the
         /// headless camera's 0.1-3.1 range and a repeat of the last value is not sent. The simulator stores it and
         /// replies nothing; <see cref="FieldOfView"/> is the local readback.

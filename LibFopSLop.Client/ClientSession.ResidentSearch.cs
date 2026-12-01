@@ -6,6 +6,10 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly QuietReplyAccumulator<Guid, SimAvatarPickerName> _legacyPickerSearches;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DisplayNameCacheEntry> _displayNameCache = new();
+        private static readonly TimeSpan s_legacyDisplayNameLifetime = TimeSpan.FromMinutes(20);
+
+        private sealed record DisplayNameCacheEntry(AvatarDisplayName Name, TimeSpan ExpiresAt);
 
         public async Task<IReadOnlyList<SimAvatarPickerName>> SearchResidentsLegacyAsync(string query, CancellationToken token)
         {
@@ -39,28 +43,66 @@ namespace LibFopSLop.Client
         }
         public async Task<AvatarDisplayName> GetResidentNameAsync(Guid agentId, CancellationToken token)
         {
+            if (_displayNameCache.TryGetValue(agentId, out var cached) == true && cached.ExpiresAt > Now)
+            {
+                return cached.Name;
+            }
+
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            return await _services.CapabilitiesHttp!.GetDisplayNameAsync(context.Grants, agentId, stop.Token).ConfigureAwait(false);
+            var result = await _services.CapabilitiesHttp!.GetDisplayNameWithLifetimeAsync(context.Grants, agentId, stop.Token)
+                .ConfigureAwait(false);
+            _displayNameCache[agentId] = new DisplayNameCacheEntry(result.Name, Now + result.CacheLifetime);
+            return result.Name;
         }
 
         public async Task<IReadOnlyList<AvatarDisplayName>> GetResidentNamesAsync(IReadOnlyList<Guid> agentIds, CancellationToken token)
         {
-            var context = GetRegionContext();
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var lookup = await _services.CapabilitiesHttp!.GetDisplayNamesAsync(context.Grants, agentIds, stop.Token).ConfigureAwait(false);
-            if (lookup.BadIds.Count == 0)
+            var unique = agentIds.Distinct().ToArray();
+            var namesById = new Dictionary<Guid, AvatarDisplayName>(unique.Length);
+            var missing = new List<Guid>();
+            foreach (var id in unique)
             {
-                return lookup.Names;
+                if (_displayNameCache.TryGetValue(id, out var cached) == true && cached.ExpiresAt > Now)
+                {
+                    namesById[id] = cached.Name;
+                }
+                else
+                {
+                    missing.Add(id);
+                }
             }
 
-            // bad_ids fall back to UUIDNameRequest, like LLAvatarNameCache (llavatarnamecache.cpp:250-301).
-            var legacy = await ResolveAgentNamesAsync(lookup.BadIds, stop.Token).ConfigureAwait(false);
-            var names = new List<AvatarDisplayName>(lookup.Names.Count + legacy.Count);
-            names.AddRange(lookup.Names);
-            names.AddRange(legacy.Select(name => new AvatarDisplayName(name.AgentId,
-                (name.FirstName + "." + name.LastName).ToLowerInvariant(), name.FullName, null)));
-            return names;
+            if (missing.Count > 0)
+            {
+                var context = GetRegionContext();
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+                var lookup = await _services.CapabilitiesHttp!.GetDisplayNamesAsync(context.Grants, missing, stop.Token)
+                    .ConfigureAwait(false);
+                foreach (var name in lookup.Names)
+                {
+                    namesById[name.AgentId] = name;
+                    _displayNameCache[name.AgentId] = new DisplayNameCacheEntry(name, Now + lookup.CacheLifetime);
+                }
+
+                if (lookup.BadIds.Count > 0)
+                {
+                    // bad_ids fall back to UUIDNameRequest, like LLAvatarNameCache (llavatarnamecache.cpp:250-301).
+                    var legacy = await ResolveAgentNamesAsync(lookup.BadIds, stop.Token).ConfigureAwait(false);
+                    foreach (var name in legacy)
+                    {
+                        var displayName = new AvatarDisplayName(name.AgentId,
+                            (name.FirstName + "." + name.LastName).ToLowerInvariant(), name.FullName, null);
+                        namesById[name.AgentId] = displayName;
+                        _displayNameCache[name.AgentId] = new DisplayNameCacheEntry(displayName,
+                            Now + s_legacyDisplayNameLifetime);
+                    }
+                }
+            }
+
+            return unique.Select(id => namesById.TryGetValue(id, out var name)
+                ? name
+                : throw new GridException(GridErrorCode.InvalidCapabilityResponse)).ToArray();
         }
 
         public async Task<ResidentSearchResult> SearchResidentsAsync(string query, CancellationToken token)

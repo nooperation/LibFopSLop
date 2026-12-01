@@ -249,7 +249,11 @@ namespace LibFopSLop.Tests
             bool taskInventory = false,
             bool personalScripts = false,
             bool gestures = false,
-            bool groupInvite = false)
+            bool groupInvite = false,
+            bool settingsInventory = false,
+            bool settingsTaskGranted = true,
+            bool materials = false,
+            bool materialsTaskGranted = true)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -261,9 +265,13 @@ namespace LibFopSLop.Tests
                     {(eventQueue ? "<key>EventQueueGet</key><uri>https://example.invalid/queue</uri>" : "")}
                     {(taskInventory ? "<key>RequestTaskInventory</key><uri>https://example.invalid/task-inventory</uri>" : "")}
                     {(personalScripts ? "<key>UpdateScriptAgent</key><uri>https://example.invalid/script-update</uri>" : "")}
-                    {(gestures ? "<key>UpdateGestureAgentInventory</key><uri>https://example.invalid/gesture-upload</uri>" : "")}
+                    {(gestures ? "<key>UpdateGestureAgentInventory</key><uri>https://example.invalid/gesture-upload</uri><key>UpdateGestureTaskInventory</key><uri>https://example.invalid/gesture-task-upload</uri>" : "")}
                     {(groupInvite ? "<key>AcceptGroupInvite</key><uri>https://example.invalid/group-invite</uri><key>DeclineGroupInvite</key><uri>https://example.invalid/group-invite</uri>" : "")}
-                    {(notecards ? "<key>UpdateNotecardAgentInventory</key><uri>https://example.invalid/notecard</uri>" : "")}</map></llsd>
+                    {(notecards ? "<key>UpdateNotecardAgentInventory</key><uri>https://example.invalid/notecard</uri><key>UpdateNotecardTaskInventory</key><uri>https://example.invalid/task-note</uri>" : "")}
+                    {(settingsInventory ? "<key>UpdateSettingsAgentInventory</key><uri>https://example.invalid/settings-agent</uri>" : "")}
+                    {(settingsInventory && settingsTaskGranted ? "<key>UpdateSettingsTaskInventory</key><uri>https://example.invalid/settings-task</uri>" : "")}
+                    {(materials ? "<key>UpdateMaterialAgentInventory</key><uri>https://example.invalid/material-agent</uri>" : "")}
+                    {(materials && materialsTaskGranted ? "<key>UpdateMaterialTaskInventory</key><uri>https://example.invalid/material-task</uri>" : "")}</map></llsd>
                     """))
                 : ais(request, ct)));
             await using var client = new SecondLifeClient(new SessionServices(

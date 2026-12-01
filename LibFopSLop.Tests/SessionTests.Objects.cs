@@ -489,12 +489,9 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
                 await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
                 Assert.False(rename.IsCompleted);
-                while (grid.Clock.TimerCount < 3)
-                {
-                    token.ThrowIfCancellationRequested();
-                    await Task.Yield();
-                }
-
+                // Fire the metadata re-read timer once it is registered; counting timers can advance
+                // before the 200 ms one exists, leaving it due relative to the new time.
+                await WaitForAsync(() => grid.Clock.HasOneShotTimer(TimeSpan.FromMilliseconds(200)), token);
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(200));
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 108, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Renamed"));

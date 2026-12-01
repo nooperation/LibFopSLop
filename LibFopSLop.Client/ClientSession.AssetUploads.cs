@@ -10,6 +10,7 @@ namespace LibFopSLop.Client
         Texture,
         Sound,
         Animation,
+        Snapshot,
     }
 
     public sealed record AssetUploadPermissions(int EveryoneMask, int GroupMask, int NextOwnerMask)
@@ -55,6 +56,7 @@ namespace LibFopSLop.Client
         private const int MaximumUploadedAnimationBytes = 1024 * 1024;
         private const int TextureFolderType = 0;
         private const int SoundFolderType = 1;
+        private const int SnapshotFolderType = 15;
         private const int AnimationFolderType = 20;
         private const int LegacyInlineUploadLimit = 1100; // asset_size + 100 < MTU 1200 (llviewerassetstorage.cpp:201).
         private readonly SemaphoreSlim _assetUploads = new(1, 1);
@@ -67,6 +69,9 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(request);
             ValidateAssetUpload(request);
+            // LLResourceUploadInfo::assignDefaults strips nonprintable bytes and substitutes the viewer's defaults
+            // before the capability body is built (llviewerassetupload.cpp:284-298).
+            request = NormalizeAssetUpload(request);
             var agentId = _login!.Agent;
             try
             {
@@ -239,6 +244,7 @@ namespace LibFopSLop.Client
                 AssetUploadKind.Texture => (0, 0),
                 AssetUploadKind.Sound => (1, 1),
                 AssetUploadKind.Animation => (20, 19),
+                AssetUploadKind.Snapshot => (0, 15),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
         }
@@ -392,6 +398,7 @@ namespace LibFopSLop.Client
                 AssetUploadKind.Texture => MaximumUploadedImageBytes,
                 AssetUploadKind.Sound => MaximumUploadedSoundBytes,
                 AssetUploadKind.Animation => MaximumUploadedAnimationBytes,
+                AssetUploadKind.Snapshot => MaximumUploadedImageBytes,
                 _ => throw new ArgumentOutOfRangeException(nameof(request)),
             };
             if (request.Data.IsEmpty == true)
@@ -404,15 +411,10 @@ namespace LibFopSLop.Client
                 throw new AssetUploadException("AssetUploadTooLarge", $"length={request.Data.Length}; maximum={maximum}");
             }
 
-            if (request.Kind == AssetUploadKind.Texture
+            if (request.Kind is AssetUploadKind.Texture or AssetUploadKind.Snapshot
                 && Jpeg2000Image.TryReadDimensions(request.Data.Span, out _, out _) == false)
             {
                 throw new AssetUploadException("AssetUploadNotJpeg2000");
-            }
-
-            if (request.Name.Length == 0)
-            {
-                throw new AssetUploadException("AssetUploadNameRequired");
             }
 
             if (request.ExpectedUploadCost is < 0)
@@ -421,11 +423,48 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Mirrors LLResourceUploadInfo::assignDefaults: strip bytes below the viewer's printable minimum (the
+        /// viewer is built with -fsigned-char, so only 0x20..0x7F survive) and replace an empty name or
+        /// description with the viewer's placeholders (llviewerassetupload.cpp:284-298).
+        /// </summary>
+        private static AssetUploadRequest NormalizeAssetUpload(AssetUploadRequest request)
+        {
+            var name = StripNonprintable(request.Name);
+            var description = StripNonprintable(request.Description);
+            return request with
+            {
+                Name = name.Length == 0 ? "(No Name)" : name,
+                Description = description.Length == 0 ? "(No Description)" : description,
+            };
+        }
+
+        private static string StripNonprintable(string text)
+        {
+            if (text.Length == 0)
+            {
+                return text;
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var kept = new byte[bytes.Length];
+            var count = 0;
+            foreach (var value in bytes)
+            {
+                if (value is >= 0x20 and <= 0x7F)
+                {
+                    kept[count++] = value;
+                }
+            }
+
+            return Encoding.ASCII.GetString(kept, 0, count);
+        }
+
         private static int ExpectedUploadCost(AssetUploadRequest request, ViewerBenefits? benefits)
         {
             return request.Kind switch
             {
-                AssetUploadKind.Texture => TextureUploadCost(request.Data, benefits),
+                AssetUploadKind.Texture or AssetUploadKind.Snapshot => TextureUploadCost(request.Data, benefits),
                 AssetUploadKind.Sound => benefits?.SoundUploadCost ?? 0,
                 AssetUploadKind.Animation => benefits?.AnimationUploadCost ?? 0,
                 _ => 0,
@@ -463,6 +502,7 @@ namespace LibFopSLop.Client
                 AssetUploadKind.Texture => TextureFolderType,
                 AssetUploadKind.Sound => SoundFolderType,
                 AssetUploadKind.Animation => AnimationFolderType,
+                AssetUploadKind.Snapshot => SnapshotFolderType,
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
             var match = _login?.Inventory?.Folders.FirstOrDefault(folder => folder.PreferredType == preferredType)
@@ -477,6 +517,9 @@ namespace LibFopSLop.Client
                 AssetUploadKind.Texture => "texture",
                 AssetUploadKind.Sound => "sound",
                 AssetUploadKind.Animation => "animation",
+                // The viewer uploads snapshots as AT_TEXTURE with inventory_type "snapshot"
+                // (llsnapshotlivepreview.cpp:1060-1074).
+                AssetUploadKind.Snapshot => "texture",
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
         }
@@ -488,6 +531,7 @@ namespace LibFopSLop.Client
                 AssetUploadKind.Texture => "texture",
                 AssetUploadKind.Sound => "sound",
                 AssetUploadKind.Animation => "animation",
+                AssetUploadKind.Snapshot => "snapshot",
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
         }

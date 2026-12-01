@@ -75,11 +75,16 @@ namespace LibFopSLop.Protocol.Wire
             if (reader.TryGuid(out var objectId) == false
                 || reader.TryString8(out var objectName) == false
                 || reader.TryVector(out var position) == false
-                || reader.TryQuaternion(out var rotation) == false
+                || reader.TryFloat32(out var rotationX) == false
+                || reader.TryFloat32(out var rotationY) == false
+                || reader.TryFloat32(out var rotationZ) == false
+                || reader.TryFloat32(out var rotationW) == false
                 || reader.TryBlockCount(out var spawnCount) == false)
             {
                 return false;
             }
+
+            var rotation = new Quaternion(rotationX, rotationY, rotationZ, rotationW);
 
             var spawnPoints = new Vector3[spawnCount];
             for (var index = 0; index < spawnCount; index++)

@@ -5,6 +5,9 @@ namespace LibFopSLop.Client
 {
     public sealed record ObjectNotecard(Guid ObjectId, Guid ItemId, Guid AssetId, string Text, int PacketCount)
     {
+        /// <summary>The notecard's LLEmbeddedItems rows; empty for a plain notecard.</summary>
+        public IReadOnlyList<NotecardEmbeddedItem> Items { get; init; } = [];
+
         public override string ToString()
         {
             return nameof(ObjectNotecard);
@@ -43,10 +46,34 @@ namespace LibFopSLop.Client
                 throw new ObjectException("ObjectNotecardNotWritable", objectId);
             }
 
-            var asset = NotecardCodec.Encode(text);
+            // LLPreviewNotecard loads the copyable asset before editing and writes its item blocks back on save.
+            IReadOnlyList<NotecardEmbeddedItem> previousItems = [];
+            if (item.Details.AssetId is { } previousAssetId && previousAssetId != Guid.Empty)
+            {
+                var previous = await DownloadObjectNotecardAsync(objectId, item.Details, token).ConfigureAwait(false);
+                previousItems = NotecardCodec.DecodeContents(previous.Data.Span).Items;
+            }
+
+            var asset = NotecardCodec.Encode(text, previousItems);
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var assetId = await _services.CapabilitiesHttp!.UploadTaskNotecardAsync(context.Grants, objectId, itemId, asset, stop.Token).ConfigureAwait(false);
+            Guid assetId;
+            if (context.Grants.Contains("UpdateNotecardAgentInventory") && context.Grants.Contains("UpdateNotecardTaskInventory"))
+            {
+                assetId = await _services.CapabilitiesHttp!.UploadTaskNotecardAsync(context.Grants, objectId, itemId, asset, stop.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                // The viewer's legacy path stores the asset and sends UpdateTaskInventory with the upload
+                // transaction id in the item row (llpreviewnotecard.cpp:556-580).
+                var (legacyAssetId, transactionId) = await UploadLegacyInventoryAssetAsync(7, asset, stop.Token).ConfigureAwait(false);
+                var world = Objects.GetStateSnapshot(objectId);
+                var wire = ToWireInventoryItem(item.Details, "ObjectNotecardSave") with { AssetId = legacyAssetId };
+                var login = _login!;
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
+                    SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire, transactionId), stop.Token).ConfigureAwait(false);
+                assetId = legacyAssetId;
+            }
             stop.Token.ThrowIfCancellationRequested();
             var after = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
             var updated = after.Items.SingleOrDefault(candidate => candidate.Details.Item.Id == itemId)
@@ -56,7 +83,7 @@ namespace LibFopSLop.Client
                 throw new ObjectException("ObjectNotecardSaveReadbackMismatch", objectId);
             }
 
-            var result = new ObjectNotecard(objectId, itemId, assetId, text, asset.Length);
+            var result = new ObjectNotecard(objectId, itemId, assetId, text, asset.Length) { Items = previousItems };
             _events.TryWrite(new ObjectNotecardReadEvent(result));
             return result;
         }
@@ -67,7 +94,8 @@ namespace LibFopSLop.Client
             var item = inventory.Items.SingleOrDefault(item => item.Details.Item.Id == itemId)
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
             var asset = await DownloadObjectNotecardAsync(objectId, item.Details, token).ConfigureAwait(false);
-            var result = new ObjectNotecard(objectId, itemId, asset.AssetId, NotecardCodec.Decode(asset.Data.Span), asset.PacketCount);
+            var contents = NotecardCodec.DecodeContents(asset.Data.Span);
+            var result = new ObjectNotecard(objectId, itemId, asset.AssetId, contents.Text, asset.PacketCount) { Items = contents.Items };
             _events.TryWrite(new ObjectNotecardReadEvent(result));
             return result;
         }

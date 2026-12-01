@@ -13,6 +13,8 @@ namespace LibFopSLop.Client
         private readonly SessionServices _services;
         private readonly GridHttp? _http;
         private readonly bool _receiveNearbyChat;
+        private bool? _autoAcceptConferenceInvitations;
+        private bool? _autoFetchConferenceHistory;
         private ClientSession? _session;
         private Task? _disposal;
 
@@ -44,16 +46,39 @@ namespace LibFopSLop.Client
         public CallingCardsClient CallingCards { get; }
         public ExperiencesClient Experiences { get; }
         public XferClient Xfers { get; }
+        public MarketplaceClient Marketplace { get; }
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
+
+        /// <summary>
+        /// When enabled, a text-conference invitation from a non-muted sender is accepted automatically, matching
+        /// LLViewerChatterBoxInvitation's accept POST (llimview.cpp:4358-4440). Off by default so callers can keep
+        /// using the explicit <see cref="ChatClient.AcceptConferenceAsync"/> flow.
+        /// </summary>
+        public bool AutoAcceptConferenceInvitations
+        {
+            get => _autoAcceptConferenceInvitations ?? _services.AutoAcceptConferenceInvitations;
+            set => _autoAcceptConferenceInvitations = value;
+        }
+
+        /// <summary>
+        /// When enabled (the viewer's FetchGroupChatHistory default), a conference start reply carrying
+        /// session_info triggers a fetch-history POST and a <see cref="ConferenceHistoryReceivedEvent"/>.
+        /// </summary>
+        public bool AutoFetchConferenceHistory
+        {
+            get => _autoFetchConferenceHistory ?? _services.AutoFetchConferenceHistory;
+            set => _autoFetchConferenceHistory = value;
+        }
 
         public SecondLifeClient(bool receiveNearbyChat = true) : this(receiveNearbyChat, enableDisplayNames: false)
         {
         }
 
         public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
-            IEnumerable<string>? additionalCapabilities = null) : this(
-                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities), receiveNearbyChat, ownsHttp: true)
+            IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null) : this(
+                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore),
+                receiveNearbyChat, ownsHttp: true)
         {
         }
 
@@ -116,9 +141,11 @@ namespace LibFopSLop.Client
             CallingCards = new CallingCardsClient(this);
             Experiences = new ExperiencesClient(this);
             Xfers = new XferClient(this);
+            Marketplace = new MarketplaceClient(this);
         }
 
-        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities)
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents,
+            IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore)
         {
             var requested = additionalCapabilities?.ToArray();
             var http = new GridHttp();
@@ -128,7 +155,8 @@ namespace LibFopSLop.Client
             http.UdpListenPort = hub.LocalEndPoint.Port;
             return new SessionServices(http.LoginAsync, http.GrantSeedAsync, hub.Open, TimeProvider.System,
                 http, enableDisplayNames, receiveSimulatorEvents, requested, hub,
-                Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"));
+                Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
+                AutoFetchConferenceHistory: true, AgentPreferencesStore: agentPreferencesStore);
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -155,7 +183,13 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("A session is already active or closing.");
                 }
 
-                _session = new ClientSession(_services, _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
+                _session = new ClientSession(
+                    _services with
+                    {
+                        AutoAcceptConferenceInvitations = _autoAcceptConferenceInvitations ?? _services.AutoAcceptConferenceInvitations,
+                        AutoFetchConferenceHistory = _autoFetchConferenceHistory ?? _services.AutoFetchConferenceHistory,
+                    },
+                    _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 return _session.Connected;
             }
         }
@@ -235,5 +269,8 @@ namespace LibFopSLop.Client
         IReadOnlyList<string>? AdditionalCapabilities = null,
         DatagramHub? Hub = null,
         string? MuteCacheDirectory = null,
-        string DisplayNameLanguage = "en");
+        string DisplayNameLanguage = "en",
+        bool AutoAcceptConferenceInvitations = false,
+        bool AutoFetchConferenceHistory = false,
+        IAgentPreferencesStore? AgentPreferencesStore = null);
 }

@@ -25,6 +25,67 @@ namespace LibFopSLop.Client
 
         private volatile HomeLocationState? _homeLocation;
         private (ObjectPermissionBits Group, ObjectPermissionBits Everyone, ObjectPermissionBits NextOwner)? _defaultObjectPermissions;
+        private AgentPreferences? _agentPreferences;
+        private volatile bool _defaultObjectPermissionsSent;
+
+        /// <summary>The viewer's MIN_HOVER_Z/MAX_HOVER_Z applied to the saved and posted hover offset (llvoavatar.cpp:128-129).</summary>
+        private const float MinimumHoverHeight = -3f;
+        private const float MaximumHoverHeight = 3f;
+
+        private static float ClampHoverHeight(float height)
+        {
+            return Math.Clamp(height, MinimumHoverHeight, MaximumHoverHeight);
+        }
+
+        private AgentPreferences? LoadAgentPreferences(Guid agentId)
+        {
+            if (_services.AgentPreferencesStore is not { } store)
+            {
+                return null;
+            }
+
+            try
+            {
+                return store.Load(agentId);
+            }
+            catch (Exception)
+            {
+                // Persistence is best-effort; an unreadable store must not fail region entry.
+                return null;
+            }
+        }
+
+        private void ApplySavedAgentPreferences(AgentPreferences saved)
+        {
+            var hover = ClampHoverHeight(saved.HoverHeight);
+            _hoverHeight = hover;
+            _defaultObjectPermissions = (saved.DefaultGroup, saved.DefaultEveryone, saved.DefaultNextOwner);
+            _agentPreferences = saved with { HoverHeight = hover };
+        }
+
+        /// <summary>Persists the current values; storage failures are ignored after the network write succeeded.</summary>
+        private void SaveAgentPreferences()
+        {
+            if (_services.AgentPreferencesStore is not { } store || _login is not { } login)
+            {
+                return;
+            }
+
+            var defaults = _defaultObjectPermissions;
+            var preferences = new AgentPreferences(_hoverHeight,
+                defaults?.Group ?? AgentPreferences.ViewerDefaults.DefaultGroup,
+                defaults?.Everyone ?? AgentPreferences.ViewerDefaults.DefaultEveryone,
+                defaults?.NextOwner ?? AgentPreferences.ViewerDefaults.DefaultNextOwner);
+            _agentPreferences = preferences;
+            try
+            {
+                store.Save(login.Agent, preferences);
+            }
+            catch (Exception)
+            {
+                // Best-effort, matching the viewer's settings-file writes.
+            }
+        }
 
         /// <summary>
         /// Posts the viewer default object permission masks to AgentPreferences. LLFloaterPermsDefault retries any HTTP
@@ -33,10 +94,13 @@ namespace LibFopSLop.Client
         public async Task SetDefaultObjectPermissionsAsync(ObjectPermissionBits group, ObjectPermissionBits everyone,
             ObjectPermissionBits nextOwner, CancellationToken token)
         {
-            const ObjectPermissionBits Allowed = ObjectPermissionBits.Copy | ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer;
+            // getGroupPerms adds PERM_MOVE when sharing is enabled and getNextOwnerPerms always starts with PERM_MOVE
+            // (llfloaterperms.cpp:61-95).
+            const ObjectPermissionBits Allowed = ObjectPermissionBits.Copy | ObjectPermissionBits.Modify
+                | ObjectPermissionBits.Transfer | ObjectPermissionBits.Move;
             if ((group & ~Allowed) != 0 || (everyone & ~Allowed) != 0 || (nextOwner & ~Allowed) != 0)
             {
-                throw new ArgumentOutOfRangeException(nameof(group), "Only copy, modify and transfer masks can be defaults.");
+                throw new ArgumentOutOfRangeException(nameof(group), "Only copy, modify, transfer and move masks can be defaults.");
             }
 
             var context = GetRegionContext();
@@ -72,8 +136,11 @@ namespace LibFopSLop.Client
                 stop.Token.ThrowIfCancellationRequested();
                 if (succeeded == true)
                 {
-                    // The viewer's saved perms are re-sent to every new region's capabilities; remember this session's values.
+                    // LLFloaterPermsDefault::setCapSent(true) keeps later region starts from re-posting the saved
+                    // values for the rest of the process.
                     _defaultObjectPermissions = (group, everyone, nextOwner);
+                    _defaultObjectPermissionsSent = true;
+                    SaveAgentPreferences();
                     _events.TryWrite(new DefaultObjectPermissionsUpdatedEvent(group, everyone, nextOwner));
                     return;
                 }

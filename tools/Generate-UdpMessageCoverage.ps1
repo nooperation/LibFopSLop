@@ -194,6 +194,8 @@ $implemented = @{
 }
 
 $partial = @{
+    'ParcelPropertiesUpdate' = 'Partial. Posts the viewer LLSD map when the capability is granted and falls back to the Low 198 UDP body, behind an owner/GP_LAND_OPTIONS/estate gate; the per-field About Land power matrix is not modeled.'
+    'EstateOwnerMessage' = 'Partial. Sends the viewer method/invoice/ParamList command under the estate-manager/region-owner gate (null TransactionID, empty-list placeholder row) and publishes parsed inbound commands/replies from main and neighbour circuits; individual estate tools remain.'
     'AssetUploadRequest' = 'Fully implemented. Sends the legacy AssetBlock upload (transaction, type, flags, inline data) and serves over-MTU bytes to a simulator RequestXfer VFile; the fallback creates and reads back the inventory item when NewFileAgentInventory is absent.'
     'SetGroupContribution' = 'Sends the viewer own weekly contribution for one group; the simulator sends no reply, and the live check could not run because the Bad Coders group UUID is not discoverable to a late subscriber (no membership list is cached and the directory does not index it).'
     'SetGroupAcceptNotices' = 'Sends the viewer notice subscription and list-in-profile flags for one group; no reply is expected, so verification is the same offline-only status as the contribution setter.'
@@ -246,6 +248,20 @@ $partial = @{
     'LandStatReply' = 'Reads RequestData ReportType/RequestFlags/TotalObjectCount and every ReportData task local/id, location, score, name and owner row into a typed report and event.'
     'ParcelAccessListRequest' = 'Requests one access, ban or experience section for a parcel local id, routed to the owning region.'
     'ParcelAccessListReply' = 'Reads the echoed section flag and typed rows, filters null ids, dedupes by id and completes the matching pending section.'
+    'ParcelAccessListUpdate' = 'Replaces one access, ban or experience section with the viewer transaction/sections/sequence chunking, the land panel power and region-override gates, and the empty-list null placeholder row.'
+    'ParcelReturnObjects' = 'Returns owner, group-set, other or owner-list objects with the viewer return-type flags, dummy TaskID row, owner-list or null OwnerID block and the GP_LAND_RETURN_* modifiability gates.'
+    'ParcelSetOtherCleanTime' = 'Sets the parcel auto-return time with the Objects panel any-return-power gate and the viewer changed-value-only commit.'
+    'ParcelRelease' = 'Releases the whole parcel to public with the Abandon Land GP_LAND_RELEASE gate and the viewer unencoded body.'
+    'ParcelDeedToGroup' = 'Deeds the parcel to its own group with the PF_ALLOW_DEED_TO_GROUP and GP_LAND_DEED gate and the viewer unencoded body.'
+    'ParcelDivide' = 'Subdivides a partial region rectangle with the GP_LAND_DIVIDE_JOIN/REGION_FLAGS_ALLOW_PARCEL_CHANGES or estate-manager gate and the viewer unencoded body.'
+    'ParcelJoin' = 'Joins a multi-parcel selection larger than PARCEL_UNIT_AREA and with the viewer unencoded bounds body.'
+    'ParcelSelectObjects' = 'Highlights parcel objects for the Objects panel filters and the sell-land RT_SELL branch under the matching land powers and estate/region gates; selection only.'
+    'ParcelClaim' = 'Claims a public-land rectangle with the active group, IsGroupOwned, Final=true and one ParcelData row under the public/non-multiple and GP_LAND_DEED gates.'
+    'ParcelBuy' = 'Buys a for-sale parcel with the viewer price/area, active group, remove-contribution and Final=true under the personal or group canAgentBuyParcel gate.'
+    'ParcelBuyPass' = 'Buys a temporary parcel pass with the non-owned/PF_USE_PASS_LIST/not-collision-banned gate and the viewer unencoded LocalID body.'
+    'ParcelReclaim' = 'Reclaims a non-public, not-self-owned parcel for the region owner with the viewer unencoded LocalID body.'
+    'ModifyLand' = 'Sends the viewer ModifyLand action/brush/seconds/height with the deprecated brush index and extended size, behind the region block-terraform and parcel allow-terraform gates; unreliable.'
+    'UndoLand' = 'Sends the viewer AgentData-only per-region terrain undo; unreliable and unencoded.'
     'EjectUser' = 'Ejects or ejects-and-bans an observed other avatar from the parcel under it after the viewer overlay/parcel ownership gate and sends the unencoded reliable body to the target region.'
     'FreezeUser' = 'Freezes or unfreezes an observed other avatar on the parcel under it after the viewer overlay/parcel ownership gate and sends the unencoded reliable body to the target region.'
     'ParcelObjectOwnersRequest' = 'Sends the parcel local id to the owning region.'
@@ -656,7 +672,7 @@ $capabilityClassified = @{
     'ModifyRegion' = @{ Status = 'Out of scope'; Note = 'God/estate region editing.' }
     'NavMeshGenerationStatus' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
     'ObjectNavMeshProperties' = @{ Status = 'Out of scope'; Note = 'Pathfinding navmesh tooling.' }
-    'ParcelPropertiesUpdate' = @{ Status = 'Partial'; Note = 'Parcel edits; detailed deficiency in coverage-deficiencies.json.' }
+    'ParcelPropertiesUpdate' = @{ Status = 'Implemented'; Note = 'Posts the viewer LLSD parcel update map; detailed evidence in coverage-deficiencies.json.' }
     'ParcelVoiceInfoRequest' = @{ Status = 'Out of scope'; Note = 'Voice channel information; the client has no voice stack.' }
     'ProvisionVoiceAccountRequest' = @{ Status = 'Out of scope'; Note = 'Voice account provisioning.' }
     'RegionObjects' = @{ Status = 'Out of scope'; Note = 'Debug object enumeration for rendering capture.' }

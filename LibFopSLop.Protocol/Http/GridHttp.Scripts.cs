@@ -263,12 +263,19 @@ namespace LibFopSLop.Protocol.Http
                     await DelayAsync(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
                 }
 
-                var first = await SendCapabilityAsync(grants, capability, HttpMethod.Post, token, body, LlsdXml.MediaType).ConfigureAwait(false);
-                var offer = first.ReadLlsdXml() as LlsdXml.Map ?? throw InvalidCapability(first.Status);
+                var first = await SendCapabilityAsync(grants, capability, HttpMethod.Post, token, body, LlsdXml.MediaType,
+                    throwOnHttpFailure: false).ConfigureAwait(false);
+                var offer = TryReadUploadMap(first);
+                if (first.Status is < 200 or > 299 || offer is null || offer.Entries.ContainsKey("error"))
+                {
+                    // The viewer reports the server's message/label from the failure body (llviewerassetupload.cpp:1010-1070).
+                    throw UploadFailure(first.Status, offer);
+                }
+
                 RejectUploadCharge(offer, first.Status);
                 if (Text(offer, "state") != "upload")
                 {
-                    throw InvalidCapability(first.Status);
+                    throw UploadFailure(first.Status, offer);
                 }
 
                 var uploader = Field(offer, "uploader") switch
@@ -292,34 +299,24 @@ namespace LibFopSLop.Protocol.Http
                     };
                     // The viewer posts the file through LLCore's default headers, so the uploader receives llsd+xml.
                     request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(LlsdXml.MediaType);
-                    var uploaded = await SendAsync(request, LlsdXml.MediaType, token).ConfigureAwait(false);
+                    var uploaded = await SendAsync(request, LlsdXml.MediaType, token, throwOnHttpFailure: false).ConfigureAwait(false);
                     status = uploaded.Status;
-                    response = ReadCapabilityBody(uploaded.Body, uploaded.Status) as LlsdXml.Map;
+                    response = TryReadUploadMap(uploaded.Body, uploaded.Status);
                 }
                 catch (GridException error) when (attempt < MaximumUploadAttempts && IsRetryableUploadFailure(error))
                 {
                     continue;
                 }
 
-                if (response is null)
+                if (status is >= 200 and <= 299 && response is not null && Text(response, "state") == "complete")
                 {
-                    if (attempt < MaximumUploadAttempts)
-                    {
-                        continue;
-                    }
-
-                    throw new GridException(GridErrorCode.InvalidCapabilityResponse, status == 0 ? null : status);
-                }
-
-                RejectUploadCharge(response, status);
-                if (Text(response, "state") == "complete")
-                {
+                    RejectUploadCharge(response, status);
                     return (response, status);
                 }
 
                 if (attempt == MaximumUploadAttempts)
                 {
-                    throw InvalidCapability(status);
+                    throw UploadFailure(status, response);
                 }
             }
 
@@ -330,6 +327,37 @@ namespace LibFopSLop.Protocol.Http
         {
             return error.Code is GridErrorCode.TransportFailure or GridErrorCode.HttpFailure
                 or GridErrorCode.InvalidCapabilityResponse;
+        }
+
+        private static LlsdXml.Map? TryReadUploadMap(CapabilityResponse response)
+        {
+            return TryReadUploadMap(response.Body, response.Status);
+        }
+
+        private static LlsdXml.Map? TryReadUploadMap(ReadOnlyMemory<byte> body, int status)
+        {
+            if (body.Length == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                return ReadCapabilityBody(body.ToArray(), status) as LlsdXml.Map;
+            }
+            catch (GridException)
+            {
+                return null;
+            }
+        }
+
+        private static GridException UploadFailure(int status, LlsdXml.Map? response)
+        {
+            return new GridException(GridErrorCode.InvalidCapabilityResponse, status == 0 ? null : status)
+            {
+                ServerMessage = response is null ? null : Text(response, "message"),
+                ServerLabel = response is null ? null : Text(response, "label"),
+            };
         }
 
         private static Guid ReadUploadedAssetId(LlsdXml.Map response, int status)

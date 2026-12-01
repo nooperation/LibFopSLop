@@ -55,8 +55,7 @@ namespace LibFopSLop.Client
             }
 
             // AISAPI::UpdateItem accepts a partial item map; do not send assets, permissions or a parent change.
-            var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(updates)));
-            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType, $"item/{itemId:D}").ConfigureAwait(false);
+            await PatchInventoryItemAsync(itemId, updates, token).ConfigureAwait(false);
 
             var (refreshed, _) = await ReadInventoryManagementItemAsync(itemId, token).ConfigureAwait(false);
             if (refreshed.ParentId != item.ParentId || (name is not null && refreshed.Name != name) || (description is not null && refreshed.Description != description))
@@ -65,6 +64,89 @@ namespace LibFopSLop.Client
             }
 
             return refreshed;
+        }
+
+        /// <summary>
+        /// Sets or clears an item or link thumbnail with the viewer's partial PATCH body:
+        /// <c>{"thumbnail":{"asset_id":"&lt;uuid&gt;"}}</c> or an empty map (llfloaterchangeitemthumbnail.cpp:1088-1106).
+        /// The AIS item route serves link rows too, and the viewer applies the same update to both object kinds.
+        /// </summary>
+        public async Task<InventoryObjectMetadata> UpdateInventoryObjectThumbnailAsync(Guid objectId, Guid? thumbnailAssetId, CancellationToken token)
+        {
+            var value = thumbnailAssetId is { } id
+                ? new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+                {
+                    ["asset_id"] = new LlsdXml.Scalar<string>(id.ToString("D")),
+                })
+                : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
+            return await UpdateInventoryObjectMetadataAsync(objectId, "thumbnail", value,
+                metadata => metadata.ThumbnailId == thumbnailAssetId, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Toggles an item or link favorite with the viewer's partial PATCH body: <c>{"favorite":{"toggled":true}}</c>
+        /// or an empty map to clear it (llinventoryfunctions.cpp:2505-2526).
+        /// </summary>
+        public async Task<InventoryObjectMetadata> UpdateInventoryObjectFavoriteAsync(Guid objectId, bool favorite, CancellationToken token)
+        {
+            var value = favorite
+                ? new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+                {
+                    ["toggled"] = new LlsdXml.Scalar<bool>(true),
+                })
+                : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
+            return await UpdateInventoryObjectMetadataAsync(objectId, "favorite", value,
+                metadata => metadata.Favorite == favorite, token).ConfigureAwait(false);
+        }
+
+        private async Task<InventoryObjectMetadata> UpdateInventoryObjectMetadataAsync(Guid objectId, string key,
+            LlsdXml.Value value, Func<InventoryObjectMetadata, bool> matches, CancellationToken token)
+        {
+            var before = await ReadInventoryObjectMetadataAsync(objectId, token).ConfigureAwait(false);
+            if (matches(before))
+            {
+                return before;
+            }
+
+            var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+            {
+                [key] = value,
+            })));
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType,
+                $"item/{objectId:D}").ConfigureAwait(false);
+
+            var after = await ReadInventoryObjectMetadataAsync(objectId, token).ConfigureAwait(false);
+            if (after.Id != before.Id || after.ParentId != before.ParentId || after.IsLink != before.IsLink || matches(after) == false)
+            {
+                throw InventoryAis.Invalid();
+            }
+
+            return after;
+        }
+
+        /// <summary>Reads the metadata shared by base items and link rows without rejecting links.</summary>
+        private async Task<InventoryObjectMetadata> ReadInventoryObjectMetadataAsync(Guid objectId, CancellationToken token)
+        {
+            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Get, token, null, null,
+                $"item/{objectId:D}").ConfigureAwait(false);
+            var map = InventoryAis.Map(reply.ReadLlsdXml());
+            if (InventoryAis.Id(map, "item_id") != objectId)
+            {
+                throw InventoryAis.Invalid();
+            }
+
+            var isLink = InventoryAis.Field(map, "linked_id") is not null
+                || InventoryAis.Field(map, "type") is LlsdXml.Scalar<int> { Data: InventoryItemLinkType or 25 }
+                    or LlsdXml.Scalar<string> { Data: "link" or "link_f" };
+            return new InventoryObjectMetadata(objectId, InventoryAis.Id(map, "parent_id"), isLink,
+                InventoryAis.ReadThumbnail(map), InventoryAis.ReadFavorite(map));
+        }
+
+        private Task PatchInventoryItemAsync(Guid itemId, IReadOnlyDictionary<string, LlsdXml.Value> updates, CancellationToken token)
+        {
+            var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(updates)));
+            return SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType,
+                $"item/{itemId:D}");
         }
 
         public async Task<InventoryLink> CreateInventoryItemLinkAsync(Guid destinationFolderId, Guid targetItemId, CancellationToken token)
@@ -119,8 +201,17 @@ namespace LibFopSLop.Client
 
         private async Task<(InventoryItem Item, LlsdXml.Map Map)> ReadInventoryManagementItemAsync(Guid itemId, CancellationToken token, InventorySource source = InventorySource.Personal)
         {
+            if (GetRegionContext().Grants.Contains(InventoryCapability(source)) == false)
+            {
+                return await FetchLegacyInventoryItemAsync(itemId, source, token).ConfigureAwait(false);
+            }
+
             var reply = await SendCapabilityAsync(InventoryCapability(source), HttpMethod.Get, token, null, null, $"item/{itemId:D}").ConfigureAwait(false);
-            var map = InventoryAis.Map(reply.ReadLlsdXml());
+            return ReadInventoryItemMap(itemId, InventoryAis.Map(reply.ReadLlsdXml()));
+        }
+
+        private static (InventoryItem Item, LlsdXml.Map Map) ReadInventoryItemMap(Guid itemId, LlsdXml.Map map)
+        {
             if (InventoryAis.Id(map, "item_id") != itemId)
             {
                 throw InventoryAis.Invalid();
@@ -140,6 +231,64 @@ namespace LibFopSLop.Client
             }
 
             return (InventoryAis.ReadItem(map), map);
+        }
+
+        /// <summary>
+        /// Reads one item through the pre-AIS FetchInventory2/FetchLib2 capabilities when InventoryAPIv3 or
+        /// LibraryAPIv3 is unavailable. The viewer posts {agent_id, items:[{owner_id, item_id}]} and reads the
+        /// matching row from the reply's items array (llviewerinventory.cpp:469-508; llinventorymodel.cpp:5565-5605).
+        /// </summary>
+        private async Task<(InventoryItem Item, LlsdXml.Map Map)> FetchLegacyInventoryItemAsync(Guid itemId, InventorySource source,
+            CancellationToken token)
+        {
+            var login = _login ?? throw new GridException(GridErrorCode.InvalidCapabilityResponse);
+            Guid ownerId;
+            string capability;
+            if (source == InventorySource.Personal)
+            {
+                ownerId = login.Agent;
+                capability = "FetchInventory2";
+            }
+            else
+            {
+                capability = "FetchLib2";
+                ownerId = login.LibraryOwnerId;
+                if (ownerId == Guid.Empty)
+                {
+                    throw new InvalidOperationException("LibraryOwnerUnavailable");
+                }
+            }
+
+            var request = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+            {
+                ["agent_id"] = new LlsdXml.Scalar<Guid>(login.Agent),
+                ["items"] = new LlsdXml.Array([
+                    new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+                    {
+                        ["owner_id"] = new LlsdXml.Scalar<Guid>(ownerId),
+                        ["item_id"] = new LlsdXml.Scalar<Guid>(itemId),
+                    }),
+                ]),
+            });
+            var reply = await SendCapabilityAsync(capability, HttpMethod.Post, token,
+                Encoding.UTF8.GetBytes(LlsdXml.Write(request)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            var response = InventoryAis.Map(reply.ReadLlsdXml());
+            if (InventoryAis.Field(response, "error") is not null
+                || InventoryAis.Field(response, "items") is not LlsdXml.Array rows)
+            {
+                throw InventoryAis.Invalid();
+            }
+
+            foreach (var row in rows.Items)
+            {
+                if (row is LlsdXml.Map item && InventoryAis.TryId(InventoryAis.Field(item, "item_id"), out var id)
+                    && id == itemId)
+                {
+                    return ReadInventoryItemMap(itemId, item);
+                }
+            }
+
+            throw InventoryAis.Invalid();
         }
 
         private async Task<InventoryContents> ReadInventoryManagementFolderAsync(Guid folderId, CancellationToken token, Guid? allowedTrash = null)

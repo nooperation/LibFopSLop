@@ -227,6 +227,11 @@ namespace LibFopSLop.Client
                         {
                             _events.TryWrite(new RegionTelehubEvent(_telehub));
                         }
+
+                        lock (_telehubGate)
+                        {
+                            _telehubRequest?.TrySetResult(_telehub);
+                        }
                     }
 
                     break;

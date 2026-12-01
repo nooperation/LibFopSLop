@@ -33,7 +33,10 @@ namespace LibFopSLop.Protocol.Http
         ObjectMediaRejected,
     }
 
-    /// <summary>A grid failure with no remote text, credentials, capability URLs, or inner exception.</summary>
+    /// <summary>
+    /// A grid failure with no credentials, capability URLs, or inner exception. <see cref="Exception.Message"/> stays
+    /// generic; upload failures additionally expose the server's untrusted <c>message</c>/<c>label</c> fields explicitly.
+    /// </summary>
     public sealed class GridException : Exception
     {
         internal GridException(GridErrorCode code, int? httpStatus = null, HttpRequestError? requestError = null) : base(GetMessage(code))
@@ -46,6 +49,12 @@ namespace LibFopSLop.Protocol.Http
         public GridErrorCode Code { get; }
         public int? HttpStatus { get; }
         public HttpRequestError? RequestError { get; }
+
+        /// <summary>The server's untrusted <c>message</c> field from a failed inventory upload, when supplied.</summary>
+        public string? ServerMessage { get; init; }
+
+        /// <summary>The server's untrusted <c>label</c> field from a failed inventory upload, when supplied.</summary>
+        public string? ServerLabel { get; init; }
 
         private static string GetMessage(GridErrorCode code)
         {

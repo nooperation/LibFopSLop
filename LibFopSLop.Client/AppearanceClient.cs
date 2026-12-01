@@ -30,6 +30,16 @@ namespace LibFopSLop.Client
             return GetConnectedSession().FetchCurrentOutfitAsync(cancellationToken);
         }
 
+        /// <summary>
+        /// Reads the agent's per-attachment script memory and URL usage through the AttachmentResources capability
+        /// (llfloatermyscripts.cpp:70-240; llpanelwearing.cpp:452-500). Memory amounts are bytes; the summary rows are
+        /// matched by type. A missing capability surfaces as GridException CapabilityNotGranted.
+        /// </summary>
+        public Task<AttachmentResourcesResult> GetAttachmentResourcesAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().GetAttachmentResourcesAsync(cancellationToken);
+        }
+
         /// <summary>Copies a wearable Library item and adds the new personal item to the current outfit.</summary>
         /// <remarks>If the outfit edit fails or is canceled, the copy may remain in the destination.</remarks>
         public Task<(InventoryItem Item, OutfitChangeResult Outfit)> WearLibraryItemAsync(Guid itemId, Guid destinationFolderId, CancellationToken cancellationToken = default)

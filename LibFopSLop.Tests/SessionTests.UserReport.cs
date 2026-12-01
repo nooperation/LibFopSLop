@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Xml.Linq;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -83,6 +84,81 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Cap summary", Field("summary"));
                 Assert.Equal("Cap details", Field("details"));
                 Assert.Equal("Fixture 2.0", Field("version-string"));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.UserReport, TimeSpan.FromMilliseconds(50), token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+        [Fact]
+        public async Task AbuseReportWithScreenshotUploadsThroughTheScreenshotCapability()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var image = new byte[] { 0xFF, 0x4F, 0xFF, 0x51, 1, 2, 3 };
+            var screenshot = Guid.NewGuid();
+            var uploads = 0;
+            grid.UserReportScreenshotHandler = async (request, cancellationToken) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                var map = XElement.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)).Element("map")!;
+                string Field(string key) => map.Elements("key").Single(element => element.Value == key)
+                    .ElementsAfterSelf().First().Value;
+                Assert.Equal(screenshot.ToString("D"), Field("screenshot-id"));
+                Assert.Equal("Shot summary", Field("summary"));
+                return GridFixture.Ok(
+                    "<llsd><map><key>uploader</key><string>https://example.invalid/abuse-screenshot-uploader</string></map></llsd>");
+            };
+            grid.AbuseScreenshotUploaderHandler = async (request, _) =>
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal(image, await request.Content!.ReadAsByteArrayAsync());
+                uploads++;
+                return GridFixture.Ok("<llsd><map><key>state</key><string>complete</string></map></llsd>");
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var report = new AbuseReport(AbuseReportType.Complaint, 4, new Vector3(2, 3, 4), screenshot,
+                    Guid.Empty, Guid.NewGuid(), "Shot summary", "Shot details", "Fixture 3.0");
+                await client.Agent.ReportAbuseAsync(report, image, token);
+                Assert.Equal(1, uploads);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.UserReport, TimeSpan.FromMilliseconds(50), token));
+
+                await Assert.ThrowsAsync<ArgumentException>(() =>
+                    client.Agent.ReportAbuseAsync(report, ReadOnlyMemory<byte>.Empty, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task AbuseReportWithScreenshotWithoutTheCapabilityReportsCapabilityNotGranted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var posts = 0;
+            grid.UserReportHandler = (request, _) =>
+            {
+                posts++;
+                return Task.FromResult(GridFixture.Ok(""));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var report = new AbuseReport(AbuseReportType.Complaint, 4, new Vector3(2, 3, 4), Guid.Empty,
+                    Guid.Empty, Guid.NewGuid(), "Summary", "Details", "Fixture 3.0");
+                var error = await Assert.ThrowsAsync<GridException>(() =>
+                    client.Agent.ReportAbuseAsync(report, new byte[] { 1 }, token));
+                Assert.Equal(GridErrorCode.CapabilityNotGranted, error.Code);
+                Assert.Equal(0, posts);
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.UserReport, TimeSpan.FromMilliseconds(50), token));
             }
             finally

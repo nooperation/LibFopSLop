@@ -807,7 +807,7 @@ namespace LibFopSLop.Tests
         private static byte[] ParcelPropertiesBody(int sequenceId, int localId = 1234, int requestResult = 1,
             byte? allowAccess = 0, bool includeEnvironment = false, int environmentVersion = 0, byte environmentOverride = 0,
             uint? parcelFlags = null, byte[]? bitmap = null, Guid? ownerId = null, bool isGroupOwned = false,
-            Guid? groupId = null)
+            Guid? groupId = null, byte status = 1, uint auctionId = 0, int salePrice = 0, Guid? authBuyerId = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -820,7 +820,7 @@ namespace LibFopSLop.Tests
             writer.Write(localId);
             writer.Write((ownerId ?? GridFixture.Session).ToByteArray(bigEndian: true));
             writer.Write((byte)(isGroupOwned ? 1 : 0));
-            writer.Write(0u);
+            writer.Write(auctionId);
             writer.Write(1600000000);
             writer.Write(100);
             writer.Write(50);
@@ -834,7 +834,7 @@ namespace LibFopSLop.Tests
             writer.Write(checked((ushort)packedBitmap.Length));
             writer.Write(packedBitmap);
             writer.Write(128);
-            writer.Write((byte)1);
+            writer.Write(status);
             writer.Write(15000);
             writer.Write(9000);
             writer.Write(64);
@@ -846,7 +846,7 @@ namespace LibFopSLop.Tests
             writer.Write(1f);
             writer.Write(3600);
             writer.Write(parcelFlags ?? ((1u << 0) | (1u << 6) | (1u << 25)));
-            writer.Write(0);
+            writer.Write(salePrice);
             foreach (var text in new[] { "Sandbox Island plot", "A fixture parcel", "music.example/stream", "http://media.example" })
             {
                 var bytes = Encoding.UTF8.GetBytes(text);
@@ -860,7 +860,7 @@ namespace LibFopSLop.Tests
             writer.Write(0);
             writer.Write(0f);
             writer.Write((byte)0);
-            writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
+            writer.Write((authBuyerId ?? Guid.Empty).ToByteArray(bigEndian: true));
             writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
             writer.Write(new byte[24]);
             writer.Write((byte)0);

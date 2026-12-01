@@ -178,15 +178,25 @@ namespace LibFopSLop.Protocol.Http
         private async Task<(XDocument? Document, int Status)> SendXmlAsync(HttpRequestMessage request, string mediaType,
             GridErrorCode invalidXmlCode, CancellationToken ct, bool headersOnly = false)
         {
+            var (document, status, _) = await SendXmlWithLifetimeAsync(request, mediaType, invalidXmlCode, ct, headersOnly)
+                .ConfigureAwait(false);
+            return (document, status);
+        }
+
+        /// <summary>Reads an XML capability answer together with its Cache-Control max-age, which display names honor.</summary>
+        private async Task<(XDocument? Document, int Status, TimeSpan? CacheLifetime)> SendXmlWithLifetimeAsync(
+            HttpRequestMessage request, string mediaType, GridErrorCode invalidXmlCode, CancellationToken ct,
+            bool headersOnly = false)
+        {
             var response = await SendAsync(request, mediaType, ct, headersOnly).ConfigureAwait(false);
             if (headersOnly)
             {
-                return (null, response.Status);
+                return (null, response.Status, response.CacheLifetime);
             }
 
             try
             {
-                return (ReadXml(response.Body), response.Status);
+                return (ReadXml(response.Body), response.Status, response.CacheLifetime);
             }
             catch (XmlException)
             {
@@ -218,7 +228,7 @@ namespace LibFopSLop.Protocol.Http
             }
         }
 
-        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location)> SendAsync(HttpRequestMessage request, string? accept,
+        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location, TimeSpan? CacheLifetime)> SendAsync(HttpRequestMessage request, string? accept,
             CancellationToken ct, bool headersOnly = false, bool allowRedirect = false, bool throwOnHttpFailure = true,
             TimeSpan? timeout = null)
         {
@@ -241,18 +251,19 @@ namespace LibFopSLop.Protocol.Http
                 using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
                 observedStatus = status;
+                var cacheLifetime = response.Headers.CacheControl?.MaxAge;
                 if (status >= 300 && status < 400)
                 {
                     if (allowRedirect == true)
                     {
                         // Some capabilities redirect to a page the viewer reads through the Location header.
-                        return ([], status, null, response.Headers.Location);
+                        return ([], status, null, response.Headers.Location, null);
                     }
 
                     if (throwOnHttpFailure == false)
                     {
                         // Callers such as RequestTaskInventory treat 304 as a valid unchanged answer.
-                        return ([], status, null, response.Headers.Location);
+                        return ([], status, null, response.Headers.Location, null);
                     }
 
                     throw new GridException(GridErrorCode.RedirectNotSupported, httpStatus: status);
@@ -266,12 +277,12 @@ namespace LibFopSLop.Protocol.Http
                 var mediaType = response.Content.Headers.ContentType?.MediaType;
                 if (headersOnly)
                 {
-                    return ([], status, mediaType, response.Headers.Location);
+                    return ([], status, mediaType, response.Headers.Location, cacheLifetime);
                 }
 
                 await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token).ConfigureAwait(false);
                 var body = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
-                return (body, status, mediaType, response.Headers.Location);
+                return (body, status, mediaType, response.Headers.Location, cacheLifetime);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

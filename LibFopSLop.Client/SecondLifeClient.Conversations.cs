@@ -15,7 +15,17 @@ namespace LibFopSLop.Client
         public LlsdXml.Value? NoticeData { get; init; }
     }
 
-    public sealed record ConferenceInvitationEvent(Guid ConferenceId, Guid SenderId, string SenderName, string? InitialText) : ClientEvent;
+    public sealed record ConferenceInvitationEvent(Guid ConferenceId, Guid SenderId, string SenderName, string? InitialText) : ClientEvent
+    {
+        /// <summary>The instantmessage form's offline flag; the viewer prefixes the saved-message label for these.</summary>
+        public bool IsOffline { get; init; }
+
+        /// <summary>The instantmessage form's timestamp, when the server supplies a positive Unix time.</summary>
+        public DateTimeOffset? SentAt { get; init; }
+
+        /// <summary>The binary bucket's NUL-terminated text, usually the session name; empty when absent.</summary>
+        public string SessionName { get; init; } = string.Empty;
+    }
 
     public sealed record ConferenceMessageReceivedEvent(Guid ConferenceId, Guid SenderId, string SenderName, string Text) : ClientEvent;
 
@@ -66,5 +76,8 @@ namespace LibFopSLop.Client
     public sealed class ConferenceException(string code) : Exception(code)
     {
         public string Code { get; } = code;
+
+        /// <summary>Server-provided error text from a rejected conference start, when present.</summary>
+        public string? Detail { get; init; }
     }
 }

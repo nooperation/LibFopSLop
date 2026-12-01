@@ -178,6 +178,60 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task RegionFeaturesRetryHttpFailuresUpToThirtyAttempts()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            grid.SimulatorFeaturesHandler = (_, _) =>
+            {
+                requests++;
+                return Task.FromResult(requests <= 2
+                    ? new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                    : GridFixture.Ok("<llsd><map><key>MeshUploadEnabled</key><boolean>true</boolean></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var features = await client.Features.GetAsync(token);
+                Assert.True(features.MeshUploadEnabled);
+                Assert.Equal(3, requests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task RegionFeaturesStopAfterThirtyHttpFailures()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var requests = 0;
+            grid.SimulatorFeaturesHandler = (_, _) =>
+            {
+                requests++;
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var error = await Assert.ThrowsAsync<GridException>(() => client.Features.GetAsync(token));
+                Assert.Equal(GridErrorCode.HttpFailure, error.Code);
+                Assert.Equal(30, requests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptKeywordsPreferDefinitionsAndCacheBySyntaxId()
         {
             using var deadline = Watchdog();

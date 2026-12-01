@@ -277,6 +277,16 @@ namespace LibFopSLop.Client
             return GetConnectedSession().FetchConferenceHistoryAsync(conferenceId, cancellationToken);
         }
 
+        /// <summary>
+        /// The agents currently in a known group or conference session, ordered by id. The list is seeded from the
+        /// start/accept reply's agent_info and kept current by ChatterBoxSessionAgentListUpdates bodies.
+        /// </summary>
+        public IReadOnlyList<ChatSessionParticipant> GetSessionParticipants(Guid sessionId)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(sessionId, Guid.Empty);
+            return GetConnectedSession().GetChatSessionParticipants(sessionId);
+        }
+
         public Task SendConferenceMessageAsync(Guid conferenceId, string text, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);

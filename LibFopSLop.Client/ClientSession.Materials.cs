@@ -1,4 +1,5 @@
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -37,6 +38,7 @@ namespace LibFopSLop.Client
             await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
             try
             {
+                RequireMaterialInventory(context.Grants);
                 var before = await ReadOwnedMaterialAsync(itemId, stop.Token).ConfigureAwait(false);
                 var assetId = await _services.CapabilitiesHttp!
                     .UploadMaterialAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
@@ -51,6 +53,16 @@ namespace LibFopSLop.Client
             finally
             {
                 _notecardGate.Release();
+            }
+        }
+
+        /// <summary>LLMaterialEditor::capabilitiesAvailable requires both material capabilities (llmaterialeditor.cpp:1562-1570,3998-4004).</summary>
+        private static void RequireMaterialInventory(RegionCapabilities grants)
+        {
+            if (grants.Contains("UpdateMaterialAgentInventory") == false
+                || grants.Contains("UpdateMaterialTaskInventory") == false)
+            {
+                throw new InvalidOperationException("MaterialInventoryUnsupported");
             }
         }
 

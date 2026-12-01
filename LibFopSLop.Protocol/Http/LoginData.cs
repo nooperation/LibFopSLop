@@ -26,6 +26,12 @@ namespace LibFopSLop.Protocol.Http
         public Uri Seed { get; }
         public LoginInventory? Inventory { get; init; }
         public LoginInventory? Library { get; init; }
+
+        /// <summary>
+        /// The login response's inventory-lib-owner agent_id. The viewer uses it to load the Library skeleton and to
+        /// address FetchLib2/FetchLibDescendents2 requests (llstartup.cpp:2010-2022).
+        /// </summary>
+        public Guid LibraryOwnerId { get; init; }
         public ViewerBenefits? Benefits { get; init; }
 
         /// <summary>

@@ -14,7 +14,8 @@ namespace LibFopSLop.Protocol.Http
             string? resource = null,
             bool allowRedirect = false,
             bool throwOnHttpFailure = true,
-            TimeSpan? timeout = null)
+            TimeSpan? timeout = null,
+            IReadOnlyDictionary<string, string>? headers = null)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentNullException.ThrowIfNull(method);
@@ -63,6 +64,14 @@ namespace LibFopSLop.Protocol.Http
                 if (contentType is not null)
                 {
                     request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
+                }
+            }
+
+            if (headers is not null)
+            {
+                foreach (var (header, value) in headers)
+                {
+                    request.Headers.TryAddWithoutValidation(header, value);
                 }
             }
 

@@ -11,6 +11,9 @@ namespace LibFopSLop.Protocol
     {
         public const int MaximumAssetBytes = 4 * 1024 * 1024;
 
+        /// <summary>LLSettingsBase::FLAG_NOTRANS, which forbids transferring the settings item (llsettingsbase.cpp:65).</summary>
+        public const uint NoTransferFlag = 1u << 2;
+
         /// <summary>Encodes a settings map as the LLSD notation body the viewer uploads.</summary>
         public static byte[] Encode(LlsdXml.Value settings)
         {
@@ -71,6 +74,32 @@ namespace LibFopSLop.Protocol
             }
 
             return text.Data;
+        }
+
+        /// <summary>The settings name used by the environment editor's inventory rename, or null when absent.</summary>
+        public static string? ReadName(LlsdXml.Value value)
+        {
+            return value is LlsdXml.Map map && map.Entries.TryGetValue("name", out var name)
+                && name is LlsdXml.Scalar<string> text && text.Data.Length > 0
+                ? text.Data
+                : null;
+        }
+
+        /// <summary>The settings flags integer; zero when absent or malformed.</summary>
+        public static uint ReadFlags(LlsdXml.Value value)
+        {
+            if (value is not LlsdXml.Map map || map.Entries.TryGetValue("flags", out var flags) == false)
+            {
+                return 0;
+            }
+
+            return flags switch
+            {
+                LlsdXml.Scalar<int> number => unchecked((uint)number.Data),
+                LlsdXml.Scalar<uint> number => number.Data,
+                LlsdXml.Scalar<string> text when uint.TryParse(text.Data, out var parsed) => parsed,
+                _ => 0,
+            };
         }
 
         /// <summary>Returns a copy of the map with one string value replaced, leaving every other entry untouched.</summary>

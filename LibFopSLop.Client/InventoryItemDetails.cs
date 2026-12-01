@@ -69,7 +69,7 @@ namespace LibFopSLop.Client
                 (Field(map, "inv_type") as LlsdXml.Scalar<string>)?.Data);
         }
 
-        private static Guid? ReadAssetId(LlsdXml.Map map)
+        internal static Guid? ReadAssetId(LlsdXml.Map map)
         {
             var asset = OptionalId(map, "asset_id");
             var shadow = OptionalId(map, "shadow_id");

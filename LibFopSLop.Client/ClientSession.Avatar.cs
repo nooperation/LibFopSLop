@@ -29,6 +29,9 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(height), "Hover height must be finite.");
             }
 
+            // The viewer clamps the applied offset to MIN_HOVER_Z/MAX_HOVER_Z before sending it
+            // (llfloaterhoverheight.cpp:104-119; llvoavatarself.cpp:2818-2836).
+            height = ClampHoverHeight(height);
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
@@ -41,6 +44,7 @@ namespace LibFopSLop.Client
                 stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             _hoverHeight = height;
+            SaveAgentPreferences();
             _events.TryWrite(new HoverHeightUpdatedEvent(height));
         }
 

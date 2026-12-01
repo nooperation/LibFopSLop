@@ -1,3 +1,4 @@
+using System.Text;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
 
@@ -5,6 +6,9 @@ namespace LibFopSLop.Client
 {
     public sealed record PersonalNotecard(Guid ItemId, Guid AssetId, string Text, int PacketCount)
     {
+        /// <summary>The notecard's LLEmbeddedItems rows; empty for a plain notecard.</summary>
+        public IReadOnlyList<NotecardEmbeddedItem> Items { get; init; } = [];
+
         public override string ToString()
         {
             return nameof(PersonalNotecard);
@@ -36,12 +40,23 @@ namespace LibFopSLop.Client
                 {
                     throw new InvalidOperationException("NotecardAssetUnavailable");
                 }
+                IReadOnlyList<NotecardEmbeddedItem> previousItems = [];
                 if (previousAssetId != Guid.Empty)
                 {
                     var previous = await DownloadPersonalNotecardAssetAsync(before, stop.Token).ConfigureAwait(false);
-                    _ = NotecardCodec.Decode(previous.Data.Span);
+                    previousItems = NotecardCodec.DecodeContents(previous.Data.Span).Items;
                 }
-                var assetId = await _services.CapabilitiesHttp!.UploadPersonalNotecardAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
+                // The viewer's editor writes its embedded item blocks back on save (llviewertexteditor.cpp:1393-1410).
+                var contents = NotecardCodec.DecodeContents(asset);
+                var upload = contents.Items.Count == 0 && previousItems.Count > 0
+                    ? NotecardCodec.Encode(contents.Text, previousItems)
+                    : asset;
+                // The viewer uses the capability only when both notecard grants exist and otherwise stores
+                // through the legacy asset system (llpreviewnotecard.cpp:520-580).
+                var assetId = context.Grants.Contains("UpdateNotecardAgentInventory")
+                    && context.Grants.Contains("UpdateNotecardTaskInventory")
+                    ? await _services.CapabilitiesHttp!.UploadPersonalNotecardAsync(context.Grants, itemId, upload, stop.Token).ConfigureAwait(false)
+                    : await SaveLegacyPersonalAssetAsync(7, itemId, upload, stop.Token).ConfigureAwait(false);
                 var after = await ReadPersonalNotecardAsync(itemId, true, stop.Token).ConfigureAwait(false);
                 if (after.AssetId != assetId || after.Item.ParentId != before.Item.ParentId)
                 {
@@ -56,33 +71,29 @@ namespace LibFopSLop.Client
             }
         }
 
+        private async Task<Guid> SaveLegacyPersonalAssetAsync(byte assetType, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
+        {
+            var (assetId, transactionId) = await UploadLegacyInventoryAssetAsync(assetType, asset, token).ConfigureAwait(false);
+            // LLViewerInventoryItem::updateServer replaces asset_id with hash_id (the upload transaction id).
+            var patch = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["hash_id"] = new LlsdXml.Scalar<Guid>(transactionId),
+            })));
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, patch, LlsdXml.MediaType,
+                $"item/{itemId:D}").ConfigureAwait(false);
+            return assetId;
+        }
+
         /// <summary>
-        /// Replaces an owned personal gesture item's asset through UpdateGestureAgentInventory and confirms the new asset id
-        /// by reading the item back. Callers can restore the previous entries by saving them again.
+        /// Replaces an owned personal gesture item's asset and confirms the new asset id by reading the item back. The
+        /// capability path requires both gesture grants; otherwise the asset is stored through the legacy system and
+        /// applied with the upload transaction's hash_id, as the viewer's legacy branch does. An active gesture is
+        /// re-sent with the new asset.
         /// </summary>
         public async Task<Guid> SavePersonalGestureAsync(Guid itemId, GestureFile gesture, CancellationToken token)
         {
-            var context = GetRegionContext();
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
-            try
-            {
-                var before = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
-                var asset = GestureCodec.Encode(gesture);
-                var assetId = await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
-                var after = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
-                if (after.AssetId != assetId)
-                {
-                    throw new InvalidOperationException("GestureSaveReadbackMismatch");
-                }
-
-                await ReactivateSavedGestureAsync(itemId, assetId, stop.Token).ConfigureAwait(false);
-                return assetId;
-            }
-            finally
-            {
-                _notecardGate.Release();
-            }
+            ArgumentNullException.ThrowIfNull(gesture);
+            return await SavePersonalGestureAssetAsync(itemId, GestureCodec.Encode(gesture), token).ConfigureAwait(false);
         }
 
         /// <summary>Reads an owned personal gesture item's raw asset bytes without decoding them.</summary>
@@ -113,7 +124,16 @@ namespace LibFopSLop.Client
             try
             {
                 _ = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
-                var assetId = await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false);
+                var assetId = context.Grants.Contains("UpdateGestureAgentInventory")
+                    && context.Grants.Contains("UpdateGestureTaskInventory")
+                    ? await _services.CapabilitiesHttp!.UploadGestureAgentAsync(context.Grants, itemId, asset, stop.Token).ConfigureAwait(false)
+                    : await SaveLegacyPersonalAssetAsync(GestureAssetType, itemId, asset, stop.Token).ConfigureAwait(false);
+                var after = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
+                if (after.AssetId != assetId)
+                {
+                    throw new InvalidOperationException("GestureSaveReadbackMismatch");
+                }
+
                 await ReactivateSavedGestureAsync(itemId, assetId, stop.Token).ConfigureAwait(false);
                 return assetId;
             }
@@ -160,7 +180,8 @@ namespace LibFopSLop.Client
             {
                 var details = await ReadPersonalNotecardAsync(itemId, false, stop.Token).ConfigureAwait(false);
                 var asset = await DownloadPersonalNotecardAssetAsync(details, stop.Token).ConfigureAwait(false);
-                return new PersonalNotecard(itemId, asset.AssetId, NotecardCodec.Decode(asset.Data.Span), asset.PacketCount);
+                var contents = NotecardCodec.DecodeContents(asset.Data.Span);
+                return new PersonalNotecard(itemId, asset.AssetId, contents.Text, asset.PacketCount) { Items = contents.Items };
             }
             finally
             {

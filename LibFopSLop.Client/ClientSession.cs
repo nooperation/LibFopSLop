@@ -345,6 +345,13 @@ namespace LibFopSLop.Client
                     break;
                 case SeedGranted seed when !_closing:
                     _capabilities = seed.Capabilities;
+                    if (seed.SavedAgentPreferences is { } saved)
+                    {
+                        // LLVOAvatarSelf::setHoverIfRegionEnabled and LLFloaterPermsDefault::sendInitialPerms read the
+                        // saved settings when a region's capabilities arrive.
+                        ApplySavedAgentPreferences(saved);
+                    }
+
                     var initialSeed = _useCircuit is null;
                     if (initialSeed == true)
                     {
@@ -881,6 +888,9 @@ namespace LibFopSLop.Client
                 case MessageId.GenericMessage when _circuitConfirmed == true:
                     ObserveGenericMessage(packet);
                     break;
+                case MessageId.EstateOwnerMessage when _circuitConfirmed == true:
+                    ObserveEstateOwnerMessage(packet, login.RegionHandle);
+                    break;
                 case MessageId.GenericStreamingMessage when _circuitConfirmed == true:
                     ObserveGenericStreamingMessage(packet, login.RegionHandle);
                     break;
@@ -1386,15 +1396,23 @@ namespace LibFopSLop.Client
         {
             try
             {
+                var saved = LoadAgentPreferences(login.Agent);
+                if (saved is null && promotedKind is null && _services.AgentPreferencesStore is not null)
+                {
+                    // A viewer with no saved settings still has the settings.xml defaults and posts them on the
+                    // first region. A later region must not reset in-session values when the store has no record.
+                    saved = AgentPreferences.ViewerDefaults;
+                }
+
                 if (_services.CapabilitiesHttp is { } http)
                 {
                     var caps = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
-                    _inbox.Writer.TryWrite(new SeedGranted(caps));
+                    _inbox.Writer.TryWrite(new SeedGranted(caps, saved));
                 }
                 else
                 {
                     await _services.GrantSeed(login, token).ConfigureAwait(false);
-                    _inbox.Writer.TryWrite(new SeedGranted(null));
+                    _inbox.Writer.TryWrite(new SeedGranted(null, saved));
                 }
             }
             catch (GridException error) when (promotedKind is not null)
@@ -1494,7 +1512,7 @@ namespace LibFopSLop.Client
 
         private abstract record Input;
         private sealed record LoggedIn(LoginData Login) : Input;
-        private sealed record SeedGranted(RegionCapabilities? Capabilities) : Input;
+        private sealed record SeedGranted(RegionCapabilities? Capabilities, AgentPreferences? SavedAgentPreferences) : Input;
         private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null,
             HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
         private sealed record CancelConnect : Input;

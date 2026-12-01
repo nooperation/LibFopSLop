@@ -58,5 +58,8 @@ namespace LibFopSLop.Client
     public sealed class GroupException(string code) : Exception(code)
     {
         public string Code { get; } = code;
+
+        /// <summary>Server-provided error text from a rejected group-chat start, when present.</summary>
+        public string? Detail { get; init; }
     }
 }

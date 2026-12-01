@@ -20,6 +20,7 @@ namespace LibFopSLop.Client
         private volatile TaskCompletionSource<RegionContext> _queueReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private RegionCapabilities? _capabilities;
         private volatile RegionContext? _regionContext;
+        private TaskCompletionSource _regionContextChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private CancellationTokenSource? _capabilityStop;
         private volatile bool _eventQueueReady;
         private volatile SimulatorFeatures? _simulatorFeatures;
@@ -71,9 +72,11 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            const int MaximumAttempts = 3;
+            // LLViewerRegionImpl::requestSimulatorFeatureCoro retries any HTTP failure up to 30 times
+            // (llviewerregion.cpp:90,539-612); a malformed 200 document is not retried.
+            const int MaximumFeatureAttempts = 30;
             GridException? failure = null;
-            for (var attempt = 1; attempt <= MaximumAttempts; attempt++)
+            for (var attempt = 1; attempt <= MaximumFeatureAttempts; attempt++)
             {
                 try
                 {
@@ -91,12 +94,10 @@ namespace LibFopSLop.Client
                 catch (GridException error)
                 {
                     failure = error;
-                    if (attempt >= MaximumAttempts || IsTransientFeatureFailure(error) == false)
+                    if (attempt >= MaximumFeatureAttempts || IsRetryableFeatureFailure(error) == false)
                     {
                         break;
                     }
-
-                    await Task.Delay(TimeSpan.FromSeconds(attempt), _services.Time, context.Token).ConfigureAwait(false);
                 }
             }
 
@@ -104,14 +105,14 @@ namespace LibFopSLop.Client
             ready.TrySetException(failure ?? new GridException(GridErrorCode.InvalidCapabilityResponse));
         }
 
-        private static bool IsTransientFeatureFailure(GridException error)
+        private static bool IsRetryableFeatureFailure(GridException error)
         {
-            return error.Code is GridErrorCode.TransportFailure or GridErrorCode.HttpFailure
-                && (error.HttpStatus is null or 408 or >= 500);
+            return error.Code is GridErrorCode.TransportFailure or GridErrorCode.HttpFailure;
         }
 
         public async Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken token,
-            ReadOnlyMemory<byte>? body, string? contentType, string? resource, bool allowRedirect = false, bool throwOnHttpFailure = true)
+            ReadOnlyMemory<byte>? body, string? contentType, string? resource, bool allowRedirect = false, bool throwOnHttpFailure = true,
+            bool refreshOnExpired = true)
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
@@ -119,11 +120,12 @@ namespace LibFopSLop.Client
             var timeout = name is AgentInventoryCapability or "LibraryAPIv3" ? TimeSpan.FromSeconds(180) : (TimeSpan?)null;
             // A 404/410 from a child resource means that item or category is gone (llaisapi.cpp:886-918), not that
             // the capability URL expired; only a base-capability failure triggers the seed refresh and retry.
-            var refreshOnExpired = string.IsNullOrEmpty(resource);
+            var shouldRefresh = refreshOnExpired && string.IsNullOrEmpty(resource);
             var response = await WithCapabilityRefreshAsync(context,
                 (grants, ct) => _services.CapabilitiesHttp!.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect, throwOnHttpFailure, timeout),
-                cancel.Token, refreshOnExpired).ConfigureAwait(false);
+                cancel.Token, shouldRefresh).ConfigureAwait(false);
             cancel.Token.ThrowIfCancellationRequested();
+            ObserveInventoryAisDelta(name, method, response);
             return response;
         }
 
@@ -195,6 +197,13 @@ namespace LibFopSLop.Client
             return context;
         }
 
+        /// <summary>Wakes callers waiting for a region capability context to appear or disappear.</summary>
+        private void SignalRegionContextChanged()
+        {
+            Interlocked.Exchange(ref _regionContextChanged,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+        }
+
         private void StartCapabilities(Movement movement)
         {
             if (_services.CapabilitiesHttp is not { } http || _capabilities is not { } grants)
@@ -211,9 +220,11 @@ namespace LibFopSLop.Client
             _capabilityStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
             var context = new RegionContext(movement, grants, _capabilityStop.Token);
             _regionContext = context;
-            if (_defaultObjectPermissions is { } defaults && grants.Contains("AgentPreferences") == true)
+            SignalRegionContextChanged();
+            if (_defaultObjectPermissions is { } defaults && _defaultObjectPermissionsSent == false && grants.Contains("AgentPreferences") == true)
             {
-                // LLViewerRegion::setCapabilitiesReceived calls LLFloaterPermsDefault::sendInitialPerms for each region.
+                // LLViewerRegion::setCapabilitiesReceived calls LLFloaterPermsDefault::sendInitialPerms, which posts the
+                // saved masks once per process; a failed post is retried when the next region receives capabilities.
                 _ = Task.Run(async () =>
                 {
                     try
@@ -297,6 +308,9 @@ namespace LibFopSLop.Client
                         if (failures >= 15)
                         {
                             StopEventQueue("EventQueueFailed", error);
+                            // The viewer force-disconnects when the main region's poll exhausts its retries
+                            // (lleventpoll.cpp:325-350); child polls would only stop, but this client polls the main region.
+                            RequestDisconnect();
                             return;
                         }
 
@@ -413,6 +427,7 @@ namespace LibFopSLop.Client
             _featuresReady = null;
             _simulatorFeatures = null;
             _regionContext = null;
+            SignalRegionContextChanged();
             _eventQueueReady = false;
             _queueReady.TrySetCanceled();
             FinishNamePost(DisplayNameChangeOutcome.Unconfirmed);

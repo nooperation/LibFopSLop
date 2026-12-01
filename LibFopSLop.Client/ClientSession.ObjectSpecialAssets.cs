@@ -54,21 +54,24 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(gesture);
             return SaveObjectSpecialAssetAsync(objectId, itemId, GestureAssetType, TaskGestureInventoryType, GestureCodec.Encode(gesture),
-                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadGestureTaskAsync(grants, objectId, itemId, asset, ct), token);
+                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadGestureTaskAsync(grants, objectId, itemId, asset, ct), token,
+                requireBothGestureCapabilities: true, legacyFallbackAssetType: GestureAssetType);
         }
 
         public Task<Guid> SaveObjectMaterialAsync(Guid objectId, Guid itemId, MaterialAsset material, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(material);
             return SaveObjectSpecialAssetAsync(objectId, itemId, MaterialAssetType, TaskMaterialInventoryType, MaterialCodec.Encode(material),
-                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadMaterialTaskAsync(grants, objectId, itemId, asset, ct), token);
+                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadMaterialTaskAsync(grants, objectId, itemId, asset, ct), token,
+                requireBothMaterialCapabilities: true);
         }
 
         public Task<Guid> SaveObjectSettingsAsync(Guid objectId, Guid itemId, LlsdXml.Value settings, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(settings);
             return SaveObjectSpecialAssetAsync(objectId, itemId, SettingsAssetType, TaskSettingsInventoryType, SettingsCodec.Encode(settings),
-                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadTaskSettingsAsync(grants, objectId, itemId, asset, ct), token);
+                (grants, asset, ct) => _services.CapabilitiesHttp!.UploadTaskSettingsAsync(grants, objectId, itemId, asset, ct), token,
+                requireSettingsInventory: true);
         }
 
         public async Task<ObjectGestureAsset> GetObjectGestureAsync(Guid objectId, Guid itemId, CancellationToken token)
@@ -315,7 +318,9 @@ namespace LibFopSLop.Client
         }
 
         private Task<Guid> SaveObjectSpecialAssetAsync(Guid objectId, Guid itemId, byte assetType, byte inventoryType, byte[] asset,
-            Func<RegionCapabilities, ReadOnlyMemory<byte>, CancellationToken, Task<Guid>> upload, CancellationToken token)
+            Func<RegionCapabilities, ReadOnlyMemory<byte>, CancellationToken, Task<Guid>> upload, CancellationToken token,
+            bool requireSettingsInventory = false, bool requireBothGestureCapabilities = false, byte? legacyFallbackAssetType = null,
+            bool requireBothMaterialCapabilities = false)
         {
             return Objects.RunInventoryMutationAsync(objectId, "SaveObjectAsset", async ct =>
             {
@@ -330,6 +335,32 @@ namespace LibFopSLop.Client
                 }
 
                 var context = GetRegionContext();
+                if (requireBothGestureCapabilities == true
+                    && (context.Grants.Contains("UpdateGestureAgentInventory") == false
+                        || context.Grants.Contains("UpdateGestureTaskInventory") == false))
+                {
+                    // The viewer's gesture editor requires both grants; without them it stores the asset through the
+                    // legacy system and applies the upload transaction to the task item (llpreviewgesture.cpp:1098-1168).
+                    var (legacyAssetId, transactionId) = await UploadLegacyInventoryAssetAsync(
+                        legacyFallbackAssetType ?? assetType, asset, ct).ConfigureAwait(false);
+                    var world = Objects.GetStateSnapshot(objectId);
+                    var wire = ToWireInventoryItem(item.Details, "SaveObjectAsset") with { AssetId = legacyAssetId };
+                    var login = _login!;
+                    await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
+                        SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire, transactionId), ct).ConfigureAwait(false);
+                    return legacyAssetId;
+                }
+
+                if (requireSettingsInventory == true)
+                {
+                    RequireSettingsInventory(context.Grants);
+                }
+
+                if (requireBothMaterialCapabilities == true)
+                {
+                    RequireMaterialInventory(context.Grants);
+                }
+
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
                 // The viewer applies the uploader's new asset id to its local item without re-reading task inventory.
                 return await upload(context.Grants, asset, stop.Token).ConfigureAwait(false);

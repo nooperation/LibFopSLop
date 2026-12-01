@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Threading.Channels;
 using System.Xml.Linq;
@@ -296,6 +297,14 @@ namespace LibFopSLop.Tests
                         case "/user-report":
                             var reportHandler = UserReportHandler ?? throw new InvalidOperationException("No user report handler.");
                             return await reportHandler(request, token);
+                        case "/user-report-screenshot":
+                            var reportScreenshotHandler = UserReportScreenshotHandler
+                                ?? throw new InvalidOperationException("No user report screenshot handler.");
+                            return await reportScreenshotHandler(request, token);
+                        case "/abuse-screenshot-uploader":
+                            var abuseScreenshotUploaderHandler = AbuseScreenshotUploaderHandler
+                                ?? throw new InvalidOperationException("No abuse screenshot uploader handler.");
+                            return await abuseScreenshotUploaderHandler(request, token);
                         case "/classified-stats":
                             var statsHandler = ClassifiedStatsHandler ?? throw new InvalidOperationException("No classified stats handler.");
                             return await statsHandler(request, token);
@@ -318,6 +327,26 @@ namespace LibFopSLop.Tests
                         case var inventoryPath when inventoryPath.StartsWith("/inventory/", StringComparison.Ordinal) == true:
                             var inventoryHandler = InventoryHandler ?? throw new InvalidOperationException("No inventory handler.");
                             return await inventoryHandler(request, token);
+                        case var marketplacePath when marketplacePath.StartsWith("/marketplace", StringComparison.Ordinal) == true:
+                            var marketplaceHandler = DirectDeliveryHandler ?? throw new InvalidOperationException("No DirectDelivery handler.");
+                            return await marketplaceHandler(request, token);
+                        case "/viewer-asset/":
+                            var viewerAssetHandler = ViewerAssetHandler ?? throw new InvalidOperationException("No viewer asset handler.");
+                            return await viewerAssetHandler(request, token);
+                        case "/legacy-inventory":
+                            var legacyInventoryHandler = LegacyInventoryHandler ?? throw new InvalidOperationException("No legacy inventory handler.");
+                            return await legacyInventoryHandler(request, token);
+                        case "/legacy-library":
+                            var legacyLibraryHandler = LegacyLibraryHandler ?? throw new InvalidOperationException("No legacy library handler.");
+                            return await legacyLibraryHandler(request, token);
+                        case "/legacy-inventory-folders":
+                            var legacyInventoryFolderHandler = LegacyInventoryFolderHandler
+                                ?? throw new InvalidOperationException("No legacy inventory folder handler.");
+                            return await legacyInventoryFolderHandler(request, token);
+                        case "/legacy-library-folders":
+                            var legacyLibraryFolderHandler = LegacyLibraryFolderHandler
+                                ?? throw new InvalidOperationException("No legacy library folder handler.");
+                            return await legacyLibraryFolderHandler(request, token);
                         case "/profile-image":
                         case "/profile-image-upload":
                         case "/profile-image-redirected":
@@ -330,6 +359,98 @@ namespace LibFopSLop.Tests
                         case "/object-media-navigate":
                             var mediaHandler = ObjectMediaHandler ?? throw new InvalidOperationException("No object media handler.");
                             return await mediaHandler(request, token);
+                        case "/parcel-properties":
+                            var parcelUpdateHandler = ParcelPropertiesUpdateHandler
+                                ?? throw new InvalidOperationException("No parcel update handler.");
+                            return await parcelUpdateHandler(request, token);
+                        case "/interest-list":
+                            var interestListHandler = InterestListHandler
+                                ?? throw new InvalidOperationException("No interest list handler.");
+                            return await interestListHandler(request, token);
+                        case "/dispatch-region-info":
+                            var dispatchRegionInfoHandler = DispatchRegionInfoHandler
+                                ?? throw new InvalidOperationException("No dispatch region info handler.");
+                            return await dispatchRegionInfoHandler(request, token);
+                        case "/estate-change-info":
+                            var estateChangeInfoHandler = EstateChangeInfoHandler
+                                ?? throw new InvalidOperationException("No estate change info handler.");
+                            return await estateChangeInfoHandler(request, token);
+                        case "/estate-access":
+                            var estateAccessHandler = EstateAccessHandler
+                                ?? throw new InvalidOperationException("No estate access handler.");
+                            return await estateAccessHandler(request, token);
+                        case "/region-schedule":
+                            var regionScheduleHandler = RegionScheduleHandler
+                                ?? throw new InvalidOperationException("No region schedule handler.");
+                            return await regionScheduleHandler(request, token);
+                        case "/sim-console-async":
+                            var simConsoleAsyncHandler = SimConsoleAsyncHandler
+                                ?? throw new InvalidOperationException("No async sim console handler.");
+                            return await simConsoleAsyncHandler(request, token);
+                        case "/sim-console":
+                            var simConsoleHandler = SimConsoleHandler
+                                ?? throw new InvalidOperationException("No sim console handler.");
+                            return await simConsoleHandler(request, token);
+                        case "/get-metadata":
+                            var getMetadataHandler = GetMetadataHandler
+                                ?? throw new InvalidOperationException("No get metadata handler.");
+                            return await getMetadataHandler(request, token);
+                        case "/create-inventory-category":
+                            var createInventoryCategoryHandler = CreateInventoryCategoryHandler
+                                ?? throw new InvalidOperationException("No create inventory category handler.");
+                            return await createInventoryCategoryHandler(request, token);
+                        case "/copy-inventory-from-notecard":
+                            var copyInventoryFromNotecardHandler = CopyInventoryFromNotecardHandler
+                                ?? throw new InvalidOperationException("No copy inventory from notecard handler.");
+                            return await copyInventoryFromNotecardHandler(request, token);
+                        case "/inventory-thumbnail":
+                            var inventoryThumbnailHandler = InventoryThumbnailUploadHandler
+                                ?? throw new InvalidOperationException("No inventory thumbnail handler.");
+                            return await inventoryThumbnailHandler(request, token);
+                        case "/thumbnail-uploader":
+                            var thumbnailUploaderHandler = ThumbnailUploaderHandler
+                                ?? throw new InvalidOperationException("No thumbnail uploader handler.");
+                            return await thumbnailUploaderHandler(request, token);
+                        case "/attachment-resources":
+                            var attachmentResourcesHandler = AttachmentResourcesHandler
+                                ?? throw new InvalidOperationException("No attachment resources handler.");
+                            return await attachmentResourcesHandler(request, token);
+                        case "/character-properties":
+                            var characterPropertiesHandler = CharacterPropertiesHandler
+                                ?? throw new InvalidOperationException("No character properties handler.");
+                            return await characterPropertiesHandler(request, token);
+                        case "/agent-state":
+                            var agentStateHandler = AgentStateHandler
+                                ?? throw new InvalidOperationException("No agent state handler.");
+                            return await agentStateHandler(request, token);
+                        case "/region-objects":
+                            var regionObjectsHandler = RegionObjectsHandler
+                                ?? throw new InvalidOperationException("No region objects handler.");
+                            return await regionObjectsHandler(request, token);
+                        case "/object-navmesh-properties":
+                            var objectNavMeshPropertiesHandler = ObjectNavMeshPropertiesHandler
+                                ?? throw new InvalidOperationException("No object navmesh properties handler.");
+                            return await objectNavMeshPropertiesHandler(request, token);
+                        case "/terrain-navmesh-properties":
+                            var terrainNavMeshPropertiesHandler = TerrainNavMeshPropertiesHandler
+                                ?? throw new InvalidOperationException("No terrain navmesh properties handler.");
+                            return await terrainNavMeshPropertiesHandler(request, token);
+                        case "/navmesh-generation-status":
+                            var navMeshGenerationStatusHandler = NavMeshGenerationStatusHandler
+                                ?? throw new InvalidOperationException("No navmesh generation status handler.");
+                            return await navMeshGenerationStatusHandler(request, token);
+                        case "/render-materials":
+                            var renderMaterialsHandler = RenderMaterialsHandler
+                                ?? throw new InvalidOperationException("No render materials handler.");
+                            return await renderMaterialsHandler(request, token);
+                        case "/send-postcard":
+                            var sendPostcardHandler = SendPostcardHandler
+                                ?? throw new InvalidOperationException("No send postcard handler.");
+                            return await sendPostcardHandler(request, token);
+                        case "/postcard-uploader":
+                            var postcardUploaderHandler = PostcardUploaderHandler
+                                ?? throw new InvalidOperationException("No postcard uploader handler.");
+                            return await postcardUploaderHandler(request, token);
                         case "/environment":
                             var environmentHandler = EnvironmentHandler ?? throw new InvalidOperationException("No environment handler.");
                             return await environmentHandler(request, token);
@@ -427,15 +548,43 @@ namespace LibFopSLop.Tests
                             var environmentCapability = EnvironmentHandler is null ? "" : "<key>ExtEnvironment</key><uri>https://example.invalid/environment</uri>";
                             var legacyEnvironmentCapability = LegacyEnvironmentHandler is null ? "" : "<key>EnvironmentSettings</key><uri>https://example.invalid/legacy-environment</uri>";
                             var mediaCapability = ObjectMediaHandler is null ? "" : "<key>ObjectMedia</key><uri>https://example.invalid/object-media</uri><key>ObjectMediaNavigate</key><uri>https://example.invalid/object-media-navigate</uri><key>ModifyMaterialParams</key><uri>https://example.invalid/modify-material</uri>";
+                            var parcelUpdateCapability = ParcelPropertiesUpdateHandler is null ? "" : "<key>ParcelPropertiesUpdate</key><uri>https://example.invalid/parcel-properties</uri>";
+                            var interestListCapability = InterestListHandler is null ? "" : "<key>InterestList</key><uri>https://example.invalid/interest-list</uri>";
+                            var dispatchRegionInfoCapability = DispatchRegionInfoHandler is null ? "" : "<key>DispatchRegionInfo</key><uri>https://example.invalid/dispatch-region-info</uri>";
+                            var estateChangeInfoCapability = EstateChangeInfoHandler is null ? "" : "<key>EstateChangeInfo</key><uri>https://example.invalid/estate-change-info</uri>";
+                            var estateAccessCapability = EstateAccessHandler is null ? "" : "<key>EstateAccess</key><uri>https://example.invalid/estate-access</uri>";
+                            var regionScheduleCapability = RegionScheduleHandler is null ? "" : "<key>RegionSchedule</key><uri>https://example.invalid/region-schedule</uri>";
+                            var simConsoleCapability = (SimConsoleAsyncHandler is null ? "" : "<key>SimConsoleAsync</key><uri>https://example.invalid/sim-console-async</uri>")
+                                + (SimConsoleHandler is null ? "" : "<key>SimConsole</key><uri>https://example.invalid/sim-console</uri>");
+                            var getMetadataCapability = GetMetadataHandler is null ? "" : "<key>GetMetadata</key><uri>https://example.invalid/get-metadata</uri>";
+                            var createInventoryCategoryCapability = CreateInventoryCategoryHandler is null ? "" : "<key>CreateInventoryCategory</key><uri>https://example.invalid/create-inventory-category</uri>";
+                            var copyInventoryFromNotecardCapability = CopyInventoryFromNotecardHandler is null ? "" : "<key>CopyInventoryFromNotecard</key><uri>https://example.invalid/copy-inventory-from-notecard</uri>";
+                            var inventoryThumbnailCapability = InventoryThumbnailUploadHandler is null ? "" : "<key>InventoryThumbnailUpload</key><uri>https://example.invalid/inventory-thumbnail</uri>";
+                            var attachmentResourcesCapability = AttachmentResourcesHandler is null ? "" : "<key>AttachmentResources</key><uri>https://example.invalid/attachment-resources</uri>";
+                            var characterPropertiesCapability = CharacterPropertiesHandler is null ? "" : "<key>CharacterProperties</key><uri>https://example.invalid/character-properties</uri>";
+                            var agentStateCapability = AgentStateHandler is null ? "" : "<key>AgentState</key><uri>https://example.invalid/agent-state</uri>";
+                            var regionObjectsCapability = RegionObjectsHandler is null ? "" : "<key>RegionObjects</key><uri>https://example.invalid/region-objects</uri>";
+                            var objectNavMeshPropertiesCapability = ObjectNavMeshPropertiesHandler is null ? "" : "<key>ObjectNavMeshProperties</key><uri>https://example.invalid/object-navmesh-properties</uri>";
+                            var terrainNavMeshPropertiesCapability = TerrainNavMeshPropertiesHandler is null ? "" : "<key>TerrainNavMeshProperties</key><uri>https://example.invalid/terrain-navmesh-properties</uri>";
+                            var navMeshGenerationStatusCapability = NavMeshGenerationStatusHandler is null ? "" : "<key>NavMeshGenerationStatus</key><uri>https://example.invalid/navmesh-generation-status</uri>";
+                            var renderMaterialsCapability = RenderMaterialsHandler is null ? "" : "<key>RenderMaterials</key><uri>https://example.invalid/render-materials</uri>";
+                            var sendPostcardCapability = SendPostcardHandler is null ? "" : "<key>SendPostcard</key><uri>https://example.invalid/send-postcard</uri>";
                             var imageCapability = ProfileImageHandler is null ? "" : "<key>UploadAgentProfileImage</key><uri>https://example.invalid/profile-image</uri>";
                             var assetUploadCapability = AssetUploadHandler is null ? "" : "<key>NewFileAgentInventory</key><uri>https://example.invalid/asset-upload</uri>";
                             var inventoryCapability = InventoryHandler is null ? "" : "<key>InventoryAPIv3</key><uri>https://example.invalid/inventory</uri>";
+                            var legacyInventoryCapability = LegacyInventoryHandler is null ? "" : "<key>FetchInventory2</key><uri>https://example.invalid/legacy-inventory</uri>";
+                            var legacyLibraryCapability = LegacyLibraryHandler is null ? "" : "<key>FetchLib2</key><uri>https://example.invalid/legacy-library</uri>";
+                            var legacyInventoryFolderCapability = LegacyInventoryFolderHandler is null ? "" : "<key>FetchInventoryDescendents2</key><uri>https://example.invalid/legacy-inventory-folders</uri>";
+                            var legacyLibraryFolderCapability = LegacyLibraryFolderHandler is null ? "" : "<key>FetchLibDescendents2</key><uri>https://example.invalid/legacy-library-folders</uri>";
+                            var viewerAssetCapability = ViewerAssetHandler is null ? "" : "<key>ViewerAsset</key><uri>https://example.invalid/viewer-asset</uri>";
+                            var directDeliveryCapability = DirectDeliveryHandler is null ? "" : "<key>DirectDelivery</key><uri>https://example.invalid/marketplace</uri>";
                             var groupMemberCapability = GroupMemberHandler is null ? "" : "<key>GroupMemberData</key><uri>https://example.invalid/group-members</uri>";
                             var groupApiCapability = GroupApiHandler is null ? "" : "<key>GroupAPIv1</key><uri>https://example.invalid/group-api</uri>";
                             var friendshipCapability = FriendshipHandler is null ? "" : "<key>AcceptFriendship</key><uri>https://example.invalid/friendship</uri><key>DeclineFriendship</key><uri>https://example.invalid/friendship</uri>";
                             var offlineFriendshipCapability = FriendshipHandler is null ? "<key>AcceptFriendship</key><uri>https://example.invalid/friendship</uri>" : "";
                             var offlineCapability = OfflineMessagesHandler is null ? "" : $"<key>ReadOfflineMsgs</key><uri>https://example.invalid/offline</uri><key>AcceptGroupInvite</key><uri>https://example.invalid/group-invite</uri>{offlineFriendshipCapability}";
                             var userReportCapability = UserReportHandler is null ? "" : "<key>SendUserReport</key><uri>https://example.invalid/user-report</uri>";
+                            var userReportScreenshotCapability = UserReportScreenshotHandler is null ? "" : "<key>SendUserReportWithScreenshot</key><uri>https://example.invalid/user-report-screenshot</uri>";
                             var classifiedStatsCapability = ClassifiedStatsHandler is null ? "" : "<key>SearchStatRequest</key><uri>https://example.invalid/classified-stats</uri>";
                             var classifiedTrackingCapability = ClassifiedTrackingHandler is null ? "" : "<key>SearchStatTracking</key><uri>https://example.invalid/classified-track</uri>";
                             var experienceUpdateCapability = ExperienceUpdateHandler is null ? "" : "<key>UpdateExperience</key><uri>https://example.invalid/experience-update</uri>";
@@ -458,14 +607,41 @@ namespace LibFopSLop.Tests
                                 {environmentCapability}
                                 {legacyEnvironmentCapability}
                                 {mediaCapability}
+                                {parcelUpdateCapability}
+                                {interestListCapability}
+                                {dispatchRegionInfoCapability}
+                                {estateChangeInfoCapability}
+                                {estateAccessCapability}
+                                {regionScheduleCapability}
+                                {simConsoleCapability}
+                                {getMetadataCapability}
+                                {createInventoryCategoryCapability}
+                                {copyInventoryFromNotecardCapability}
+                                {inventoryThumbnailCapability}
+                                {attachmentResourcesCapability}
+                                {characterPropertiesCapability}
+                                {agentStateCapability}
+                                {regionObjectsCapability}
+                                {objectNavMeshPropertiesCapability}
+                                {terrainNavMeshPropertiesCapability}
+                                {navMeshGenerationStatusCapability}
+                                {renderMaterialsCapability}
+                                {sendPostcardCapability}
                                 {imageCapability}
                                 {assetUploadCapability}
                                 {inventoryCapability}
+                                {legacyInventoryCapability}
+                                {legacyLibraryCapability}
+                                {legacyInventoryFolderCapability}
+                                {legacyLibraryFolderCapability}
+                                {viewerAssetCapability}
+                                {directDeliveryCapability}
                                 {groupMemberCapability}
                                 {groupApiCapability}
                                 {friendshipCapability}
                                 {offlineCapability}
                                 {userReportCapability}
+                                {userReportScreenshotCapability}
                                 {classifiedStatsCapability}
                                 {classifiedTrackingCapability}
                                 {experienceUpdateCapability}
@@ -501,6 +677,8 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? FriendshipHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? OfflineMessagesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? UserReportHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? UserReportScreenshotHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AbuseScreenshotUploaderHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedStatsHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedTrackingHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ExperienceUpdateHandler { get; set; }
@@ -518,21 +696,55 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? EnvironmentHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LegacyEnvironmentHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectMediaHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ParcelPropertiesUpdateHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? InterestListHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? DispatchRegionInfoHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? EstateChangeInfoHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? EstateAccessHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? RegionScheduleHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SimConsoleAsyncHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SimConsoleHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GetMetadataHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? CreateInventoryCategoryHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? CopyInventoryFromNotecardHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? InventoryThumbnailUploadHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ThumbnailUploaderHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AttachmentResourcesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? CharacterPropertiesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AgentStateHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? RegionObjectsHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ObjectNavMeshPropertiesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TerrainNavMeshPropertiesHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? NavMeshGenerationStatusHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? RenderMaterialsHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SendPostcardHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? PostcardUploaderHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ProfileImageHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AssetUploadHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? InventoryHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LegacyInventoryHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LegacyLibraryHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LegacyInventoryFolderHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LegacyLibraryFolderHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ViewerAssetHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? DirectDeliveryHandler { get; set; }
             /// <summary>Per-account mute cache directory; null disables the on-disk cache in tests.</summary>
             public string? MuteCacheDirectory { get; set; }
             /// <summary>Status returned for ChatSessionRequest posts; null returns 200 with <see cref="ConferenceReplyBody"/>.</summary>
             public System.Net.HttpStatusCode? ConferenceFailureStatus { get; set; }
             public string ConferenceReplyBody { get; set; } = "";
 
-            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false, LoginData? login = null)
+            public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false, LoginData? login = null,
+                bool autoAcceptConferenceInvitations = false, bool autoFetchConferenceHistory = false,
+                IAgentPreferencesStore? agentPreferencesStore = null)
             {
                 return new(new SessionServices(
                     (_, _, _, _) => Task.FromResult(login ?? new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
                         GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, OpenTransport, Clock, _http,
-                    enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"], MuteCacheDirectory: MuteCacheDirectory));
+                    enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"], MuteCacheDirectory: MuteCacheDirectory,
+                    AutoAcceptConferenceInvitations: autoAcceptConferenceInvitations,
+                    AutoFetchConferenceHistory: autoFetchConferenceHistory,
+                    AgentPreferencesStore: agentPreferencesStore));
             }
 
             /// <summary>Removes the viewer's five-second media retry wait from offline tests.</summary>
@@ -541,7 +753,8 @@ namespace LibFopSLop.Tests
                 _http.DelayAsync = static (_, _) => Task.CompletedTask;
             }
 
-            public async Task ConnectAsync(SecondLifeClient client, CancellationToken token, byte simAccess = 0)
+            public async Task ConnectAsync(SecondLifeClient client, CancellationToken token, byte simAccess = 0,
+                uint regionFlags = 0, bool estateManager = false, Guid? simOwner = null)
             {
                 var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
                 var opener = await Simulator.ExpectAsync(MessageId.UseCircuitCode, token);
@@ -549,7 +762,14 @@ namespace LibFopSLop.Tests
                 await Simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
                 // Include the RegionInfo2 region id so region-scoped revokes have a target, as on the live grid.
                 var handshakeBody = new byte[207 + 16];
-                handshakeBody[4] = simAccess; // RegionFlags U32, SimAccess U8
+                BinaryPrimitives.WriteUInt32LittleEndian(handshakeBody, regionFlags);
+                handshakeBody[4] = simAccess; // RegionFlags U32, SimAccess U8, empty SimName, SimOwner UUID, IsEstateManager
+                if (simOwner is { } owner)
+                {
+                    owner.TryWriteBytes(handshakeBody.AsSpan(6), bigEndian: true, out _);
+                }
+
+                handshakeBody[22] = estateManager ? (byte)1 : (byte)0;
                 GridFixture.RegionId.TryWriteBytes(handshakeBody.AsSpan(207), bigEndian: true, out _);
                 Simulator.Send(MessageId.RegionHandshake, 101, handshakeBody);
                 var handshake = await Simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);

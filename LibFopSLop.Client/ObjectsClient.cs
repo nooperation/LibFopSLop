@@ -1646,6 +1646,48 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().SetObjectScriptRunningAsync(objectId, itemId, running, cancellationToken);
         }
 
+        /// <summary>
+        /// Reads every legacy bluff material the region knows through the RenderMaterials capability
+        /// (llmaterialmgr.cpp:804-860), keyed by the 16-byte material id carried as a Guid.
+        /// </summary>
+        public Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetAllLegacyMaterialsAsync(
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAllLegacyMaterialsAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// Looks up legacy bluff materials by id through RenderMaterials (llmaterialmgr.cpp:608-690). The ids are sent
+        /// as a zipped binary LLSD array; the region caps the batch with SimulatorFeatures.MaxMaterialsPerTransaction.
+        /// </summary>
+        public Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsAsync(
+            IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetLegacyMaterialsAsync(materialIds, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets or clears legacy bluff materials on object faces through RenderMaterials (llmaterialmgr.cpp:894-990).
+        /// A null material clears the face; the batch is capped by MaxMaterialsPerTransaction.
+        /// </summary>
+        public Task SetLegacyFaceMaterialsAsync(IReadOnlyList<LegacyFaceMaterialUpdate> updates,
+            CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SetLegacyFaceMaterialsAsync(updates, cancellationToken);
+        }
+
+        /// <summary>
+        /// Resolves the experience associated with an object's script item through the GetMetadata capability
+        /// (llexperiencecache.cpp:571-620), or null when the script has none. This is the script editor's
+        /// "associated experience" lookup.
+        /// </summary>
+        public Task<Guid?> GetScriptExperienceAsync(Guid objectId, Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().GetScriptExperienceAsync(objectId, itemId, cancellationToken);
+        }
+
         /// <summary>Edits the name/description of owned modifiable task contents and confirms metadata/permission/available-asset preservation through fresh inventory readback.</summary>
         public Task<ObjectInventoryItem> UpdateInventoryMetadataAsync(Guid objectId, Guid itemId, string? name = null, string? description = null, CancellationToken cancellationToken = default)
         {
@@ -1803,6 +1845,25 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().Objects.DeleteAsync(objectId, force, cancellationToken);
+        }
+
+        /// <summary>
+        /// Switches the region between its normal interest list and full-region 360 streaming, matching
+        /// LLViewerRegion::setInterestListMode (llviewerregion.cpp:3619-3654). The viewer starts in Default mode and
+        /// skips a POST when the requested mode is unchanged.
+        /// </summary>
+        public Task SetInterestListModeAsync(InterestListMode mode, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SetInterestListModeAsync(mode, cancellationToken);
+        }
+
+        /// <summary>
+        /// Resets full-region interest with DELETE, matching LLViewerRegion::resetInterestList
+        /// (llviewerregion.cpp:3656-3667). Like the viewer, the cached mode is not changed.
+        /// </summary>
+        public Task ResetInterestListAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().ResetInterestListAsync(cancellationToken);
         }
 
         internal static void ValidatePosition(Vector3 position)

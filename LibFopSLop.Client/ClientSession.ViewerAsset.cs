@@ -4,14 +4,49 @@ namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession
     {
-        /// <summary>Downloads raw asset bytes through the viewer's ViewerAsset capability.</summary>
+        /// <summary>LL_ASSET_STORAGE_TIMEOUT: the viewer waits up to five minutes for a region and its capabilities.</summary>
+        private static readonly TimeSpan s_viewerAssetWait = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// Downloads raw asset bytes through the viewer's ViewerAsset capability. While a region transition has no
+        /// capability context yet, the request waits like LLViewerAssetStorage::assetRequestCoro: it wakes when the
+        /// region or capabilities change and gives up after LL_ASSET_STORAGE_TIMEOUT with the viewer's
+        /// LL_ERR_NO_CAP outcome (llviewerassetstorage.cpp:439-577; llassetstorage.h:51).
+        /// </summary>
         public async Task<byte[]> GetViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
         {
-            var context = GetRegionContext();
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var bytes = await _services.CapabilitiesHttp!.GetViewerAssetAsync(context.Grants, type, assetId, stop.Token).ConfigureAwait(false);
-            stop.Token.ThrowIfCancellationRequested();
-            return bytes;
+            using var timeout = new CancellationTokenSource(s_viewerAssetWait, _services.Time);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken);
+            while (true)
+            {
+                // Capture the signal before checking so a context change between the check and the await is not lost.
+                var changed = Volatile.Read(ref _regionContextChanged);
+                if (_regionContext is { } context && context.Token.IsCancellationRequested == false)
+                {
+                    // Once the capabilities exist the viewer builds the URL and issues the request; a later region
+                    // change does not cancel that HTTP exchange.
+                    return await _services.CapabilitiesHttp!.GetViewerAssetAsync(context.Grants, type, assetId,
+                        request.Token).ConfigureAwait(false);
+                }
+
+                await WaitForRegionContextAsync(changed, timeout, token).ConfigureAwait(false);
+            }
+        }
+
+        private async Task WaitForRegionContextAsync(TaskCompletionSource changed, CancellationTokenSource timeout,
+            CancellationToken token)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken, timeout.Token);
+            try
+            {
+                await changed.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && token.IsCancellationRequested == false
+                && _stopToken.IsCancellationRequested == false)
+            {
+                // LLViewerAssetStorage reports LL_ERR_NO_CAP when the region/capabilities never arrive.
+                throw new GridException(GridErrorCode.CapabilityNotGranted);
+            }
         }
     }
 }

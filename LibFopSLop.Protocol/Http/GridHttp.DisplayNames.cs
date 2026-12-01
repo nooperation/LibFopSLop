@@ -2,7 +2,18 @@ namespace LibFopSLop.Protocol.Http
 {
     public sealed partial class GridHttp
     {
+        private static readonly TimeSpan s_defaultNameLifetime = TimeSpan.FromHours(1);
+
+        /// <summary>One display name plus the server Cache-Control max-age (default one hour, llavatarnamecache.cpp:760-812).</summary>
+        public sealed record AvatarDisplayNameResult(AvatarDisplayName Name, TimeSpan CacheLifetime);
+
         public async Task<AvatarDisplayName> GetDisplayNameAsync(RegionCapabilities grants, Guid agent, CancellationToken ct)
+        {
+            return (await GetDisplayNameWithLifetimeAsync(grants, agent, ct).ConfigureAwait(false)).Name;
+        }
+
+        public async Task<AvatarDisplayNameResult> GetDisplayNameWithLifetimeAsync(RegionCapabilities grants, Guid agent,
+            CancellationToken ct)
         {
             var endpoint = grants.Find("GetDisplayNames") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
             var uri = new UriBuilder(endpoint);
@@ -14,14 +25,15 @@ namespace LibFopSLop.Protocol.Http
 
             uri.Query = query;
             using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
-            var (document, status) = await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+            var (document, status, lifetime) = await SendXmlWithLifetimeAsync(request, LlsdXml.MediaType,
+                GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
             if (ReadCapability(document!, status) is LlsdXml.Map map && Field(map, "agents") is LlsdXml.Array agents)
             {
                 foreach (var item in agents.Items)
                 {
                     if (item is LlsdXml.Map row && AgentId(row, "id") == agent && ReadName(row, agent) is { } name)
                     {
-                        return name;
+                        return new AvatarDisplayNameResult(name, lifetime ?? s_defaultNameLifetime);
                     }
                 }
             }
@@ -30,7 +42,11 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Display names plus the ids the service reported unresolved in <c>bad_ids</c>.</summary>
-        public sealed record DisplayNameLookup(IReadOnlyList<AvatarDisplayName> Names, IReadOnlyList<Guid> BadIds);
+        public sealed record DisplayNameLookup(IReadOnlyList<AvatarDisplayName> Names, IReadOnlyList<Guid> BadIds)
+        {
+            /// <summary>The server Cache-Control max-age, defaulting to the viewer's one hour.</summary>
+            public TimeSpan CacheLifetime { get; init; } = TimeSpan.FromHours(1);
+        }
 
         /// <summary>Reads several display names, splitting ids into requests whose query stays under 4096 characters.</summary>
         public async Task<DisplayNameLookup> GetDisplayNamesAsync(RegionCapabilities grants, IReadOnlyList<Guid> agents, CancellationToken ct)
@@ -68,13 +84,16 @@ namespace LibFopSLop.Protocol.Http
 
             var names = new List<AvatarDisplayName>(ids.Length);
             var badIds = new List<Guid>();
+            var cacheLifetime = s_defaultNameLifetime;
             foreach (var batch in batches)
             {
                 var uri = new UriBuilder(endpoint);
                 var query = string.Join("&", batch.Select(id => "ids=" + id.ToString("D")));
                 uri.Query = baseQuery.Length == 0 ? query : baseQuery + "&" + query;
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
-                var (document, status) = await SendXmlAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+                var (document, status, lifetime) = await SendXmlWithLifetimeAsync(request, LlsdXml.MediaType,
+                    GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+                cacheLifetime = lifetime ?? s_defaultNameLifetime;
                 if (ReadCapability(document!, status) is LlsdXml.Map map)
                 {
                     if (Field(map, "agents") is LlsdXml.Array rows)
@@ -107,7 +126,10 @@ namespace LibFopSLop.Protocol.Http
                 }
             }
 
-            return new DisplayNameLookup(names, badIds);
+            return new DisplayNameLookup(names, badIds)
+            {
+                CacheLifetime = cacheLifetime,
+            };
         }
 
         public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct,

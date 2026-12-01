@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
@@ -42,6 +43,12 @@ namespace LibFopSLop.Protocol.Wire
         public bool UsesAccessList => (ParcelFlags & (1u << 9)) != 0;
         public bool UsesBanList => (ParcelFlags & (1u << 10)) != 0;
         public bool UsesPassList => (ParcelFlags & (1u << 11)) != 0;
+        /// <summary>PF_FOR_SALE: the parcel is listed for sale.</summary>
+        public bool ForSale => (ParcelFlags & (1u << 2)) != 0;
+        /// <summary>PF_ALLOW_TERRAFORM: anyone allowed to edit the land may terraform it.</summary>
+        public bool AllowsTerraform => (ParcelFlags & (1u << 4)) != 0;
+        /// <summary>PF_ALLOW_DEED_TO_GROUP: the parcel permits deeding to its group.</summary>
+        public bool AllowsDeedToGroup => (ParcelFlags & (1u << 13)) != 0;
 
         /// <summary>Extended media fields last applied from ParcelMediaUpdate; empty before one arrives.</summary>
         public string MediaType { get; init; } = string.Empty;
@@ -150,6 +157,299 @@ namespace LibFopSLop.Protocol.Wire
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(target);
             writer.UInt32(flags);
+            return body;
+        }
+
+        /// <summary>
+        /// Builds ParcelAccessListUpdate (Low 217, Zerocoded) exactly as llviewerparcelmgr.cpp:2186-2246:
+        /// one transaction id, SequenceID starting at 1, Sections = ceil(count/48), up to 48 rows per packet
+        /// because the viewer tests its 1200-byte send total before adding the next 24-byte row, and one null
+        /// placeholder row with Sections=0 for an empty list.
+        /// </summary>
+        internal static IReadOnlyList<byte[]> ParcelAccessListUpdate(Guid agent, Guid session, Guid transaction,
+            uint flags, int localId, IReadOnlyList<(Guid Id, int Time, uint Flags)> entries)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+            const int MaximumSendTotal = 1200;
+            const int MaximumEntriesPerPacket = 48;
+            const int RowSize = 16 + sizeof(int) + sizeof(uint);
+            var sections = entries.Count == 0
+                ? 0
+                : (entries.Count + MaximumEntriesPerPacket - 1) / MaximumEntriesPerPacket;
+            var packets = new List<byte[]>();
+            var index = 0;
+            var initial = true;
+            do
+            {
+                var placeholder = initial && entries.Count == 0;
+                initial = false;
+                var start = index;
+                var sendTotal = AgentDataSize + sizeof(uint) + sizeof(int) + 16 + sizeof(int) + sizeof(int);
+                if (placeholder)
+                {
+                    sendTotal += RowSize;
+                }
+                else
+                {
+                    while (index < entries.Count && sendTotal < MaximumSendTotal)
+                    {
+                        index++;
+                        sendTotal += RowSize;
+                    }
+                }
+
+                var rows = placeholder ? 1 : index - start;
+                var body = AgentBody(agent, session,
+                    sizeof(uint) + sizeof(int) + 16 + sizeof(int) + sizeof(int) + BlockCountSize + rows * RowSize);
+                var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+                writer.UInt32(flags);
+                writer.Int32(localId);
+                writer.Guid(transaction);
+                writer.Int32(packets.Count + 1); // SequenceID
+                writer.Int32(sections);
+                writer.BlockCount(checked((byte)rows));
+                if (placeholder)
+                {
+                    writer.Guid(Guid.Empty);
+                    writer.Int32(0);
+                    writer.UInt32(0);
+                }
+                else
+                {
+                    for (var row = start; row < index; row++)
+                    {
+                        writer.Guid(entries[row].Id);
+                        writer.Int32(entries[row].Time);
+                        writer.UInt32(entries[row].Flags);
+                    }
+                }
+
+                packets.Add(body);
+            }
+            while (index < entries.Count);
+            return packets;
+        }
+
+        /// <summary>
+        /// ParcelReturnObjects (Low 199, Zerocoded): the viewer always sends one null TaskID row and an
+        /// OwnerIDs block that holds the supplied owners for RT_LIST or a single null row otherwise.
+        /// </summary>
+        internal static byte[] ParcelReturnObjects(Guid agent, Guid session, int localId, uint returnType,
+            IReadOnlyList<Guid>? ownerIds)
+        {
+            var owners = ownerIds is { Count: > 0 } ? ownerIds : [Guid.Empty];
+            var body = AgentBody(agent, session, sizeof(int) + sizeof(uint)
+                + BlockCountSize + GuidSize + BlockCountSize + owners.Count * GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            writer.UInt32(returnType);
+            writer.BlockCount(1); // TaskIDs: the viewer's dummy null row.
+            writer.Guid(Guid.Empty);
+            writer.BlockCount(checked((byte)owners.Count)); // OwnerIDs
+            foreach (var owner in owners)
+            {
+                writer.Guid(owner);
+            }
+
+            return body;
+        }
+
+        /// <summary>
+        /// ParcelSelectObjects (Low 202, Zerocoded): highlights objects by owner relation or by the supplied
+        /// ids; an empty list still sends the viewer's single null ReturnID row.
+        /// </summary>
+        internal static byte[] ParcelSelectObjects(Guid agent, Guid session, int localId, uint returnType,
+            IReadOnlyList<Guid>? returnIds)
+        {
+            var ids = returnIds is { Count: > 0 } ? returnIds : [Guid.Empty];
+            var body = AgentBody(agent, session, sizeof(int) + sizeof(uint) + BlockCountSize + ids.Count * GuidSize);
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            writer.UInt32(returnType);
+            writer.BlockCount(checked((byte)ids.Count)); // ReturnIDs
+            foreach (var id in ids)
+            {
+                writer.Guid(id);
+            }
+
+            return body;
+        }
+
+        /// <summary>ParcelSetOtherCleanTime (Low 200, Zerocoded): LocalID and OtherCleanTime seconds.</summary>
+        internal static byte[] ParcelSetOtherCleanTime(Guid agent, Guid session, int localId, int otherCleanTime)
+        {
+            var body = AgentBody(agent, session, sizeof(int) + sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            writer.Int32(otherCleanTime);
+            return body;
+        }
+
+        /// <summary>ParcelDeedToGroup (Low 207, Unencoded): AgentData plus GroupID and the parcel LocalID.</summary>
+        internal static byte[] ParcelDeedToGroup(Guid agent, Guid session, Guid groupId, int localId)
+        {
+            var body = AgentBody(agent, session, GuidSize + sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId);
+            writer.Int32(localId);
+            return body;
+        }
+
+        /// <summary>ParcelRelease (Low 212, Unencoded): AgentData plus the parcel LocalID.</summary>
+        internal static byte[] ParcelRelease(Guid agent, Guid session, int localId)
+        {
+            var body = AgentBody(agent, session, sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            return body;
+        }
+
+        /// <summary>ParcelBuyPass (Low 206, Unencoded): AgentData plus the parcel LocalID.</summary>
+        internal static byte[] ParcelBuyPass(Guid agent, Guid session, int localId)
+        {
+            var body = AgentBody(agent, session, sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            return body;
+        }
+
+        /// <summary>ParcelReclaim (Low 208, Unencoded): AgentData plus the parcel LocalID.</summary>
+        internal static byte[] ParcelReclaim(Guid agent, Guid session, int localId)
+        {
+            var body = AgentBody(agent, session, sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(localId);
+            return body;
+        }
+
+        /// <summary>
+        /// ModifyLand (Low 124, Zerocoded): AgentData, ModifyBlock(action, deprecated brush index, seconds,
+        /// height), one ParcelData row and one ModifyBlockExtended row with the exact brush size.
+        /// </summary>
+        internal static byte[] ModifyLand(Guid agent, Guid session, byte action, byte brushIndex, float seconds,
+            float height, int localId, float west, float south, float east, float north, float brushSize)
+        {
+            var body = AgentBody(agent, session, 2 * sizeof(byte) + 2 * sizeof(float)
+                + BlockCountSize + sizeof(int) + 4 * sizeof(float)
+                + BlockCountSize + sizeof(float));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.UInt8(action);
+            writer.UInt8(brushIndex);
+            writer.Float32(seconds);
+            writer.Float32(height);
+            writer.BlockCount(1); // ParcelData
+            writer.Int32(localId);
+            writer.Float32(west);
+            writer.Float32(south);
+            writer.Float32(east);
+            writer.Float32(north);
+            writer.BlockCount(1); // ModifyBlockExtended
+            writer.Float32(brushSize);
+            return body;
+        }
+
+        /// <summary>UndoLand (Low 77, Unencoded): the AgentData block only.</summary>
+        internal static byte[] UndoLand(Guid agent, Guid session)
+        {
+            return AgentBody(agent, session, 0);
+        }
+
+        /// <summary>
+        /// ParcelPropertiesUpdate (Low 198, Zerocoded): the UDP fallback when the capability is absent. Flags is
+        /// the viewer's selector 1, and the remaining ParcelData fields mirror LLParcel::packMessage.
+        /// </summary>
+        internal static byte[] ParcelPropertiesUpdate(Guid agent, Guid session, SimParcelProperties parcel)
+        {
+            var nameSize = StringPayloadSize(parcel.Name, terminateEmpty: true);
+            var descSize = StringPayloadSize(parcel.Description, terminateEmpty: true);
+            var musicSize = StringPayloadSize(parcel.MusicUrl, terminateEmpty: true);
+            var mediaSize = StringPayloadSize(parcel.MediaUrl, terminateEmpty: true);
+            var body = AgentBody(agent, session, 4 * sizeof(int)
+                + nameSize + descSize + musicSize + mediaSize + 4 * sizeof(byte)
+                + GuidSize + sizeof(byte) + GuidSize + sizeof(int) + sizeof(float) + sizeof(byte)
+                + GuidSize + GuidSize + VectorSize + VectorSize + sizeof(byte));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Int32(parcel.LocalId);
+            writer.UInt32(1); // Flags
+            writer.UInt32(parcel.ParcelFlags);
+            writer.Int32(parcel.SalePrice);
+            writer.String8(parcel.Name, terminateEmpty: true);
+            writer.String8(parcel.Description, terminateEmpty: true);
+            writer.String8(parcel.MusicUrl, terminateEmpty: true);
+            writer.String8(parcel.MediaUrl, terminateEmpty: true);
+            writer.Guid(parcel.MediaId);
+            writer.UInt8(parcel.MediaAutoScale);
+            writer.Guid(parcel.GroupId);
+            writer.Int32(parcel.PassPrice);
+            writer.Float32(parcel.PassHours);
+            writer.UInt8(parcel.Category);
+            writer.Guid(parcel.AuthBuyerId);
+            writer.Guid(parcel.SnapshotId);
+            writer.Vector(parcel.UserLocation);
+            writer.Vector(parcel.UserLookAt);
+            writer.UInt8(parcel.LandingType);
+            return body;
+        }
+
+        /// <summary>ParcelDivide (Low 211, Unencoded): AgentData plus the region-local selection rectangle.</summary>
+        internal static byte[] ParcelDivide(Guid agent, Guid session, float west, float south, float east, float north)
+        {
+            return ParcelBoundsBody(agent, session, west, south, east, north);
+        }
+
+        /// <summary>ParcelJoin (Low 210, Unencoded): AgentData plus the region-local selection rectangle.</summary>
+        internal static byte[] ParcelJoin(Guid agent, Guid session, float west, float south, float east, float north)
+        {
+            return ParcelBoundsBody(agent, session, west, south, east, north);
+        }
+
+        private static byte[] ParcelBoundsBody(Guid agent, Guid session, float west, float south, float east, float north)
+        {
+            var body = AgentBody(agent, session, 4 * sizeof(float));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Float32(west);
+            writer.Float32(south);
+            writer.Float32(east);
+            writer.Float32(north);
+            return body;
+        }
+
+        /// <summary>
+        /// ParcelClaim (Low 209, Zerocoded): AgentData, Data(GroupID, IsGroupOwned, Final) and one
+        /// ParcelData rectangle row. The viewer always sets Final so an escrow buy is never attempted.
+        /// </summary>
+        internal static byte[] ParcelClaim(Guid agent, Guid session, Guid groupId, bool isGroupOwned,
+            float west, float south, float east, float north)
+        {
+            var body = AgentBody(agent, session, GuidSize + 2 * sizeof(byte) + BlockCountSize + 4 * sizeof(float));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId);
+            writer.Bool(isGroupOwned);
+            writer.Bool(true); // Final
+            writer.BlockCount(1); // ParcelData
+            writer.Float32(west);
+            writer.Float32(south);
+            writer.Float32(east);
+            writer.Float32(north);
+            return body;
+        }
+
+        /// <summary>
+        /// ParcelBuy (Low 213, Zerocoded): AgentData, Data(GroupID, IsGroupOwned, RemoveContribution,
+        /// LocalID, Final) and ParcelData(Price, Area), with Final always true.
+        /// </summary>
+        internal static byte[] ParcelBuy(Guid agent, Guid session, Guid groupId, bool isGroupOwned,
+            bool removeContribution, int localId, int price, int area)
+        {
+            var body = AgentBody(agent, session, GuidSize + 3 * sizeof(byte) + sizeof(int) + 2 * sizeof(int));
+            var writer = new FieldWriter(body.AsSpan(AgentDataSize));
+            writer.Guid(groupId);
+            writer.Bool(isGroupOwned);
+            writer.Bool(removeContribution);
+            writer.Int32(localId);
+            writer.Bool(true); // Final
+            writer.Int32(price);
+            writer.Int32(area);
             return body;
         }
 

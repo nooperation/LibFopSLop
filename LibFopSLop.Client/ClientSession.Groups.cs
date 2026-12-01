@@ -889,7 +889,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private bool CompleteGroupStart(Guid temporary, Guid session, bool success)
+        private bool CompleteGroupStart(Guid temporary, Guid session, bool success, string? error = null)
         {
             if (!_groupStarts.TryGetValue(temporary, out var pending))
             {
@@ -903,7 +903,7 @@ namespace LibFopSLop.Client
             }
             else
             {
-                pending.TrySetException(new GroupException("GroupChatStartRejected"));
+                pending.TrySetException(new GroupException("GroupChatStartRejected") { Detail = error });
             }
 
             return true;

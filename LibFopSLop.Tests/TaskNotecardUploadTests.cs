@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Xml.Linq;
 using LibFopSLop.Protocol;
@@ -40,6 +41,60 @@ namespace LibFopSLop.Tests
             var uploaded = await http.UploadTaskNotecardAsync(grants, objectId, itemId, "note text"u8.ToArray(), token);
             Assert.Equal(assetId, uploaded);
             Assert.Equal(2, calls);
+        }
+
+        [Fact]
+        public async Task TaskNotecardUploadSurfacesTheServerMessageAndLabelFromStageOne()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["UpdateNotecardTaskInventory"] = new("https://example.invalid/task-note") });
+            using var http = new GridHttp(new StubHttpHandler((request, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent(
+                    "<llsd><map><key>message</key><string>Notecard is too big</string><key>label</key><string>ErrorMessage</string></map></llsd>",
+                    Encoding.UTF8, LlsdXml.MediaType),
+            })));
+
+            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadTaskNotecardAsync(
+                grants, Guid.NewGuid(), Guid.NewGuid(), "note"u8.ToArray(), token));
+            Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
+            Assert.Equal(400, error.HttpStatus);
+            Assert.Equal("Notecard is too big", error.ServerMessage);
+            Assert.Equal("ErrorMessage", error.ServerLabel);
+        }
+
+        [Fact]
+        public async Task TaskNotecardUploadRetriesThenSurfacesTheStageTwoMessage()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["UpdateNotecardTaskInventory"] = new("https://example.invalid/task-note") });
+            var uploads = 0;
+            using var http = new GridHttp(new StubHttpHandler((request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath == "/task-note")
+                {
+                    return Task.FromResult(GridFixture.Ok(
+                        "<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/task-note-upload</uri></map></llsd>"));
+                }
+
+                Interlocked.Increment(ref uploads);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Content = new StringContent(
+                        "<llsd><map><key>message</key><string>Upload service unavailable</string><key>label</key><string>UploadFailed</string></map></llsd>",
+                        Encoding.UTF8, LlsdXml.MediaType),
+                });
+            }))
+            {
+                DelayAsync = (_, _) => Task.CompletedTask,
+            };
+
+            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadTaskNotecardAsync(
+                grants, Guid.NewGuid(), Guid.NewGuid(), "note"u8.ToArray(), token));
+            Assert.Equal(3, uploads);
+            Assert.Equal(503, error.HttpStatus);
+            Assert.Equal("Upload service unavailable", error.ServerMessage);
+            Assert.Equal("UploadFailed", error.ServerLabel);
         }
     }
 }

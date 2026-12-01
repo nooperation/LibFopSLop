@@ -5,8 +5,8 @@ namespace LibFopSLop.Protocol.Http
 {
     internal static partial class GridLoginXml
     {
-        private static readonly string[] s_loginOptions = ["login-flags", "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-skel-lib", "gestures",
-            "event_categories", "event_notifications", "classified_categories"];
+        private static readonly string[] s_loginOptions = ["login-flags", "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-skel-lib",
+            "inventory-lib-owner", "gestures", "event_categories", "event_notifications", "classified_categories"];
 
         /// <summary>Reads the active gesture rows; the viewer ignores null item or asset ids (llstartup.cpp:2368-2379).</summary>
         private static IReadOnlyList<LoginGesture>? ReadGestures(Dictionary<string, XElement> fields)
@@ -137,6 +137,25 @@ namespace LibFopSLop.Protocol.Http
             }
 
             return new LoginInventory(rootId, Array.AsReadOnly(folders.Values.ToArray()));
+        }
+
+        /// <summary>
+        /// Reads inventory-lib-owner[0].agent_id (llstartup.cpp:2010-2022). The option is optional and the viewer
+        /// tolerates its absence, so an absent value yields <see cref="Guid.Empty"/>.
+        /// </summary>
+        private static Guid ReadLibraryOwner(Dictionary<string, XElement> fields)
+        {
+            if (fields.TryGetValue("inventory-lib-owner", out var owner) == false)
+            {
+                return Guid.Empty;
+            }
+
+            foreach (var entry in ReadArray(owner))
+            {
+                return ReadGuid(ReadStruct(entry), "agent_id");
+            }
+
+            return Guid.Empty;
         }
 
         private static IEnumerable<XElement> ReadArray(XElement value)

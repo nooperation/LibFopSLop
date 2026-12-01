@@ -123,7 +123,7 @@ namespace LibFopSLop.Tests
         {
             var nameBytes = System.Text.Encoding.UTF8.GetBytes(name);
             var nameSize = name.Length == 0 ? 1 : nameBytes.Length + 1;
-            var body = new byte[16 + 1 + nameSize + 12 + 12 + 1 + spawnPoints.Length * 12];
+            var body = new byte[16 + 1 + nameSize + 12 + 16 + 1 + spawnPoints.Length * 12];
             objectId.ToByteArray(bigEndian: true).CopyTo(body, 0);
             var offset = 16;
             body[offset++] = checked((byte)nameSize);
@@ -135,11 +135,12 @@ namespace LibFopSLop.Tests
             BitConverter.TryWriteBytes(body.AsSpan(offset + 4), position.Y);
             BitConverter.TryWriteBytes(body.AsSpan(offset + 8), position.Z);
             offset += 12;
-            // TelehubRot is an LLQuaternion on the wire, which this codec reads as a normalized three-float vector.
-            BitConverter.TryWriteBytes(body.AsSpan(offset), 0.6f);
+            // TelehubRot is a full four-float LLQuaternion (X, Y, Z, W) on the wire.
+            BitConverter.TryWriteBytes(body.AsSpan(offset), 0f);
             BitConverter.TryWriteBytes(body.AsSpan(offset + 4), 0f);
-            BitConverter.TryWriteBytes(body.AsSpan(offset + 8), 0.8f);
-            offset += 12;
+            BitConverter.TryWriteBytes(body.AsSpan(offset + 8), 0.6f);
+            BitConverter.TryWriteBytes(body.AsSpan(offset + 12), 0.8f);
+            offset += 16;
             body[offset++] = checked((byte)spawnPoints.Length);
             foreach (var spawn in spawnPoints)
             {

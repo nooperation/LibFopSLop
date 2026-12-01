@@ -11,11 +11,16 @@ namespace LibFopSLop.Client
 
     public sealed record InventorySkeleton(Guid RootId, IReadOnlyList<InventoryFolder> Folders);
 
-    public sealed record InventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int? Version);
+    public sealed record InventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int? Version,
+        Guid? ThumbnailId = null, bool Favorite = false);
 
-    public sealed record InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags);
+    public sealed record InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags,
+        Guid? ThumbnailId = null, bool Favorite = false);
 
     public sealed record InventoryLink(Guid Id, Guid ParentId, string Name, string Description, Guid TargetId, bool IsFolderLink, InventoryItem? Item, InventoryFolder? Folder);
+
+    /// <summary>The subset of AIS item metadata shared by base items and link rows for thumbnail/favorite edits.</summary>
+    public sealed record InventoryObjectMetadata(Guid Id, Guid ParentId, bool IsLink, Guid? ThumbnailId, bool Favorite);
 
     public sealed record InventoryContents(InventoryFolder Folder, IReadOnlyList<InventoryFolder> Folders, IReadOnlyList<InventoryItem> Items, IReadOnlyList<InventoryLink> Links);
 
@@ -41,16 +46,47 @@ namespace LibFopSLop.Client
             var embedded = Map(Field(map, "_embedded"));
             var ids = new HashSet<Guid>();
             var linksOnly = currentOutfit || folder.PreferredType is CurrentOutfit or SavedOutfit;
-            return new InventoryContents(folder,
-                ReadChildren(embedded, "categories", folder.Id, ids, ReadFolder, child => (child.Id, child.ParentId), linksOnly),
-                ReadChildren(embedded, "items", folder.Id, ids, ReadItem, child => (child.Id, child.ParentId), linksOnly),
-                ReadChildren(embedded, "links", folder.Id, ids, ReadLink, child => (child.Id, child.ParentId), false));
+            var folders = ReadCategories(embedded, folder.Id, ids, linksOnly);
+            // Recursive AIS depth responses embed descendants at every level. Their parent must be the requested
+            // folder or another category in the same response; direct depth=0 responses still validate exactly.
+            var parents = new HashSet<Guid>(folders.Select(child => child.Id)) { folder.Id };
+            if (folders.Any(child => child.ParentId == child.Id || parents.Contains(child.ParentId) == false))
+            {
+                throw Invalid();
+            }
+
+            return new InventoryContents(folder, folders,
+                ReadChildren(embedded, "items", parents, ids, ReadItem, child => (child.Id, child.ParentId), linksOnly),
+                ReadChildren(embedded, "links", parents, ids, ReadLink, child => (child.Id, child.ParentId), false));
+        }
+
+        private static IReadOnlyList<InventoryFolder> ReadCategories(LlsdXml.Map embedded, Guid root, HashSet<Guid> ids, bool optional)
+        {
+            var value = Field(embedded, "categories");
+            if (value is null)
+            {
+                return Array.Empty<InventoryFolder>();
+            }
+
+            var folders = new List<InventoryFolder>();
+            foreach (var (id, entry) in Map(value).Entries)
+            {
+                var child = ReadFolder(Map(entry));
+                if (Guid.TryParseExact(id, "D", out var keyId) == false || keyId != child.Id || ids.Add(keyId) == false)
+                {
+                    throw Invalid();
+                }
+
+                folders.Add(child);
+            }
+
+            return folders.AsReadOnly();
         }
 
         private static IReadOnlyList<T> ReadChildren<T>(
             LlsdXml.Map embedded,
             string key,
-            Guid parent,
+            HashSet<Guid> parents,
             HashSet<Guid> ids,
             Func<LlsdXml.Map, T> read,
             Func<T, (Guid Id, Guid ParentId)> identify,
@@ -68,7 +104,8 @@ namespace LibFopSLop.Client
             {
                 var child = read(Map(entry));
                 var identity = identify(child);
-                if (Guid.TryParseExact(id, "D", out var keyId) == false || keyId != identity.Id || identity.ParentId != parent || ids.Add(keyId) == false)
+                if (Guid.TryParseExact(id, "D", out var keyId) == false || keyId != identity.Id
+                    || parents.Contains(identity.ParentId) == false || ids.Add(keyId) == false)
                 {
                     throw Invalid();
                 }
@@ -83,7 +120,8 @@ namespace LibFopSLop.Client
         {
             var version = Number(map, "version");
             return new InventoryFolder(Id(map, "category_id"), Id(map, "parent_id", true), Text(map, "name"),
-                Number(map, "type_default") ?? Number(map, "type") ?? throw Invalid(), version >= 0 ? version : null);
+                Number(map, "type_default") ?? Number(map, "type") ?? throw Invalid(), version >= 0 ? version : null,
+                ReadThumbnail(map), ReadFavorite(map));
         }
 
         internal static InventoryItem ReadItem(LlsdXml.Map map)
@@ -133,7 +171,34 @@ namespace LibFopSLop.Client
                 LlsdXml.Scalar<string> { Data: "glbin" } => 28,
                 _ => Number(map, "inv_type"),
             };
-            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags);
+            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags,
+                ReadThumbnail(map), ReadFavorite(map));
+        }
+
+        /// <summary>
+        /// Reads the AIS thumbnail map. The viewer treats a missing map or a missing asset_id as no thumbnail
+        /// (llinventory.cpp:1593-1615 for folders, :788-814 for items).
+        /// </summary>
+        internal static Guid? ReadThumbnail(LlsdXml.Map map)
+        {
+            if (Field(map, "thumbnail") is not LlsdXml.Map thumbnail)
+            {
+                return null;
+            }
+
+            return Field(thumbnail, "asset_id") switch
+            {
+                LlsdXml.Scalar<Guid> uuid when uuid.Data != Guid.Empty => uuid.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var id) && id != Guid.Empty => id,
+                _ => null,
+            };
+        }
+
+        /// <summary>Reads the AIS favorite map; a missing map or missing toggled value is false (llinventory.cpp:805-814).</summary>
+        internal static bool ReadFavorite(LlsdXml.Map map)
+        {
+            return Field(map, "favorite") is LlsdXml.Map favorite
+                && Field(favorite, "toggled") is LlsdXml.Scalar<bool> { Data: true };
         }
 
         internal static InventoryLink ReadLink(LlsdXml.Map map)
@@ -198,6 +263,18 @@ namespace LibFopSLop.Client
             };
 
             return id != Guid.Empty || allowEmpty ? id : throw Invalid();
+        }
+
+        /// <summary>Reads an optional UUID value without throwing, for tolerant batch-row scanning.</summary>
+        internal static bool TryId(LlsdXml.Value? value, out Guid id)
+        {
+            id = value switch
+            {
+                LlsdXml.Scalar<Guid> uuid => uuid.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) => parsed,
+                _ => Guid.Empty,
+            };
+            return id != Guid.Empty;
         }
 
         internal static GridException Invalid()

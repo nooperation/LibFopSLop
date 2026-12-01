@@ -154,27 +154,128 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task NotecardSaveRejectsExistingEmbeddedInventoryBeforeUploading()
+        public async Task NotecardSavePreservesEmbeddedInventoryAndReadsItBack()
         {
             var peer = new SimulatorFixture();
-            var assetId = Guid.NewGuid();
-            var embedded = System.Text.Encoding.UTF8.GetString(NotecardCodec.Encode("old")).Replace("count 0", "count 1");
-            await WithInventoryManagementClientAsync((request, _) =>
+            var currentAsset = Guid.NewGuid();
+            var newAsset = Guid.NewGuid();
+            var previous = System.Text.Encoding.UTF8.GetBytes(NotecardCodecTests.EmbeddedNotecard("old"));
+            byte[]? uploaded = null;
+            await WithInventoryManagementClientAsync(async (request, token) =>
             {
-                Assert.Equal(HttpMethod.Get, request.Method);
-                return Task.FromResult(request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem)
-                    ? NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF, assetId)
-                    : ManagementOrdinaryFolder(request));
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/notecard")
+                {
+                    return GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/uploader</uri></map></llsd>");
+                }
+                if (path == "/uploader")
+                {
+                    uploaded = await request.Content!.ReadAsByteArrayAsync(token);
+                    currentAsset = newAsset;
+                    return GridFixture.Ok($"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{newAsset:D}</uuid></map></llsd>");
+                }
+                return path == ManagementItemPath(s_managementItem)
+                    ? NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF, currentAsset)
+                    : ManagementOrdinaryFolder(request);
             }, async (client, token) =>
             {
                 var saving = client.Inventory.SaveNotecardAsync(s_managementItem, "replacement", token);
                 var packet = await peer.ExpectAsync(MessageId.TransferRequest, token);
                 Assert.True(SimMessages.TryReadInventoryAssetParameters(packet.Body.AsSpan(30), out var parameters));
                 var id = new Guid(packet.Body.AsSpan(0, 16), bigEndian: true);
-                peer.Send(MessageId.TransferInfo, 110, TransferFixture.Info(id, System.Text.Encoding.UTF8.GetByteCount(embedded), parameters).Body);
-                peer.Send(MessageId.TransferPacket, 111, TransferFixture.Data(id, 0, 1, embedded).Body);
-                Assert.Equal("NotecardEmbeddedInventoryUnsupported", (await Assert.ThrowsAsync<NotecardFormatException>(() => saving)).Code);
+                peer.Send(MessageId.TransferInfo, 110, TransferFixture.Info(id, previous.Length, parameters).Body);
+                peer.Send(MessageId.TransferPacket, 111, TransferFixture.Data(id, 0, 1, System.Text.Encoding.UTF8.GetString(previous)).Body);
+                Assert.Equal(newAsset, await saving);
+                Assert.NotNull(uploaded);
+                var contents = NotecardCodec.DecodeContents(uploaded);
+                Assert.Equal("replacement", contents.Text);
+                var uploadedItem = Assert.Single(contents.Items);
+                Assert.Equal(("Embedded", "Desc", 0u), (uploadedItem.Name, uploadedItem.Description, uploadedItem.Flags));
+                Assert.Equal(NotecardCodec.DecodeContents(previous).Items[0].Raw, uploadedItem.Raw);
+
+                var reading = client.Inventory.GetNotecardAsync(s_managementItem, token);
+                var readRequest = await peer.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(readRequest.Body.AsSpan(30), out var readParameters));
+                Assert.Equal(newAsset, readParameters.AssetId);
+                var readId = new Guid(readRequest.Body.AsSpan(0, 16), bigEndian: true);
+                peer.Send(MessageId.TransferInfo, 112, TransferFixture.Info(readId, uploaded.Length, readParameters).Body);
+                peer.Send(MessageId.TransferPacket, 113, TransferFixture.Data(readId, 0, 1, System.Text.Encoding.UTF8.GetString(uploaded)).Body);
+                var note = await reading.WaitAsync(token);
+                Assert.Equal(("replacement", newAsset), (note.Text, note.AssetId));
+                Assert.Single(note.Items);
             }, peer, notecards: true);
+        }
+
+        [Fact]
+        public async Task PersonalNotecardSaveFallsBackToTheLegacyAssetSystemWhenEitherCapabilityIsMissing()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var itemId = s_managementItem;
+            var folderId = s_managementFolder;
+            var oldAsset = Guid.NewGuid();
+            var currentAsset = oldAsset;
+            var newAsset = Guid.Empty;
+            Guid? patchedHash = null;
+            var previous = System.Text.Encoding.UTF8.GetBytes(NotecardCodecTests.EmbeddedNotecard("old"));
+            grid.InventoryHandler = async (request, ct) =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == $"/inventory/item/{itemId:D}" && request.Method == HttpMethod.Patch)
+                {
+                    var body = XElement.Parse(await request.Content!.ReadAsStringAsync(ct));
+                    patchedHash = Guid.Parse(body.Descendants("uuid").Single().Value);
+                    currentAsset = newAsset;
+                    return GridFixture.Ok("<llsd><map/></llsd>");
+                }
+                return path == $"/inventory/item/{itemId:D}"
+                    ? NotecardItem(itemId, folderId, GridFixture.Agent, 0x7FFFFFFF, currentAsset)
+                    : Folder(request);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var saving = client.Inventory.SaveNotecardAsync(itemId, "replacement", token);
+
+                var transfer = await grid.Simulator.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(transfer.Body.AsSpan(30), out var parameters));
+                Assert.Equal(oldAsset, parameters.AssetId);
+                var transferId = new Guid(transfer.Body.AsSpan(0, 16), bigEndian: true);
+                grid.Simulator.Send(MessageId.TransferInfo, 110, TransferFixture.Info(transferId, previous.Length, parameters).Body);
+                grid.Simulator.Send(MessageId.TransferPacket, 111, TransferFixture.Data(transferId, 0, 1, System.Text.Encoding.UTF8.GetString(previous)).Body);
+
+                var upload = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
+                var transactionId = new Guid(upload.Body.AsSpan(0, 16), bigEndian: true);
+                Assert.Equal(7, upload.Body[16]);
+                Assert.Equal(0, upload.Body[17]);
+                Assert.Equal(0, upload.Body[18]);
+                var inlineLength = BinaryPrimitives.ReadUInt16LittleEndian(upload.Body.AsSpan(19));
+                var uploaded = NotecardCodec.DecodeContents(upload.Body.AsSpan(21, inlineLength));
+                Assert.Equal("replacement", uploaded.Text);
+                Assert.Equal(NotecardCodec.DecodeContents(previous).Items[0].Raw, Assert.Single(uploaded.Items).Raw);
+                newAsset = LegacyAssetId(transactionId, GridFixture.Session);
+                grid.Simulator.Send(MessageId.AssetUploadComplete, 120, AssetUploadCompleteBody(newAsset, 7, true), PacketFlags.Reliable);
+
+                Assert.Equal(newAsset, await saving.WaitAsync(token));
+                Assert.Equal(transactionId, patchedHash);
+                Assert.Equal(newAsset, currentAsset);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+
+            static HttpResponseMessage Folder(HttpRequestMessage request)
+            {
+                var categoryId = Guid.Parse(request.RequestUri!.AbsolutePath.Split('/')[3]);
+                return GridFixture.Ok($"""
+                    <llsd><map><key>category_id</key><uuid>{categoryId:D}</uuid><key>parent_id</key><uuid>{Guid.Empty:D}</uuid>
+                    <key>name</key><string>Root</string><key>type_default</key><integer>8</integer><key>version</key><integer>1</integer>
+                    <key>_embedded</key><map><key>categories</key><map/><key>items</key><map/><key>links</key><map/></map></map></llsd>
+                    """);
+            }
         }
 
         private static HttpResponseMessage NotecardItem(Guid id, Guid parent, Guid owner, int mask, Guid asset)

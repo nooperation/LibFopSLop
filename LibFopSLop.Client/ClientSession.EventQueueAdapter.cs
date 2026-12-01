@@ -1,3 +1,4 @@
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -67,6 +68,16 @@ namespace LibFopSLop.Client
                 case "MoveInventoryItem" when SimMessages.TryReadMoveInventoryItemsLlsd(message.Body, login.Agent, out var moves):
                     _events.TryWrite(new InventoryItemsMovedEvent(
                         Array.AsReadOnly(moves.Select(move => new InventoryMovedItem(move.ItemId, move.FolderId, move.NewName)).ToArray())));
+                    break;
+                case "SimConsoleResponse" when message.Body is LlsdXml.Map console
+                    && console.Entries.GetValueOrDefault("body") is LlsdXml.Scalar<string> consoleBody:
+                    _events.TryWrite(new SimConsoleResponseEvent(consoleBody.Data));
+                    break;
+                case "AgentStateUpdate":
+                    ObserveAgentStateUpdate(message.Body);
+                    break;
+                case "NavMeshStatusUpdate":
+                    ObserveNavMeshStatusUpdate(message.Body);
                     break;
             }
         }

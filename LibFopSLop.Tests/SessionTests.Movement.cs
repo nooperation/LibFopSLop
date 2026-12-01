@@ -55,8 +55,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal((int)(ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer), posted.NextOwner);
                 var result = await ExpectEventAsync<DefaultObjectPermissionsUpdatedEvent>(reader, _ => true);
                 Assert.Equal(ObjectPermissionBits.Copy, result.Group);
+                // Move is a valid default bit (getGroupPerms/getNextOwnerPerms use it); other object bits are not.
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Agent.SetDefaultObjectPermissionsAsync(
-                    ObjectPermissionBits.Move, ObjectPermissionBits.None, ObjectPermissionBits.Copy, token));
+                    (ObjectPermissionBits)(1u << 0), ObjectPermissionBits.None, ObjectPermissionBits.Copy, token));
             }
             finally
             {

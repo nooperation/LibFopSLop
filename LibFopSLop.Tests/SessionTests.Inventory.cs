@@ -15,6 +15,7 @@ namespace LibFopSLop.Tests
         private static readonly Guid s_cof = new("7e5e6e8f-6935-44e7-bae6-65977f0c1a32");
         private static readonly Guid s_link = new("5cec6cee-234b-428f-a38c-506e3474e242");
         private static readonly Guid s_target = new("8d8fda54-9f7b-4ea2-a4f3-07d96743c8f3");
+        private static readonly Guid s_libraryOwner = new("ba2a564a-f0f1-4b82-9c61-b7520bfcd09f");
 
         [Fact]
         public void LibraryFolderContentsRetainItemsWithUnsignedPermissionMasks()
@@ -40,6 +41,32 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void RecursiveAisFolderContentsExposeNestedDescendants()
+        {
+            var child = new Guid("19727318-2cbb-4cc4-a96d-8b741470eab0");
+            var nestedItem = new Guid("19727318-2cbb-4cc4-a96d-8b741470eab1");
+            var document = XDocument.Parse($"""
+                <llsd><map>{FolderFields(s_root, Guid.Empty, "Objects", 6, 12)}
+                <key>_embedded</key><map>
+                    <key>categories</key><map><key>{child:D}</key><map>
+                        {FolderFields(child, s_root, "Nested", -1, 3)}
+                    </map></map>
+                    <key>items</key><map><key>{nestedItem:D}</key><map>
+                        <key>item_id</key><uuid>{nestedItem:D}</uuid><key>parent_id</key><uuid>{child:D}</uuid>
+                        <key>name</key><string>Nested item</string><key>type</key><string>object</string>
+                        <key>inv_type</key><string>object</string>
+                    </map></map>
+                    <key>links</key><map/>
+                </map></map></llsd>
+                """);
+
+            var contents = InventoryAis.ReadContents(LlsdXml.Read(document), s_root, currentOutfit: false);
+
+            Assert.Equal(child, Assert.Single(contents.Folders).Id);
+            Assert.Equal(child, Assert.Single(contents.Items).ParentId);
+        }
+
+        [Fact]
         public async Task InventoryLoginRequestsAndParsesFolderSkeleton()
         {
             using var deadline = Watchdog();
@@ -51,6 +78,8 @@ namespace LibFopSLop.Tests
                 var options = xml.Descendants("member").Single(member => member.Element("name")?.Value == "options");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-root");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-skeleton");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-skel-lib");
+                Assert.Contains(options.Descendants("string"), element => element.Value == "inventory-lib-owner");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "gestures");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "event_categories");
                 Assert.Contains(options.Descendants("string"), element => element.Value == "event_notifications");
@@ -89,6 +118,10 @@ namespace LibFopSLop.Tests
                     <member><name>folder_id</name><value><string>{s_root:D}</string></value></member>
                     </struct></value></data></array></value></member>
                     """), XElement.Parse($"""
+                    <member><name>inventory-lib-owner</name><value><array><data><value><struct>
+                    <member><name>agent_id</name><value><string>{s_libraryOwner:D}</string></value></member>
+                    </struct></value></data></array></value></member>
+                    """), XElement.Parse($"""
                     <member><name>inventory-skeleton</name><value><array><data><value><struct>
                     <member><name>folder_id</name><value><string>{s_cof:D}</string></value></member>
                     <member><name>parent_id</name><value><string>{s_root:D}</string></value></member>
@@ -106,6 +139,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(s_root, login.Inventory.RootId);
             Assert.Equal(new LoginInventoryFolder(s_cof, s_root, "Localized outfit name", 46, 11), Assert.Single(login.Inventory.Folders));
             Assert.Null(login.Library);
+            Assert.Equal(s_libraryOwner, login.LibraryOwnerId);
             // Null gesture ids are ignored; the valid row carries both ids as the viewer expects.
             Assert.Equal(new LoginGesture(gestureItem, gestureAsset), Assert.Single(login.Gestures!));
             Assert.Equal(new LoginEventCategory(1, "Arts"), Assert.Single(login.EventCategories!));
