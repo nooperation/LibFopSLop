@@ -30,8 +30,7 @@ namespace LibFopSLop.Tests
                 var typeOffset = 49 + name.Length;
                 Assert.Equal((int)ObjectMuteType.Agent, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(typeOffset)));
                 // Flag bits mean "allowed"; adding a new mute clears the requested channel bits: 0xF & ~0x8 = 0x7.
-                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.MuteObjectSounds,
-                    BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
+                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.MuteObjectSounds, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
                 var entry = await applying;
                 Assert.Equal(ObjectMuteType.Agent, entry.Type);
                 Assert.True(client.Chat.IsMuted(mutedAgent));
@@ -73,15 +72,13 @@ namespace LibFopSLop.Tests
                 await Assert.ThrowsAsync<MuteListException>(() => client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Named", ObjectMuteType.ByName, 0, token));
 
                 // Legacy by-name mutes use a null uuid and go on the wire as type 0 (LLMuteList::add).
-                var byName = await client.Chat.AddServerMuteAsync(Guid.Empty, "Blocked Name", ObjectMuteType.ByName,
-                    ObjectMuteFlags.DontMuteVoiceChat, token);
+                var byName = await client.Chat.AddServerMuteAsync(Guid.Empty, "Blocked Name", ObjectMuteType.ByName, ObjectMuteFlags.DontMuteVoiceChat, token);
                 var byNamePacket = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
                 Assert.Equal(Guid.Empty, new Guid(byNamePacket.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal("Blocked Name", Encoding.UTF8.GetString(byNamePacket.Body, 49, byNamePacket.Body[48]));
                 var byNameType = 49 + byNamePacket.Body[48];
                 Assert.Equal((int)ObjectMuteType.ByName, BinaryPrimitives.ReadInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType)));
-                Assert.Equal(ObjectMuteFlags.DontMuteVoiceChat,
-                    BinaryPrimitives.ReadUInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType + 4)));
+                Assert.Equal(ObjectMuteFlags.DontMuteVoiceChat, BinaryPrimitives.ReadUInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType + 4)));
                 Assert.Equal(byName, Assert.Single(client.Chat.AppliedServerMutes, item => item.Type == ObjectMuteType.ByName));
                 await client.Chat.RemoveServerMuteByNameAsync("Blocked Name", token);
                 var byNameRemove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
@@ -91,8 +88,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("MuteListLindenUnsupported", (await Assert.ThrowsAsync<MuteListException>(() =>
                     client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Gov Linden", ObjectMuteType.Agent, 0, token))).Code);
                 // A mute that does not cover text chat is allowed, matching LLMuteList::add.
-                var linden = await client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Gov Linden", ObjectMuteType.Agent,
-                    ObjectMuteFlags.MuteObjectSounds, token);
+                var linden = await client.Chat.AddServerMuteAsync(Guid.NewGuid(), "Gov Linden", ObjectMuteType.Agent, ObjectMuteFlags.MuteObjectSounds, token);
                 Assert.Equal(ObjectMuteType.Agent, linden.Type);
             }
             finally
@@ -245,37 +241,30 @@ namespace LibFopSLop.Tests
                 var entries = await downloading;
                 Assert.Equal(3, entries.Count);
 
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 201,
-                    NearbyObjectChat(allowText, Guid.NewGuid(), "allow text", senderName: "Allow Text"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 201, NearbyObjectChat(allowText, Guid.NewGuid(), "allow text", senderName: "Allow Text"), PacketFlags.None);
                 Assert.Equal("allow text", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
 
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 202,
-                    NearbyObjectChat(mutedSounds, Guid.NewGuid(), "muted sounds", senderName: "Muted Sounds"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 202, NearbyObjectChat(mutedSounds, Guid.NewGuid(), "muted sounds", senderName: "Muted Sounds"), PacketFlags.None);
                 await PingAsync(grid, 203, token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 204, NearbyObjectChat(allowText, Guid.NewGuid(), "after muted"),
-                    PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 204, NearbyObjectChat(allowText, Guid.NewGuid(), "after muted"), PacketFlags.None);
                 Assert.Equal("after muted", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
 
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 205,
-                    NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy", senderName: "Legacy Name"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 205, NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy", senderName: "Legacy Name"), PacketFlags.None);
                 await PingAsync(grid, 206, token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 207, NearbyObjectChat(allowText, Guid.NewGuid(), "after legacy"),
-                    PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 207, NearbyObjectChat(allowText, Guid.NewGuid(), "after legacy"), PacketFlags.None);
                 Assert.Equal("after legacy", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
 
                 await client.Chat.RemoveServerMuteAsync(mutedSounds, "Muted Sounds", token);
                 var remove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
                 Assert.Equal(mutedSounds, new Guid(remove.Body.AsSpan(32, 16), bigEndian: true));
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 208,
-                    NearbyObjectChat(mutedSounds, Guid.NewGuid(), "after removal", senderName: "Muted Sounds"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 208, NearbyObjectChat(mutedSounds, Guid.NewGuid(), "after removal", senderName: "Muted Sounds"), PacketFlags.None);
                 Assert.Equal("after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
 
                 await client.Chat.RemoveServerMuteByNameAsync("Legacy Name", token);
                 var legacyRemove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
                 Assert.Equal(Guid.Empty, new Guid(legacyRemove.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal((byte)11, legacyRemove.Body[48]);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 209,
-                    NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy after removal", senderName: "Legacy Name"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 209, NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy after removal", senderName: "Legacy Name"), PacketFlags.None);
                 Assert.Equal("legacy after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
             }
             finally
@@ -302,24 +291,20 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(10, root, new System.Numerics.Vector3(10, 10, 10), ObjectFlags.None));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
-                    ObjectFull(11, child, new System.Numerics.Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(11, child, new System.Numerics.Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
                 await ExpectEventAsync<ObjectChangedEvent>(changeReader, item => item.Object.Id == child);
 
                 var applying = client.Chat.AddServerMuteAsync(root, "Root", ObjectMuteType.Object, 0, token);
                 await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
                 await applying;
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 122,
-                    NearbyObjectChat(owner, child, "child muted", senderName: "Child object"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 122, NearbyObjectChat(owner, child, "child muted", senderName: "Child object"), PacketFlags.None);
                 await PingAsync(grid, 123, token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 124, NearbyObjectChat(owner, Guid.NewGuid(), "allowed after child"),
-                    PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 124, NearbyObjectChat(owner, Guid.NewGuid(), "allowed after child"), PacketFlags.None);
                 Assert.Equal("allowed after child", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
 
                 await client.Chat.RemoveServerMuteAsync(root, "Root", token);
                 await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 125,
-                    NearbyObjectChat(owner, child, "child after removal", senderName: "Child object"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 125, NearbyObjectChat(owner, child, "child after removal", senderName: "Child object"), PacketFlags.None);
                 Assert.Equal("child after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
             }
             finally
@@ -417,8 +402,7 @@ namespace LibFopSLop.Tests
             {
                 var mutedId = Guid.Parse("dddd1111-1111-1111-1111-111111111111");
                 var path = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
-                await File.WriteAllTextAsync(path,
-                    $"1 {mutedId:D} Cached Agent|0\n0 00000000-0000-0000-0000-000000000000 Legacy Name|0\n", token);
+                await File.WriteAllTextAsync(path, $"1 {mutedId:D} Cached Agent|0\n0 00000000-0000-0000-0000-000000000000 Legacy Name|0\n", token);
                 using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
                 await using var client = grid.CreateClient(enableDisplayNames: false);
                 try
@@ -428,8 +412,7 @@ namespace LibFopSLop.Tests
                     using var loaded = client.Subscribe<MuteListCacheLoadedEvent>();
                     using var preferred = client.Subscribe<MuteListCachePreferredEvent>();
                     await using var reader = loaded.ReadAllAsync(token).GetAsyncEnumerator(token);
-                    grid.Simulator.Send(MessageId.UseCachedMuteList, 107,
-                        GridFixture.Agent.ToByteArray(bigEndian: true), PacketFlags.Reliable);
+                    grid.Simulator.Send(MessageId.UseCachedMuteList, 107, GridFixture.Agent.ToByteArray(bigEndian: true), PacketFlags.Reliable);
                     var restored = await ExpectEventAsync<MuteListCacheLoadedEvent>(reader, _ => true);
                     Assert.Equal(2, restored.Entries.Count);
                     Assert.Equal(mutedId, restored.Entries[0].Id);
@@ -509,8 +492,7 @@ namespace LibFopSLop.Tests
                     await grid.ConnectAsync(client, token);
                     await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
                     var cachePath = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
-                    await File.WriteAllTextAsync(cachePath,
-                        "1 dddd2222-2222-2222-2222-222222222222 Cached Mute|0\n", token);
+                    await File.WriteAllTextAsync(cachePath, "1 dddd2222-2222-2222-2222-222222222222 Cached Mute|0\n", token);
 
                     await using var reader = loaded.ReadAllAsync(token).GetAsyncEnumerator(token);
                     grid.Simulator.Send(MessageId.MuteListUpdate, 199, MuteListUpdateBody("mutes.txt"), PacketFlags.None);

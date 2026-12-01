@@ -208,8 +208,7 @@ namespace LibFopSLop.Tests
                         _ = client.Objects.SetPartTransformAsync(s_objectId, new ObjectPartTransform(), TestContext.Current.CancellationToken);
                         break;
                     case "uniform-without-scale":
-                        _ = client.Objects.SetPartTransformAsync(s_objectId, new ObjectPartTransform(Rotation: Quaternion.Identity) { UniformScale = true },
-                            TestContext.Current.CancellationToken);
+                        _ = client.Objects.SetPartTransformAsync(s_objectId, new ObjectPartTransform(Rotation: Quaternion.Identity) { UniformScale = true }, TestContext.Current.CancellationToken);
                         break;
                     case "nan":
                         _ = client.Objects.SetPartTransformAsync(s_objectId, new ObjectPartTransform(Position: new Vector3(float.NaN, 0, 0)), TestContext.Current.CancellationToken);

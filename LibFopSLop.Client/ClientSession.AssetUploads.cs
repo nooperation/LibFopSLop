@@ -162,8 +162,7 @@ namespace LibFopSLop.Client
         /// asset id from the transaction and session, send AssetUploadRequest with inline data or a registered VFile,
         /// wait for AssetUploadComplete, then create the inventory item with the transaction id and read it back.
         /// </summary>
-        private async Task<UploadedAsset> RunLegacyAssetUploadAsync(AssetUploadRequest request, Guid folderId, int expectedCost,
-            CancellationToken token)
+        private async Task<UploadedAsset> RunLegacyAssetUploadAsync(AssetUploadRequest request, Guid folderId, int expectedCost, CancellationToken token)
         {
             var login = _login ?? throw new AssetUploadException("AssetUploadSessionRequired");
             var (assetType, inventoryType) = LegacyUploadTypes(request.Kind);
@@ -211,9 +210,17 @@ namespace LibFopSLop.Client
                     throw new AssetUploadException("LegacyAssetUploadRejected");
                 }
 
-                var item = await CreatePersonalInventoryItemAsync(folderId, request.Name, request.Description, assetType,
-                    inventoryType, linked.Token, readContent: false, transactionId,
-                    unchecked((uint)request.Permissions.NextOwnerMask), 0).ConfigureAwait(false);
+                var item = await CreatePersonalInventoryItemAsync(
+                    folderId,
+                    request.Name,
+                    request.Description,
+                    assetType,
+                    inventoryType,
+                    linked.Token,
+                    readContent: false,
+                    transactionId,
+                    unchecked((uint)request.Permissions.NextOwnerMask),
+                    0).ConfigureAwait(false);
                 var details = await FetchInventoryItemDetailsAsync(item.Id, InventorySource.Personal, linked.Token).ConfigureAwait(false);
                 if (details.Item.ParentId != folderId || details.Item.Name != request.Name
                     || details.Item.Description != request.Description || details.AssetId != assetId)
@@ -272,8 +279,7 @@ namespace LibFopSLop.Client
             completion?.TrySetResult(success);
         }
 
-        private async Task<(Guid ItemId, Guid AssetId, int UploadPrice)> PostAssetUploadAsync(GridHttp http, byte[] requestBody,
-            ReadOnlyMemory<byte> data, int expectedCost, CancellationToken token)
+        private async Task<(Guid ItemId, Guid AssetId, int UploadPrice)> PostAssetUploadAsync(GridHttp http, byte[] requestBody, ReadOnlyMemory<byte> data, int expectedCost, CancellationToken token)
         {
             string? lastDetail = null;
             for (var attempt = 1; attempt <= MaximumAssetUploadAttempts; attempt++)

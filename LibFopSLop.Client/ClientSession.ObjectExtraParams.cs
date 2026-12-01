@@ -54,10 +54,8 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(light);
             ValidateLight(light);
-            var data = SimMessages.EncodeLight(new SimLightParams(light.Red, light.Green, light.Blue, light.Alpha,
-                light.Radius, light.Cutoff, light.Falloff));
-            return SendExtraParamsAsync(objectId, SimExtraParamType.Light, true, data,
-                snapshot => MatchesLight(snapshot.ExtraParams?.Light, light), token);
+            var data = SimMessages.EncodeLight(new SimLightParams(light.Red, light.Green, light.Blue, light.Alpha, light.Radius, light.Cutoff, light.Falloff));
+            return SendExtraParamsAsync(objectId, SimExtraParamType.Light, true, data, snapshot => MatchesLight(snapshot.ExtraParams?.Light, light), token);
         }
 
         public Task<WorldObjectSnapshot> ClearObjectLightAsync(Guid objectId, CancellationToken token)
@@ -69,10 +67,8 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(flexible);
             ValidateFlexible(flexible);
-            var data = SimMessages.EncodeFlexible(new SimFlexibleParams(flexible.SimulateLod, flexible.Tension,
-                flexible.AirFriction, flexible.Gravity, flexible.WindSensitivity, flexible.UserForce));
-            return SendExtraParamsAsync(objectId, SimExtraParamType.Flexible, true, data,
-                snapshot => MatchesFlexible(snapshot.ExtraParams?.Flexible, flexible), token);
+            var data = SimMessages.EncodeFlexible(new SimFlexibleParams(flexible.SimulateLod, flexible.Tension, flexible.AirFriction, flexible.Gravity, flexible.WindSensitivity, flexible.UserForce));
+            return SendExtraParamsAsync(objectId, SimExtraParamType.Flexible, true, data, snapshot => MatchesFlexible(snapshot.ExtraParams?.Flexible, flexible), token);
         }
 
         public Task<WorldObjectSnapshot> ClearObjectFlexibleAsync(Guid objectId, CancellationToken token)
@@ -85,8 +81,7 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(sculpt);
             ValidateSculpt(sculpt);
             var data = SimMessages.EncodeSculpt(new SimSculptParams(sculpt.TextureId, sculpt.SculptType));
-            return SendExtraParamsAsync(objectId, SimExtraParamType.Sculpt, true, data,
-                snapshot => snapshot.ExtraParams?.Sculpt == new SimSculptParams(sculpt.TextureId, sculpt.SculptType), token);
+            return SendExtraParamsAsync(objectId, SimExtraParamType.Sculpt, true, data, snapshot => snapshot.ExtraParams?.Sculpt == new SimSculptParams(sculpt.TextureId, sculpt.SculptType), token);
         }
 
         public Task<WorldObjectSnapshot> ClearObjectSculptAsync(Guid objectId, CancellationToken token)
@@ -114,8 +109,7 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(extendedMesh);
             var flags = extendedMesh.AnimatedMeshEnabled == true ? SimExtendedMeshParams.AnimatedMeshEnabled : 0u;
             var data = SimMessages.EncodeExtendedMesh(new SimExtendedMeshParams(flags));
-            return SendExtraParamsAsync(objectId, SimExtraParamType.ExtendedMesh, true, data,
-                snapshot => snapshot.ExtraParams?.ExtendedMesh?.Flags == flags, token);
+            return SendExtraParamsAsync(objectId, SimExtraParamType.ExtendedMesh, true, data, snapshot => snapshot.ExtraParams?.ExtendedMesh?.Flags == flags, token);
         }
 
         public Task<WorldObjectSnapshot> ClearObjectExtendedMeshAsync(Guid objectId, CancellationToken token)
@@ -140,8 +134,7 @@ namespace LibFopSLop.Client
                 | (probe.Mirror == true ? SimReflectionProbeParams.Mirror : 0));
             var expected = new SimReflectionProbeParams(probe.Ambiance, probe.ClipDistance, flags);
             var data = SimMessages.EncodeReflectionProbe(expected);
-            return SendExtraParamsAsync(objectId, SimExtraParamType.ReflectionProbe, true, data,
-                snapshot => snapshot.ExtraParams?.ReflectionProbe == expected, token);
+            return SendExtraParamsAsync(objectId, SimExtraParamType.ReflectionProbe, true, data, snapshot => snapshot.ExtraParams?.ReflectionProbe == expected, token);
         }
 
         public Task<WorldObjectSnapshot> ClearObjectReflectionProbeAsync(Guid objectId, CancellationToken token)
@@ -149,8 +142,7 @@ namespace LibFopSLop.Client
             return ClearExtraParamsAsync(objectId, SimExtraParamType.ReflectionProbe, params_ => params_.ReflectionProbe is null, token);
         }
 
-        private Task<WorldObjectSnapshot> ClearExtraParamsAsync(Guid objectId, SimExtraParamType type,
-            Func<SimExtraParams, bool> cleared, CancellationToken token)
+        private Task<WorldObjectSnapshot> ClearExtraParamsAsync(Guid objectId, SimExtraParamType type, Func<SimExtraParams, bool> cleared, CancellationToken token)
         {
             var current = Objects.GetStateSnapshot(objectId) ?? throw new ObjectException("ObjectNotObserved", objectId);
             var existing = current.ExtraParams;
@@ -165,12 +157,10 @@ namespace LibFopSLop.Client
                 _ => throw new ObjectException("ObjectExtraParamsNotPresent", objectId),
             };
 
-            return SendExtraParamsAsync(objectId, type, false, data,
-                snapshot => cleared(snapshot.ExtraParams ?? new SimExtraParams()), token);
+            return SendExtraParamsAsync(objectId, type, false, data, snapshot => cleared(snapshot.ExtraParams ?? new SimExtraParams()), token);
         }
 
-        private Task<WorldObjectSnapshot> SendExtraParamsAsync(Guid objectId, SimExtraParamType type, bool inUse, byte[] data,
-            Func<WorldObjectSnapshot, bool> matches, CancellationToken token)
+        private Task<WorldObjectSnapshot> SendExtraParamsAsync(Guid objectId, SimExtraParamType type, bool inUse, byte[] data, Func<WorldObjectSnapshot, bool> matches, CancellationToken token)
         {
             return Objects.RunMutationAsync(objectId, "SetExtraParams", async ct =>
             {
@@ -180,8 +170,11 @@ namespace LibFopSLop.Client
                 var observed = Objects.GetStateSnapshot(objectId) ?? throw new ObjectException("ObjectNotObserved", objectId);
 
                 var login = _login!;
-                await Objects.SendToObjectRegionAsync(objectId, MessageId.ObjectExtraParams,
-                    SimMessages.ObjectExtraParams(login.Agent, login.Session, observed.LocalId, type, inUse, data), regionStop.Token).ConfigureAwait(false);
+                await Objects.SendToObjectRegionAsync(
+                    objectId,
+                    MessageId.ObjectExtraParams,
+                    SimMessages.ObjectExtraParams(login.Agent, login.Session, observed.LocalId, type, inUse, data),
+                    regionStop.Token).ConfigureAwait(false);
                 if (type == SimExtraParamType.Sculpt)
                 {
                     // LLViewerObject::updateVolume resends the volume parameters after the sculpt entry changes.
@@ -196,8 +189,7 @@ namespace LibFopSLop.Client
 
         private static bool MatchesLight(SimLightParams? actual, ObjectLight expected)
         {
-            return actual == new SimLightParams(expected.Red, expected.Green, expected.Blue, expected.Alpha,
-                expected.Radius, expected.Cutoff, expected.Falloff);
+            return actual == new SimLightParams(expected.Red, expected.Green, expected.Blue, expected.Alpha, expected.Radius, expected.Cutoff, expected.Falloff);
         }
 
         private static bool MatchesFlexible(SimFlexibleParams? actual, ObjectFlexible expected)

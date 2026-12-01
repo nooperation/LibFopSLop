@@ -41,8 +41,7 @@ namespace LibFopSLop.Client
         /// (llpathfindingmanager.cpp:667-692). Each row carries the pathfinding object fields (name, description,
         /// owner, group flag, position) plus cpu_time, horizontal, length and radius; malformed rows are skipped.
         /// </summary>
-        public Task<IReadOnlyList<PathfindingCharacter>> GetPathfindingCharactersAsync(
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<PathfindingCharacter>> GetPathfindingCharactersAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetPathfindingCharactersAsync(cancellationToken);
         }
@@ -55,8 +54,7 @@ namespace LibFopSLop.Client
         /// llpathfindinglinksetlist.cpp:199-210), including land impact, modifiability, script flag, phantom/category
         /// use and the four walkability coefficients.
         /// </summary>
-        public Task<IReadOnlyList<PathfindingLinkset>> GetPathfindingLinksetsAsync(
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<PathfindingLinkset>> GetPathfindingLinksetsAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetPathfindingLinksetsAsync(cancellationToken);
         }
@@ -66,8 +64,7 @@ namespace LibFopSLop.Client
         /// Each update is diffed against a fresh RegionObjects read, so only changed fields are PUT; supplied
         /// coefficients are clamped to 0-100.
         /// </summary>
-        public Task SetPathfindingLinksetsAsync(IReadOnlyList<PathfindingLinksetUpdate> updates,
-            CancellationToken cancellationToken = default)
+        public Task SetPathfindingLinksetsAsync(IReadOnlyList<PathfindingLinksetUpdate> updates, CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().SetPathfindingLinksetsAsync(updates, cancellationToken);
         }
@@ -76,8 +73,7 @@ namespace LibFopSLop.Client
         /// Reads the region's terrain linkset from TerrainNavMeshProperties (llpathfindingmanager.cpp:632-664): the
         /// phantom/category use, can_be_volume and the four walkability coefficients.
         /// </summary>
-        public Task<PathfindingTerrainLinkset> GetPathfindingTerrainLinksetAsync(
-            CancellationToken cancellationToken = default)
+        public Task<PathfindingTerrainLinkset> GetPathfindingTerrainLinksetAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetPathfindingTerrainLinksetAsync(cancellationToken);
         }
@@ -86,11 +82,14 @@ namespace LibFopSLop.Client
         /// Changes terrain walkability through TerrainNavMeshProperties. The viewer's terrain encode skips the
         /// use/category fields, so only supplied coefficients that differ from a fresh read are PUT, clamped 0-100.
         /// </summary>
-        public Task SetPathfindingTerrainLinksetAsync(int? walkabilityA = null, int? walkabilityB = null,
-            int? walkabilityC = null, int? walkabilityD = null, CancellationToken cancellationToken = default)
+        public Task SetPathfindingTerrainLinksetAsync(
+            int? walkabilityA = null,
+            int? walkabilityB = null,
+            int? walkabilityC = null,
+            int? walkabilityD = null,
+            CancellationToken cancellationToken = default)
         {
-            return _client.GetConnectedSession().SetPathfindingTerrainLinksetAsync(walkabilityA, walkabilityB,
-                walkabilityC, walkabilityD, cancellationToken);
+            return _client.GetConnectedSession().SetPathfindingTerrainLinksetAsync(walkabilityA, walkabilityB, walkabilityC, walkabilityD, cancellationToken);
         }
 
         /// <summary>Latest navmesh status, or null before a NavMeshGenerationStatus read or NavMeshStatusUpdate event.</summary>

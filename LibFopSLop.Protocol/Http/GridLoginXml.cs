@@ -27,9 +27,7 @@ namespace LibFopSLop.Protocol.Http
                 Member("mfa_hash", new XElement("string")),
                 Member("options", new XElement("array", new XElement("data", s_loginOptions.Select(option => new XElement("value", new XElement("string", option)))))));
 
-            var request = new XElement("methodCall",
-                new XElement("methodName", "login_to_simulator"),
-                new XElement("params", new XElement("param", new XElement("value", fields))));
+            var request = new XElement("methodCall", new XElement("methodName", "login_to_simulator"), new XElement("params", new XElement("param", new XElement("value", fields))));
             return "<?xml version=\"1.0\"?>" + request.ToString(SaveOptions.DisableFormatting);
         }
 

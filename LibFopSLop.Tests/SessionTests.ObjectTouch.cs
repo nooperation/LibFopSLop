@@ -70,13 +70,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(objectReader, _ => true);
-                var surface = new TouchSurfaceInfo(
-                    new Vector3(0.25f, 0.75f, 0),
-                    new Vector3(0.1f, 0.2f, 0.3f),
-                    3,
-                    new Vector3(120.5f, 130.25f, 25.75f),
-                    new Vector3(0, 0, 1),
-                    new Vector3(1, 0, 0));
+                var surface = new TouchSurfaceInfo(new Vector3(0.25f, 0.75f, 0), new Vector3(0.1f, 0.2f, 0.3f), 3, new Vector3(120.5f, 130.25f, 25.75f), new Vector3(0, 0, 1), new Vector3(1, 0, 0));
                 var request = client.Objects.RequestTouchAsync(s_objectId, surface, token);
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(47, s_objectId, new Vector3(120, 130, 25), ObjectFlags.HandlesTouch));

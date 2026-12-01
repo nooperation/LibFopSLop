@@ -46,8 +46,7 @@ namespace LibFopSLop.Tests
                 // A null object id means the region has no telehub; the request resolves null and clears the cache.
                 var clearing = client.Regions.RequestTelehubInfoAsync(cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.EstateOwnerMessage, token);
-                grid.Simulator.Send(MessageId.TelehubInfo, 241,
-                    TelehubBody(Guid.Empty, "", Vector3.Zero, Quaternion.Identity), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TelehubInfo, 241, TelehubBody(Guid.Empty, "", Vector3.Zero, Quaternion.Identity), PacketFlags.Reliable);
                 Assert.Null(await clearing);
                 Assert.Null(client.Regions.Telehub);
             }
@@ -69,16 +68,11 @@ namespace LibFopSLop.Tests
                 try
                 {
                     await grid.ConnectAsync(client, token, estateManager: true, simOwner: GridFixture.Session);
-                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.ConnectTelehubAsync(99,
-                        cancellationToken: token), "connect", "99");
-                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.DisconnectTelehubAsync(
-                        cancellationToken: token), "delete");
-                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.AddTelehubSpawnPointAsync(42,
-                        cancellationToken: token), "spawnpoint add", "42");
-                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.RemoveTelehubSpawnPointAsync(3,
-                        cancellationToken: token), "spawnpoint remove", "3");
-                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.ConnectTelehubAsync(
-                        cancellationToken: token), "connect");
+                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.ConnectTelehubAsync(99, cancellationToken: token), "connect", "99");
+                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.DisconnectTelehubAsync(cancellationToken: token), "delete");
+                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.AddTelehubSpawnPointAsync(42, cancellationToken: token), "spawnpoint add", "42");
+                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.RemoveTelehubSpawnPointAsync(3, cancellationToken: token), "spawnpoint remove", "3");
+                    await AssertTelehubCommandAsync(grid, token, () => client.Regions.ConnectTelehubAsync(cancellationToken: token), "connect");
 
                     await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
                         client.Regions.ConnectTelehubAsync(0, cancellationToken: token));
@@ -101,8 +95,7 @@ namespace LibFopSLop.Tests
                     var denied = await Assert.ThrowsAsync<EstateException>(() =>
                         client.Regions.ConnectTelehubAsync(99, cancellationToken: token));
                     Assert.Equal("EstatePermissionRequired", denied.Code);
-                    Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage,
-                        TimeSpan.FromMilliseconds(200), token));
+                    Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage, TimeSpan.FromMilliseconds(200), token));
                 }
                 finally
                 {
@@ -111,8 +104,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static async Task AssertTelehubCommandAsync(NameGrid grid, CancellationToken token, Func<Task> send,
-            params string[] parameters)
+        private static async Task AssertTelehubCommandAsync(NameGrid grid, CancellationToken token, Func<Task> send, params string[] parameters)
         {
             await send();
             var packet = await grid.Simulator.ExpectAsync(MessageId.EstateOwnerMessage, token);
@@ -122,8 +114,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(parameters, command.Parameters);
         }
 
-        private static byte[] TelehubBody(Guid objectId, string name, Vector3 position, Quaternion rotation,
-            params Vector3[] spawnPoints)
+        private static byte[] TelehubBody(Guid objectId, string name, Vector3 position, Quaternion rotation, params Vector3[] spawnPoints)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);

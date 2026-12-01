@@ -115,8 +115,7 @@ namespace LibFopSLop.Protocol
         }
 
         /// <summary>Builds the smallest GLTF scene JSON the viewer accepts for one solid-colour material.</summary>
-        public static string BuildStandardMaterialJson(float red, float green, float blue, float alpha = 1.0f,
-            float metallic = 0.0f, float roughness = 0.5f)
+        public static string BuildStandardMaterialJson(float red, float green, float blue, float alpha = 1.0f, float metallic = 0.0f, float roughness = 0.5f)
         {
             foreach (var component in new[] { red, green, blue, alpha, metallic, roughness })
             {

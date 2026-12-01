@@ -18,8 +18,7 @@ namespace LibFopSLop.Tests
                 return Task.FromException<HttpResponseMessage>(new InvalidOperationException("No request should leave the process."));
             }, async (client, token) =>
             {
-                var error = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => client.Inventory.SaveMaterialAssetAsync(s_managementItem, "material"u8.ToArray(), token));
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.SaveMaterialAssetAsync(s_managementItem, "material"u8.ToArray(), token));
                 Assert.Equal("MaterialInventoryUnsupported", error.Message);
             }, materials: materials, materialsTaskGranted: taskGranted);
         }
@@ -71,8 +70,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
                 var error = await Assert.ThrowsAsync<InvalidOperationException>(
                     () => client.Objects.SaveMaterialAsync(s_objectId, itemId, new MaterialAsset(MaterialAsset.CurrentVersion, "{}"), token));

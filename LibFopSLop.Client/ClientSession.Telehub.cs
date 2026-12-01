@@ -83,12 +83,10 @@ namespace LibFopSLop.Client
         /// </summary>
         internal Task RemoveTelehubSpawnPointAsync(ulong regionHandle, int spawnPointIndex, CancellationToken token)
         {
-            return SendEstateCommandAsync(regionHandle, "telehub", Guid.Empty,
-                ["spawnpoint remove", spawnPointIndex.ToString(CultureInfo.InvariantCulture)], token);
+            return SendEstateCommandAsync(regionHandle, "telehub", Guid.Empty, ["spawnpoint remove", spawnPointIndex.ToString(CultureInfo.InvariantCulture)], token);
         }
 
-        private Task SendTelehubSelectionCommandAsync(ulong regionHandle, string command, int? objectLocalId,
-            CancellationToken token)
+        private Task SendTelehubSelectionCommandAsync(ulong regionHandle, string command, int? objectLocalId, CancellationToken token)
         {
             List<string> parameters = [command];
             if (objectLocalId is { } localId)

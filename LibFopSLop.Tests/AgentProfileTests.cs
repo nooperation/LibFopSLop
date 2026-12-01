@@ -58,8 +58,7 @@ namespace LibFopSLop.Tests
         {
             var token = TestContext.Current.CancellationToken;
             var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["AgentProfile"] = new("https://example.invalid/profile") });
-            using var http = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
-                $"<llsd><map><key>id</key><uuid>{GridFixture.Agent:D}</uuid></map></llsd>"))));
+            using var http = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok($"<llsd><map><key>id</key><uuid>{GridFixture.Agent:D}</uuid></map></llsd>"))));
 
             var error = await Assert.ThrowsAsync<GridException>(() => http.GetAgentProfileAsync(grants, Peer, token));
             Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);

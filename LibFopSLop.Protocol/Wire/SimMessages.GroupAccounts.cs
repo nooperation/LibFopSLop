@@ -54,10 +54,29 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            summary = new SimGroupAccountSummary(agentId, groupId, requestId, intervalDays, currentInterval, startDate,
-                balance, totalCredits, totalDebits, objectTaxCurrent, lightTaxCurrent, landTaxCurrent, groupTaxCurrent,
-                parcelDirFeeCurrent, objectTaxEstimate, lightTaxEstimate, landTaxEstimate, groupTaxEstimate,
-                parcelDirFeeEstimate, nonExemptMembers, lastTaxDate, taxDate);
+            summary = new SimGroupAccountSummary(
+                agentId,
+                groupId,
+                requestId,
+                intervalDays,
+                currentInterval,
+                startDate,
+                balance,
+                totalCredits,
+                totalDebits,
+                objectTaxCurrent,
+                lightTaxCurrent,
+                landTaxCurrent,
+                groupTaxCurrent,
+                parcelDirFeeCurrent,
+                objectTaxEstimate,
+                lightTaxEstimate,
+                landTaxEstimate,
+                groupTaxEstimate,
+                parcelDirFeeEstimate,
+                nonExemptMembers,
+                lastTaxDate,
+                taxDate);
             return true;
         }
 
@@ -92,8 +111,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            details = new SimGroupAccountDetails(agentId, groupId, requestId, intervalDays, currentInterval, startDate,
-                Array.AsReadOnly(rows));
+            details = new SimGroupAccountDetails(agentId, groupId, requestId, intervalDays, currentInterval, startDate, Array.AsReadOnly(rows));
             return true;
         }
 
@@ -132,8 +150,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            transactions = new SimGroupAccountTransactions(agentId, groupId, requestId, intervalDays, currentInterval,
-                startDate, Array.AsReadOnly(rows));
+            transactions = new SimGroupAccountTransactions(agentId, groupId, requestId, intervalDays, currentInterval, startDate, Array.AsReadOnly(rows));
             return true;
         }
 
@@ -151,11 +168,29 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
-    internal readonly record struct SimGroupAccountSummary(Guid AgentId, Guid GroupId, Guid RequestId, int IntervalDays,
-        int CurrentInterval, string StartDate, int Balance, int TotalCredits, int TotalDebits, int ObjectTaxCurrent,
-        int LightTaxCurrent, int LandTaxCurrent, int GroupTaxCurrent, int ParcelDirFeeCurrent, int ObjectTaxEstimate,
-        int LightTaxEstimate, int LandTaxEstimate, int GroupTaxEstimate, int ParcelDirFeeEstimate, int NonExemptMembers,
-        string LastTaxDate, string TaxDate);
+    internal readonly record struct SimGroupAccountSummary(
+        Guid AgentId,
+        Guid GroupId,
+        Guid RequestId,
+        int IntervalDays,
+        int CurrentInterval,
+        string StartDate,
+        int Balance,
+        int TotalCredits,
+        int TotalDebits,
+        int ObjectTaxCurrent,
+        int LightTaxCurrent,
+        int LandTaxCurrent,
+        int GroupTaxCurrent,
+        int ParcelDirFeeCurrent,
+        int ObjectTaxEstimate,
+        int LightTaxEstimate,
+        int LandTaxEstimate,
+        int GroupTaxEstimate,
+        int ParcelDirFeeEstimate,
+        int NonExemptMembers,
+        string LastTaxDate,
+        string TaxDate);
 
     internal readonly record struct SimGroupAccountDetailRow(string Description, int Amount);
 

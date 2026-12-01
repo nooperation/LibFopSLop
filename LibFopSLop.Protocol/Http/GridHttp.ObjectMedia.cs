@@ -137,11 +137,7 @@ namespace LibFopSLop.Protocol.Http
         /// POSTs a media request, retrying HTTP 503 up to the viewer's four attempts at five-second intervals
         /// (llmediadataclient.cpp:83-84,620-645). Parse and application errors are returned for the caller to classify.
         /// </summary>
-        private async Task<(LlsdXml.Value? Document, int Status)> PostObjectMediaRawAsync(
-            RegionCapabilities grants,
-            string capability,
-            LlsdXml.Value body,
-            CancellationToken ct)
+        private async Task<(LlsdXml.Value? Document, int Status)> PostObjectMediaRawAsync(RegionCapabilities grants, string capability, LlsdXml.Value body, CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ct.ThrowIfCancellationRequested();
@@ -150,8 +146,13 @@ namespace LibFopSLop.Protocol.Http
             while (true)
             {
                 attempt++;
-                response = await SendCapabilityAsync(grants, capability, HttpMethod.Post, ct,
-                    System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType,
+                response = await SendCapabilityAsync(
+                    grants,
+                    capability,
+                    HttpMethod.Post,
+                    ct,
+                    System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)),
+                    LlsdXml.MediaType,
                     throwOnHttpFailure: false).ConfigureAwait(false);
                 if (response.Status != 503 || attempt >= MediaUnavailableRetries)
                 {

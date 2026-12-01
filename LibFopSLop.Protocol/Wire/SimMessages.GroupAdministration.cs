@@ -51,8 +51,7 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        internal static bool TryReadGroupRoleMembers(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out uint total,
-            out GroupRoleMember[] pairs, out int blockCount)
+        internal static bool TryReadGroupRoleMembers(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out uint total, out GroupRoleMember[] pairs, out int blockCount)
         {
             total = 0;
             pairs = [];

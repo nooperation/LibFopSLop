@@ -50,11 +50,7 @@ namespace LibFopSLop.Client
 
     internal static class OutfitComposition
     {
-        internal static IReadOnlyList<OutfitEntry> ApplyFolder(
-            IReadOnlyList<OutfitEntry> current,
-            IReadOnlyList<OutfitEntry> source,
-            InventoryFolder folder,
-            OutfitFolderMode mode)
+        internal static IReadOnlyList<OutfitEntry> ApplyFolder(IReadOnlyList<OutfitEntry> current, IReadOnlyList<OutfitEntry> source, InventoryFolder folder, OutfitFolderMode mode)
         {
             if (source.Count == 0)
             {

@@ -7,13 +7,21 @@ namespace LibFopSLop.Client
     /// The legacy profile text the viewer still requests over UDP for its legacy profile panel. Modern details come from the
     /// AgentProfile capability (<see cref="AvatarClient.GetProfileAsync"/>); this reply carries the older about/flags set.
     /// </summary>
-    public sealed record LegacyAvatarProfile(Guid AvatarId, Guid ImageId, Guid FirstLifeImageId, Guid PartnerId,
-        string AboutText, string FirstLifeAboutText, string BornOn, string ProfileUrl, byte CharterMemberIndex,
-        string CharterMemberText, uint Flags);
+    public sealed record LegacyAvatarProfile(
+        Guid AvatarId,
+        Guid ImageId,
+        Guid FirstLifeImageId,
+        Guid PartnerId,
+        string AboutText,
+        string FirstLifeAboutText,
+        string BornOn,
+        string ProfileUrl,
+        byte CharterMemberIndex,
+        string CharterMemberText,
+        uint Flags);
 
     /// <summary>One group another resident lists in their profile, with the title they use in it.</summary>
-    public sealed record LegacyAvatarGroup(ulong GroupPowers, bool AcceptNotices, string GroupTitle, Guid GroupId,
-        string GroupName, Guid GroupInsigniaId);
+    public sealed record LegacyAvatarGroup(ulong GroupPowers, bool AcceptNotices, string GroupTitle, Guid GroupId, string GroupName, Guid GroupInsigniaId);
 
     /// <summary>The groups another resident lists, from AvatarGroupsReply (sent alongside AvatarPropertiesReply).</summary>
     public sealed record LegacyAvatarGroups(Guid AvatarId, IReadOnlyList<LegacyAvatarGroup> Groups, bool ListInProfile);
@@ -41,8 +49,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                await SendRawAsync(MessageId.AvatarPropertiesRequest,
-                    SimMessages.AvatarPropertiesRequest(login.Agent, login.Session, avatarId), true, false, token).ConfigureAwait(false);
+                await SendRawAsync(MessageId.AvatarPropertiesRequest, SimMessages.AvatarPropertiesRequest(login.Agent, login.Session, avatarId), true, false, token).ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
@@ -71,8 +78,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
             var login = _login!;
             using var subscription = _events.Subscribe<AvatarGroupsEvent>(4);
-            await SendRawAsync(MessageId.AvatarPropertiesRequest,
-                SimMessages.AvatarPropertiesRequest(login.Agent, login.Session, avatarId), true, false, token).ConfigureAwait(false);
+            await SendRawAsync(MessageId.AvatarPropertiesRequest, SimMessages.AvatarPropertiesRequest(login.Agent, login.Session, avatarId), true, false, token).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             try
@@ -113,9 +119,18 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var profile = new LegacyAvatarProfile(read.AvatarId, read.ImageId, read.FirstLifeImageId, read.PartnerId,
-                read.AboutText, read.FirstLifeAboutText, read.BornOn, read.ProfileUrl, read.CharterMemberIndex,
-                read.CharterMemberText, read.Flags);
+            var profile = new LegacyAvatarProfile(
+                read.AvatarId,
+                read.ImageId,
+                read.FirstLifeImageId,
+                read.PartnerId,
+                read.AboutText,
+                read.FirstLifeAboutText,
+                read.BornOn,
+                read.ProfileUrl,
+                read.CharterMemberIndex,
+                read.CharterMemberText,
+                read.Flags);
             if (_legacyProfiles.TryGetValue(read.AvatarId, out var waiting) == true)
             {
                 waiting.TrySetResult(profile);

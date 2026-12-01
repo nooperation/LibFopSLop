@@ -144,8 +144,7 @@ namespace LibFopSLop.Tests
                 if (count == 1)
                 {
                     Assert.Equal($"?task_id={s_objectId:D}", request.RequestUri!.Query);
-                    return Task.FromResult(GridFixture.Ok(
-                        "<llsd><map><key>inventory_serial</key><integer>5</integer><key>contents</key><array/></map></llsd>"));
+                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>inventory_serial</key><integer>5</integer><key>contents</key><array/></map></llsd>"));
                 }
 
                 secondQuery = request.RequestUri!.Query;
@@ -187,8 +186,7 @@ namespace LibFopSLop.Tests
                 queries.Add(request.RequestUri!.Query);
                 var serial = count == 1 ? 2 : 1;
                 var contents = count >= 3 ? TaskInventoryItemXml(s_objectId, "lsltext") : "";
-                return Task.FromResult(GridFixture.Ok(
-                    $"<llsd><map><key>inventory_serial</key><integer>{serial}</integer><key>contents</key><array>{contents}</array></map></llsd>"));
+                return Task.FromResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>{serial}</integer><key>contents</key><array>{contents}</array></map></llsd>"));
             };
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var changes = client.Subscribe<ObjectChangedEvent>();
@@ -330,8 +328,7 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 102,
-                    ObjectFull(43, s_objectId, new Vector3(10, 20, 30), ObjectFlags.OwnedByYou, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 102, ObjectFull(43, s_objectId, new Vector3(10, 20, 30), ObjectFlags.OwnedByYou, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, change => change.Object.Id == s_objectId);
 
                 var reading = client.Objects.GetInventoryAsync(s_objectId, token);

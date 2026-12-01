@@ -40,16 +40,14 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Ack(107, packet.Sequence);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 Assert.False(setting.IsCompleted);
-                grid.Simulator.Send(MessageId.ObjectProperties, 108,
-                    ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", saleType: (byte)ObjectSaleType.Copy, salePrice: 150));
+                grid.Simulator.Send(MessageId.ObjectProperties, 108, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", saleType: (byte)ObjectSaleType.Copy, salePrice: 150));
                 // Switching from not-for-sale to for-sale also switches a default Touch click action to Buy.
                 var click = await grid.Simulator.ExpectAsync(MessageId.ObjectClickAction, token);
                 Assert.Equal(47u, BinaryPrimitives.ReadUInt32LittleEndian(click.Body.AsSpan(33)));
                 Assert.Equal((byte)ObjectClickAction.Buy, click.Body[37]);
                 grid.Simulator.Ack(109, click.Sequence);
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 110,
-                    ObjectFull(47, s_objectId, position, ObjectFlags.None, clickAction: ObjectClickAction.Buy));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110, ObjectFull(47, s_objectId, position, ObjectFlags.None, clickAction: ObjectClickAction.Buy));
                 var confirmed = await setting;
                 Assert.Equal((byte)ObjectSaleType.Copy, confirmed.SaleType);
                 Assert.Equal(150, confirmed.SalePrice);
@@ -79,8 +77,7 @@ namespace LibFopSLop.Tests
                 var flags = ObjectFlags.OwnedByYou | ObjectFlags.CanModify | ObjectFlags.CanMove;
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, flags));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == childId);
 
                 var reading = client.Objects.GetPropertiesAsync(s_objectId, token);
@@ -96,8 +93,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal((byte)ObjectSaleType.Copy, salePacket.Body[37]);
                 grid.Simulator.Ack(108, salePacket.Sequence);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 109,
-                    ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root", saleType: (byte)ObjectSaleType.Copy, salePrice: 50));
+                grid.Simulator.Send(MessageId.ObjectProperties, 109, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root", saleType: (byte)ObjectSaleType.Copy, salePrice: 50));
 
                 // Every prim in the linkset used a default click action, so both switch to Buy in one packet.
                 var click = await grid.Simulator.ExpectAsync(MessageId.ObjectClickAction, token);
@@ -111,11 +107,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal((byte)ObjectClickAction.Buy, click.Body[42]);
                 grid.Simulator.Ack(110, click.Sequence);
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 111,
-                    ObjectFull(43, s_objectId, position, flags, clickAction: ObjectClickAction.Buy));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 111, ObjectFull(43, s_objectId, position, flags, clickAction: ObjectClickAction.Buy));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 112,
-                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43, clickAction: ObjectClickAction.Buy));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 112, ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43, clickAction: ObjectClickAction.Buy));
 
                 var confirmed = await selling;
                 Assert.Equal((byte)ObjectSaleType.Copy, Assert.Single(confirmed).SaleType);
@@ -147,8 +141,7 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None));
                 if (outcome == "child")
                 {
-                    grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                        ObjectFull(44, target, position + Vector3.UnitX, ObjectFlags.None, parentLocalId: 43));
+                    grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, target, position + Vector3.UnitX, ObjectFlags.None, parentLocalId: 43));
                 }
 
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == target);

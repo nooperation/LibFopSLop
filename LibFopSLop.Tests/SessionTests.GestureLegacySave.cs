@@ -40,8 +40,7 @@ namespace LibFopSLop.Tests
                 return GestureItem(itemId, s_managementFolder, currentAsset);
             };
             var baseLogin = GridFixture.Login();
-            var login = new LoginData(baseLogin.Agent, baseLogin.Session, baseLogin.CircuitCode, baseLogin.Simulator,
-                baseLogin.RegionHandle, baseLogin.Seed)
+            var login = new LoginData(baseLogin.Agent, baseLogin.Session, baseLogin.CircuitCode, baseLogin.Simulator, baseLogin.RegionHandle, baseLogin.Seed)
             {
                 Gestures = [new LoginGesture(itemId, oldAsset)],
             };
@@ -91,11 +90,9 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
-                var saving = client.Objects.SaveGestureAsync(s_objectId, itemId,
-                    new GestureFile(0, 0, "trigger", string.Empty, []), token);
+                var saving = client.Objects.SaveGestureAsync(s_objectId, itemId, new GestureFile(0, 0, "trigger", string.Empty, []), token);
 
                 var upload = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
                 var transactionId = new Guid(upload.Body.AsSpan(0, 16), bigEndian: true);

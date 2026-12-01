@@ -72,8 +72,7 @@ namespace LibFopSLop.Client
             var login = RequireTeleportSession();
             // A null landmark id is the viewer's teleport-home form.
             // TeleportLandmarkRequest is Zerocoded in the template.
-            return RunTeleportAsync(MessageId.TeleportLandmarkRequest,
-                () => SimMessages.TeleportByLandmark(login.Agent, login.Session, landmarkId), true, null, default, token);
+            return RunTeleportAsync(MessageId.TeleportLandmarkRequest, () => SimMessages.TeleportByLandmark(login.Agent, login.Session, landmarkId), true, null, default, token);
         }
 
         /// <summary>
@@ -84,8 +83,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(lureId, Guid.Empty);
             var login = RequireTeleportSession();
-            return RunTeleportAsync(MessageId.TeleportLureRequest,
-                () => SimMessages.TeleportByLure(login.Agent, login.Session, lureId, teleportFlags), false, null, default, token);
+            return RunTeleportAsync(MessageId.TeleportLureRequest, () => SimMessages.TeleportByLure(login.Agent, login.Session, lureId, teleportFlags), false, null, default, token);
         }
         private LoginData RequireTeleportSession()
         {
@@ -98,8 +96,7 @@ namespace LibFopSLop.Client
             return login;
         }
 
-        private async Task<RegionEnteredEvent> RunTeleportAsync(MessageId kind, Func<byte[]> buildBody, bool zeroCode,
-            ulong? destinationHandle, Vector3 position, CancellationToken token)
+        private async Task<RegionEnteredEvent> RunTeleportAsync(MessageId kind, Func<byte[]> buildBody, bool zeroCode, ulong? destinationHandle, Vector3 position, CancellationToken token)
         {
             if (Interlocked.CompareExchange(ref _teleportPending, 1, 0) != 0
                 || Volatile.Read(ref _teleportMoving) == true)
@@ -229,8 +226,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                await SendRawAsync(MessageId.TeleportCancel,
-                    SimMessages.TeleportCancel(login.Agent, login.Session), true, false, token).ConfigureAwait(false);
+                await SendRawAsync(MessageId.TeleportCancel, SimMessages.TeleportCancel(login.Agent, login.Session), true, false, token).ConfigureAwait(false);
                 _events.TryWrite(new RemoteTeleportCancelledEvent(regionHandle, code));
             }
             catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)

@@ -5,15 +5,13 @@ namespace LibFopSLop.Client
     /// offset and the default object permission masks from the Permissions preference tab
     /// (llvoavatarself.cpp:233-255; llfloaterperms.cpp:177-275).
     /// </summary>
-    public sealed record AgentPreferences(float HoverHeight, ObjectPermissionBits DefaultGroup,
-        ObjectPermissionBits DefaultEveryone, ObjectPermissionBits DefaultNextOwner)
+    public sealed record AgentPreferences(float HoverHeight, ObjectPermissionBits DefaultGroup, ObjectPermissionBits DefaultEveryone, ObjectPermissionBits DefaultNextOwner)
     {
         /// <summary>
         /// The shipped viewer defaults from settings.xml: no hover offset, no group/everyone sharing, next owner
         /// move and transfer. A store should return this when the account has no saved settings.
         /// </summary>
-        public static AgentPreferences ViewerDefaults { get; } = new(0f, ObjectPermissionBits.None,
-            ObjectPermissionBits.None, ObjectPermissionBits.Move | ObjectPermissionBits.Transfer);
+        public static AgentPreferences ViewerDefaults { get; } = new(0f, ObjectPermissionBits.None, ObjectPermissionBits.None, ObjectPermissionBits.Move | ObjectPermissionBits.Transfer);
     }
 
     /// <summary>

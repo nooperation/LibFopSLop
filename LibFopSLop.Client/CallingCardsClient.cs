@@ -83,8 +83,7 @@ namespace LibFopSLop.Client
         internal void OfferCallingCard(Guid resident, Guid transactionId, CancellationToken token)
         {
             var login = _login!;
-            _ = SendRawAsync(MessageId.OfferCallingCard,
-                SimMessages.OfferCallingCard(login.Agent, login.Session, resident, transactionId), true, false, token);
+            _ = SendRawAsync(MessageId.OfferCallingCard, SimMessages.OfferCallingCard(login.Agent, login.Session, resident, transactionId), true, false, token);
         }
 
         internal Task AcceptCallingCardAsync(Guid transactionId, Guid? folderId, ulong regionHandle, CancellationToken token)
@@ -102,10 +101,8 @@ namespace LibFopSLop.Client
             await QueuePacketToRegionAsync(regionHandle, MessageId.DeclineCallingCard, body, reliable: true, token: token).ConfigureAwait(false);
             if (_doNotDisturb == true && _callingCardSources.TryRemove(transactionId, out var source) == true && source != Guid.Empty)
             {
-                var reply = new SimInstantMessage(login.Agent, source, SimMessages.DirectConversation(login.Agent, source),
-                    InstantDialog.DoNotDisturb, _accountName, _doNotDisturbResponse, false);
-                _chatInFlight.Add(_circuit.Send(MessageId.ImprovedInstantMessage,
-                    SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now));
+                var reply = new SimInstantMessage(login.Agent, source, SimMessages.DirectConversation(login.Agent, source), InstantDialog.DoNotDisturb, _accountName, _doNotDisturbResponse, false);
+                _chatInFlight.Add(_circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now));
             }
         }
 
@@ -129,8 +126,7 @@ namespace LibFopSLop.Client
                     {
                         try
                         {
-                            SendPacketFromActor(regionHandle, MessageId.DeclineCallingCard,
-                                SimMessages.DeclineCallingCard(login.Agent, login.Session, offer.TransactionId));
+                            SendPacketFromActor(regionHandle, MessageId.DeclineCallingCard, SimMessages.DeclineCallingCard(login.Agent, login.Session, offer.TransactionId));
                         }
                         catch (ObjectException)
                         {
@@ -138,11 +134,15 @@ namespace LibFopSLop.Client
 
                         if (_doNotDisturb == true)
                         {
-                            var reply = new SimInstantMessage(login.Agent, offer.SourceId,
-                                SimMessages.DirectConversation(login.Agent, offer.SourceId), InstantDialog.DoNotDisturb,
-                                _accountName, _doNotDisturbResponse, false);
-                            _chatInFlight.Add(_circuit.Send(MessageId.ImprovedInstantMessage,
-                                SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now));
+                            var reply = new SimInstantMessage(
+                                login.Agent,
+                                offer.SourceId,
+                                SimMessages.DirectConversation(login.Agent, offer.SourceId),
+                                InstantDialog.DoNotDisturb,
+                                _accountName,
+                                _doNotDisturbResponse,
+                                false);
+                            _chatInFlight.Add(_circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now));
                         }
                     }
 

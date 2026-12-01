@@ -26,12 +26,10 @@ namespace LibFopSLop.Tests
             var activeAsset = Guid.NewGuid();
             var incomingAsset = Guid.NewGuid();
             var loginAsset = Guid.NewGuid();
-            var gestureAsset = GestureCodec.Encode(new GestureFile(key, mask, trigger, string.Empty,
-                [new GestureChatStep("hello")]));
+            var gestureAsset = GestureCodec.Encode(new GestureFile(key, mask, trigger, string.Empty, [new GestureChatStep("hello")]));
             var written = false;
             var nextSequence = 300u;
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator,
-                GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 Gestures =
                 [
@@ -76,10 +74,8 @@ namespace LibFopSLop.Tests
                     Assert.True(SimMessages.TryReadInventoryAssetParameters(transfer.Body.AsSpan(30), out var parameters));
                     Assert.Equal((itemId, assetId, (short)21), (parameters.ItemId, parameters.AssetId, parameters.AssetType));
                     var id = new Guid(transfer.Body.AsSpan(0, 16), bigEndian: true);
-                    peer.Send(MessageId.TransferInfo, nextSequence++,
-                        TransferFixture.Info(id, gestureAsset.Length, parameters with { AssetId = assetId }).Body);
-                    peer.Send(MessageId.TransferPacket, nextSequence++,
-                        TransferFixture.Data(id, 0, 1, Encoding.UTF8.GetString(gestureAsset)).Body);
+                    peer.Send(MessageId.TransferInfo, nextSequence++, TransferFixture.Info(id, gestureAsset.Length, parameters with { AssetId = assetId }).Body);
+                    peer.Send(MessageId.TransferPacket, nextSequence++, TransferFixture.Data(id, 0, 1, Encoding.UTF8.GetString(gestureAsset)).Body);
                 }
 
                 var activating = client.Appearance.SetGestureActiveAsync(incoming.TargetId, true, token);

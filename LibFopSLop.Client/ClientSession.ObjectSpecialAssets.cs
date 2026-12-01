@@ -34,8 +34,7 @@ namespace LibFopSLop.Client
         /// <summary>Creates an empty task notecard through CreateTaskInventoryItem; the editor fills the asset later.</summary>
         public Task<ObjectInventoryItem> CreateObjectNotecardAsync(Guid objectId, string name, string description, CancellationToken token)
         {
-            return CreateObjectSpecialItemAsync(objectId, NotecardAssetType, TaskNotecardInventoryType, name, description,
-                "ObjectNotecardCreation", token);
+            return CreateObjectSpecialItemAsync(objectId, NotecardAssetType, TaskNotecardInventoryType, name, description, "ObjectNotecardCreation", token);
         }
 
         /// <summary>Creates a material item inside an owned world root through CreateTaskInventoryItem.</summary>
@@ -76,22 +75,40 @@ namespace LibFopSLop.Client
 
         public async Task<ObjectGestureAsset> GetObjectGestureAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            var read = await ReadObjectSpecialAssetAsync(objectId, itemId, GestureAssetType, TaskGestureInventoryType, GestureCodec.MaximumAssetBytes,
-                "AbortTaskGestureDownload", token).ConfigureAwait(false);
+            var read = await ReadObjectSpecialAssetAsync(
+                objectId,
+                itemId,
+                GestureAssetType,
+                TaskGestureInventoryType,
+                GestureCodec.MaximumAssetBytes,
+                "AbortTaskGestureDownload",
+                token).ConfigureAwait(false);
             return new ObjectGestureAsset(objectId, itemId, read.AssetId, GestureCodec.Decode(read.Asset));
         }
 
         public async Task<ObjectMaterialAsset> GetObjectMaterialAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            var read = await ReadObjectSpecialAssetAsync(objectId, itemId, MaterialAssetType, TaskMaterialInventoryType, MaterialCodec.MaximumAssetBytes,
-                "AbortTaskMaterialDownload", token).ConfigureAwait(false);
+            var read = await ReadObjectSpecialAssetAsync(
+                objectId,
+                itemId,
+                MaterialAssetType,
+                TaskMaterialInventoryType,
+                MaterialCodec.MaximumAssetBytes,
+                "AbortTaskMaterialDownload",
+                token).ConfigureAwait(false);
             return new ObjectMaterialAsset(objectId, itemId, read.AssetId, MaterialCodec.Decode(read.Asset));
         }
 
         public async Task<ObjectSettingsAsset> GetObjectSettingsAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            var read = await ReadObjectSpecialAssetAsync(objectId, itemId, SettingsAssetType, TaskSettingsInventoryType, SettingsCodec.MaximumAssetBytes,
-                "AbortTaskSettingsDownload", token).ConfigureAwait(false);
+            var read = await ReadObjectSpecialAssetAsync(
+                objectId,
+                itemId,
+                SettingsAssetType,
+                TaskSettingsInventoryType,
+                SettingsCodec.MaximumAssetBytes,
+                "AbortTaskSettingsDownload",
+                token).ConfigureAwait(false);
             var settings = SettingsCodec.Decode(read.Asset);
             return new ObjectSettingsAsset(objectId, itemId, read.AssetId, SettingsCodec.ReadType(settings)!, settings);
         }
@@ -102,26 +119,46 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<ObjectInventoryItem> InsertPersonalGestureAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            return InsertPersonalSpecialItemAsync(objectId, itemId, GestureAssetType, TaskGestureInventoryType, GestureCodec.MaximumAssetBytes,
-                "AbortPersonalGestureInsert", "PersonalGesture", token);
+            return InsertPersonalSpecialItemAsync(objectId, itemId, GestureAssetType, TaskGestureInventoryType, GestureCodec.MaximumAssetBytes, "AbortPersonalGestureInsert", "PersonalGesture", token);
         }
 
         /// <summary>Creates a world material item by copying a personal material into the object.</summary>
         public Task<ObjectInventoryItem> InsertPersonalMaterialAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            return InsertPersonalSpecialItemAsync(objectId, itemId, MaterialAssetType, TaskMaterialInventoryType, MaterialCodec.MaximumAssetBytes,
-                "AbortPersonalMaterialInsert", "PersonalMaterial", token);
+            return InsertPersonalSpecialItemAsync(
+                objectId,
+                itemId,
+                MaterialAssetType,
+                TaskMaterialInventoryType,
+                MaterialCodec.MaximumAssetBytes,
+                "AbortPersonalMaterialInsert",
+                "PersonalMaterial",
+                token);
         }
 
         /// <summary>Creates a world settings item by copying a personal settings item into the object.</summary>
         public Task<ObjectInventoryItem> InsertPersonalSettingsAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            return InsertPersonalSpecialItemAsync(objectId, itemId, SettingsAssetType, TaskSettingsInventoryType, SettingsCodec.MaximumAssetBytes,
-                "AbortPersonalSettingsInsert", "PersonalSettings", token);
+            return InsertPersonalSpecialItemAsync(
+                objectId,
+                itemId,
+                SettingsAssetType,
+                TaskSettingsInventoryType,
+                SettingsCodec.MaximumAssetBytes,
+                "AbortPersonalSettingsInsert",
+                "PersonalSettings",
+                token);
         }
 
-        private Task<ObjectInventoryItem> InsertPersonalSpecialItemAsync(Guid objectId, Guid itemId, byte assetType, byte inventoryType,
-            int maximumBytes, string abortCode, string prefix, CancellationToken token)
+        private Task<ObjectInventoryItem> InsertPersonalSpecialItemAsync(
+            Guid objectId,
+            Guid itemId,
+            byte assetType,
+            byte inventoryType,
+            int maximumBytes,
+            string abortCode,
+            string prefix,
+            CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             return Objects.RunInventoryMutationAsync(objectId, "Insert" + prefix, async ct =>
@@ -170,8 +207,11 @@ namespace LibFopSLop.Client
                         throw new ObjectException(prefix + "InsertionRequiresWorldRoot", objectId);
                     }
 
-                    await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
-                        SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire), stopToken).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(
+                        objectId,
+                        MessageId.UpdateTaskInventory,
+                        SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire),
+                        stopToken).ConfigureAwait(false);
                     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(stopToken, deadline.Token);
                     try
@@ -200,8 +240,7 @@ namespace LibFopSLop.Client
 
                                 var taskAssetId = match.Details.AssetId ?? Guid.Empty;
                                 var taskAsset = await DownloadInventoryAssetAsync(
-                                    new SimInventoryAssetParameters(login.Agent, login.Session, match.Details.OwnerId ?? login.Agent,
-                                        objectId, match.Details.Item.Id, taskAssetId, assetType),
+                                    new SimInventoryAssetParameters(login.Agent, login.Session, match.Details.OwnerId ?? login.Agent, objectId, match.Details.Item.Id, taskAssetId, assetType),
                                     maximumBytes, abortCode, stop.Token).ConfigureAwait(false);
                                 if (taskAsset.AssetId != source.AssetId || taskAsset.Data.Span.SequenceEqual(source.Data.Span) == false)
                                 {
@@ -231,8 +270,14 @@ namespace LibFopSLop.Client
                 }
             }, token);
         }
-        private async Task<ObjectInventoryItem> CreateObjectSpecialItemAsync(Guid objectId, byte assetType, byte inventoryType,
-            string name, string description, string operation, CancellationToken token)
+        private async Task<ObjectInventoryItem> CreateObjectSpecialItemAsync(
+            Guid objectId,
+            byte assetType,
+            byte inventoryType,
+            string name,
+            string description,
+            string operation,
+            CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             ArgumentNullException.ThrowIfNull(description);
@@ -341,13 +386,15 @@ namespace LibFopSLop.Client
                 {
                     // The viewer's gesture editor requires both grants; without them it stores the asset through the
                     // legacy system and applies the upload transaction to the task item (llpreviewgesture.cpp:1098-1168).
-                    var (legacyAssetId, transactionId) = await UploadLegacyInventoryAssetAsync(
-                        legacyFallbackAssetType ?? assetType, asset, ct).ConfigureAwait(false);
+                    var (legacyAssetId, transactionId) = await UploadLegacyInventoryAssetAsync(legacyFallbackAssetType ?? assetType, asset, ct).ConfigureAwait(false);
                     var world = Objects.GetStateSnapshot(objectId);
                     var wire = ToWireInventoryItem(item.Details, "SaveObjectAsset") with { AssetId = legacyAssetId };
                     var login = _login!;
-                    await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
-                        SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire, transactionId), ct).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(
+                        objectId,
+                        MessageId.UpdateTaskInventory,
+                        SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire, transactionId),
+                        ct).ConfigureAwait(false);
                     return legacyAssetId;
                 }
 
@@ -367,8 +414,14 @@ namespace LibFopSLop.Client
             }, token);
         }
 
-        private async Task<(Guid AssetId, byte[] Asset)> ReadObjectSpecialAssetAsync(Guid objectId, Guid itemId, byte assetType,
-            byte inventoryType, int maximumBytes, string abortCode, CancellationToken token)
+        private async Task<(Guid AssetId, byte[] Asset)> ReadObjectSpecialAssetAsync(
+            Guid objectId,
+            Guid itemId,
+            byte assetType,
+            byte inventoryType,
+            int maximumBytes,
+            string abortCode,
+            CancellationToken token)
         {
             await Objects.EnsureCanReadInventoryAsync(objectId, token).ConfigureAwait(false);
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
@@ -386,8 +439,7 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, item.Details.OwnerId ?? login.Agent,
-                objectId, itemId, assetId, assetType);
+            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, item.Details.OwnerId ?? login.Agent, objectId, itemId, assetId, assetType);
             var downloaded = await DownloadInventoryAssetAsync(parameters, maximumBytes, abortCode, token).ConfigureAwait(false);
             return (downloaded.AssetId, downloaded.Data.ToArray());
         }

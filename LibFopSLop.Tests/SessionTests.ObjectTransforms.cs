@@ -91,8 +91,7 @@ namespace LibFopSLop.Tests
                 var scale = new Vector3(0.75f);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, original, ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
-                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 107,
-                    ObjectTerse(43, position, rotation, velocity: new Vector3(1.5f, 0f, -2f), acceleration: new Vector3(0f, 0.5f, 0f)));
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 107, ObjectTerse(43, position, rotation, velocity: new Vector3(1.5f, 0f, -2f), acceleration: new Vector3(0f, 0.5f, 0f)));
                 var moved = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Change == SceneChange.Moved);
                 Assert.Equal(position, moved.Object.Position);
                 Assert.True(MathF.Abs(Quaternion.Dot(rotation, moved.Object.Rotation!.Value)) > 0.999999f);
@@ -137,16 +136,26 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var position = new Vector3(120, 130, 25);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None,
-                    velocity: new Vector3(1, 2, 3), acceleration: new Vector3(0.5f, 0, 0), angularVelocity: new Vector3(0, 0, 1)));
+                grid.Simulator.Send(
+                    MessageId.ObjectUpdate,
+                    104,
+                    ObjectFull(
+                        43,
+                        s_objectId,
+                        position,
+                        ObjectFlags.None,
+                        velocity: new Vector3(1, 2, 3),
+                        acceleration: new Vector3(0.5f, 0, 0),
+                        angularVelocity: new Vector3(0, 0, 1)));
                 var initial = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
                 Assert.Equal(new Vector3(1, 2, 3), initial.Object.Velocity);
                 Assert.Equal(new Vector3(0.5f, 0, 0), initial.Object.Acceleration);
                 Assert.Equal(new Vector3(0, 0, 1), initial.Object.AngularVelocity);
 
-                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 105,
-                    ObjectTerse(43, position, Quaternion.Identity, velocity: new Vector3(4, 5, 6), acceleration: new Vector3(0, 0, 0.25f),
-                        angularVelocity: new Vector3(0, 0, 2)));
+                grid.Simulator.Send(
+                    MessageId.ImprovedTerseObjectUpdate,
+                    105,
+                    ObjectTerse(43, position, Quaternion.Identity, velocity: new Vector3(4, 5, 6), acceleration: new Vector3(0, 0, 0.25f), angularVelocity: new Vector3(0, 0, 2)));
                 var terse = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
                     && item.Object.Velocity is { } velocity && MathF.Abs(velocity.X - 4) < 0.01f);
                 Assert.Equal(5f, terse.Object.Velocity!.Value.Y, 0.01f);
@@ -154,8 +163,17 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0.25f, terse.Object.Acceleration!.Value.Z, 0.01f);
 
                 var moved = position + Vector3.UnitY;
-                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, moved, ObjectFlags.None,
-                    velocity: new Vector3(-1, -2, -3), acceleration: new Vector3(0.25f, 0, 0), angularVelocity: new Vector3(-0.5f, 0, 0)));
+                grid.Simulator.Send(
+                    MessageId.ObjectUpdate,
+                    106,
+                    ObjectFull(
+                        43,
+                        s_objectId,
+                        moved,
+                        ObjectFlags.None,
+                        velocity: new Vector3(-1, -2, -3),
+                        acceleration: new Vector3(0.25f, 0, 0),
+                        angularVelocity: new Vector3(-0.5f, 0, 0)));
                 var full = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId && item.Object.Position == moved);
                 Assert.Equal(new Vector3(-1, -2, -3), full.Object.Velocity);
                 Assert.Equal(new Vector3(0.25f, 0, 0), full.Object.Acceleration);
@@ -182,8 +200,7 @@ namespace LibFopSLop.Tests
                 var attachItem = Guid.Parse("eeee2222-3333-4444-5555-666666666666");
                 var nameValues = $"Name STRING RW S Crate\nAttachItemID STRING RW S {attachItem:D}\n"
                     + "RO STRING R S fixed\nRO STRING RW S changed\nDesc STRING RW S hello world";
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25),
-                    ObjectFlags.None, state: 5, nameValues: nameValues));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None, state: 5, nameValues: nameValues));
                 var update = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
                 Assert.Equal((byte)5, update.Object.AttachmentState);
                 Assert.NotNull(update.Object.NameValues);
@@ -210,14 +227,12 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(43, s_objectId, new Vector3(120, 130, 25),
-                    ObjectFlags.None, nameValues: "Name STRING RW S Before\nRO STRING R S fixed"));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None, nameValues: "Name STRING RW S Before\nRO STRING R S fixed"));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
                 var observed = client.Objects.GetObserved().Single(item => item.Id == s_objectId);
                 Assert.Contains("RO", observed.ReadOnlyNameValues!);
 
-                grid.Simulator.Send(MessageId.NameValuePair, 121, NameValueBody(s_objectId,
-                    "Name STRING RW S After", "RO STRING RW S changed", "New STRING RW S value with spaces"));
+                grid.Simulator.Send(MessageId.NameValuePair, 121, NameValueBody(s_objectId, "Name STRING RW S After", "RO STRING RW S changed", "New STRING RW S value with spaces"));
                 var updated = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
                     && item.Object.NameValues?["Name"] == "After");
                 Assert.Equal("fixed", updated.Object.NameValues!["RO"]);
@@ -258,16 +273,13 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(avatarId, 0, localId: 52));
                 await ExpectEventAsync<AvatarChangedEvent>(reader, item => item.Entity.Id == avatarId);
 
-                grid.Simulator.Send(MessageId.NameValuePair, 105,
-                    NameValueBody(avatarId, "Title STRING RW S Greeter", "RO STRING R S fixed"));
-                var updated = await ExpectEventAsync<AvatarChangedEvent>(reader,
-                    item => item.Entity.Id == avatarId && item.Entity.NameValues is not null);
+                grid.Simulator.Send(MessageId.NameValuePair, 105, NameValueBody(avatarId, "Title STRING RW S Greeter", "RO STRING R S fixed"));
+                var updated = await ExpectEventAsync<AvatarChangedEvent>(reader, item => item.Entity.Id == avatarId && item.Entity.NameValues is not null);
                 Assert.Equal("Greeter", updated.Entity.NameValues!["Title"]);
                 Assert.Contains("RO", updated.Entity.ReadOnlyNameValues!);
 
                 grid.Simulator.Send(MessageId.RemoveNameValuePair, 106, NameValueBody(avatarId, "Title"));
-                var removed = await ExpectEventAsync<AvatarChangedEvent>(reader,
-                    item => item.Entity.Id == avatarId && item.Entity.NameValues?.ContainsKey("Title") == false);
+                var removed = await ExpectEventAsync<AvatarChangedEvent>(reader, item => item.Entity.Id == avatarId && item.Entity.NameValues?.ContainsKey("Title") == false);
                 Assert.Equal("fixed", removed.Entity.NameValues!["RO"]);
             }
             finally
@@ -289,19 +301,15 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
-                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 105,
-                    ObjectTerse(43, new Vector3(121, 130, 25), Quaternion.Identity, textureEntry: textureEntry));
-                var updated = await ExpectEventAsync<ObjectChangedEvent>(reader,
-                    item => item.Object.Id == s_objectId && item.Object.TextureEntry is not null);
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 105, ObjectTerse(43, new Vector3(121, 130, 25), Quaternion.Identity, textureEntry: textureEntry));
+                var updated = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId && item.Object.TextureEntry is not null);
                 Assert.Equal(textureEntry, updated.Object.TextureEntry);
                 Assert.Equal(textureEntry, client.Objects.GetObserved().Single(item => item.Id == s_objectId).TextureEntry);
 
                 // A terse row without the texture field preserves the last entry.
-                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106,
-                    ObjectTerse(43, new Vector3(122, 130, 25), Quaternion.Identity));
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106, ObjectTerse(43, new Vector3(122, 130, 25), Quaternion.Identity));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Position == new Vector3(122, 130, 25));
                 Assert.Equal(textureEntry, client.Objects.GetObserved().Single(item => item.Id == s_objectId).TextureEntry);
             }
@@ -314,8 +322,7 @@ namespace LibFopSLop.Tests
         [Fact]
         public void NameValuePairReaderValidatesTheTaskAndStringRows()
         {
-            Assert.True(SimMessages.TryReadNameValuePairMessage(NameValueBody(s_objectId, "A STRING RW S one", "B STRING R S two"),
-                out var id, out var pairs));
+            Assert.True(SimMessages.TryReadNameValuePairMessage(NameValueBody(s_objectId, "A STRING RW S one", "B STRING R S two"), out var id, out var pairs));
             Assert.Equal(s_objectId, id);
             Assert.Equal(new[] { "A STRING RW S one", "B STRING R S two" }, pairs);
             var valid = NameValueBody(s_objectId, "A STRING RW S one");

@@ -24,8 +24,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 Assert.Contains("FutureCapability", client.Capabilities.GetGranted());
                 Assert.DoesNotContain("InsecureCapability", client.Capabilities.GetGranted());
-                var response = await client.Capabilities.SendAsync("FutureCapability", HttpMethod.Put, token,
-                    "fixture payload"u8.ToArray(), "application/octet-stream", "child?mode=test");
+                var response = await client.Capabilities.SendAsync("FutureCapability", HttpMethod.Put, token, "fixture payload"u8.ToArray(), "application/octet-stream", "child?mode=test");
                 Assert.Equal(200, response.Status);
                 Assert.Equal("ok"u8.ToArray(), response.Body.ToArray());
                 await Assert.ThrowsAsync<ArgumentException>(() => client.Capabilities.SendAsync("FutureCapability", HttpMethod.Get, token, resource: "../outside"));

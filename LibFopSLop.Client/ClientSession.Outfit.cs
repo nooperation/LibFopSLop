@@ -165,8 +165,7 @@ namespace LibFopSLop.Client
                 attachments[i] = new AvatarAttachment(appearance.Attachments[i].ItemId, appearance.Attachments[i].AttachmentPoint);
             }
 
-            return new SelfAppearance(appearance.AppearanceVersion, appearance.CofVersion, appearance.Flags,
-                appearance.HoverHeight, Array.AsReadOnly(attachments));
+            return new SelfAppearance(appearance.AppearanceVersion, appearance.CofVersion, appearance.Flags, appearance.HoverHeight, Array.AsReadOnly(attachments));
         }
 
         private void HandleOutfitBake(OutfitBaked input)

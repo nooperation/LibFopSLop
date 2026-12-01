@@ -13,12 +13,10 @@ namespace LibFopSLop.Client
     /// The agent's attachment resource totals. Amounts are bytes for memory and counts for URLs; null when the
     /// response did not carry that resource type.
     /// </summary>
-    public sealed record AttachmentResourceSummary(long? MemoryUsedBytes, long? MemoryAvailableBytes, int? UrlsUsed,
-        int? UrlsAvailable);
+    public sealed record AttachmentResourceSummary(long? MemoryUsedBytes, long? MemoryAvailableBytes, int? UrlsUsed, int? UrlsAvailable);
 
     /// <summary>The AttachmentResources answer: per-attachment objects plus the summary totals.</summary>
-    public sealed record AttachmentResourcesResult(IReadOnlyList<AttachmentResourceEntry> Attachments,
-        AttachmentResourceSummary? Summary);
+    public sealed record AttachmentResourcesResult(IReadOnlyList<AttachmentResourceEntry> Attachments, AttachmentResourceSummary? Summary);
 
     internal sealed partial class ClientSession
     {
@@ -58,7 +56,9 @@ namespace LibFopSLop.Client
                                 && ReadAttachmentId(entry) is { } id)
                             {
                                 var resources = entry.Entries.GetValueOrDefault("resources") as LlsdXml.Map;
-                                objects.Add(new AttachmentResourceObject(id, ReadAttachmentText(entry, "name"),
+                                objects.Add(new AttachmentResourceObject(
+                                    id,
+                                    ReadAttachmentText(entry, "name"),
                                     ReadAttachmentNumber(resources, "memory") ?? 0,
                                     (int)(ReadAttachmentNumber(resources, "urls") ?? 0)));
                             }

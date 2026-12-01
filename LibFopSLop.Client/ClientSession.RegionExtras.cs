@@ -5,15 +5,27 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Client
 {
     /// <summary>The region's published economy and upload prices (EconomyData).</summary>
-    public sealed record RegionEconomy(int ObjectCapacity, int ObjectCount, int PriceUpload, int PriceGroupCreate,
-        int TeleportMinPrice, float TeleportPriceExponent, float EnergyEfficiency, int PriceRentLight,
-        float PriceObjectRent, float PriceObjectScaleFactor, int PriceParcelRent, int PriceParcelClaim,
-        float PriceParcelClaimFactor, int PriceObjectClaim, int PricePublicObjectDecay, int PricePublicObjectDelete,
+    public sealed record RegionEconomy(
+        int ObjectCapacity,
+        int ObjectCount,
+        int PriceUpload,
+        int PriceGroupCreate,
+        int TeleportMinPrice,
+        float TeleportPriceExponent,
+        float EnergyEfficiency,
+        int PriceRentLight,
+        float PriceObjectRent,
+        float PriceObjectScaleFactor,
+        int PriceParcelRent,
+        int PriceParcelClaim,
+        float PriceParcelClaimFactor,
+        int PriceObjectClaim,
+        int PricePublicObjectDecay,
+        int PricePublicObjectDelete,
         int PriceEnergyUnit);
 
     /// <summary>The region telehub (TelehubInfo), resolved from the simulator's fallback transform.</summary>
-    public sealed record RegionTelehub(Guid ObjectId, string Name, Vector3 Position, Quaternion Rotation,
-        IReadOnlyList<Vector3> SpawnPoints);
+    public sealed record RegionTelehub(Guid ObjectId, string Name, Vector3 Position, Quaternion Rotation, IReadOnlyList<Vector3> SpawnPoints);
 
     /// <summary>A region-level request failed, timed out or was already in progress.</summary>
     public sealed class RegionException : Exception
@@ -153,9 +165,12 @@ namespace LibFopSLop.Client
             {
                 const uint OrdinaryEstateId = 0;
                 const uint LayerFlag = 2;
-                await SendRawAsync(MessageId.MapItemRequest,
+                await SendRawAsync(
+                    MessageId.MapItemRequest,
                     SimMessages.MapItemRequest(login.Agent, login.Session, LayerFlag, OrdinaryEstateId, false, itemType, regionHandle),
-                    true, false, token).ConfigureAwait(false);
+                    true,
+                    false,
+                    token).ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
@@ -202,8 +217,7 @@ namespace LibFopSLop.Client
                         }
                         else
                         {
-                            _events.TryWrite(new MapItemsEvent(mapType,
-                                mapRows.Select(row => new MapItem(row.X, row.Y, row.Id, row.Extra, row.Extra2, row.Name)).ToArray()));
+                            _events.TryWrite(new MapItemsEvent(mapType, mapRows.Select(row => new MapItem(row.X, row.Y, row.Id, row.Extra, row.Extra2, row.Name)).ToArray()));
                         }
                     }
 
@@ -264,11 +278,24 @@ namespace LibFopSLop.Client
 
         private static RegionEconomy Convert(SimEconomyData economy)
         {
-            return new RegionEconomy(economy.ObjectCapacity, economy.ObjectCount, economy.PriceUpload,
-                economy.PriceGroupCreate, economy.TeleportMinPrice, economy.TeleportPriceExponent, economy.EnergyEfficiency,
-                economy.PriceRentLight, economy.PriceObjectRent, economy.PriceObjectScaleFactor, economy.PriceParcelRent,
-                economy.PriceParcelClaim, economy.PriceParcelClaimFactor, economy.PriceObjectClaim,
-                economy.PricePublicObjectDecay, economy.PricePublicObjectDelete, economy.PriceEnergyUnit);
+            return new RegionEconomy(
+                economy.ObjectCapacity,
+                economy.ObjectCount,
+                economy.PriceUpload,
+                economy.PriceGroupCreate,
+                economy.TeleportMinPrice,
+                economy.TeleportPriceExponent,
+                economy.EnergyEfficiency,
+                economy.PriceRentLight,
+                economy.PriceObjectRent,
+                economy.PriceObjectScaleFactor,
+                economy.PriceParcelRent,
+                economy.PriceParcelClaim,
+                economy.PriceParcelClaimFactor,
+                economy.PriceObjectClaim,
+                economy.PricePublicObjectDecay,
+                economy.PricePublicObjectDelete,
+                economy.PriceEnergyUnit);
         }
 
         private void ObserveHealthMessage(Packet packet)

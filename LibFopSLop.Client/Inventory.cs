@@ -11,11 +11,9 @@ namespace LibFopSLop.Client
 
     public sealed record InventorySkeleton(Guid RootId, IReadOnlyList<InventoryFolder> Folders);
 
-    public sealed record InventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int? Version,
-        Guid? ThumbnailId = null, bool Favorite = false);
+    public sealed record InventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int? Version, Guid? ThumbnailId = null, bool Favorite = false);
 
-    public sealed record InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags,
-        Guid? ThumbnailId = null, bool Favorite = false);
+    public sealed record InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags, Guid? ThumbnailId = null, bool Favorite = false);
 
     public sealed record InventoryLink(Guid Id, Guid ParentId, string Name, string Description, Guid TargetId, bool IsFolderLink, InventoryItem? Item, InventoryFolder? Folder);
 
@@ -171,8 +169,7 @@ namespace LibFopSLop.Client
                 LlsdXml.Scalar<string> { Data: "glbin" } => 28,
                 _ => Number(map, "inv_type"),
             };
-            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags,
-                ReadThumbnail(map), ReadFavorite(map));
+            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags, ReadThumbnail(map), ReadFavorite(map));
         }
 
         /// <summary>

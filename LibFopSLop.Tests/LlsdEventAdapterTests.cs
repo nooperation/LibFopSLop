@@ -108,8 +108,7 @@ namespace LibFopSLop.Tests
             Assert.Equal((1u, 2u, 3u), (report.ReportType, report.RequestFlags, report.TotalObjectCount));
             var row = Assert.Single(report.Rows);
             Assert.Equal((10u, 0.5f, "Object", "Owner"), (row.TaskLocalId, row.Score, row.TaskName, row.OwnerName));
-            Assert.Equal((1_700_000_000u, 0.25f, 1, "Sandbox parcel", 12.5f),
-                (row.MostRecentTimeStamp, row.MonoScore, row.PublicUrls, row.ParcelName, row.ScriptSize));
+            Assert.Equal((1_700_000_000u, 0.25f, 1, "Sandbox parcel", 12.5f), (row.MostRecentTimeStamp, row.MonoScore, row.PublicUrls, row.ParcelName, row.ScriptSize));
 
             var places = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
                 <llsd><map>

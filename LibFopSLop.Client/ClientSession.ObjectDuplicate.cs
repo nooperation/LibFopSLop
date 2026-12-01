@@ -28,39 +28,32 @@ namespace LibFopSLop.Client
             return DuplicateObjectAsync(objectId, offset, selectCopy: true, token);
         }
 
-        public Task<WorldObjectSnapshot> DuplicateObjectAsync(Guid objectId, Vector3 offset, bool selectCopy,
-            CancellationToken token)
+        public Task<WorldObjectSnapshot> DuplicateObjectAsync(Guid objectId, Vector3 offset, bool selectCopy, CancellationToken token)
         {
             ValidateDuplicateOffset(offset);
-            return Objects.RunMutationAsync(objectId, "Duplicate",
-                ct => DuplicateCoreAsync(objectId, offset, null, selectCopy, ct), token);
+            return Objects.RunMutationAsync(objectId, "Duplicate", ct => DuplicateCoreAsync(objectId, offset, null, selectCopy, ct), token);
         }
 
-        public Task<WorldObjectSnapshot> DuplicateObjectOnRayAsync(Guid objectId, ObjectDuplicateRay ray,
-            CancellationToken token)
+        public Task<WorldObjectSnapshot> DuplicateObjectOnRayAsync(Guid objectId, ObjectDuplicateRay ray, CancellationToken token)
         {
             return DuplicateObjectOnRayAsync(objectId, ray, selectCopy: true, token);
         }
 
-        public Task<WorldObjectSnapshot> DuplicateObjectOnRayAsync(Guid objectId, ObjectDuplicateRay ray, bool selectCopy,
-            CancellationToken token)
+        public Task<WorldObjectSnapshot> DuplicateObjectOnRayAsync(Guid objectId, ObjectDuplicateRay ray, bool selectCopy, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(ray);
             ValidateDuplicateOffset(ray.RayStart);
             ValidateDuplicateOffset(ray.RayEnd);
-            return Objects.RunMutationAsync(objectId, "Duplicate",
-                ct => DuplicateCoreAsync(objectId, null, ray, selectCopy, ct), token);
+            return Objects.RunMutationAsync(objectId, "Duplicate", ct => DuplicateCoreAsync(objectId, null, ray, selectCopy, ct), token);
         }
 
-        public Task<IReadOnlyList<WorldObjectSnapshot>> DuplicateObjectsAsync(IReadOnlyList<Guid> objectIds, Vector3 offset,
-            bool selectCopy, CancellationToken token)
+        public Task<IReadOnlyList<WorldObjectSnapshot>> DuplicateObjectsAsync(IReadOnlyList<Guid> objectIds, Vector3 offset, bool selectCopy, CancellationToken token)
         {
             ValidateDuplicateOffset(offset);
             return DuplicateObjectsCoreAsync(objectIds, offset, null, selectCopy, token);
         }
 
-        public Task<IReadOnlyList<WorldObjectSnapshot>> DuplicateObjectsOnRayAsync(IReadOnlyList<Guid> objectIds,
-            ObjectDuplicateRay ray, bool selectCopy, CancellationToken token)
+        public Task<IReadOnlyList<WorldObjectSnapshot>> DuplicateObjectsOnRayAsync(IReadOnlyList<Guid> objectIds, ObjectDuplicateRay ray, bool selectCopy, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(ray);
             ValidateDuplicateOffset(ray.RayStart);
@@ -102,12 +95,21 @@ namespace LibFopSLop.Client
                     var localIds = batch.Select(item => item.source.LocalId).ToArray();
                     var body = ray is null
                         ? SimMessages.ObjectDuplicate(login.Agent, login.Session, groupId, offset ?? Vector3.Zero, flags, localIds)
-                        : SimMessages.ObjectDuplicateOnRay(login.Agent, login.Session, groupId, ray.RayStart, ray.RayEnd,
-                            ray.BypassRaycast, ray.RayEndIsIntersection, ray.CopyCenters, ray.CopyRotates, ray.RayTargetId,
-                            flags, localIds);
+                        : SimMessages.ObjectDuplicateOnRay(
+                            login.Agent,
+                            login.Session,
+                            groupId,
+                            ray.RayStart,
+                            ray.RayEnd,
+                            ray.BypassRaycast,
+                            ray.RayEndIsIntersection,
+                            ray.CopyCenters,
+                            ray.CopyRotates,
+                            ray.RayTargetId,
+                            flags,
+                            localIds);
                     var firstId = batch.First().source.Id;
-                    await QueueObjectPacketToRegionAsync(firstId,
-                        ray is null ? MessageId.ObjectDuplicate : MessageId.ObjectDuplicateOnRay, body, ct).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(firstId, ray is null ? MessageId.ObjectDuplicate : MessageId.ObjectDuplicateOnRay, body, ct).ConfigureAwait(false);
                 }
             }
 
@@ -162,8 +164,7 @@ namespace LibFopSLop.Client
             throw new ObjectException("ObjectDuplicateTimedOut", objectIds[0]);
         }
 
-        private async Task<WorldObjectSnapshot> DuplicateCoreAsync(Guid objectId, Vector3? offset, ObjectDuplicateRay? ray,
-            bool selectCopy, CancellationToken token)
+        private async Task<WorldObjectSnapshot> DuplicateCoreAsync(Guid objectId, Vector3? offset, ObjectDuplicateRay? ray, bool selectCopy, CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -187,8 +188,7 @@ namespace LibFopSLop.Client
                 : SimMessages.ObjectDuplicateOnRay(login.Agent, login.Session, groupId, ray.RayStart, ray.RayEnd,
                     ray.BypassRaycast, ray.RayEndIsIntersection, ray.CopyCenters, ray.CopyRotates, ray.RayTargetId, flags, [source.LocalId]);
             using var copies = _events.Subscribe<ObjectChangedEvent>(256);
-            await QueueObjectPacketToRegionAsync(objectId, ray is null ? MessageId.ObjectDuplicate : MessageId.ObjectDuplicateOnRay,
-                body, ct).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, ray is null ? MessageId.ObjectDuplicate : MessageId.ObjectDuplicateOnRay, body, ct).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
             try

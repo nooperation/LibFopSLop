@@ -5,9 +5,22 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Client
 {
     /// <summary>An event record read through EventInfoRequest/EventInfoReply.</summary>
-    public sealed record DirectoryEventInfo(uint EventId, string Creator, string Name, string Category, string Description,
-        string Date, uint DateUtc, uint Duration, uint Cover, uint Amount, string SimName, double GlobalX, double GlobalY,
-        double GlobalZ, uint EventFlags);
+    public sealed record DirectoryEventInfo(
+        uint EventId,
+        string Creator,
+        string Name,
+        string Category,
+        string Description,
+        string Date,
+        uint DateUtc,
+        uint Duration,
+        uint Cover,
+        uint Amount,
+        string SimName,
+        double GlobalX,
+        double GlobalY,
+        double GlobalZ,
+        uint EventFlags);
 
     /// <summary>Published whenever an EventInfoReply is received, including replies nobody is waiting for.</summary>
     public sealed record EventInfoReceivedEvent(DirectoryEventInfo Info) : ClientEvent;
@@ -54,8 +67,7 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await SendRawAsync(MessageId.EventInfoRequest, SimMessages.EventInfoRequest(login.Agent, login.Session, eventId),
-                    true, false, token).ConfigureAwait(false);
+                await SendRawAsync(MessageId.EventInfoRequest, SimMessages.EventInfoRequest(login.Agent, login.Session, eventId), true, false, token).ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
@@ -88,8 +100,12 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawAsync(add == true ? MessageId.EventNotificationAddRequest : MessageId.EventNotificationRemoveRequest,
-                SimMessages.EventNotificationRequest(login.Agent, login.Session, eventId), true, false, token).ConfigureAwait(false);
+            await SendRawAsync(
+                add == true ? MessageId.EventNotificationAddRequest : MessageId.EventNotificationRemoveRequest,
+                SimMessages.EventNotificationRequest(login.Agent, login.Session, eventId),
+                true,
+                false,
+                token).ConfigureAwait(false);
             if (add == true)
             {
                 _eventSubscriptions[eventId] = 0;
@@ -117,8 +133,21 @@ namespace LibFopSLop.Client
 
         private static DirectoryEventInfo Convert(SimEventInfo info)
         {
-            return new DirectoryEventInfo(info.EventId, info.Creator, info.Name, info.Category, info.Description, info.Date,
-                info.DateUtc, info.Duration, info.Cover, info.Amount, info.SimName, info.GlobalX, info.GlobalY, info.GlobalZ,
+            return new DirectoryEventInfo(
+                info.EventId,
+                info.Creator,
+                info.Name,
+                info.Category,
+                info.Description,
+                info.Date,
+                info.DateUtc,
+                info.Duration,
+                info.Cover,
+                info.Amount,
+                info.SimName,
+                info.GlobalX,
+                info.GlobalY,
+                info.GlobalZ,
                 info.EventFlags);
         }
     }

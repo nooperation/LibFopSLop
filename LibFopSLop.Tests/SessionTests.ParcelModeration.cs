@@ -68,8 +68,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(-10000, BinaryPrimitives.ReadInt32LittleEndian(parcelRequest.Body.AsSpan(32)));
                 Assert.Equal(120f, BinaryPrimitives.ReadSingleLittleEndian(parcelRequest.Body.AsSpan(36)));
                 Assert.Equal(128f, BinaryPrimitives.ReadSingleLittleEndian(parcelRequest.Body.AsSpan(40)));
-                grid.Simulator.Send(MessageId.ParcelProperties, 107,
-                    ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 107, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, bitmap: new byte[512]));
                 await freezingOwner;
                 await grid.Simulator.ExpectAsync(MessageId.FreezeUser, token);
 
@@ -81,30 +80,23 @@ namespace LibFopSLop.Tests
 
                 var freezingGroup = client.Parcels.FreezeAvatarAsync(target, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 109,
-                    ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, groupId: group,
-                        bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 109, ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, groupId: group, bitmap: new byte[512]));
                 await freezingGroup;
                 await grid.Simulator.ExpectAsync(MessageId.FreezeUser, token);
 
                 var banning = client.Parcels.EjectAvatarAsync(target, ban: true, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 110,
-                    ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, groupId: group,
-                        bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 110, ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, groupId: group, bitmap: new byte[512]));
                 var denied = await Assert.ThrowsAsync<ParcelException>(() => banning);
                 Assert.Equal("ParcelPermissionRequired", denied.Code);
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EjectUser, TimeSpan.FromMilliseconds(200), token));
 
-                grid.Simulator.Send(MessageId.AgentGroupDataUpdate, 111,
-                    GroupPowersBody(group, GroupPowerLandAdmin | GroupPowerLandManageBanned));
+                grid.Simulator.Send(MessageId.AgentGroupDataUpdate, 111, GroupPowersBody(group, GroupPowerLandAdmin | GroupPowerLandManageBanned));
                 await WaitForAsync(() => client.Groups.Memberships.Any(item =>
                     item.GroupId == group && (item.GroupPowers & GroupPowerLandManageBanned) != 0), token);
                 var banningAllowed = client.Parcels.EjectAvatarAsync(target, ban: true, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 112,
-                    ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, groupId: group,
-                        bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 112, ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, groupId: group, bitmap: new byte[512]));
                 await banningAllowed;
                 var ejectBan = await grid.Simulator.ExpectAsync(MessageId.EjectUser, token);
                 Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(ejectBan.Body.AsSpan(48)));
@@ -112,20 +104,16 @@ namespace LibFopSLop.Tests
                 // Public land and unknown targets are refused before a send.
                 var publicFreeze = client.Parcels.FreezeAvatarAsync(target, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 113,
-                    ParcelPropertiesBody(-10000, ownerId: Guid.Empty, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 113, ParcelPropertiesBody(-10000, ownerId: Guid.Empty, bitmap: new byte[512]));
                 Assert.Equal("ParcelPermissionRequired", (await Assert.ThrowsAsync<ParcelException>(() => publicFreeze)).Code);
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.FreezeUser, TimeSpan.FromMilliseconds(200), token));
 
-                Assert.Equal("ParcelModerationTargetNotObserved",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.FreezeAvatarAsync(Guid.NewGuid(), cancellationToken: token))).Code);
-                Assert.Equal("ParcelModerationSelf",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.FreezeAvatarAsync(GridFixture.Agent, cancellationToken: token))).Code);
+                Assert.Equal("ParcelModerationTargetNotObserved", (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.FreezeAvatarAsync(Guid.NewGuid(), cancellationToken: token))).Code);
+                Assert.Equal("ParcelModerationSelf", (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.FreezeAvatarAsync(GridFixture.Agent, cancellationToken: token))).Code);
                 var prim = Guid.NewGuid();
                 grid.Simulator.Send(MessageId.ObjectUpdate, 114, ObjectFull(43, prim, position, ObjectFlags.None));
                 await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == prim), token);
-                Assert.Equal("ParcelModerationTargetNotObserved",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.EjectAvatarAsync(prim, cancellationToken: token))).Code);
+                Assert.Equal("ParcelModerationTargetNotObserved", (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.EjectAvatarAsync(prim, cancellationToken: token))).Code);
             }
             finally
             {
@@ -159,8 +147,7 @@ namespace LibFopSLop.Tests
 
                 using var avatars = client.Subscribe<AvatarChangedEvent>();
                 await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
-                    ObjectFull(47, target, position, ObjectFlags.None, regionHandle: NeighborHandle, pcode: 47), PacketFlags.None);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(47, target, position, ObjectFlags.None, regionHandle: NeighborHandle, pcode: 47), PacketFlags.None);
                 var avatar = await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item =>
                     item.Entity.Id == target && item.Entity.RegionHandle == NeighborHandle);
                 Assert.Equal(position, avatar.Entity.Position);

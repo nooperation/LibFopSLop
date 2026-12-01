@@ -43,8 +43,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(new[] { friend }, vanished.AgentIds);
 
                 // The buddy is formed by the accepted-friendship IM, as in the viewer; a self rights row then updates it.
-                var acceptance = new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted,
-                    "Friend", "", false);
+                var acceptance = new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted, "Friend", "", false);
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 296, SimMessages.InstantMessage(friend, Guid.Empty, acceptance), PacketFlags.Reliable);
                 await WaitForAsync(() => client.Friends.Buddies.Any(buddy => buddy.AgentId == friend), token);
                 grid.Simulator.Send(MessageId.ChangeUserRights, 299, OwnRightsBody(friend, 0x01), PacketFlags.Reliable);
@@ -78,8 +77,13 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.OnlineNotification, 305, new byte[] { 1, 2, 3 }, PacketFlags.Reliable);
 
                 // Re-establish the buddy through an accepted-friendship IM; a self rights row no longer creates one.
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 306, SimMessages.InstantMessage(friend, Guid.Empty,
-                    new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted, "Friend", "", false)),
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    306,
+                    SimMessages.InstantMessage(
+                        friend,
+                        Guid.Empty,
+                        new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted, "Friend", "", false)),
                     PacketFlags.Reliable);
                 await WaitForAsync(() => client.Friends.Buddies.Any(buddy => buddy.AgentId == friend), token);
                 await client.Friends.TerminateAsync(friend, token);
@@ -121,8 +125,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(friend, new Guid(track.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal(friend, client.Friends.TrackedFriend);
 
-                grid.Simulator.Send(MessageId.FindAgent, 307, AgentLocationBody(friend, 1000.5, 2000.25),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.FindAgent, 307, AgentLocationBody(friend, 1000.5, 2000.25), PacketFlags.Reliable);
                 var location = await ExpectEventAsync<FriendLocationEvent>(locationReader, item => item.PreyId == friend);
                 Assert.Equal(1000.5, location.GlobalX);
                 Assert.Equal(2000.25, location.GlobalY);

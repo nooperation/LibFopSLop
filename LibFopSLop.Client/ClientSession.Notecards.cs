@@ -79,8 +79,7 @@ namespace LibFopSLop.Client
             {
                 ["hash_id"] = new LlsdXml.Scalar<Guid>(transactionId),
             })));
-            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, patch, LlsdXml.MediaType,
-                $"item/{itemId:D}").ConfigureAwait(false);
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, patch, LlsdXml.MediaType, $"item/{itemId:D}").ConfigureAwait(false);
             return assetId;
         }
 

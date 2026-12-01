@@ -22,8 +22,7 @@ namespace LibFopSLop.Client
                 return null;
             }
 
-            var folders = inventory.Folders.Select(folder => new InventoryFolder(folder.Id, folder.ParentId, folder.Name, folder.PreferredType,
-                folder.Version >= 0 ? folder.Version : null)).ToArray();
+            var folders = inventory.Folders.Select(folder => new InventoryFolder(folder.Id, folder.ParentId, folder.Name, folder.PreferredType, folder.Version >= 0 ? folder.Version : null)).ToArray();
             return new InventorySkeleton(inventory.RootId, Array.AsReadOnly(folders));
         }
 
@@ -48,8 +47,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Fetches named children only, using the viewer's depth and children query.</summary>
-        public Task<InventoryContents> FetchInventorySubsetAsync(Guid folderId, IReadOnlyList<Guid> children, InventorySource source,
-            int depth, CancellationToken token)
+        public Task<InventoryContents> FetchInventorySubsetAsync(Guid folderId, IReadOnlyList<Guid> children, InventorySource source, int depth, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(children);
             if (children.Count == 0 || children.Contains(Guid.Empty))
@@ -60,8 +58,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfNegative(depth);
             depth = Math.Min(depth, MaximumInventoryDepth);
             var query = string.Join(",", children.Select(id => id.ToString("D")));
-            return FetchInventoryContentsAsync(InventoryCapability(source),
-                $"category/{folderId:D}/children?depth={depth}&children={query}", folderId, false, token);
+            return FetchInventoryContentsAsync(InventoryCapability(source), $"category/{folderId:D}/children?depth={depth}&children={query}", folderId, false, token);
         }
 
         /// <summary>Reads items the AIS reports without a known local folder (the viewer's /orphans fetch).</summary>
@@ -107,8 +104,7 @@ namespace LibFopSLop.Client
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var categoryId = await _services.CapabilitiesHttp!.CopyLibraryCategoryAsync(context.Grants, sourceId, destinationId,
-                copySubfolders, stop.Token).ConfigureAwait(false);
+            var categoryId = await _services.CapabilitiesHttp!.CopyLibraryCategoryAsync(context.Grants, sourceId, destinationId, copySubfolders, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             return categoryId;
         }
@@ -166,8 +162,7 @@ namespace LibFopSLop.Client
         /// The pre-AIS folder creation capability (llinventorymodel.cpp:1052-1168): posts
         /// {folder_id, parent_id, type, name} to CreateInventoryCategory and uses the returned folder record.
         /// </summary>
-        private async Task<InventoryFolder> CreateInventoryCategoryLegacyAsync(Guid parentId, string name, int type,
-            CancellationToken token)
+        private async Task<InventoryFolder> CreateInventoryCategoryLegacyAsync(Guid parentId, string name, int type, CancellationToken token)
         {
             var body = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
             {
@@ -177,14 +172,17 @@ namespace LibFopSLop.Client
                 ["name"] = new LlsdXml.Scalar<string>(name),
             });
             var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(body));
-            var reply = await SendCapabilityAsync("CreateInventoryCategory", HttpMethod.Post, token, bytes,
-                LlsdXml.MediaType, null).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync("CreateInventoryCategory", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
             var response = InventoryAis.Map(reply.ReadLlsdXml());
             var folderName = InventoryAis.Field(response, "name") is LlsdXml.Scalar<string> text
                 ? text.Data
                 : throw InventoryAis.Invalid();
-            return new InventoryFolder(InventoryAis.Id(response, "folder_id"), InventoryAis.Id(response, "parent_id"),
-                folderName, InventoryAis.Number(response, "type") ?? throw InventoryAis.Invalid(), null);
+            return new InventoryFolder(
+                InventoryAis.Id(response, "folder_id"),
+                InventoryAis.Id(response, "parent_id"),
+                folderName,
+                InventoryAis.Number(response, "type") ?? throw InventoryAis.Invalid(),
+                null);
         }
 
         private async Task<InventoryFolder> CreateInventoryCategoryAsync(Guid parentId, string name, int type, CancellationToken token)
@@ -221,8 +219,7 @@ namespace LibFopSLop.Client
         /// null folder id lets the simulator choose the destination. The new item arrives through the normal
         /// inventory notification path carrying the callback id.
         /// </summary>
-        internal async Task CopyInventoryFromNotecardAsync(Guid notecardItemId, Guid embeddedItemId, Guid objectId,
-            Guid destinationFolderId, int callbackId, CancellationToken token)
+        internal async Task CopyInventoryFromNotecardAsync(Guid notecardItemId, Guid embeddedItemId, Guid objectId, Guid destinationFolderId, int callbackId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(notecardItemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(embeddedItemId, Guid.Empty);
@@ -234,8 +231,7 @@ namespace LibFopSLop.Client
                 ["folder-id"] = new LlsdXml.Scalar<Guid>(destinationFolderId),
                 ["callback-id"] = new LlsdXml.Scalar<int>(callbackId),
             });
-            var reply = await SendCapabilityAsync("CopyInventoryFromNotecard", HttpMethod.Post, token,
-                Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync("CopyInventoryFromNotecard", HttpMethod.Post, token, Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
             if (reply.Status is < 200 or >= 300)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
@@ -278,8 +274,7 @@ namespace LibFopSLop.Client
                     ["asset_id"] = new LlsdXml.Scalar<string>(id.ToString("D")),
                 })
                 : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
-            return UpdateInventoryFolderMetadataAsync(folderId, "thumbnail", value,
-                folder => folder.ThumbnailId == thumbnailAssetId, token);
+            return UpdateInventoryFolderMetadataAsync(folderId, "thumbnail", value, folder => folder.ThumbnailId == thumbnailAssetId, token);
         }
 
         /// <summary>Sets or clears a personal folder favorite (llinventoryfunctions.cpp:2505-2526).</summary>
@@ -291,12 +286,10 @@ namespace LibFopSLop.Client
                     ["toggled"] = new LlsdXml.Scalar<bool>(true),
                 })
                 : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
-            return UpdateInventoryFolderMetadataAsync(folderId, "favorite", value,
-                folder => folder.Favorite == favorite, token);
+            return UpdateInventoryFolderMetadataAsync(folderId, "favorite", value, folder => folder.Favorite == favorite, token);
         }
 
-        private async Task<InventoryFolder> UpdateInventoryFolderMetadataAsync(Guid folderId, string key,
-            LlsdXml.Value value, Func<InventoryFolder, bool> matches, CancellationToken token)
+        private async Task<InventoryFolder> UpdateInventoryFolderMetadataAsync(Guid folderId, string key, LlsdXml.Value value, Func<InventoryFolder, bool> matches, CancellationToken token)
         {
             var before = (await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false)).Folder;
             if (matches(before))
@@ -305,8 +298,7 @@ namespace LibFopSLop.Client
             }
 
             var body = InventoryBody(key, value);
-            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType,
-                $"category/{folderId:D}").ConfigureAwait(false);
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType, $"category/{folderId:D}").ConfigureAwait(false);
             var after = (await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false)).Folder;
             if (after.Id != before.Id || after.ParentId != before.ParentId || after.PreferredType != before.PreferredType
                 || matches(after) == false)

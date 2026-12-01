@@ -15,8 +15,7 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<ObjectInventoryItem> InsertObjectInventoryItemAsync(Guid objectId, Guid itemId, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync(objectId, "InsertInventoryItem",
-                ct => InsertObjectInventoryItemCoreAsync(objectId, itemId, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "InsertInventoryItem", ct => InsertObjectInventoryItemCoreAsync(objectId, itemId, ct), token);
         }
 
         private async Task<ObjectInventoryItem> InsertObjectInventoryItemCoreAsync(Guid objectId, Guid itemId, CancellationToken token)
@@ -73,8 +72,11 @@ namespace LibFopSLop.Client
             var existing = inventory.Items.Select(item => item.Details.Item.Id).ToHashSet();
             var wire = ToWireInventoryItem(details, "TaskInventoryInsertion") with { FolderId = objectId };
             var login = _login!;
-            await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
-                SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire), token).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(
+                objectId,
+                MessageId.UpdateTaskInventory,
+                SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire),
+                token).ConfigureAwait(false);
 
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);

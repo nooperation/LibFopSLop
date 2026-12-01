@@ -35,8 +35,7 @@ namespace LibFopSLop.Client
         /// Viewer-equivalent offline-message request: capability when all three offline-related caps are granted, else
         /// the legacy UDP request, with a capability-failure fallback. Only the first call per session does work.
         /// </summary>
-        public Task<OfflineMessageRetrieval> RetrieveOfflineMessagesAsync(bool allowLegacyFallback = true,
-            CancellationToken cancellationToken = default)
+        public Task<OfflineMessageRetrieval> RetrieveOfflineMessagesAsync(bool allowLegacyFallback = true, CancellationToken cancellationToken = default)
         {
             return GetConnectedSession().RetrieveOfflineMessagesAsync(allowLegacyFallback, cancellationToken);
         }
@@ -58,8 +57,7 @@ namespace LibFopSLop.Client
         /// Persists a mute entry on the grid and applies it to local filtering. A by-name mute uses an empty id, as the
         /// viewer's legacy mutes do; other types require a non-empty id.
         /// </summary>
-        public async Task<ObjectMuteEntry> AddServerMuteAsync(Guid id, string name, ObjectMuteType type = ObjectMuteType.Agent,
-            uint flags = 0, CancellationToken cancellationToken = default)
+        public async Task<ObjectMuteEntry> AddServerMuteAsync(Guid id, string name, ObjectMuteType type = ObjectMuteType.Agent, uint flags = 0, CancellationToken cancellationToken = default)
         {
             if (type != ObjectMuteType.ByName)
             {
@@ -162,8 +160,7 @@ namespace LibFopSLop.Client
         /// Reads one page of service-side direct-message history. Pages arrive newest first; pass the previous page's
         /// <c>NextCursor</c> as <paramref name="beforeMessageId"/> to walk backwards.
         /// </summary>
-        public Task<Protocol.Http.PersistentChatPage> GetPersistentHistoryAsync(Guid residentId, string? beforeMessageId = null,
-            CancellationToken cancellationToken = default)
+        public Task<Protocol.Http.PersistentChatPage> GetPersistentHistoryAsync(Guid residentId, string? beforeMessageId = null, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(residentId, Guid.Empty);
             return GetConnectedSession().GetPersistentChatHistoryAsync(residentId, beforeMessageId, cancellationToken);
@@ -233,8 +230,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Starts a WebRTC-style p2p voice session and returns its session id; 400 reports SessionDoesNotExist.</summary>
-        public Task<Guid> StartP2PVoiceAsync(Guid otherParticipant, string voiceServerType = "webrtc",
-            CancellationToken cancellationToken = default)
+        public Task<Guid> StartP2PVoiceAsync(Guid otherParticipant, string voiceServerType = "webrtc", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(otherParticipant, Guid.Empty);
             return GetConnectedSession().StartP2PVoiceAsync(otherParticipant, voiceServerType, cancellationToken);
@@ -248,8 +244,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Moderator mute for one speaker's text and/or voice channel.</summary>
-        public Task MuteConferenceSpeakerAsync(Guid conferenceId, Guid speakerId, bool? muteText = null,
-            bool? muteVoice = null, CancellationToken cancellationToken = default)
+        public Task MuteConferenceSpeakerAsync(Guid conferenceId, Guid speakerId, bool? muteText = null, bool? muteVoice = null, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
             return GetConnectedSession().MuteConferenceSpeakerAsync(conferenceId, speakerId, muteText, muteVoice, cancellationToken);
@@ -270,8 +265,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Fetches chat-server history for a session, oldest to newest.</summary>
-        public Task<IReadOnlyList<ConferenceHistoryEntry>> FetchConferenceHistoryAsync(Guid conferenceId,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<ConferenceHistoryEntry>> FetchConferenceHistoryAsync(Guid conferenceId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
             return GetConnectedSession().FetchConferenceHistoryAsync(conferenceId, cancellationToken);
@@ -329,8 +323,7 @@ namespace LibFopSLop.Client
             return QueueChat(text, kind, target, conference, channel: 0, cancellationToken);
         }
 
-        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, bool offline,
-            CancellationToken cancellationToken)
+        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, bool offline, CancellationToken cancellationToken)
         {
             return QueueChat(text, kind, target, conference, channel: 0, offline, cancellationToken);
         }
@@ -340,8 +333,7 @@ namespace LibFopSLop.Client
             return QueueChat(text, kind, target, conference, channel, false, cancellationToken);
         }
 
-        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, int channel, bool offline,
-            CancellationToken cancellationToken)
+        internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, int channel, bool offline, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(text);
             if (text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxChatBytes)

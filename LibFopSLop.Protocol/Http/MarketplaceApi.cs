@@ -16,12 +16,10 @@ namespace LibFopSLop.Protocol.Http
     /// other failure is ConnectionFailure with the observed status and any JSON error fields
     /// (llmarketplacefunctions.cpp:770-840).
     /// </summary>
-    public sealed record MarketplaceMerchantStatus(MarketplaceMerchantState State, int? HttpStatus = null,
-        string? ErrorCode = null, string? ErrorDescription = null);
+    public sealed record MarketplaceMerchantStatus(MarketplaceMerchantState State, int? HttpStatus = null, string? ErrorCode = null, string? ErrorDescription = null);
 
     /// <summary>One SLM listing row; rows without a listing folder id are omitted like the viewer does.</summary>
-    public sealed record MarketplaceListing(int Id, bool IsListed, string EditUrl, Guid ListingFolderId,
-        Guid? VersionFolderId, int CountOnHand);
+    public sealed record MarketplaceListing(int Id, bool IsListed, string EditUrl, Guid ListingFolderId, Guid? VersionFolderId, int CountOnHand);
 
     internal static class MarketplaceJson
     {
@@ -37,8 +35,7 @@ namespace LibFopSLop.Protocol.Http
             });
         }
 
-        internal static byte[] UpdateListingBody(int listingId, Guid listingFolderId, Guid versionFolderId,
-            bool isListed, int countOnHand)
+        internal static byte[] UpdateListingBody(int listingId, Guid listingFolderId, Guid versionFolderId, bool isListed, int countOnHand)
         {
             return JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object?>
             {
@@ -123,8 +120,12 @@ namespace LibFopSLop.Protocol.Http
                     }
 
                     var version = ReadGuid(info, "version_folder_id");
-                    listings.Add(new MarketplaceListing(ReadInt(row, "id"), ReadBool(row, "is_listed"),
-                        ReadString(row, "edit_url"), listingFolder, version == Guid.Empty ? null : version,
+                    listings.Add(new MarketplaceListing(
+                        ReadInt(row, "id"),
+                        ReadBool(row, "is_listed"),
+                        ReadString(row, "edit_url"),
+                        listingFolder,
+                        version == Guid.Empty ? null : version,
                         ReadInt(info, "count_on_hand")));
                 }
 
@@ -147,8 +148,7 @@ namespace LibFopSLop.Protocol.Http
                     return (null, null);
                 }
 
-                return (ReadString(document.RootElement, "error_code"),
-                    ReadString(document.RootElement, "error_description"));
+                return (ReadString(document.RootElement, "error_code"), ReadString(document.RootElement, "error_description"));
             }
             catch (JsonException)
             {

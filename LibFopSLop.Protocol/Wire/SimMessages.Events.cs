@@ -1,9 +1,22 @@
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One EventInfoReply row: the legacy event directory record the viewer's event panel reads.</summary>
-    public sealed record SimEventInfo(uint EventId, string Creator, string Name, string Category, string Description,
-        string Date, uint DateUtc, uint Duration, uint Cover, uint Amount, string SimName, double GlobalX, double GlobalY,
-        double GlobalZ, uint EventFlags)
+    public sealed record SimEventInfo(
+        uint EventId,
+        string Creator,
+        string Name,
+        string Category,
+        string Description,
+        string Date,
+        uint DateUtc,
+        uint Duration,
+        uint Cover,
+        uint Amount,
+        string SimName,
+        double GlobalX,
+        double GlobalY,
+        double GlobalZ,
+        uint EventFlags)
     {
         public override string ToString()
         {
@@ -54,8 +67,7 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             agentId = readAgent;
-            info = new SimEventInfo(eventId, creator, name, category, description, date, dateUtc, duration, cover, amount,
-                simName, globalX, globalY, globalZ, eventFlags);
+            info = new SimEventInfo(eventId, creator, name, category, description, date, dateUtc, duration, cover, amount, simName, globalX, globalY, globalZ, eventFlags);
             return true;
         }
     }

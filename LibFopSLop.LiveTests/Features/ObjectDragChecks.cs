@@ -133,8 +133,7 @@ namespace LibFopSLop.LiveTests.Features
         }
 
         /// <summary>Grab movement of a non-physical object reaches observers through full updates, so motion needs a falling physics object.</summary>
-        private static async Task VerifyTerseMotionAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId,
-            ObjectFlags originalPhysics, Vector3 position, CancellationToken token)
+        private static async Task VerifyTerseMotionAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, ObjectFlags originalPhysics, Vector3 position, CancellationToken token)
         {
             using var events = observer.Subscribe<ObjectChangedEvent>();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -165,8 +164,7 @@ namespace LibFopSLop.LiveTests.Features
         }
 
         /// <summary>Terse updates stream real motion, so the velocity reaches the observer without a state request.</summary>
-        private static async Task<WorldObjectSnapshot> ObserveMotionAsync(
-            IAsyncEnumerator<ObjectChangedEvent> reader, Guid objectId, CancellationToken token)
+        private static async Task<WorldObjectSnapshot> ObserveMotionAsync(IAsyncEnumerator<ObjectChangedEvent> reader, Guid objectId, CancellationToken token)
         {
             try
             {

@@ -12,9 +12,22 @@ namespace LibFopSLop.Client
     }
 
     /// <summary>Hover/pay identity from ObjectPropertiesFamily: owner, group, masks, sale data and names without task inventory.</summary>
-    public sealed record ObjectPropertiesFamily(Guid ObjectId, Guid OwnerId, Guid GroupId, uint BaseMask, uint OwnerMask,
-        uint GroupMask, uint EveryoneMask, uint NextOwnerMask, int OwnershipCost, byte SaleType, int SalePrice,
-        uint Category, Guid LastOwnerId, string Name, string Description)
+    public sealed record ObjectPropertiesFamily(
+        Guid ObjectId,
+        Guid OwnerId,
+        Guid GroupId,
+        uint BaseMask,
+        uint OwnerMask,
+        uint GroupMask,
+        uint EveryoneMask,
+        uint NextOwnerMask,
+        int OwnershipCost,
+        byte SaleType,
+        int SalePrice,
+        uint Category,
+        Guid LastOwnerId,
+        string Name,
+        string Description)
     {
         public uint RequestFlags { get; init; }
 
@@ -35,8 +48,7 @@ namespace LibFopSLop.Client
             return GetObjectPropertiesFamilyAsync(objectId, 0, token);
         }
 
-        public async Task<ObjectPropertiesFamily> GetObjectPropertiesFamilyAsync(Guid objectId, uint requestFlags,
-            CancellationToken token)
+        public async Task<ObjectPropertiesFamily> GetObjectPropertiesFamilyAsync(Guid objectId, uint requestFlags, CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -51,8 +63,11 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await Objects.SendToObjectRegionAsync(objectId, MessageId.RequestObjectPropertiesFamily,
-                    SimMessages.RequestObjectPropertiesFamily(login.Agent, login.Session, objectId, requestFlags), stop.Token)
+                await Objects.SendToObjectRegionAsync(
+                    objectId,
+                    MessageId.RequestObjectPropertiesFamily,
+                    SimMessages.RequestObjectPropertiesFamily(login.Agent, login.Session, objectId, requestFlags),
+                    stop.Token)
                     .ConfigureAwait(false);
                 return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
             }
@@ -81,16 +96,40 @@ namespace LibFopSLop.Client
 
             if (_familyRequests.TryGetValue(family.ObjectId, out var waiting) == true)
             {
-                waiting.TrySetResult(new ObjectPropertiesFamily(family.ObjectId, family.OwnerId, family.GroupId,
-                    family.BaseMask, family.OwnerMask, family.GroupMask, family.EveryoneMask, family.NextOwnerMask,
-                    family.OwnershipCost, family.SaleType, family.SalePrice, family.Category, family.LastOwnerId,
-                    family.Name, family.Description) { RequestFlags = family.RequestFlags });
+                waiting.TrySetResult(new ObjectPropertiesFamily(
+                    family.ObjectId,
+                    family.OwnerId,
+                    family.GroupId,
+                    family.BaseMask,
+                    family.OwnerMask,
+                    family.GroupMask,
+                    family.EveryoneMask,
+                    family.NextOwnerMask,
+                    family.OwnershipCost,
+                    family.SaleType,
+                    family.SalePrice,
+                    family.Category,
+                    family.LastOwnerId,
+                    family.Name,
+                    family.Description) { RequestFlags = family.RequestFlags });
                 return;
             }
 
-            _events.TryWrite(new ObjectPropertiesFamilyReceivedEvent(new ObjectPropertiesFamily(family.ObjectId, family.OwnerId,
-                family.GroupId, family.BaseMask, family.OwnerMask, family.GroupMask, family.EveryoneMask, family.NextOwnerMask,
-                family.OwnershipCost, family.SaleType, family.SalePrice, family.Category, family.LastOwnerId, family.Name,
+            _events.TryWrite(new ObjectPropertiesFamilyReceivedEvent(new ObjectPropertiesFamily(
+                family.ObjectId,
+                family.OwnerId,
+                family.GroupId,
+                family.BaseMask,
+                family.OwnerMask,
+                family.GroupMask,
+                family.EveryoneMask,
+                family.NextOwnerMask,
+                family.OwnershipCost,
+                family.SaleType,
+                family.SalePrice,
+                family.Category,
+                family.LastOwnerId,
+                family.Name,
                 family.Description) { RequestFlags = family.RequestFlags }));
         }
     }

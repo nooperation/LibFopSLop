@@ -36,10 +36,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Premium", info.ProductSku);
                 Assert.Equal(120u, info.MaxAgents32);
                 Assert.Equal(0x0000_0002_0000_0000UL, info.RegionFlagsExtended);
-                Assert.Equal((10f, 20f, 30f, 1f, 2f, 3f, 0x2u), (info.ChatWhisperRange, info.ChatNormalRange,
-                    info.ChatShoutRange, info.ChatWhisperOffset, info.ChatNormalOffset, info.ChatShoutOffset, info.ChatFlags));
-                Assert.Equal((0x5u, (byte)0, 0.5f, 1.5f, 2.5f, 3.5f), (info.CombatFlags, info.OnDeath, info.DamageThrottle,
-                    info.RegenerationRate, info.InvulnerabilityTime, info.DamageLimit));
+                Assert.Equal(
+                    (10f, 20f, 30f, 1f, 2f, 3f, 0x2u),
+                    (info.ChatWhisperRange, info.ChatNormalRange, info.ChatShoutRange, info.ChatWhisperOffset, info.ChatNormalOffset, info.ChatShoutOffset, info.ChatFlags));
+                Assert.Equal((0x5u, (byte)0, 0.5f, 1.5f, 2.5f, 3.5f), (info.CombatFlags, info.OnDeath, info.DamageThrottle, info.RegenerationRate, info.InvulnerabilityTime, info.DamageLimit));
                 Assert.Equal("Sandbox Island", (await ExpectEventAsync<RegionInfoReceivedEvent>(reader, item => item.Info.SimName == "Sandbox Island")).Info.SimName);
                 var current = client.Regions.Current!;
                 Assert.Equal(info.SimName, current.Name);

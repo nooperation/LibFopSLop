@@ -60,10 +60,16 @@ namespace LibFopSLop.Tests
                 var other = new Guid("aaaabbbb-cccc-dddd-eeee-ffff00001111");
 
                 // Replies addressed to another agent must not be accepted.
-                grid.Simulator.Send(MessageId.AvatarPropertiesReply, 106,
-                    LegacyProfileBody(other, target, "wrong agent", string.Empty, string.Empty, string.Empty, 0, string.Empty), PacketFlags.Reliable);
-                grid.Simulator.Send(MessageId.AvatarPropertiesReply, 107,
-                    LegacyProfileBody(GridFixture.Agent, target, "charter text", string.Empty, string.Empty, string.Empty, 0, "Charter Member"), PacketFlags.Reliable);
+                grid.Simulator.Send(
+                    MessageId.AvatarPropertiesReply,
+                    106,
+                    LegacyProfileBody(other, target, "wrong agent", string.Empty, string.Empty, string.Empty, 0, string.Empty),
+                    PacketFlags.Reliable);
+                grid.Simulator.Send(
+                    MessageId.AvatarPropertiesReply,
+                    107,
+                    LegacyProfileBody(GridFixture.Agent, target, "charter text", string.Empty, string.Empty, string.Empty, 0, "Charter Member"),
+                    PacketFlags.Reliable);
                 var observed = await ExpectEventAsync<LegacyAvatarProfileEvent>(reader, item => item.Profile.AboutText == "charter text");
                 Assert.Equal("Charter Member", observed.Profile.CharterMemberText);
             }
@@ -105,8 +111,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] GroupsBody(Guid agent, Guid avatar,
-            (ulong Powers, bool AcceptNotices, string Title, Guid GroupId, string GroupName, Guid Insignia)[] rows, bool listInProfile)
+        private static byte[] GroupsBody(Guid agent, Guid avatar, (ulong Powers, bool AcceptNotices, string Title, Guid GroupId, string GroupName, Guid Insignia)[] rows, bool listInProfile)
         {
             var body = new System.Collections.Generic.List<byte>();
             body.AddRange(agent.ToByteArray(bigEndian: true));
@@ -127,8 +132,7 @@ namespace LibFopSLop.Tests
         }
 
 
-        private static byte[] LegacyProfileBody(Guid agent, Guid avatar, string about, string firstLifeAbout, string bornOn,
-            string profileUrl, byte charterIndex, string charterText)
+        private static byte[] LegacyProfileBody(Guid agent, Guid avatar, string about, string firstLifeAbout, string bornOn, string profileUrl, byte charterIndex, string charterText)
         {
             var aboutBytes = System.Text.Encoding.UTF8.GetBytes(about);
             var firstLifeBytes = System.Text.Encoding.UTF8.GetBytes(firstLifeAbout);

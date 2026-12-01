@@ -28,8 +28,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(agentId, new Guid(request.Body.AsSpan(1, 16), bigEndian: true));
                 Assert.Equal(residentId, new Guid(request.Body.AsSpan(17, 16), bigEndian: true));
 
-                grid.Simulator.Send(MessageId.UUIDNameReply, 130,
-                    NameReplyBody([(agentId, "Fixture", "Bot"), (residentId, "Solo Resident", "")]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.UUIDNameReply, 130, NameReplyBody([(agentId, "Fixture", "Bot"), (residentId, "Solo Resident", "")]), PacketFlags.Reliable);
                 var names = await resolving;
                 Assert.Equal(("Fixture", "Bot", "Fixture Bot"), (names[0].FirstName, names[0].LastName, names[0].FullName));
                 // The viewer turns an empty last name into "Resident" and trims a duplicated suffix.
@@ -40,8 +39,7 @@ namespace LibFopSLop.Tests
                 var groupResolving = client.Names.ResolveGroupNameAsync(groupId, token);
                 var groupRequest = await grid.Simulator.ExpectAsync(MessageId.UUIDGroupNameRequest, token);
                 Assert.Equal(1, groupRequest.Body[0]);
-                grid.Simulator.Send(MessageId.UUIDGroupNameReply, 131,
-                    GroupNameReplyBody([(groupId, "Bad Coders")]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.UUIDGroupNameReply, 131, GroupNameReplyBody([(groupId, "Bad Coders")]), PacketFlags.Reliable);
                 var group = await groupResolving;
                 Assert.Equal(("Bad Coders", groupId), (group.Name, group.GroupId));
 

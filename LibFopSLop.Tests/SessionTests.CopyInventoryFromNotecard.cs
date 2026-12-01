@@ -34,8 +34,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await client.Inventory.CopyFromNotecardAsync(notecard, embedded, objectId, folder, callbackId: 7,
-                    cancellationToken: token);
+                await client.Inventory.CopyFromNotecardAsync(notecard, embedded, objectId, folder, callbackId: 7, cancellationToken: token);
 
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
                     client.Inventory.CopyFromNotecardAsync(Guid.Empty, embedded, cancellationToken: token));

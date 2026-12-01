@@ -115,10 +115,8 @@ namespace LibFopSLop.LiveTests.Features
             try
             {
                 await observer.Friends.OfferAsync(owner.Avatar.Id, "Friendship DND probe", token);
-                var offer = await ReadAsync(offerReader, update => update.SenderId == observer.Avatar.Id,
-                    TimeSpan.FromSeconds(20), token);
-                var reply = await ReadAsync(replyReader, update => update.SenderId == owner.Avatar.Id,
-                    TimeSpan.FromSeconds(20), token);
+                var offer = await ReadAsync(offerReader, update => update.SenderId == observer.Avatar.Id, TimeSpan.FromSeconds(20), token);
+                var reply = await ReadAsync(replyReader, update => update.SenderId == owner.Avatar.Id, TimeSpan.FromSeconds(20), token);
                 if (string.IsNullOrWhiteSpace(reply.Text) == true || offer.TransactionId == Guid.Empty)
                 {
                     throw new LiveCheckException("FriendshipDoNotDisturbResponseMissing");
@@ -225,8 +223,7 @@ namespace LibFopSLop.LiveTests.Features
             // An empty result set therefore still proves the request/reply path answered.
         }
 
-        private static async Task VerifyTeleportOfferSlurlAsync(SecondLifeClient owner, SecondLifeClient observer,
-            CancellationToken token)
+        private static async Task VerifyTeleportOfferSlurlAsync(SecondLifeClient owner, SecondLifeClient observer, CancellationToken token)
         {
             using var offers = observer.Subscribe<TeleportMessageEvent>();
             await using var reader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -265,8 +262,16 @@ namespace LibFopSLop.LiveTests.Features
                 await using var notifyReader = notified.ReadAllAsync(token).GetAsyncEnumerator(token);
                 using var refreshed = client.Subscribe<InventoryItemRefreshedEvent>(capacity: 8);
                 await using var refreshReader = refreshed.ReadAllAsync(token).GetAsyncEnumerator(token);
-                var item = await client.Inventory.CreateItemAsync(folder.Id, name, string.Empty, assetType: 2, inventoryType: 2,
-                    transactionId: Guid.NewGuid(), nextOwnerMask: 0x7FFFFFFF, inventorySubtype: 0, cancellationToken: token);
+                var item = await client.Inventory.CreateItemAsync(
+                    folder.Id,
+                    name,
+                    string.Empty,
+                    assetType: 2,
+                    inventoryType: 2,
+                    transactionId: Guid.NewGuid(),
+                    nextOwnerMask: 0x7FFFFFFF,
+                    inventorySubtype: 0,
+                    cancellationToken: token);
                 created = item.Id;
                 var notification = await ReadAsync(notifyReader, update => update.ItemId == item.Id, TimeSpan.FromSeconds(20), token);
                 // The legacy notification schedules the viewer's AIS item fetch; its typed event carries the
@@ -285,8 +290,7 @@ namespace LibFopSLop.LiveTests.Features
                 }
 
                 var renamed = name + " moved";
-                await client.Inventory.MoveItemsAsync(
-                    [new InventoryMovedItem(item.Id, folder.Id, renamed)], stamp: true, token);
+                await client.Inventory.MoveItemsAsync([new InventoryMovedItem(item.Id, folder.Id, renamed)], stamp: true, token);
                 InventoryItemDetails? afterMove = null;
                 using (var moveDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
@@ -345,8 +349,7 @@ namespace LibFopSLop.LiveTests.Features
             }
         }
 
-        private static async Task<T> ReadAsync<T>(System.Collections.Generic.IAsyncEnumerator<T> reader,
-            Func<T, bool> matches, TimeSpan window, CancellationToken token)
+        private static async Task<T> ReadAsync<T>(System.Collections.Generic.IAsyncEnumerator<T> reader, Func<T, bool> matches, TimeSpan window, CancellationToken token)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(window);

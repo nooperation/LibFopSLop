@@ -4,12 +4,40 @@ using System.Text;
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>Read-only parcel fields from ParcelProperties (High 23); buy/manage flows are excluded.</summary>
-    public sealed record SimParcelProperties(int RequestResult, int SequenceId, int LocalId, Guid OwnerId, bool IsGroupOwned,
-        Guid GroupId, int Area, uint ParcelFlags, int SalePrice, string Name, string Description, string MusicUrl,
-        string MediaUrl, Guid MediaId, int PassPrice, float PassHours, byte Category, int ClaimPrice, int RentPrice,
-        int OtherCleanTime, int MaxPrims, int TotalPrims, int OwnerPrims, int GroupPrims, int OtherPrims,
-        float PrimBonus, byte LandingType, bool RegionPushOverride, bool DenyAnonymous, bool DenyIdentified,
-        bool DenyTransacted, bool AllowAccessOverride, byte Status)
+    public sealed record SimParcelProperties(
+        int RequestResult,
+        int SequenceId,
+        int LocalId,
+        Guid OwnerId,
+        bool IsGroupOwned,
+        Guid GroupId,
+        int Area,
+        uint ParcelFlags,
+        int SalePrice,
+        string Name,
+        string Description,
+        string MusicUrl,
+        string MediaUrl,
+        Guid MediaId,
+        int PassPrice,
+        float PassHours,
+        byte Category,
+        int ClaimPrice,
+        int RentPrice,
+        int OtherCleanTime,
+        int MaxPrims,
+        int TotalPrims,
+        int OwnerPrims,
+        int GroupPrims,
+        int OtherPrims,
+        float PrimBonus,
+        byte LandingType,
+        bool RegionPushOverride,
+        bool DenyAnonymous,
+        bool DenyIdentified,
+        bool DenyTransacted,
+        bool AllowAccessOverride,
+        byte Status)
     {
         public bool AllowsFly => (ParcelFlags & (1u << 0)) != 0;
         public bool AllowsOtherScripts => (ParcelFlags & (1u << 1)) != 0;
@@ -103,8 +131,7 @@ namespace LibFopSLop.Protocol.Wire
     public sealed record SimParcelDwell(int LocalId, Guid ParcelId, float Dwell);
 
     /// <summary>Parcel media fields from ParcelMediaUpdate; the extended fields are empty when the block is absent.</summary>
-    public sealed record SimParcelMedia(string Url, Guid MediaId, byte AutoScale, string MediaType, string Description,
-        int Width, int Height, byte Loop);
+    public sealed record SimParcelMedia(string Url, Guid MediaId, byte AutoScale, string MediaType, string Description, int Width, int Height, byte Loop);
 
     /// <summary>ParcelMediaCommandMessage: raw command bits and the time argument.</summary>
     public sealed record SimParcelMediaCommand(uint Flags, uint Command, float Time);
@@ -125,8 +152,7 @@ namespace LibFopSLop.Protocol.Wire
         public const string LegacyParcelMediaType = "video/vnd.secondlife.qt.legacy";
         public const string LegacyParcelMediaDescription = "No Description available without Server Upgrade";
 
-        internal static byte[] ParcelPropertiesRequest(Guid agent, Guid session, int sequenceId, float west, float south,
-            float east, float north, bool snapSelection)
+        internal static byte[] ParcelPropertiesRequest(Guid agent, Guid session, int sequenceId, float west, float south, float east, float north, bool snapSelection)
         {
             var body = AgentBody(agent, session, sizeof(int) + 4 * sizeof(float) + sizeof(byte));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
@@ -166,8 +192,7 @@ namespace LibFopSLop.Protocol.Wire
         /// because the viewer tests its 1200-byte send total before adding the next 24-byte row, and one null
         /// placeholder row with Sections=0 for an empty list.
         /// </summary>
-        internal static IReadOnlyList<byte[]> ParcelAccessListUpdate(Guid agent, Guid session, Guid transaction,
-            uint flags, int localId, IReadOnlyList<(Guid Id, int Time, uint Flags)> entries)
+        internal static IReadOnlyList<byte[]> ParcelAccessListUpdate(Guid agent, Guid session, Guid transaction, uint flags, int localId, IReadOnlyList<(Guid Id, int Time, uint Flags)> entries)
         {
             ArgumentNullException.ThrowIfNull(entries);
             const int MaximumSendTotal = 1200;
@@ -199,8 +224,7 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 var rows = placeholder ? 1 : index - start;
-                var body = AgentBody(agent, session,
-                    sizeof(uint) + sizeof(int) + 16 + sizeof(int) + sizeof(int) + BlockCountSize + rows * RowSize);
+                var body = AgentBody(agent, session, sizeof(uint) + sizeof(int) + 16 + sizeof(int) + sizeof(int) + BlockCountSize + rows * RowSize);
                 var writer = new FieldWriter(body.AsSpan(AgentDataSize));
                 writer.UInt32(flags);
                 writer.Int32(localId);
@@ -234,11 +258,13 @@ namespace LibFopSLop.Protocol.Wire
         /// ParcelReturnObjects (Low 199, Zerocoded): the viewer always sends one null TaskID row and an
         /// OwnerIDs block that holds the supplied owners for RT_LIST or a single null row otherwise.
         /// </summary>
-        internal static byte[] ParcelReturnObjects(Guid agent, Guid session, int localId, uint returnType,
-            IReadOnlyList<Guid>? ownerIds)
+        internal static byte[] ParcelReturnObjects(Guid agent, Guid session, int localId, uint returnType, IReadOnlyList<Guid>? ownerIds)
         {
             var owners = ownerIds is { Count: > 0 } ? ownerIds : [Guid.Empty];
-            var body = AgentBody(agent, session, sizeof(int) + sizeof(uint)
+            var body = AgentBody(
+                agent,
+                session,
+                sizeof(int) + sizeof(uint)
                 + BlockCountSize + GuidSize + BlockCountSize + owners.Count * GuidSize);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Int32(localId);
@@ -258,8 +284,7 @@ namespace LibFopSLop.Protocol.Wire
         /// ParcelSelectObjects (Low 202, Zerocoded): highlights objects by owner relation or by the supplied
         /// ids; an empty list still sends the viewer's single null ReturnID row.
         /// </summary>
-        internal static byte[] ParcelSelectObjects(Guid agent, Guid session, int localId, uint returnType,
-            IReadOnlyList<Guid>? returnIds)
+        internal static byte[] ParcelSelectObjects(Guid agent, Guid session, int localId, uint returnType, IReadOnlyList<Guid>? returnIds)
         {
             var ids = returnIds is { Count: > 0 } ? returnIds : [Guid.Empty];
             var body = AgentBody(agent, session, sizeof(int) + sizeof(uint) + BlockCountSize + ids.Count * GuidSize);
@@ -326,10 +351,24 @@ namespace LibFopSLop.Protocol.Wire
         /// ModifyLand (Low 124, Zerocoded): AgentData, ModifyBlock(action, deprecated brush index, seconds,
         /// height), one ParcelData row and one ModifyBlockExtended row with the exact brush size.
         /// </summary>
-        internal static byte[] ModifyLand(Guid agent, Guid session, byte action, byte brushIndex, float seconds,
-            float height, int localId, float west, float south, float east, float north, float brushSize)
+        internal static byte[] ModifyLand(
+            Guid agent,
+            Guid session,
+            byte action,
+            byte brushIndex,
+            float seconds,
+            float height,
+            int localId,
+            float west,
+            float south,
+            float east,
+            float north,
+            float brushSize)
         {
-            var body = AgentBody(agent, session, 2 * sizeof(byte) + 2 * sizeof(float)
+            var body = AgentBody(
+                agent,
+                session,
+                2 * sizeof(byte) + 2 * sizeof(float)
                 + BlockCountSize + sizeof(int) + 4 * sizeof(float)
                 + BlockCountSize + sizeof(float));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
@@ -364,7 +403,10 @@ namespace LibFopSLop.Protocol.Wire
             var descSize = StringPayloadSize(parcel.Description, terminateEmpty: true);
             var musicSize = StringPayloadSize(parcel.MusicUrl, terminateEmpty: true);
             var mediaSize = StringPayloadSize(parcel.MediaUrl, terminateEmpty: true);
-            var body = AgentBody(agent, session, 4 * sizeof(int)
+            var body = AgentBody(
+                agent,
+                session,
+                4 * sizeof(int)
                 + nameSize + descSize + musicSize + mediaSize + 4 * sizeof(byte)
                 + GuidSize + sizeof(byte) + GuidSize + sizeof(int) + sizeof(float) + sizeof(byte)
                 + GuidSize + GuidSize + VectorSize + VectorSize + sizeof(byte));
@@ -418,8 +460,7 @@ namespace LibFopSLop.Protocol.Wire
         /// ParcelClaim (Low 209, Zerocoded): AgentData, Data(GroupID, IsGroupOwned, Final) and one
         /// ParcelData rectangle row. The viewer always sets Final so an escrow buy is never attempted.
         /// </summary>
-        internal static byte[] ParcelClaim(Guid agent, Guid session, Guid groupId, bool isGroupOwned,
-            float west, float south, float east, float north)
+        internal static byte[] ParcelClaim(Guid agent, Guid session, Guid groupId, bool isGroupOwned, float west, float south, float east, float north)
         {
             var body = AgentBody(agent, session, GuidSize + 2 * sizeof(byte) + BlockCountSize + 4 * sizeof(float));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
@@ -438,8 +479,7 @@ namespace LibFopSLop.Protocol.Wire
         /// ParcelBuy (Low 213, Zerocoded): AgentData, Data(GroupID, IsGroupOwned, RemoveContribution,
         /// LocalID, Final) and ParcelData(Price, Area), with Final always true.
         /// </summary>
-        internal static byte[] ParcelBuy(Guid agent, Guid session, Guid groupId, bool isGroupOwned,
-            bool removeContribution, int localId, int price, int area)
+        internal static byte[] ParcelBuy(Guid agent, Guid session, Guid groupId, bool isGroupOwned, bool removeContribution, int localId, int price, int area)
         {
             var body = AgentBody(agent, session, GuidSize + 3 * sizeof(byte) + sizeof(int) + 2 * sizeof(int));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
@@ -540,8 +580,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadParcelObjectOwnersReply(ReadOnlySpan<byte> body,
-            out IReadOnlyList<SimParcelObjectOwner> owners)
+        internal static bool TryReadParcelObjectOwnersReply(ReadOnlySpan<byte> body, out IReadOnlyList<SimParcelObjectOwner> owners)
         {
             owners = Array.Empty<SimParcelObjectOwner>();
             var reader = new FieldReader(body);
@@ -583,8 +622,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadParcelAccessListReply(ReadOnlySpan<byte> body, out Guid agent, out uint flags,
-            out int localId, out SimParcelAccessEntry[] entries)
+        internal static bool TryReadParcelAccessListReply(ReadOnlySpan<byte> body, out Guid agent, out uint flags, out int localId, out SimParcelAccessEntry[] entries)
         {
             agent = Guid.Empty;
             flags = 0;
@@ -731,11 +769,40 @@ namespace LibFopSLop.Protocol.Wire
                 allowEnvironmentOverride = environmentOverride != 0;
             }
 
-            properties = new SimParcelProperties(requestResult, sequenceId, localId, ownerId, isGroupOwned != 0, groupId, area,
-                parcelFlags, salePrice, name, description, musicUrl, mediaUrl, mediaId, passPrice, passHours, category,
-                claimPrice, rentPrice, otherCleanTime, maxPrims, totalPrims, ownerPrims, groupPrims, otherPrims, primBonus,
-                landingType, regionPushOverride != 0, denyAnonymous != 0, denyIdentified != 0, denyTransacted != 0,
-                allowAccess, status)
+            properties = new SimParcelProperties(
+                requestResult,
+                sequenceId,
+                localId,
+                ownerId,
+                isGroupOwned != 0,
+                groupId,
+                area,
+                parcelFlags,
+                salePrice,
+                name,
+                description,
+                musicUrl,
+                mediaUrl,
+                mediaId,
+                passPrice,
+                passHours,
+                category,
+                claimPrice,
+                rentPrice,
+                otherCleanTime,
+                maxPrims,
+                totalPrims,
+                ownerPrims,
+                groupPrims,
+                otherPrims,
+                primBonus,
+                landingType,
+                regionPushOverride != 0,
+                denyAnonymous != 0,
+                denyIdentified != 0,
+                denyTransacted != 0,
+                allowAccess,
+                status)
             {
                 SnapSelection = snapSelection != 0,
                 SelfCount = selfCount,

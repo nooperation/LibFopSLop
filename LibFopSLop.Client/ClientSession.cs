@@ -24,8 +24,7 @@ namespace LibFopSLop.Client
         private readonly ClientEventHub _events;
         private readonly bool _receiveNearbyChat;
         private readonly Func<Guid, bool> _isChatMuted;
-        private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(
-            new UnboundedChannelOptions { SingleReader = true });
+        private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(new UnboundedChannelOptions { SingleReader = true });
         private readonly Channel<Output> _outbox = Channel.CreateBounded<Output>(
             new BoundedChannelOptions(256)
             {
@@ -221,8 +220,7 @@ namespace LibFopSLop.Client
             return SendChatAsync(text, kind, target, conference, channel, false, cancellationToken);
         }
 
-        public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, int channel, bool offline,
-            CancellationToken cancellationToken)
+        public Task SendChatAsync(string text, NearbyChatKind kind, Guid target, bool conference, int channel, bool offline, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _queuedChat) > ChatLimit)
             {
@@ -230,8 +228,7 @@ namespace LibFopSLop.Client
                 throw new InvalidOperationException("The chat queue is full.");
             }
 
-            var request = new SendChat(text, kind, target, conference, channel, cancellationToken,
-                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { Offline = offline };
+            var request = new SendChat(text, kind, target, conference, channel, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { Offline = offline };
             if (!_inbox.Writer.TryWrite(request))
             {
                 Interlocked.Decrement(ref _queuedChat);
@@ -243,8 +240,7 @@ namespace LibFopSLop.Client
 
         private async Task<LogoutOutcome> RunAsync(string username, LoginCredential credential, string start)
         {
-            using var cancellation = _connectCancellation.Register(
-                () => _inbox.Writer.TryWrite(new CancelConnect()));
+            using var cancellation = _connectCancellation.Register(() => _inbox.Writer.TryWrite(new CancelConnect()));
 
             Publish(ConnectionStage.Authenticating);
             var token = _stopToken;
@@ -553,16 +549,14 @@ namespace LibFopSLop.Client
                 {
                     if (!_logoutReply && packet.Message == MessageId.LogoutReply)
                     {
-                        if (!SimMessages.TryReadLogoutReply(packet.Body, out var logoutAgent, out var logoutSession,
-                            out var logoutItems))
+                        if (!SimMessages.TryReadLogoutReply(packet.Body, out var logoutAgent, out var logoutSession, out var logoutItems))
                         {
                             _invalidLogoutReplies++;
                             return;
                         }
 
                         _logoutReply = true;
-                        _events.TryWrite(new LogoutReplyReceivedEvent(logoutAgent, logoutSession,
-                            logoutAgent == login.Agent && logoutSession == login.Session, logoutItems));
+                        _events.TryWrite(new LogoutReplyReceivedEvent(logoutAgent, logoutSession, logoutAgent == login.Agent && logoutSession == login.Session, logoutItems));
                         _circuit.FlushAcks();
                         DrainOutput();
                         if (!_outbox.Writer.TryWrite(new Output(null)))
@@ -833,8 +827,7 @@ namespace LibFopSLop.Client
                 case MessageId.Error when _circuitConfirmed == true:
                     if (SimMessages.TryReadError(packet.Body, login.Agent, out var simulatorError) == true)
                     {
-                        _events.TryWrite(new SimulatorErrorEvent(simulatorError.Code, simulatorError.Token, simulatorError.Id,
-                            simulatorError.System, simulatorError.Message, simulatorError.Data));
+                        _events.TryWrite(new SimulatorErrorEvent(simulatorError.Code, simulatorError.Token, simulatorError.Id, simulatorError.System, simulatorError.Message, simulatorError.Data));
                     }
 
                     break;
@@ -1000,8 +993,7 @@ namespace LibFopSLop.Client
             // The viewer requests its full group/agent data and current balance once region entry completes.
             _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
             // The viewer doubles the reliable retry budget for the status-bar balance request (llstatusbar.cpp:450-452).
-            _circuit.Send(MessageId.MoneyBalanceRequest, SimMessages.RequestMoneyBalance(login.Agent, login.Session), true, true, Now,
-                maxRetries: 6);
+            _circuit.Send(MessageId.MoneyBalanceRequest, SimMessages.RequestMoneyBalance(login.Agent, login.Session), true, true, Now, maxRetries: 6);
             _circuit.Send(MessageId.AgentIsNowWearing, SimMessages.AgentIsNowWearing(login.Agent, login.Session), true, true, Now);
             DrainOutput();
             if (_outcome is not null)
@@ -1144,17 +1136,19 @@ namespace LibFopSLop.Client
             {
                 // The nearby-chat UI starts the talk/whisper/shout or typing animation before sending the row
                 // (llfloaterimnearbychat.cpp:813-832, llagent.cpp:2167-2206).
-                _objectPackets.Add(_circuit.Send(MessageId.AgentAnimation,
-                    SimMessages.SetAnimation(login.Agent, login.Session, animation, animate), true, false, Now));
+                _objectPackets.Add(_circuit.Send(MessageId.AgentAnimation, SimMessages.SetAnimation(login.Agent, login.Session, animation, animate), true, false, Now));
             }
 
             var sequence = request.Target == Guid.Empty
                 ? request.Channel < 0
                     // ChatFromViewer cannot carry a negative channel. The chat bar sends ScriptDialogReply instead,
                     // addressed to the agent with button index zero (llfloaterimnearbychat.cpp:975-990).
-                    ? _circuit.Send(MessageId.ScriptDialogReply,
+                    ? _circuit.Send(
+                        MessageId.ScriptDialogReply,
                         SimMessages.ReplyScriptDialog(login.Agent, login.Session, login.Agent, request.Channel, 0, ClampScriptDialogLabel(request.Text)),
-                        true, true, Now)
+                        true,
+                        true,
+                        Now)
                     : _circuit.Send(MessageId.ChatFromViewer, SimMessages.Chat(login.Agent, login.Session, request.Text, (byte)request.Kind, request.Channel), true, true, Now)
                 : SendInstantMessage(request, login);
             if (sequence is null)
@@ -1346,9 +1340,17 @@ namespace LibFopSLop.Client
                 return null;
             }
 
-            return new CircuitObservations(_datagramsReceived, _circuitConfirmed, _handshake.HasValue,
-                _handshakeConfirmed, _movementRequestAcknowledged, _movement.HasValue, _invalidHandshakes,
-                _invalidMovementReplies, _mismatchedMovementReplies, _invalidLogoutReplies)
+            return new CircuitObservations(
+                _datagramsReceived,
+                _circuitConfirmed,
+                _handshake.HasValue,
+                _handshakeConfirmed,
+                _movementRequestAcknowledged,
+                _movement.HasValue,
+                _invalidHandshakes,
+                _invalidMovementReplies,
+                _mismatchedMovementReplies,
+                _invalidLogoutReplies)
             {
                 MalformedDatagrams = _malformedDatagrams,
                 DuplicateDatagrams = _duplicateDatagrams,
@@ -1513,8 +1515,7 @@ namespace LibFopSLop.Client
         private abstract record Input;
         private sealed record LoggedIn(LoginData Login) : Input;
         private sealed record SeedGranted(RegionCapabilities? Capabilities, AgentPreferences? SavedAgentPreferences) : Input;
-        private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null,
-            HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
+        private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null, HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
         private sealed record CancelConnect : Input;
         private sealed record Disconnect : Input;
         private sealed record Incoming(byte[] Datagram, IDatagramTransport Transport, TaskCompletionSource Consumed) : Input;
@@ -1522,18 +1523,11 @@ namespace LibFopSLop.Client
         private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record SendRawToNeighbor(ulong RegionHandle, MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
-        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel,
-            CancellationToken Token, TaskCompletionSource Completion) : Input
+        private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel, CancellationToken Token, TaskCompletionSource Completion) : Input
         {
             public bool Offline { get; init; }
         }
-        private sealed record ChangeMotion(
-            MotionCommand Command,
-            MovementControls Controls,
-            TimeSpan? Duration,
-            bool Enabled,
-            CancellationToken Token,
-            TaskCompletionSource Completion) : Input
+        private sealed record ChangeMotion(MotionCommand Command, MovementControls Controls, TimeSpan? Duration, bool Enabled, CancellationToken Token, TaskCompletionSource Completion) : Input
         {
             public System.Numerics.Vector3 Target { get; init; }
             public System.Numerics.Quaternion TargetRotation { get; init; }

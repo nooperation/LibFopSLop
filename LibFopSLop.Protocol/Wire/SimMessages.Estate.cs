@@ -1,8 +1,7 @@
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One EstateOwnerMessage command or reply: method, invoice and variable parameters.</summary>
-    public sealed record SimEstateOwnerMessage(Guid AgentId, Guid SessionId, Guid TransactionId, string Method,
-        Guid Invoice, IReadOnlyList<string> Parameters);
+    public sealed record SimEstateOwnerMessage(Guid AgentId, Guid SessionId, Guid TransactionId, string Method, Guid Invoice, IReadOnlyList<string> Parameters);
 
     public static partial class SimMessages
     {
@@ -11,8 +10,7 @@ namespace LibFopSLop.Protocol.Wire
         /// invoice) and a ParamList block. The viewer sends one empty Parameter row when the list is empty
         /// (llfloaterregioninfo.cpp:855-886).
         /// </summary>
-        internal static byte[] EstateOwnerMessage(Guid agent, Guid session, string method, Guid invoice,
-            IReadOnlyList<string> parameters)
+        internal static byte[] EstateOwnerMessage(Guid agent, Guid session, string method, Guid invoice, IReadOnlyList<string> parameters)
         {
             ArgumentNullException.ThrowIfNull(parameters);
             var rows = parameters.Count == 0 ? new[] { string.Empty } : parameters;
@@ -62,8 +60,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            message = new SimEstateOwnerMessage(agent, session, transaction, method, invoice,
-                parameters.AsReadOnly());
+            message = new SimEstateOwnerMessage(agent, session, transaction, method, invoice, parameters.AsReadOnly());
             return true;
         }
     }

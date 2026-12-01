@@ -123,8 +123,7 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        internal readonly record struct SimGroupMembershipRow(Guid GroupId, ulong Powers, bool AcceptNotices, Guid InsigniaId,
-            int Contribution, string Name);
+        internal readonly record struct SimGroupMembershipRow(Guid GroupId, ulong Powers, bool AcceptNotices, Guid InsigniaId, int Contribution, string Name);
 
         /// <summary>
         /// Reads the deprecated UDP AgentGroupDataUpdate rows the viewer still registers (llagent.cpp:3673-3715,
@@ -173,8 +172,17 @@ namespace LibFopSLop.Protocol.Wire
                 && reader.TryGuid(out group) == true && reader.AtEnd == true;
         }
 
-        internal static byte[] CreateGroupRequest(Guid agent, Guid session, string name, string charter,
-            bool showInList, Guid insignia, int membershipFee, bool openEnrollment, bool allowPublish, bool maturePublish)
+        internal static byte[] CreateGroupRequest(
+            Guid agent,
+            Guid session,
+            string name,
+            string charter,
+            bool showInList,
+            Guid insignia,
+            int membershipFee,
+            bool openEnrollment,
+            bool allowPublish,
+            bool maturePublish)
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(charter);
@@ -185,7 +193,10 @@ namespace LibFopSLop.Protocol.Wire
                 throw new ArgumentException("The group name or charter exceeds its wire field.");
             }
 
-            var body = AgentBody(agent, session, sizeof(byte) + nameSize + sizeof(ushort) + charterSize + sizeof(byte)
+            var body = AgentBody(
+                agent,
+                session,
+                sizeof(byte) + nameSize + sizeof(ushort) + charterSize + sizeof(byte)
                 + GuidSize + sizeof(int) + 3 * sizeof(byte));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.String8(name, terminateEmpty: true);
@@ -249,8 +260,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadGroupMembersReply(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request,
-            out int total, out IReadOnlyList<SimGroupMember> members)
+        internal static bool TryReadGroupMembersReply(ReadOnlySpan<byte> body, Guid agent, Guid group, Guid request, out int total, out IReadOnlyList<SimGroupMember> members)
         {
             total = 0;
             members = Array.Empty<SimGroupMember>();

@@ -1,15 +1,6 @@
 namespace LibFopSLop.Protocol.Wire
 {
-    public sealed record SimScriptDialog(
-        Guid ObjectId,
-        string FirstName,
-        string LastName,
-        string ObjectName,
-        string Message,
-        int Channel,
-        Guid ImageId,
-        string[] Buttons,
-        Guid[] OwnerIds)
+    public sealed record SimScriptDialog(Guid ObjectId, string FirstName, string LastName, string ObjectName, string Message, int Channel, Guid ImageId, string[] Buttons, Guid[] OwnerIds)
     {
         public override string ToString()
         {

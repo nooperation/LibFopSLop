@@ -5,8 +5,7 @@ namespace LibFopSLop.LiveTests.Features
 {
     internal static class TaskInventoryCopyChecks
     {
-        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token,
-            Func<InventoryItem, CancellationToken, Task>? experiment = null)
+        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token, Func<InventoryItem, CancellationToken, Task>? experiment = null)
         {
             var script = await ObjectScriptChecks.RunAsync(owner, objectId, token);
             var itemId = script.Details.Item.Id;

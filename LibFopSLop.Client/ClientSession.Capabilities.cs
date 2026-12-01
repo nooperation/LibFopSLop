@@ -10,8 +10,7 @@ namespace LibFopSLop.Client
 
     public sealed record CapabilityRefreshFailedEvent(string Code, int? HttpStatus = null) : ClientEvent;
 
-    public sealed record EventQueueDiagnosticEvent(string Code, int? HttpStatus = null,
-        HttpRequestError? RequestError = null, int? Count = null) : ClientEvent;
+    public sealed record EventQueueDiagnosticEvent(string Code, int? HttpStatus = null, HttpRequestError? RequestError = null, int? Count = null) : ClientEvent;
 
     public sealed record SimulatorEvent(SimulatorQueueMessage Message) : ClientEvent;
 
@@ -80,8 +79,7 @@ namespace LibFopSLop.Client
             {
                 try
                 {
-                    var features = await WithCapabilityRefreshAsync(context,
-                        (grants, ct) => http.GetSimulatorFeaturesAsync(grants, ct), context.Token).ConfigureAwait(false);
+                    var features = await WithCapabilityRefreshAsync(context, (grants, ct) => http.GetSimulatorFeaturesAsync(grants, ct), context.Token).ConfigureAwait(false);
                     _simulatorFeatures = features;
                     _events.TryWrite(new SimulatorFeaturesReceivedEvent(features));
                     ready.TrySetResult(features);
@@ -134,8 +132,7 @@ namespace LibFopSLop.Client
             return error.Code == GridErrorCode.HttpFailure && error.HttpStatus is 404 or 410;
         }
 
-        private async Task<T> WithCapabilityRefreshAsync<T>(RegionContext context, Func<RegionCapabilities, CancellationToken, Task<T>> action,
-            CancellationToken token, bool refreshOnExpired = true)
+        private async Task<T> WithCapabilityRefreshAsync<T>(RegionContext context, Func<RegionCapabilities, CancellationToken, Task<T>> action, CancellationToken token, bool refreshOnExpired = true)
         {
             var generation = Interlocked.Read(ref _capabilityGeneration);
             try
@@ -200,8 +197,7 @@ namespace LibFopSLop.Client
         /// <summary>Wakes callers waiting for a region capability context to appear or disappear.</summary>
         private void SignalRegionContextChanged()
         {
-            Interlocked.Exchange(ref _regionContextChanged,
-                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+            Interlocked.Exchange(ref _regionContextChanged, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
         }
 
         private void StartCapabilities(Movement movement)

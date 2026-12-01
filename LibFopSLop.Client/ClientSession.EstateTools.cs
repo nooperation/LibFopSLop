@@ -7,12 +7,29 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Client
 {
     /// <summary>The estate as published by the EstateOwnerMessage "estateupdateinfo" reply (llestateinfomodel.cpp:94-110).</summary>
-    public sealed record EstateInfo(string Name, Guid OwnerId, uint EstateId, uint Flags, float SunHour,
-        uint ParentEstateId, Guid CovenantId, long CovenantTimestamp, bool SendToAgentOnly, string AbuseEmail);
+    public sealed record EstateInfo(
+        string Name,
+        Guid OwnerId,
+        uint EstateId,
+        uint Flags,
+        float SunHour,
+        uint ParentEstateId,
+        Guid CovenantId,
+        long CovenantTimestamp,
+        bool SendToAgentOnly,
+        string AbuseEmail);
 
     /// <summary>The region settings the viewer's General tab sends with EstateOwnerMessage "setregioninfo".</summary>
-    public sealed record RegionInfoUpdate(bool BlockTerraform, bool BlockFly, bool AllowDamage, bool AllowLandResale,
-        float AgentLimit, float ObjectBonus, int SimAccess, bool RestrictPushObject, bool AllowParcelChanges)
+    public sealed record RegionInfoUpdate(
+        bool BlockTerraform,
+        bool BlockFly,
+        bool AllowDamage,
+        bool AllowLandResale,
+        float AgentLimit,
+        float ObjectBonus,
+        int SimAccess,
+        bool RestrictPushObject,
+        bool AllowParcelChanges)
     {
         /// <summary>Only sent by the DispatchRegionInfo capability path; the UDP setregioninfo body omits it.</summary>
         public bool BlockFlyOver { get; init; }
@@ -69,9 +86,7 @@ namespace LibFopSLop.Client
     public sealed record EstateBannedAgent(Guid Id, string LastLoginDate, string BanDate, Guid BanningId);
 
     /// <summary>The estate's allowed/banned residents, allowed groups and managers (EstateAccess capability).</summary>
-    public sealed record EstateAccessLists(IReadOnlyList<Guid> AllowedAgents,
-        IReadOnlyList<EstateBannedAgent> BannedAgents, IReadOnlyList<Guid> AllowedGroups,
-        IReadOnlyList<Guid> Managers);
+    public sealed record EstateAccessLists(IReadOnlyList<Guid> AllowedAgents, IReadOnlyList<EstateBannedAgent> BannedAgents, IReadOnlyList<Guid> AllowedGroups, IReadOnlyList<Guid> Managers);
 
     /// <summary>
     /// A region restart schedule from the RegionSchedule capability. Daily schedules have no day mask; weekly
@@ -144,8 +159,7 @@ namespace LibFopSLop.Client
         /// EstateChangeInfo capability when granted, otherwise sends the dataserver fallback with the estate name,
         /// decimal flags and the fixed-sun hour scaled by 1024.
         /// </summary>
-        internal async Task SetEstateInfoAsync(ulong regionHandle, string name, uint flags, float sunHour,
-            CancellationToken token)
+        internal async Task SetEstateInfoAsync(ulong regionHandle, string name, uint flags, float sunHour, CancellationToken token)
         {
             if (name is null)
             {
@@ -174,8 +188,7 @@ namespace LibFopSLop.Client
                     ["invoice"] = new LlsdXml.Scalar<Guid>(Guid.NewGuid()),
                 };
                 var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
-                var response = await SendCapabilityAsync("EstateChangeInfo", HttpMethod.Post, token, bytes,
-                    LlsdXml.MediaType, null).ConfigureAwait(false);
+                var response = await SendCapabilityAsync("EstateChangeInfo", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
                 if (response.Status is < 200 or >= 300)
                 {
                     throw new EstateException("EstateInfoRejected");
@@ -223,8 +236,7 @@ namespace LibFopSLop.Client
                     ["block_parcel_search"] = new LlsdXml.Scalar<bool>(update.BlockParcelSearch),
                 };
                 var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
-                var response = await SendCapabilityAsync("DispatchRegionInfo", HttpMethod.Post, token, bytes,
-                    LlsdXml.MediaType, null).ConfigureAwait(false);
+                var response = await SendCapabilityAsync("DispatchRegionInfo", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
                 if (response.Status is < 200 or >= 300)
                 {
                     throw new EstateException("RegionInfoRejected");
@@ -250,8 +262,7 @@ namespace LibFopSLop.Client
                 .ConfigureAwait(false);
         }
 
-        internal Task SetRegionDebugAsync(ulong regionHandle, bool disableScripts, bool disableCollisions,
-            bool disablePhysics, CancellationToken token)
+        internal Task SetRegionDebugAsync(ulong regionHandle, bool disableScripts, bool disableCollisions, bool disablePhysics, CancellationToken token)
         {
             var parameters = new[]
             {
@@ -287,12 +298,10 @@ namespace LibFopSLop.Client
         internal async Task TeleportHomeAllUsersAsync(ulong regionHandle, CancellationToken token)
         {
             var login = _login ?? throw new InvalidOperationException("Teleporting residents home requires a ready session.");
-            await SendEstateCommandAsync(regionHandle, "teleporthomeallusers", Guid.NewGuid(),
-                [login.Agent.ToString("D")], token).ConfigureAwait(false);
+            await SendEstateCommandAsync(regionHandle, "teleporthomeallusers", Guid.NewGuid(), [login.Agent.ToString("D")], token).ConfigureAwait(false);
         }
 
-        internal async Task SendSimulatorMessageAsync(ulong regionHandle, string text, string? senderName,
-            CancellationToken token)
+        internal async Task SendSimulatorMessageAsync(ulong regionHandle, string text, string? senderName, CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(text);
             var login = _login ?? throw new InvalidOperationException("Messaging the region requires a ready session.");
@@ -309,8 +318,7 @@ namespace LibFopSLop.Client
                 .ConfigureAwait(false);
         }
 
-        internal async Task SendEstateMessageAsync(ulong regionHandle, string text, string? senderName,
-            CancellationToken token)
+        internal async Task SendEstateMessageAsync(ulong regionHandle, string text, string? senderName, CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(text);
             var name = await ResolveOwnNameAsync(senderName, token).ConfigureAwait(false);
@@ -318,8 +326,7 @@ namespace LibFopSLop.Client
                 .ConfigureAwait(false);
         }
 
-        internal async Task SetEstateAccessAsync(ulong regionHandle, EstateAccessChange change, Guid targetId,
-            CancellationToken token)
+        internal async Task SetEstateAccessAsync(ulong regionHandle, EstateAccessChange change, Guid targetId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(targetId, Guid.Empty);
             var login = _login ?? throw new InvalidOperationException("Changing estate access requires a ready session.");
@@ -333,8 +340,7 @@ namespace LibFopSLop.Client
                 .ConfigureAwait(false);
         }
 
-        internal async Task SetEstateExperienceAsync(ulong regionHandle, EstateExperienceChange change, Guid experienceId,
-            CancellationToken token)
+        internal async Task SetEstateExperienceAsync(ulong regionHandle, EstateExperienceChange change, Guid experienceId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(experienceId, Guid.Empty);
             var login = _login ?? throw new InvalidOperationException("Changing estate experiences requires a ready session.");
@@ -350,12 +356,10 @@ namespace LibFopSLop.Client
 
         internal Task SetEstateCovenantAsync(ulong regionHandle, Guid covenantId, CancellationToken token)
         {
-            return SendEstateCommandAsync(regionHandle, "estatechangecovenantid", Guid.NewGuid(),
-                [covenantId.ToString("D")], token);
+            return SendEstateCommandAsync(regionHandle, "estatechangecovenantid", Guid.NewGuid(), [covenantId.ToString("D")], token);
         }
 
-        internal Task ReturnEstateObjectsAsync(ulong regionHandle, EstateObjectReturnFlags flags, Guid ownerId,
-            CancellationToken token)
+        internal Task ReturnEstateObjectsAsync(ulong regionHandle, EstateObjectReturnFlags flags, Guid ownerId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(ownerId, Guid.Empty);
             var parameters = new[]
@@ -381,8 +385,7 @@ namespace LibFopSLop.Client
             return SendEstateCommandAsync(regionHandle, "terrain", Guid.NewGuid(), ["bake"], token);
         }
 
-        internal Task SendTerrainTextureDetailAsync(ulong regionHandle, IReadOnlyList<(int Index, Guid AssetId)> textures,
-            CancellationToken token)
+        internal Task SendTerrainTextureDetailAsync(ulong regionHandle, IReadOnlyList<(int Index, Guid AssetId)> textures, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(textures);
             var parameters = textures
@@ -391,12 +394,12 @@ namespace LibFopSLop.Client
             return SendEstateCommandAsync(regionHandle, "texturedetail", Guid.NewGuid(), parameters, token);
         }
 
-        internal Task SendTerrainTextureHeightsAsync(ulong regionHandle,
-            IReadOnlyList<(int Corner, float Start, float Range)> heights, CancellationToken token)
+        internal Task SendTerrainTextureHeightsAsync(ulong regionHandle, IReadOnlyList<(int Corner, float Start, float Range)> heights, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(heights);
             var parameters = heights
-                .Select(height => string.Join(" ",
+                .Select(height => string.Join(
+                    " ",
                     height.Corner.ToString(CultureInfo.InvariantCulture),
                     height.Start.ToString("F6", CultureInfo.InvariantCulture),
                     height.Range.ToString("F6", CultureInfo.InvariantCulture)))
@@ -476,8 +479,7 @@ namespace LibFopSLop.Client
                     continue;
                 }
 
-                banned.Add(new EstateBannedAgent(id, ReadScalarString(entry, "last_login_date"),
-                    ReadScalarString(entry, "ban_date"), ReadUuid(entry, "banning_id")));
+                banned.Add(new EstateBannedAgent(id, ReadScalarString(entry, "last_login_date"), ReadScalarString(entry, "ban_date"), ReadUuid(entry, "banning_id")));
             }
 
             return banned.AsReadOnly();
@@ -487,8 +489,7 @@ namespace LibFopSLop.Client
         /// GETs the region restart schedule (llfloaterregionrestartschedule.cpp:264-365). A response without a
         /// "restart" map means no schedule is set; type "W" is weekly with an SMTWRFA day mask, anything else is daily.
         /// </summary>
-        internal async Task<RegionRestartSchedule?> GetRegionRestartScheduleAsync(ulong regionHandle,
-            CancellationToken token)
+        internal async Task<RegionRestartSchedule?> GetRegionRestartScheduleAsync(ulong regionHandle, CancellationToken token)
         {
             RequireEstatePermission(regionHandle);
             var reply = await SendCapabilityAsync("RegionSchedule", HttpMethod.Get, token, null, null, null)
@@ -508,8 +509,7 @@ namespace LibFopSLop.Client
             var time = restart.Entries.GetValueOrDefault("time") switch
             {
                 LlsdXml.Scalar<int> number => number.Data,
-                LlsdXml.Scalar<string> text when int.TryParse(text.Data, NumberStyles.Integer,
-                    CultureInfo.InvariantCulture, out var parsed) == true => parsed,
+                LlsdXml.Scalar<string> text when int.TryParse(text.Data, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) == true => parsed,
                 _ => 0,
             };
             return new RegionRestartSchedule(string.Equals(type, "W", StringComparison.Ordinal) == false, days, time);
@@ -520,14 +520,12 @@ namespace LibFopSLop.Client
         /// type "D" without a mask; fewer days use type "W" with the uppercase SMTWRFA letters; an empty mask clears
         /// the schedule. Time is seconds after UTC midnight.
         /// </summary>
-        internal async Task SetRegionRestartScheduleAsync(ulong regionHandle, RegionRestartSchedule schedule,
-            CancellationToken token)
+        internal async Task SetRegionRestartScheduleAsync(ulong regionHandle, RegionRestartSchedule schedule, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(schedule);
             if (schedule.TimeSecondsAfterMidnight is < 0 or >= 24 * 60 * 60)
             {
-                throw new ArgumentOutOfRangeException(nameof(schedule), schedule.TimeSecondsAfterMidnight,
-                    "The restart time must be within one day.");
+                throw new ArgumentOutOfRangeException(nameof(schedule), schedule.TimeSecondsAfterMidnight, "The restart time must be within one day.");
             }
 
             var days = (schedule.Days ?? string.Empty).ToUpperInvariant();
@@ -562,8 +560,7 @@ namespace LibFopSLop.Client
                 ["restart"] = new LlsdXml.Map(restartFields),
             });
             var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(body));
-            var response = await SendCapabilityAsync("RegionSchedule", HttpMethod.Post, token, bytes,
-                LlsdXml.MediaType, null).ConfigureAwait(false);
+            var response = await SendCapabilityAsync("RegionSchedule", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
             if (response.Status is < 200 or >= 300)
             {
                 throw new EstateException("RegionScheduleRejected");
@@ -575,8 +572,7 @@ namespace LibFopSLop.Client
         /// (the reply arrives over EventQueueGet as SimConsoleResponse), otherwise the legacy SimConsole capability
         /// whose body is the reply text.
         /// </summary>
-        internal async Task<SimConsoleResult> RunConsoleCommandAsync(ulong regionHandle, string command,
-            CancellationToken token)
+        internal async Task<SimConsoleResult> RunConsoleCommandAsync(ulong regionHandle, string command, CancellationToken token)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(command);
             RequireEstatePermission(regionHandle);
@@ -590,8 +586,7 @@ namespace LibFopSLop.Client
 
             if (_capabilities?.Contains("SimConsole") == true)
             {
-                var reply = await SendCapabilityAsync("SimConsole", HttpMethod.Post, token, bytes, LlsdXml.MediaType,
-                    null).ConfigureAwait(false);
+                var reply = await SendCapabilityAsync("SimConsole", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
                 return new SimConsoleResult(false, ReadConsoleReply(reply));
             }
 
@@ -685,8 +680,7 @@ namespace LibFopSLop.Client
             }
 
             var abuseEmail = parameters.Count > 9 ? parameters[9] : string.Empty;
-            info = new EstateInfo(parameters[0], ownerId, estateId, flags, sunHourScaled / 1024f, parentEstateId,
-                covenantId, covenantTimestamp, sendToAgentOnly, abuseEmail);
+            info = new EstateInfo(parameters[0], ownerId, estateId, flags, sunHourScaled / 1024f, parentEstateId, covenantId, covenantTimestamp, sendToAgentOnly, abuseEmail);
             return true;
         }
     }

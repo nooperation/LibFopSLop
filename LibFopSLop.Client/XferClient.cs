@@ -19,8 +19,7 @@ namespace LibFopSLop.Client
         /// follows a simulator InitiateDownload for a file the caller named (viewermessage.cpp:6758-6769); Cache is
         /// the mute-list and task-inventory path.
         /// </summary>
-        public Task<byte[]> DownloadFileAsync(string fileName, XferPath path = XferPath.Cache,
-            CancellationToken cancellationToken = default)
+        public Task<byte[]> DownloadFileAsync(string fileName, XferPath path = XferPath.Cache, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
             return GetConnectedSession().RequestFileAsync(fileName, path, cancellationToken);

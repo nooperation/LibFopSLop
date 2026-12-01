@@ -1,8 +1,20 @@
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One PlacesReply QueryData row. Price is the parcel sale price and Dwell the parcel dwell score.</summary>
-    public sealed record SimPlaceRow(Guid OwnerId, string Name, string Description, int ActualArea, int BillableArea,
-        byte Flags, float GlobalX, float GlobalY, float GlobalZ, string SimName, Guid SnapshotId, float Dwell, int Price)
+    public sealed record SimPlaceRow(
+        Guid OwnerId,
+        string Name,
+        string Description,
+        int ActualArea,
+        int BillableArea,
+        byte Flags,
+        float GlobalX,
+        float GlobalY,
+        float GlobalZ,
+        string SimName,
+        Guid SnapshotId,
+        float Dwell,
+        int Price)
     {
         public override string ToString()
         {
@@ -25,8 +37,7 @@ namespace LibFopSLop.Protocol.Wire
         /// Builds the legacy PlacesQuery used by the land-holdings panel (null query id) and group land money
         /// (query id = group id), as send_places_query packs it.
         /// </summary>
-        internal static byte[] PlacesQuery(Guid agent, Guid session, Guid queryId, Guid transactionId, string queryText,
-            uint queryFlags, sbyte category, string simName)
+        internal static byte[] PlacesQuery(Guid agent, Guid session, Guid queryId, Guid transactionId, string queryText, uint queryFlags, sbyte category, string simName)
         {
             ArgumentNullException.ThrowIfNull(queryText);
             ArgumentNullException.ThrowIfNull(simName);
@@ -81,8 +92,7 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                rows[index] = new SimPlaceRow(ownerId, name, description, actualArea, billableArea, flags, globalX,
-                    globalY, globalZ, simName, snapshotId, dwell, price);
+                rows[index] = new SimPlaceRow(ownerId, name, description, actualArea, billableArea, flags, globalX, globalY, globalZ, simName, snapshotId, dwell, price);
             }
 
             if (reader.AtEnd == false)

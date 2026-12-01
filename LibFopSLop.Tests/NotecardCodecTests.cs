@@ -25,10 +25,8 @@ namespace LibFopSLop.Tests
             var item = Assert.Single(contents.Items);
             Assert.Equal(new Guid("00000000-0000-0000-0000-000000000001"), item.ItemId);
             Assert.Equal(new Guid("00000000-0000-0000-0000-000000000002"), item.ParentId);
-            Assert.Equal(("notecard", "notecard", "Embedded", "Desc", 0u),
-                (item.AssetType, item.InventoryType, item.Name, item.Description, item.Flags));
-            Assert.Equal("NotecardEmbeddedInventoryUnsupported",
-                Assert.Throws<NotecardFormatException>(() => NotecardCodec.Decode(asset)).Code);
+            Assert.Equal(("notecard", "notecard", "Embedded", "Desc", 0u), (item.AssetType, item.InventoryType, item.Name, item.Description, item.Flags));
+            Assert.Equal("NotecardEmbeddedInventoryUnsupported", Assert.Throws<NotecardFormatException>(() => NotecardCodec.Decode(asset)).Code);
         }
 
         [Fact]
@@ -43,7 +41,8 @@ namespace LibFopSLop.Tests
             var again = NotecardCodec.DecodeContents(NotecardCodec.Encode("changed", contents.Items));
             Assert.Equal("changed", again.Text);
             var rewritten = Assert.Single(again.Items);
-            Assert.Equal((item.ItemId, item.ParentId, item.AssetId, item.Name, item.Description, item.Flags),
+            Assert.Equal(
+                (item.ItemId, item.ParentId, item.AssetId, item.Name, item.Description, item.Flags),
                 (rewritten.ItemId, rewritten.ParentId, rewritten.AssetId, rewritten.Name, rewritten.Description, rewritten.Flags));
             Assert.Equal(item.Raw, rewritten.Raw);
             Assert.Throws<ArgumentException>(() => NotecardCodec.Encode("x", [item with { Raw = [] }]));

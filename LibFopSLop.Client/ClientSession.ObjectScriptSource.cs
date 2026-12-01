@@ -34,8 +34,14 @@ namespace LibFopSLop.Client
             }
 
             const int LslTextAssetType = 10;
-            var parameters = new SimInventoryAssetParameters(_login!.Agent, _login.Session, item.Details.OwnerId ?? _login.Agent,
-                objectId, itemId, item.Details.AssetId ?? Guid.Empty, LslTextAssetType);
+            var parameters = new SimInventoryAssetParameters(
+                _login!.Agent,
+                _login.Session,
+                item.Details.OwnerId ?? _login.Agent,
+                objectId,
+                itemId,
+                item.Details.AssetId ?? Guid.Empty,
+                LslTextAssetType);
             try
             {
                 var asset = await DownloadInventoryAssetAsync(parameters, GridHttp.MaximumScriptSourceBytes, "AbortScriptDownload", token).ConfigureAwait(false);
@@ -73,8 +79,7 @@ namespace LibFopSLop.Client
             var received = false;
             try
             {
-                await QueueInventoryAssetPacketAsync(parameters.ObjectId, MessageId.TransferRequest,
-                    SimMessages.RequestInventoryAsset(transfer.Id, parameters), stop.Token).ConfigureAwait(false);
+                await QueueInventoryAssetPacketAsync(parameters.ObjectId, MessageId.TransferRequest, SimMessages.RequestInventoryAsset(transfer.Id, parameters), stop.Token).ConfigureAwait(false);
                 var asset = await transfer.Completion.WaitAsync(stop.Token).ConfigureAwait(false);
                 received = true;
                 return asset;

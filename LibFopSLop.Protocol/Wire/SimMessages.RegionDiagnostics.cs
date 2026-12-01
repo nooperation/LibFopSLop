@@ -3,9 +3,23 @@ using System.Numerics;
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>RegionInfo (Low 142) core fields from the region/estate floater, read-only.</summary>
-    public sealed record SimRegionInfo(string SimName, uint EstateId, uint ParentEstateId, uint RegionFlags, byte SimAccess,
-        byte MaxAgents, float BillableFactor, float ObjectBonusFactor, float WaterHeight, float TerrainRaiseLimit,
-        float TerrainLowerLimit, int PricePerMetre, int RedirectGridX, int RedirectGridY, bool UseEstateSun, float SunHour)
+    public sealed record SimRegionInfo(
+        string SimName,
+        uint EstateId,
+        uint ParentEstateId,
+        uint RegionFlags,
+        byte SimAccess,
+        byte MaxAgents,
+        float BillableFactor,
+        float ObjectBonusFactor,
+        float WaterHeight,
+        float TerrainRaiseLimit,
+        float TerrainLowerLimit,
+        int PricePerMetre,
+        int RedirectGridX,
+        int RedirectGridY,
+        bool UseEstateSun,
+        float SunHour)
     {
         public string? ProductSku { get; init; }
         public string? ProductName { get; init; }
@@ -38,8 +52,7 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>SimStats (Low 140): periodic region performance counters and object capacity.</summary>
-    public sealed record SimStats(uint RegionX, uint RegionY, uint RegionFlags, uint ObjectCapacity,
-        IReadOnlyDictionary<uint, float> Stats, int? Pid, ulong? RegionFlagsExtended)
+    public sealed record SimStats(uint RegionX, uint RegionY, uint RegionFlags, uint ObjectCapacity, IReadOnlyDictionary<uint, float> Stats, int? Pid, ulong? RegionFlagsExtended)
     {
         public override string ToString()
         {
@@ -48,8 +61,7 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>SimulatorViewerTimeMessage (Low 150): world clock and sun direction.</summary>
-    public sealed record SimWorldTime(ulong UsecSinceStart, uint SecPerDay, uint SecPerYear, Vector3 SunDirection,
-        float SunPhase, Vector3 SunAngularVelocity)
+    public sealed record SimWorldTime(ulong UsecSinceStart, uint SecPerDay, uint SecPerYear, Vector3 SunDirection, float SunPhase, Vector3 SunAngularVelocity)
     {
         public override string ToString()
         {
@@ -93,9 +105,23 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var core = new SimRegionInfo(simName, estateId, parentEstateId, regionFlags, simAccess, maxAgents,
-                billableFactor, objectBonus, waterHeight, terrainRaise, terrainLower, pricePerMetre, redirectX, redirectY,
-                useEstateSun != 0, sunHour);
+            var core = new SimRegionInfo(
+                simName,
+                estateId,
+                parentEstateId,
+                regionFlags,
+                simAccess,
+                maxAgents,
+                billableFactor,
+                objectBonus,
+                waterHeight,
+                terrainRaise,
+                terrainLower,
+                pricePerMetre,
+                redirectX,
+                redirectY,
+                useEstateSun != 0,
+                sunHour);
 
             // Optional trailing blocks are present in template order; each is parsed only if it can be read cleanly.
             var info2 = ReadRegionInfoProduct(ref reader, out var sku, out var name, out var maxAgents32, out var hardMaxAgents, out var hardMaxObjects);
@@ -153,8 +179,9 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        private static bool TryReadRegionInfo5(ref FieldReader reader, out (float WhisperRange, float NormalRange, float ShoutRange,
-            float WhisperOffset, float NormalOffset, float ShoutOffset, uint Flags) chat)
+        private static bool TryReadRegionInfo5(
+            ref FieldReader reader,
+            out (float WhisperRange, float NormalRange, float ShoutRange, float WhisperOffset, float NormalOffset, float ShoutOffset, uint Flags) chat)
         {
             chat = default;
             // RegionInfo5 is a variable block; an absent or truncated block leaves the values null.
@@ -184,8 +211,9 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        private static bool TryReadCombatSettings(ref FieldReader reader, out (uint Flags, byte OnDeath, float DamageThrottle,
-            float RegenerationRate, float InvulnerabilityTime, float DamageLimit) combat)
+        private static bool TryReadCombatSettings(
+            ref FieldReader reader,
+            out (uint Flags, byte OnDeath, float DamageThrottle, float RegenerationRate, float InvulnerabilityTime, float DamageLimit) combat)
         {
             combat = default;
             if (reader.TryBlockCount(out var count) == false || count != 1)
@@ -219,8 +247,7 @@ namespace LibFopSLop.Protocol.Wire
             return peek.TryBlockCount(out var count) == true && count <= 8;
         }
 
-        private static bool ReadRegionInfoProduct(ref FieldReader reader, out string? sku, out string? name, out uint? maxAgents,
-            out uint? hardMaxAgents, out uint? hardMaxObjects)
+        private static bool ReadRegionInfoProduct(ref FieldReader reader, out string? sku, out string? name, out uint? maxAgents, out uint? hardMaxAgents, out uint? hardMaxObjects)
         {
             sku = null;
             name = null;

@@ -14,8 +14,7 @@ namespace LibFopSLop.Client
         /// state=complete with new_asset is success (LLFloaterSimpleSnapshot::uploadImageUploadFile and
         /// post_thumbnail_image_coro, llfloatersimplesnapshot.cpp:49-230). Retries stage 2 up to three times.
         /// </summary>
-        internal async Task<Guid> UploadThumbnailAsync(Guid inventoryId, ReadOnlyMemory<byte> jpeg2000, Guid? taskId,
-            bool isCategory, CancellationToken token)
+        internal async Task<Guid> UploadThumbnailAsync(Guid inventoryId, ReadOnlyMemory<byte> jpeg2000, Guid? taskId, bool isCategory, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryId, Guid.Empty);
             if (jpeg2000.Length == 0)
@@ -50,8 +49,7 @@ namespace LibFopSLop.Client
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
             for (var attempt = 1; attempt <= ThumbnailUploadAttempts; attempt++)
             {
-                var issued = await SendCapabilityAsync("InventoryThumbnailUpload", HttpMethod.Post, token, body,
-                    LlsdXml.MediaType, null).ConfigureAwait(false);
+                var issued = await SendCapabilityAsync("InventoryThumbnailUpload", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
                 var uploader = ReadAssetUploader(issued);
 
                 CapabilityResponse uploaded;

@@ -15,8 +15,7 @@ namespace LibFopSLop.Protocol
     }
 
     /// <summary>One item embedded in a notecard's LLEmbeddedItems block.</summary>
-    public sealed record NotecardEmbeddedItem(Guid ItemId, Guid ParentId, Guid AssetId, string AssetType,
-        string InventoryType, string Name, string Description, uint Flags)
+    public sealed record NotecardEmbeddedItem(Guid ItemId, Guid ParentId, Guid AssetId, string AssetType, string InventoryType, string Name, string Description, uint Flags)
     {
         /// <summary>
         /// The original block from the <c>ext char index</c> line through the item's closing brace. Re-encoding with

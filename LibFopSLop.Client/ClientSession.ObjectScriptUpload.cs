@@ -21,22 +21,18 @@ namespace LibFopSLop.Client
         /// Uploads task-script source with the editor's compile target and associated experience. The result carries the
         /// uploader's compile answer only; observe execution or call GetObjectScriptStateAsync for server state.
         /// </summary>
-        public Task<ObjectScriptCompilationResult> UploadObjectScriptAsync(Guid objectId, Guid itemId, byte[] source, bool running,
-            string target, Guid experience, CancellationToken token)
+        public Task<ObjectScriptCompilationResult> UploadObjectScriptAsync(Guid objectId, Guid itemId, byte[] source, bool running, string target, Guid experience, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(source);
-            return Objects.RunInventoryMutationAsync(objectId, "UploadScript",
-                ct => UploadObjectScriptCoreAsync(objectId, itemId, source, running, target, experience, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "UploadScript", ct => UploadObjectScriptCoreAsync(objectId, itemId, source, running, target, experience, ct), token);
         }
 
-        private async Task<ObjectScriptCompilationResult> UploadObjectScriptCoreAsync(Guid objectId, Guid itemId, byte[] source, bool running,
-            string target, Guid experience, CancellationToken token)
+        private async Task<ObjectScriptCompilationResult> UploadObjectScriptCoreAsync(Guid objectId, Guid itemId, byte[] source, bool running, string target, Guid experience, CancellationToken token)
         {
             await EnsureObjectScriptEditableAsync(objectId, itemId, token, sourceOnly: true).ConfigureAwait(false);
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var uploaded = await _services.CapabilitiesHttp!.UploadTaskScriptAsync(context.Grants, objectId, itemId, running, target,
-                experience, source, regionStop.Token).ConfigureAwait(false);
+            var uploaded = await _services.CapabilitiesHttp!.UploadTaskScriptAsync(context.Grants, objectId, itemId, running, target, experience, source, regionStop.Token).ConfigureAwait(false);
             _events.TryWrite(new ObjectScriptUploadResponseEvent(objectId, itemId, uploaded));
             var result = new ObjectScriptCompilationResult(objectId, itemId, uploaded.AssetId, uploaded.Compiled, uploaded.Errors, null);
             _events.TryWrite(new ObjectScriptCompilationEvent(result));

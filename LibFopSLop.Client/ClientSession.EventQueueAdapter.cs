@@ -58,16 +58,14 @@ namespace LibFopSLop.Client
                 case "RemoveInventoryFolder" when SimMessages.TryReadRemoveInventoryFolderLlsd(message.Body, login.Agent, out var removedFolders):
                     _events.TryWrite(new InventoryFoldersRemovedEvent(removedFolders));
                     break;
-                case "RemoveInventoryObjects" when SimMessages.TryReadRemoveInventoryObjectsLlsd(message.Body, login.Agent,
-                    out var removedObjectFolders, out var removedObjectItems):
+                case "RemoveInventoryObjects" when SimMessages.TryReadRemoveInventoryObjectsLlsd(message.Body, login.Agent, out var removedObjectFolders, out var removedObjectItems):
                     _events.TryWrite(new InventoryObjectsRemovedEvent(removedObjectFolders, removedObjectItems));
                     break;
                 case "SaveAssetIntoInventory" when SimMessages.TryReadSaveAssetIntoInventoryLlsd(message.Body, login.Agent, out var saved):
                     _events.TryWrite(new InventoryAssetSavedEvent(saved.ItemId, saved.NewAssetId));
                     break;
                 case "MoveInventoryItem" when SimMessages.TryReadMoveInventoryItemsLlsd(message.Body, login.Agent, out var moves):
-                    _events.TryWrite(new InventoryItemsMovedEvent(
-                        Array.AsReadOnly(moves.Select(move => new InventoryMovedItem(move.ItemId, move.FolderId, move.NewName)).ToArray())));
+                    _events.TryWrite(new InventoryItemsMovedEvent(Array.AsReadOnly(moves.Select(move => new InventoryMovedItem(move.ItemId, move.FolderId, move.NewName)).ToArray())));
                     break;
                 case "SimConsoleResponse" when message.Body is LlsdXml.Map console
                     && console.Entries.GetValueOrDefault("body") is LlsdXml.Scalar<string> consoleBody:

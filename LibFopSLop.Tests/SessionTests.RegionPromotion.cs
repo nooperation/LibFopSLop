@@ -33,17 +33,12 @@ namespace LibFopSLop.Tests
                 await using var sceneAvatarReader = sceneAvatars.ReadAllAsync(token).GetAsyncEnumerator(token);
 
                 // The old circuit's animation must not suppress the new circuit's update; every update is applied.
-                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 103,
-                    CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero));
-                await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader,
-                    item => item.Entity.Id == GridFixture.Session && item.Entity.RegionHandle == GridFixture.RegionHandle);
-                grid.Simulator.Send(MessageId.AvatarAnimation, 500,
-                    AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
-                await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader,
-                    item => item.State.AvatarId == GridFixture.Session && item.State.PacketSequence == 500);
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 103, CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero));
+                await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader, item => item.Entity.Id == GridFixture.Session && item.Entity.RegionHandle == GridFixture.RegionHandle);
+                grid.Simulator.Send(MessageId.AvatarAnimation, 500, AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
+                await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader, item => item.State.AvatarId == GridFixture.Session && item.State.PacketSequence == 500);
 
-                grid.Simulator.Send(MessageId.CrossedRegion, 105,
-                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
                 var transition = await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
                 Assert.Equal(NeighborHandle, transition.RegionHandle);
                 Assert.Equal(new Vector3(10, 20, 30), transition.Position);
@@ -61,14 +56,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Neighbor Isle", enteredEvent.Name);
                 Assert.Equal(NeighborHandle, enteredEvent.RegionHandle);
 
-                grid.Neighbor.Send(MessageId.ObjectUpdateCompressed, 103,
-                    CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero, NeighborHandle), PacketFlags.Reliable);
-                await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader,
-                    item => item.Entity.Id == GridFixture.Session && item.Entity.RegionHandle == NeighborHandle);
-                grid.Neighbor.Send(MessageId.AvatarAnimation, 104,
-                    AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
-                var afterPromotion = await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader,
-                    item => item.State.AvatarId == GridFixture.Session && item.State.PacketSequence == 104);
+                grid.Neighbor.Send(MessageId.ObjectUpdateCompressed, 103, CompressedNonPrimitive(70, GridFixture.Session, 47, Vector3.Zero, NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<AvatarChangedEvent>(sceneAvatarReader, item => item.Entity.Id == GridFixture.Session && item.Entity.RegionHandle == NeighborHandle);
+                grid.Neighbor.Send(MessageId.AvatarAnimation, 104, AnimationStateBody(GridFixture.Session, s_objectId, true), PacketFlags.Reliable);
+                var afterPromotion = await ExpectEventAsync<AvatarAnimationStateEvent>(animationReader, item => item.State.AvatarId == GridFixture.Session && item.State.PacketSequence == 104);
                 Assert.Single(afterPromotion.State.Animations);
 
                 // The new region re-requests its seed and starts a fresh event queue, as the viewer does.
@@ -95,10 +86,8 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var failures = client.Subscribe<RegionTransitionFailedEvent>();
                 await using var failureReader = failures.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.CrossedRegion, 105,
-                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, Vector3.Zero, agent: Guid.NewGuid()), PacketFlags.Reliable);
-                grid.Simulator.Send(MessageId.CrossedRegion, 106,
-                    CrossedRegionBody("http://example.invalid/seed", NeighborHandle, Vector3.Zero), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, Vector3.Zero, agent: Guid.NewGuid()), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 106, CrossedRegionBody("http://example.invalid/seed", NeighborHandle, Vector3.Zero), PacketFlags.Reliable);
                 var failure = await ExpectEventAsync<RegionTransitionFailedEvent>(failureReader, item => item.Code == "RegionTransitionSeedInvalid");
                 Assert.Equal("CrossedRegion", failure.Kind);
                 grid.Simulator.Send(MessageId.StartPingCheck, 107, [1, 0, 0, 0, 0], PacketFlags.None);
@@ -132,8 +121,7 @@ namespace LibFopSLop.Tests
                 var start = await ExpectEventAsync<RemoteTeleportStartedEvent>(startedReader, _ => true);
                 Assert.Equal(0x10u, start.TeleportFlags);
 
-                grid.Simulator.Send(MessageId.TeleportFinish, 106,
-                    TeleportFinishBody(GridFixture.Seed.AbsoluteUri, NeighborHandle), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TeleportFinish, 106, TeleportFinishBody(GridFixture.Seed.AbsoluteUri, NeighborHandle), PacketFlags.Reliable);
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Finish Isle", 0));

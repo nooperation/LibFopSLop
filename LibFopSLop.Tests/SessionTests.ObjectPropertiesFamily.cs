@@ -25,8 +25,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(52, request.Body.Length);
                 Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
                 Assert.Equal(s_objectId, new Guid(request.Body.AsSpan(36, 16), bigEndian: true));
-                grid.Simulator.Send(MessageId.ObjectPropertiesFamily, 105,
-                    PropertiesFamilyBody(s_objectId, owner, "Hover Name", "Hover description"));
+                grid.Simulator.Send(MessageId.ObjectPropertiesFamily, 105, PropertiesFamilyBody(s_objectId, owner, "Hover Name", "Hover description"));
                 var family = await requesting;
                 Assert.Equal(s_objectId, family.ObjectId);
                 Assert.Equal(owner, family.OwnerId);
@@ -59,8 +58,7 @@ namespace LibFopSLop.Tests
                 var requesting = client.Objects.GetPropertiesFamilyAsync(s_objectId, ObjectRequestFlags.Pay, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.RequestObjectPropertiesFamily, token);
                 Assert.Equal(ObjectRequestFlags.Pay, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
-                grid.Simulator.Send(MessageId.ObjectPropertiesFamily, 105,
-                    PropertiesFamilyBody(s_objectId, owner, "Paid Object", string.Empty, ObjectRequestFlags.Pay));
+                grid.Simulator.Send(MessageId.ObjectPropertiesFamily, 105, PropertiesFamilyBody(s_objectId, owner, "Paid Object", string.Empty, ObjectRequestFlags.Pay));
                 var family = await requesting;
                 Assert.Equal(ObjectRequestFlags.Pay, family.RequestFlags);
                 var removed = await ExpectEventAsync<MuteListEntryRemovedEvent>(removalReader, item => item.Id == owner);
@@ -126,8 +124,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] PropertiesFamilyBody(Guid objectId, Guid owner, string name, string description,
-            uint requestFlags = 0)
+        private static byte[] PropertiesFamilyBody(Guid objectId, Guid owner, string name, string description, uint requestFlags = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);

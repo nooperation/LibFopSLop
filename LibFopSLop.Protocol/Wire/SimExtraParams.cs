@@ -212,9 +212,7 @@ namespace LibFopSLop.Protocol.Wire
                         extendedMesh = new SimExtendedMeshParams(BinaryPrimitives.ReadUInt32LittleEndian(payload));
                         break;
                     case SimExtraParamType.ReflectionProbe when length == ReflectionProbeSize:
-                        reflectionProbe = new SimReflectionProbeParams(
-                            BinaryPrimitives.ReadSingleLittleEndian(payload),
-                            BinaryPrimitives.ReadSingleLittleEndian(payload[4..]), payload[8]);
+                        reflectionProbe = new SimReflectionProbeParams(BinaryPrimitives.ReadSingleLittleEndian(payload), BinaryPrimitives.ReadSingleLittleEndian(payload[4..]), payload[8]);
                         break;
                 }
             }

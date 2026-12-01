@@ -254,8 +254,12 @@ namespace LibFopSLop.Tests
             await using var client = grid.CreateClient(enableDisplayNames: false);
             Assert.Throws<ArgumentException>(() =>
             {
-                _ = client.Objects.UpdateInventoryMetadataAsync(s_objectId, Guid.NewGuid(),
-                    name: name == true ? text : null, description: name == true ? null : text, cancellationToken: TestContext.Current.CancellationToken);
+                _ = client.Objects.UpdateInventoryMetadataAsync(
+                    s_objectId,
+                    Guid.NewGuid(),
+                    name: name == true ? text : null,
+                    description: name == true ? null : text,
+                    cancellationToken: TestContext.Current.CancellationToken);
             });
         }
 

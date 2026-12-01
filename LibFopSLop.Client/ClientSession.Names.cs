@@ -101,8 +101,7 @@ namespace LibFopSLop.Client
             return unique.ToArray();
         }
 
-        private async Task RequestNamesAsync(MessageId kind, Guid[] ids,
-            ConcurrentDictionary<Guid, TaskCompletionSource<bool>> pending, CancellationToken token)
+        private async Task RequestNamesAsync(MessageId kind, Guid[] ids, ConcurrentDictionary<Guid, TaskCompletionSource<bool>> pending, CancellationToken token)
         {
             var waiting = new List<Task>(ids.Length);
             foreach (var id in ids)

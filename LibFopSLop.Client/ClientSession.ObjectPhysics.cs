@@ -81,8 +81,7 @@ namespace LibFopSLop.Client
             var temporary = (flags & ObjectFlags.Temporary) != 0;
             var phantom = (flags & ObjectFlags.Phantom) != 0;
             var login = _login!;
-            var body = SimMessages.ObjectPhysics(login.Agent, login.Session, state.LocalId, physics, temporary, phantom,
-                (byte)expected.ShapeType, density, friction, restitution, gravity);
+            var body = SimMessages.ObjectPhysics(login.Agent, login.Session, state.LocalId, physics, temporary, phantom, (byte)expected.ShapeType, density, friction, restitution, gravity);
             await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectFlagUpdate, body, ct).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);

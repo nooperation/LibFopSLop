@@ -9,8 +9,7 @@ namespace LibFopSLop.Protocol.Wire
         /// ObjectBuy (Low 102, Zerocoded): the viewer's buy body. GroupID and CategoryID travel in AgentData (the folder that
         /// receives a derezzed copy); each ObjectData row carries the local id, sale type and the price the viewer read back.
         /// </summary>
-        internal static byte[] ObjectBuy(Guid agent, Guid session, Guid groupId, Guid categoryId,
-            IReadOnlyList<(uint LocalId, byte SaleType, int SalePrice)> items)
+        internal static byte[] ObjectBuy(Guid agent, Guid session, Guid groupId, Guid categoryId, IReadOnlyList<(uint LocalId, byte SaleType, int SalePrice)> items)
         {
             ArgumentNullException.ThrowIfNull(items);
             if (items.Count is <= 0 or > byte.MaxValue)

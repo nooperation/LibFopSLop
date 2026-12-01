@@ -44,11 +44,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal(new ClassifiedStats(1, 2, 3, 4, 5, 6), stats);
                 Assert.Equal(classified.ToString("D"), Field(statsBody!, "classified_id"));
 
-                await client.Avatar.TrackClassifiedClickAsync("map", true, classified, parcel, (10.5, 20.5, 30.5),
-                    "Fixture Region", token);
-                Assert.Equal(("map", "true", classified.ToString("D"), parcel.ToString("D"), "Fixture Region"),
-                    (Field(trackBody!, "type"), Field(trackBody!, "from_search"), Field(trackBody!, "classified_id"),
-                        Field(trackBody!, "parcel_id"), Field(trackBody!, "region_name")));
+                await client.Avatar.TrackClassifiedClickAsync("map", true, classified, parcel, (10.5, 20.5, 30.5), "Fixture Region", token);
+                Assert.Equal(
+                    ("map", "true", classified.ToString("D"), parcel.ToString("D"), "Fixture Region"),
+                    (Field(trackBody!, "type"), Field(trackBody!, "from_search"), Field(trackBody!, "classified_id"), Field(trackBody!, "parcel_id"), Field(trackBody!, "region_name")));
                 var destination = trackBody!.Element("map")!.Elements("key").Single(element => element.Value == "dest_pos_global")
                     .ElementsAfterSelf().First().Elements("real").Select(element => double.Parse(element.Value)).ToArray();
                 Assert.Equal(new[] { 10.5, 20.5, 30.5 }, destination);

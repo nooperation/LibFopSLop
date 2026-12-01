@@ -31,8 +31,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("avatarclassifiedsrequest", generic.Method);
                 Assert.Equal(Guid.Empty, generic.Invoice);
                 Assert.Equal(new[] { s_targetAvatar.ToString("D") }, generic.Parameters);
-                grid.Simulator.Send(MessageId.AvatarClassifiedReply, 105,
-                    ClassifiedsBody(s_targetAvatar, [(s_classifiedId, "Fixture Classified")]));
+                grid.Simulator.Send(MessageId.AvatarClassifiedReply, 105, ClassifiedsBody(s_targetAvatar, [(s_classifiedId, "Fixture Classified")]));
                 var classifieds = await requesting;
                 var only = Assert.Single(classifieds);
                 Assert.Equal(s_classifiedId, only.ClassifiedId);
@@ -58,8 +57,7 @@ namespace LibFopSLop.Tests
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var requesting = client.Avatar.GetClassifiedsAsync(s_targetAvatar, token);
                 await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
-                grid.Simulator.Send(MessageId.AvatarClassifiedReply, 105,
-                    ClassifiedsBody(GridFixture.Agent, [(s_classifiedId, "Own")]));
+                grid.Simulator.Send(MessageId.AvatarClassifiedReply, 105, ClassifiedsBody(GridFixture.Agent, [(s_classifiedId, "Own")]));
                 var observed = await ExpectEventAsync<AvatarClassifiedsReceivedEvent>(reader, item => item.TargetId == GridFixture.Agent);
                 Assert.Equal("Own", Assert.Single(observed.Classifieds).Name);
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromSeconds(20));
@@ -87,8 +85,7 @@ namespace LibFopSLop.Tests
                 var generic = ReadGenericMessage(request.Body);
                 Assert.Equal("pickinforequest", generic.Method);
                 Assert.Equal(new[] { s_targetAvatar.ToString("D"), s_pickId.ToString("D") }, generic.Parameters);
-                grid.Simulator.Send(MessageId.PickInfoReply, 105,
-                    PickInfoBody(s_pickId, s_targetAvatar, "Pick Name", "Pick description"));
+                grid.Simulator.Send(MessageId.PickInfoReply, 105, PickInfoBody(s_pickId, s_targetAvatar, "Pick Name", "Pick description"));
                 var pick = await requesting;
                 Assert.Equal(s_pickId, pick.PickId);
                 Assert.Equal(s_targetAvatar, pick.CreatorId);
@@ -135,8 +132,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("pickinforequest", generic.Method);
                 Assert.Equal(GridFixture.Agent.ToString("D"), generic.Parameters[0]);
                 Assert.Equal(writtenPickId.ToString("D"), generic.Parameters[1]);
-                grid.Simulator.Send(MessageId.PickInfoReply, 105,
-                    PickInfoBody(writtenPickId, GridFixture.Agent, draft.Name, draft.Description));
+                grid.Simulator.Send(MessageId.PickInfoReply, 105, PickInfoBody(writtenPickId, GridFixture.Agent, draft.Name, draft.Description));
                 var saved = await saving;
                 Assert.Equal(writtenPickId, saved.PickId);
                 Assert.Equal(draft.Name, saved.Name);
@@ -183,8 +179,7 @@ namespace LibFopSLop.Tests
                 var deleting = client.Avatar.DeletePickAsync(s_pickId, token);
                 await grid.Simulator.ExpectAsync(MessageId.PickDelete, token);
                 await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
-                grid.Simulator.Send(MessageId.PickInfoReply, 105,
-                    PickInfoBody(s_pickId, GridFixture.Agent, "Still here", ""));
+                grid.Simulator.Send(MessageId.PickInfoReply, 105, PickInfoBody(s_pickId, GridFixture.Agent, "Still here", ""));
                 var error = await Assert.ThrowsAsync<AvatarPropertiesException>(() => deleting);
                 Assert.Equal("AvatarPickStillReadable", error.Code);
             }
@@ -299,16 +294,14 @@ namespace LibFopSLop.Tests
                 // Edit first reads the stored pick so its parcel id can be sent back unchanged.
                 var preRead = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
                 Assert.Equal("pickinforequest", ReadGenericMessage(preRead.Body).Method);
-                grid.Simulator.Send(MessageId.PickInfoReply, 105,
-                    PickInfoBody(pickId, GridFixture.Agent, "Old pick", "Old description", parcelId));
+                grid.Simulator.Send(MessageId.PickInfoReply, 105, PickInfoBody(pickId, GridFixture.Agent, "Old pick", "Old description", parcelId));
 
                 var update = await grid.Simulator.ExpectAsync(MessageId.PickInfoUpdate, token);
                 Assert.Equal(parcelId, new Guid(update.Body.AsSpan(65, 16), bigEndian: true));
 
                 var readback = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
                 Assert.Equal("pickinforequest", ReadGenericMessage(readback.Body).Method);
-                grid.Simulator.Send(MessageId.PickInfoReply, 106,
-                    PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
+                grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
                 Assert.Equal(parcelId, (await saving).ParcelId);
             }
             finally
@@ -345,8 +338,7 @@ namespace LibFopSLop.Tests
                 var readback = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
                 Assert.Equal("pickinforequest", ReadGenericMessage(readback.Body).Method);
                 var pickId = new Guid(update.Body.AsSpan(32, 16), bigEndian: true);
-                grid.Simulator.Send(MessageId.PickInfoReply, 106,
-                    PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
+                grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
                 Assert.Equal(parcelId, (await saving).ParcelId);
             }
             finally
@@ -355,8 +347,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] PickInfoBody(Guid pickId, Guid creatorId, string name, string description,
-            Guid? parcelId = null)
+        private static byte[] PickInfoBody(Guid pickId, Guid creatorId, string name, string description, Guid? parcelId = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -390,8 +381,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var draft = new ClassifiedDraft(3, "Fixture Listing", "Listing details", Guid.Empty, snapshot,
-                    100.5, 200.25, 30.75, 1, 50);
+                var draft = new ClassifiedDraft(3, "Fixture Listing", "Listing details", Guid.Empty, snapshot, 100.5, 200.25, 30.75, 1, 50);
                 var saving = client.Avatar.SaveClassifiedAsync(draft, cancellationToken: token);
                 var update = await grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoUpdate, token);
                 Assert.Equal(152, update.Body.Length);

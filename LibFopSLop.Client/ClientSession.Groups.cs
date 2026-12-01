@@ -83,8 +83,15 @@ namespace LibFopSLop.Client
             }
         }
 
-        public async Task<GroupCreationResult> CreateGroupAsync(string name, string charter, bool showInList,
-            Guid insignia, int membershipFee, bool openEnrollment, bool allowPublish, bool maturePublish,
+        public async Task<GroupCreationResult> CreateGroupAsync(
+            string name,
+            string charter,
+            bool showInList,
+            Guid insignia,
+            int membershipFee,
+            bool openEnrollment,
+            bool allowPublish,
+            bool maturePublish,
             CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(name);
@@ -109,9 +116,20 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await QueueGroupPacketAsync(MessageId.CreateGroupRequest,
-                    SimMessages.CreateGroupRequest(login.Agent, login.Session, name, charter, showInList, insignia,
-                        membershipFee, openEnrollment, allowPublish, maturePublish), token).ConfigureAwait(false);
+                await QueueGroupPacketAsync(
+                    MessageId.CreateGroupRequest,
+                    SimMessages.CreateGroupRequest(
+                        login.Agent,
+                        login.Session,
+                        name,
+                        charter,
+                        showInList,
+                        insignia,
+                        membershipFee,
+                        openEnrollment,
+                        allowPublish,
+                        maturePublish),
+                    token).ConfigureAwait(false);
                 var reply = await AwaitGroupCreateReplyAsync(pending, token).ConfigureAwait(false);
                 if (reply.Success == true)
                 {
@@ -166,8 +184,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task<SimCreateGroupReply> AwaitGroupCreateReplyAsync(TaskCompletionSource<SimCreateGroupReply> pending,
-            CancellationToken token)
+        private async Task<SimCreateGroupReply> AwaitGroupCreateReplyAsync(TaskCompletionSource<SimCreateGroupReply> pending, CancellationToken token)
         {
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -183,8 +200,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task<SimJoinGroupReply> AwaitGroupJoinReplyAsync(TaskCompletionSource<SimJoinGroupReply> pending,
-            CancellationToken token)
+        private async Task<SimJoinGroupReply> AwaitGroupJoinReplyAsync(TaskCompletionSource<SimJoinGroupReply> pending, CancellationToken token)
         {
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -226,8 +242,7 @@ namespace LibFopSLop.Client
         /// Applies a ban change and returns the ban entries echoed by the service. When <paramref name="refresh"/> is true
         /// the method performs the viewer's BAN_UPDATE follow-up GET and returns the refreshed list.
         /// </summary>
-        public async Task<IReadOnlyList<GroupBan>> SetGroupBanAndReadAsync(Guid group, Guid agent, bool banned, bool refresh,
-            CancellationToken token)
+        public async Task<IReadOnlyList<GroupBan>> SetGroupBanAndReadAsync(Guid group, Guid agent, bool banned, bool refresh, CancellationToken token)
         {
             var fields = new Dictionary<string, LlsdXml.Value>
             {
@@ -496,8 +511,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task<IReadOnlyList<GroupMember>> ReadGroupMembersPageAsync(Guid group, int offset, int pageSize,
-            uint sortColumn, bool sortDescending, CancellationToken token)
+        private async Task<IReadOnlyList<GroupMember>> ReadGroupMembersPageAsync(Guid group, int offset, int pageSize, uint sortColumn, bool sortDescending, CancellationToken token)
         {
             var fields = new Dictionary<string, LlsdXml.Value>
             {
@@ -596,8 +610,7 @@ namespace LibFopSLop.Client
                         digits = digits[2..];
                     }
 
-                    return ulong.TryParse(digits, System.Globalization.NumberStyles.HexNumber,
-                        System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
+                    return ulong.TryParse(digits, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
                 case LlsdXml.Scalar<int> signed when signed.Data >= 0:
                     return (ulong)signed.Data;
                 case LlsdXml.Scalar<uint> unsigned:
@@ -651,13 +664,11 @@ namespace LibFopSLop.Client
             return QueueGroupInstantAsync(group, id, dialog, name, text, [0], token);
         }
 
-        private Task QueueGroupInstantAsync(Guid group, Guid id, InstantDialog dialog, string name, string text, byte[] bucket,
-            CancellationToken token)
+        private Task QueueGroupInstantAsync(Guid group, Guid id, InstantDialog dialog, string name, string text, byte[] bucket, CancellationToken token)
         {
             var login = _login!;
             var message = new SimInstantMessage(login.Agent, group, id, dialog, name, text, false);
-            return QueueGroupPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message, bucket),
-                token);
+            return QueueGroupPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message, bucket), token);
         }
 
         private Task QueueGroupPacketAsync(MessageId kind, byte[] body, CancellationToken token)

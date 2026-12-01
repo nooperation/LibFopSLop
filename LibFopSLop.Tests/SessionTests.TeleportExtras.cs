@@ -89,9 +89,7 @@ namespace LibFopSLop.Tests
                 {
                     ["REGION_NAME"] = new LlsdXml.Scalar<string>("Secret Isle"),
                 }));
-                grid.Simulator.Send(MessageId.TeleportFailed, 106,
-                    TeleportFailedBody(GridFixture.Agent, "Blocked from [REGION_NAME]",
-                        "RegionEntryAccessBlocked", extra), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TeleportFailed, 106, TeleportFailedBody(GridFixture.Agent, "Blocked from [REGION_NAME]", "RegionEntryAccessBlocked", extra), PacketFlags.Reliable);
                 var failure = await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
                 Assert.Equal("RegionEntryAccessBlocked", failure.AlertId);
                 Assert.Equal("Secret Isle", failure.RegionName);
@@ -122,8 +120,7 @@ namespace LibFopSLop.Tests
 
                 var godlike = client.Teleport.ToGodlikeLureAsync(lure, token);
                 var godlikeRequest = await grid.Simulator.ExpectAsync(MessageId.TeleportLureRequest, token);
-                Assert.Equal(TeleportFlags.ViaGodlikeLure | TeleportFlags.DisableCancel,
-                    BitConverter.ToUInt32(godlikeRequest.Body.AsSpan(48)));
+                Assert.Equal(TeleportFlags.ViaGodlikeLure | TeleportFlags.DisableCancel, BitConverter.ToUInt32(godlikeRequest.Body.AsSpan(48)));
                 grid.Simulator.Send(MessageId.TeleportFailed, 106, TeleportFailedBody(GridFixture.Agent, "godlike"), PacketFlags.Reliable);
                 await Assert.ThrowsAsync<RemoteTeleportException>(() => godlike);
             }
@@ -241,21 +238,22 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.TeleportProgress, 110, ProgressBody(GridFixture.Agent, 0x80, "still-mine"), PacketFlags.Reliable);
                 var own = await ExpectEventAsync<TeleportProgressEvent>(progressReader, item => item.Message == "still-mine");
                 Assert.Equal(0x80u, own.Flags);
-                grid.Simulator.Send(MessageId.ScriptTeleportRequest, 108,
-                    ScriptTeleportBody("object", "Sandbox Island", new Vector3(1, 2, 3), new Vector3(0, 0, 1), flags: null), PacketFlags.Reliable);
+                grid.Simulator.Send(
+                    MessageId.ScriptTeleportRequest,
+                    108,
+                    ScriptTeleportBody("object", "Sandbox Island", new Vector3(1, 2, 3), new Vector3(0, 0, 1), flags: null),
+                    PacketFlags.Reliable);
                 var offered = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Sandbox Island");
                 Assert.Equal("object", offered.ObjectName);
                 Assert.Equal(new Vector3(1, 2, 3), offered.Position);
                 Assert.Equal(3u, offered.Flags);
 
-                grid.Simulator.Send(MessageId.ScriptTeleportRequest, 109,
-                    ScriptTeleportBody("beacon", "Omidyar", Vector3.Zero, Vector3.UnitY, flags: 1u), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptTeleportRequest, 109, ScriptTeleportBody("beacon", "Omidyar", Vector3.Zero, Vector3.UnitY, flags: 1u), PacketFlags.Reliable);
                 var beacon = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Omidyar");
                 Assert.Equal(1u, beacon.Flags);
 
                 // An empty Options block keeps the viewer's show-map/focus-map defaults.
-                grid.Simulator.Send(MessageId.ScriptTeleportRequest, 112,
-                    [.. ScriptTeleportBody("empty", "Empty Options", Vector3.Zero, Vector3.UnitZ, flags: null), 0], PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptTeleportRequest, 112, [.. ScriptTeleportBody("empty", "Empty Options", Vector3.Zero, Vector3.UnitZ, flags: null), 0], PacketFlags.Reliable);
                 var empty = await ExpectEventAsync<ScriptTeleportRequestedEvent>(scriptReader, item => item.SimName == "Empty Options");
                 Assert.Equal(3u, empty.Flags);
 
@@ -268,8 +266,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] TeleportFailedBody(Guid agent, string reason, string? alertMessage = null,
-            string? extraParameters = null)
+        private static byte[] TeleportFailedBody(Guid agent, string reason, string? alertMessage = null, string? extraParameters = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);

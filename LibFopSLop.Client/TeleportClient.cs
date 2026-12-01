@@ -45,8 +45,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Sends every recipient in one StartLure, optionally appending the viewer's current-location SLURL.</summary>
-        public Task OfferAsync(IReadOnlyList<Guid> residents, string text, bool appendSlurl = true,
-            CancellationToken cancellationToken = default)
+        public Task OfferAsync(IReadOnlyList<Guid> residents, string text, bool appendSlurl = true, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(residents);
             if (residents.Count is 0 or > 250 || residents.Any(resident => resident == Guid.Empty))
@@ -65,8 +64,7 @@ namespace LibFopSLop.Client
         /// Requests a teleport to another region's handle and position, then waits for the simulator handoff.
         /// Cancellation sends TeleportCancel; the call fails rather than returning without a completed handoff.
         /// </summary>
-        public Task<RegionEnteredEvent> ToRegionAsync(ulong regionHandle, System.Numerics.Vector3 position,
-            System.Numerics.Vector3 lookAt, CancellationToken cancellationToken = default)
+        public Task<RegionEnteredEvent> ToRegionAsync(ulong regionHandle, System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(regionHandle, 0UL);
             return GetConnectedSession().TeleportToRegionAsync(regionHandle, position, lookAt, cancellationToken);

@@ -34,19 +34,16 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
             var field = ImageField(kind);
-            return UpdateResidentProfileAsync(_login!.Agent, field, new LlsdXml.Scalar<Guid>(assetId),
-                profile => ReadResidentProfileImage(profile, field) == assetId, token);
+            return UpdateResidentProfileAsync(_login!.Agent, field, new LlsdXml.Scalar<Guid>(assetId), profile => ReadResidentProfileImage(profile, field) == assetId, token);
         }
 
         public Task<ResidentProfile> RemoveResidentProfileImageAsync(ProfileImageKind kind, CancellationToken token)
         {
             var field = ImageField(kind);
-            return UpdateResidentProfileAsync(_login!.Agent, field, new LlsdXml.Scalar<Guid>(Guid.Empty),
-                profile => ReadResidentProfileImage(profile, field) is null, token);
+            return UpdateResidentProfileAsync(_login!.Agent, field, new LlsdXml.Scalar<Guid>(Guid.Empty), profile => ReadResidentProfileImage(profile, field) is null, token);
         }
 
-        private async Task<ResidentProfile> RunProfileImageMutationAsync(ResidentProfileField field, Guid agentId,
-            Func<CancellationToken, Task<ResidentProfile>> action, CancellationToken token)
+        private async Task<ResidentProfile> RunProfileImageMutationAsync(ResidentProfileField field, Guid agentId, Func<CancellationToken, Task<ResidentProfile>> action, CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -129,8 +126,7 @@ namespace LibFopSLop.Client
             CapabilityResponse issued;
             try
             {
-                issued = await http.PostCapabilityWithRedirectsAsync(GetRegionContext().Grants, ProfileImageCapability, body,
-                    LlsdXml.MediaType, 5, token).ConfigureAwait(false);
+                issued = await http.PostCapabilityWithRedirectsAsync(GetRegionContext().Grants, ProfileImageCapability, body, LlsdXml.MediaType, 5, token).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {

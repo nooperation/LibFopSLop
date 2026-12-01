@@ -83,8 +83,13 @@ namespace LibFopSLop.Client
 
                 var block = InventoryAis.Map(blocks.Items[0]);
                 var running = ScriptStateBoolean(block, "Running") ?? throw InventoryAis.Invalid();
-                state = new ObjectScriptState(InventoryAis.Id(block, "ObjectID"), InventoryAis.Id(block, "ItemID"), running,
-                    ScriptStateBoolean(block, "Mono"), ScriptStateBoolean(block, "Luau"), ScriptStateBoolean(block, "LuauLanguage"));
+                state = new ObjectScriptState(
+                    InventoryAis.Id(block, "ObjectID"),
+                    InventoryAis.Id(block, "ItemID"),
+                    running,
+                    ScriptStateBoolean(block, "Mono"),
+                    ScriptStateBoolean(block, "Luau"),
+                    ScriptStateBoolean(block, "LuauLanguage"));
             }
             catch (GridException)
             {

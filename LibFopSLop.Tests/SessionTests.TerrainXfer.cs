@@ -28,8 +28,7 @@ namespace LibFopSLop.Tests
 
                 // The registration must already exist when the simulator asks, exactly like expectFileForTransfer.
                 var id = 0x0102_0304_0506_0708UL;
-                grid.Simulator.Send(MessageId.RequestXfer, 500,
-                    RequestXferBody(id, "terrain.raw", XferPath.None, useBigPackets: false));
+                grid.Simulator.Send(MessageId.RequestXfer, 500, RequestXferBody(id, "terrain.raw", XferPath.None, useBigPackets: false));
                 var sent = await grid.Simulator.ExpectAsync(MessageId.SendXferPacket, token);
                 var (sentId, packet, data) = ReadSendXfer(sent);
                 Assert.Equal(id, sentId);
@@ -73,8 +72,7 @@ namespace LibFopSLop.Tests
                 var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
                 var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
                 var nameLength = request.Body[sizeof(ulong)];
-                Assert.Equal("sim-terrain.raw",
-                    Encoding.UTF8.GetString(request.Body, sizeof(ulong) + 1, nameLength - 1));
+                Assert.Equal("sim-terrain.raw", Encoding.UTF8.GetString(request.Body, sizeof(ulong) + 1, nameLength - 1));
                 var pathOffset = sizeof(ulong) + 1 + nameLength;
                 Assert.Equal((byte)XferPath.None, request.Body[pathOffset]);
 
@@ -109,16 +107,12 @@ namespace LibFopSLop.Tests
                 var deniedDownload = await Assert.ThrowsAsync<EstateException>(() =>
                     client.Regions.DownloadRawTerrainAsync("/fixture/terrain.raw", token));
                 Assert.Equal("EstatePermissionRequired", deniedDownload.Code);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage,
-                    TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage, TimeSpan.FromMilliseconds(200), token));
 
                 // The abandoned upload registration must not answer a later one-shot RequestXfer.
-                grid.Simulator.Send(MessageId.RequestXfer, 503,
-                    RequestXferBody(0x1111_2222_3333_4444UL, "terrain.raw", XferPath.None, useBigPackets: false));
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.SendXferPacket,
-                    TimeSpan.FromMilliseconds(200), token));
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.AbortXfer,
-                    TimeSpan.FromMilliseconds(200), token));
+                grid.Simulator.Send(MessageId.RequestXfer, 503, RequestXferBody(0x1111_2222_3333_4444UL, "terrain.raw", XferPath.None, useBigPackets: false));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.SendXferPacket, TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.AbortXfer, TimeSpan.FromMilliseconds(200), token));
 
                 await Assert.ThrowsAsync<ArgumentException>(() =>
                     client.Regions.UploadRawTerrainAsync("terrain.raw", ReadOnlyMemory<byte>.Empty, token));

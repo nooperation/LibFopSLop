@@ -53,8 +53,7 @@ namespace LibFopSLop.Client
     {
         private const byte AttachmentAddFlag = 0x80;
 
-        public Task<WorldObjectSnapshot> AttachObjectAsync(Guid objectId, AttachmentPoint point, Quaternion? rotation, bool addToExisting,
-            CancellationToken token)
+        public Task<WorldObjectSnapshot> AttachObjectAsync(Guid objectId, AttachmentPoint point, Quaternion? rotation, bool addToExisting, CancellationToken token)
         {
             if (Enum.IsDefined(point) == false)
             {
@@ -82,8 +81,11 @@ namespace LibFopSLop.Client
 
                 var attachmentPoint = (byte)((byte)point | (addToExisting == true ? AttachmentAddFlag : 0));
                 var login = _login!;
-                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectAttach,
-                    SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, observed.LocalId, direction), regionStop.Token)
+                await QueueObjectPacketToRegionAsync(
+                    objectId,
+                    MessageId.ObjectAttach,
+                    SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, observed.LocalId, direction),
+                    regionStop.Token)
                     .ConfigureAwait(false);
                 var attached = await Objects.ConfirmObservedStateAsync(objectId, "Attach", snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false);
                 // The simulator stops property updates for attached objects, so the viewer deselects them.
@@ -96,8 +98,7 @@ namespace LibFopSLop.Client
         /// Attaches several selected world roots in one ObjectAttach per region, as LLSelectMgr::sendAttach does with
         /// SEND_ONLY_ROOTS. Each root keeps its current rotation; addToExisting maps to ATTACHMENT_ADD.
         /// </summary>
-        public Task<IReadOnlyList<WorldObjectSnapshot>> AttachObjectsAsync(IReadOnlyList<Guid> objectIds, AttachmentPoint point,
-            bool addToExisting, CancellationToken token)
+        public Task<IReadOnlyList<WorldObjectSnapshot>> AttachObjectsAsync(IReadOnlyList<Guid> objectIds, AttachmentPoint point, bool addToExisting, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
             if (objectIds.Count is 0 or > byte.MaxValue)
@@ -139,16 +140,14 @@ namespace LibFopSLop.Client
                 foreach (var region in roots.Values.GroupBy(entry => entry.State.RegionHandle))
                 {
                     await QueueObjectPacketToRegionAsync(region.First().State.Id, MessageId.ObjectAttach,
-                        SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint,
-                            region.Select(entry => (entry.State.LocalId, entry.Rotation)).ToArray()), regionStop.Token)
+                        SimMessages.ObjectAttach(login.Agent, login.Session, attachmentPoint, region.Select(entry => (entry.State.LocalId, entry.Rotation)).ToArray()), regionStop.Token)
                         .ConfigureAwait(false);
                 }
 
                 var attached = new List<WorldObjectSnapshot>(roots.Count);
                 foreach (var objectId in roots.Keys)
                 {
-                    attached.Add(await Objects.ConfirmObservedStateAsync(objectId, "Attach",
-                        snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false));
+                    attached.Add(await Objects.ConfirmObservedStateAsync(objectId, "Attach", snapshot => snapshot.ParentLocalId != 0, regionStop.Token).ConfigureAwait(false));
                     Objects.Deselect(objectId);
                 }
 
@@ -173,8 +172,7 @@ namespace LibFopSLop.Client
                     ? attachmentRoot
                     : observed;
                 var login = _login!;
-                await QueueObjectPacketToRegionAsync(target.Id, MessageId.ObjectDrop,
-                    SimMessages.ObjectDrop(login.Agent, login.Session, target.LocalId), regionStop.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(target.Id, MessageId.ObjectDrop, SimMessages.ObjectDrop(login.Agent, login.Session, target.LocalId), regionStop.Token).ConfigureAwait(false);
                 return await Objects.ConfirmObservedStateAsync(target.Id, "DropAttachment", snapshot => snapshot.ParentLocalId == 0, regionStop.Token).ConfigureAwait(false);
             }, token);
         }
@@ -213,8 +211,7 @@ namespace LibFopSLop.Client
                 foreach (var group in roots.GroupBy(entry => entry.Value.RegionHandle))
                 {
                     var localIds = group.Select(entry => entry.Value.LocalId).ToArray();
-                    await QueueObjectPacketToRegionAsync(group.First().Key, MessageId.ObjectDrop,
-                        SimMessages.ObjectDrop(login.Agent, login.Session, localIds), regionStop.Token).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(group.First().Key, MessageId.ObjectDrop, SimMessages.ObjectDrop(login.Agent, login.Session, localIds), regionStop.Token).ConfigureAwait(false);
                 }
 
                 return true;
@@ -268,8 +265,11 @@ namespace LibFopSLop.Client
                 foreach (var group in roots.GroupBy(entry => entry.Value.RegionHandle))
                 {
                     var localIds = group.Select(entry => entry.Value.LocalId).ToArray();
-                    await QueueObjectPacketToRegionAsync(group.First().Key, MessageId.ObjectDetach,
-                        SimMessages.DetachObject(login.Agent, login.Session, localIds), regionStop.Token).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(
+                        group.First().Key,
+                        MessageId.ObjectDetach,
+                        SimMessages.DetachObject(login.Agent, login.Session, localIds),
+                        regionStop.Token).ConfigureAwait(false);
                 }
 
                 return true;

@@ -27,8 +27,7 @@ namespace LibFopSLop.Tests
 
                 var covenantId = new Guid("c0c0c0c0-1111-2222-3333-444444444444");
                 var owner = new Guid("0000aaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-                grid.Simulator.Send(MessageId.EstateCovenantReply, 106,
-                    CovenantBody(covenantId, 1700000000, "Sandbox Island", owner), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 106, CovenantBody(covenantId, 1700000000, "Sandbox Island", owner), PacketFlags.Reliable);
                 var covenant = await requesting;
                 Assert.Equal(covenantId, covenant.CovenantId);
                 Assert.Equal(1700000000u, covenant.CovenantTimestamp);
@@ -54,8 +53,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var events = client.Subscribe<EstateCovenantEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.EstateCovenantReply, 106,
-                    CovenantBody(Guid.Empty, 0, "No Covenant Estate", Guid.Empty), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 106, CovenantBody(Guid.Empty, 0, "No Covenant Estate", Guid.Empty), PacketFlags.Reliable);
                 var observed = await ExpectEventAsync<EstateCovenantEvent>(reader, item => item.Covenant.EstateName == "No Covenant Estate");
                 Assert.False(observed.Covenant.HasCovenant);
                 Assert.Equal(Guid.Empty, observed.Covenant.CovenantId);
@@ -80,22 +78,18 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var texts = client.Subscribe<EstateCovenantTextEvent>();
                 await using var reader = texts.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.EstateCovenantReply, 106,
-                    CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 106, CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
                 var transfer = await grid.Simulator.ExpectAsync(MessageId.TransferRequest, token);
                 var transferId = new Guid(transfer.Body.AsSpan(0, 16), bigEndian: true);
                 var asset = NotecardCodec.Encode(text);
-                grid.Simulator.Send(MessageId.TransferInfo, 107, TransferInfoBody(transferId, 2, 0, asset.Length, []),
-                    PacketFlags.Reliable);
-                grid.Simulator.Send(MessageId.TransferPacket, 108, TransferPacketBody(transferId, 0, 1, asset),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TransferInfo, 107, TransferInfoBody(transferId, 2, 0, asset.Length, []), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TransferPacket, 108, TransferPacketBody(transferId, 0, 1, asset), PacketFlags.Reliable);
                 var automatic = await ExpectEventAsync<EstateCovenantTextEvent>(reader, item => item.CovenantId == covenantId);
                 Assert.Equal(text, automatic.Text);
 
                 var reading = client.Parcels.GetCovenantTextAsync(token);
                 await grid.Simulator.ExpectAsync(MessageId.EstateCovenantRequest, token);
-                grid.Simulator.Send(MessageId.EstateCovenantReply, 109,
-                    CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 109, CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
                 Assert.Equal(text, await reading);
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.TransferRequest, TimeSpan.FromMilliseconds(200), token));
             }
@@ -119,8 +113,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 var reading = client.Parcels.GetCovenantTextAsync(token);
                 await grid.Simulator.ExpectAsync(MessageId.EstateCovenantRequest, token);
-                grid.Simulator.Send(MessageId.EstateCovenantReply, 106,
-                    CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.EstateCovenantReply, 106, CovenantBody(covenantId, 1700000000, "Sandbox Island", Guid.NewGuid()), PacketFlags.Reliable);
 
                 var transfer = await grid.Simulator.ExpectAsync(MessageId.TransferRequest, token);
                 Assert.Equal(66, transfer.Body.Length);
@@ -134,10 +127,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(transfer.Body.AsSpan(62)));
 
                 var asset = NotecardCodec.Encode(text);
-                grid.Simulator.Send(MessageId.TransferInfo, 107, TransferInfoBody(transferId, 2, 0, asset.Length, []),
-                    PacketFlags.Reliable);
-                grid.Simulator.Send(MessageId.TransferPacket, 108, TransferPacketBody(transferId, 0, 1, asset),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TransferInfo, 107, TransferInfoBody(transferId, 2, 0, asset.Length, []), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TransferPacket, 108, TransferPacketBody(transferId, 0, 1, asset), PacketFlags.Reliable);
                 Assert.Equal(text, await reading);
             }
             finally

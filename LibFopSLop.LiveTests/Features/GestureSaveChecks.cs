@@ -56,8 +56,7 @@ namespace LibFopSLop.LiveTests.Features
                     throw new LiveCheckException("GestureActivationCofLinkMissing");
                 }
 
-                var activeProbe = new GestureFile(255, 0, "libfopslop2" + nonce, string.Empty,
-                    [new GestureChatStep("/libfopslop2 " + nonce)]);
+                var activeProbe = new GestureFile(255, 0, "libfopslop2" + nonce, string.Empty, [new GestureChatStep("/libfopslop2 " + nonce)]);
                 var activeAssetId = await client.Inventory.SaveGestureAsync(created.Id, activeProbe, token);
                 var savedActive = await client.Inventory.GetGestureAsync(created.Id, token);
                 if (savedActive.AssetId != activeAssetId || savedActive.Gesture.Trigger != activeProbe.Trigger)
@@ -69,8 +68,7 @@ namespace LibFopSLop.LiveTests.Features
                 // LLGestureMgr::deactivateSimilarGestures.
                 var similar = await client.Inventory.CreateGestureAsync(folder.Id, "LibFopSLop Similar " + nonce, "same trigger", token);
                 similarId = similar.Id;
-                await client.Inventory.SaveGestureAsync(similar.Id,
-                    new GestureFile(255, 0, activeProbe.Trigger, string.Empty, [new GestureChatStep("/libfopslop2 " + nonce)]), token);
+                await client.Inventory.SaveGestureAsync(similar.Id, new GestureFile(255, 0, activeProbe.Trigger, string.Empty, [new GestureChatStep("/libfopslop2 " + nonce)]), token);
                 await client.Appearance.SetGestureActiveAsync(similar.Id, true, token);
                 similarActivated = true;
                 var afterSimilar = await client.Appearance.FetchCurrentOutfitAsync(token);

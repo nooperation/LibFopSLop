@@ -27,10 +27,8 @@ namespace LibFopSLop.Tests
                 var position = map.Elements("key").Single(item => item.Value == "pos-global")
                     .ElementsAfterSelf().First();
                 Assert.Equal("array", position.Name.LocalName);
-                Assert.Equal(new[] { "128.5", "64.25", "30" },
-                    position.Elements("real").Select(item => item.Value));
-                return GridFixture.Ok(
-                    "<llsd><map><key>uploader</key><string>https://example.invalid/postcard-uploader</string></map></llsd>");
+                Assert.Equal(new[] { "128.5", "64.25", "30" }, position.Elements("real").Select(item => item.Value));
+                return GridFixture.Ok("<llsd><map><key>uploader</key><string>https://example.invalid/postcard-uploader</string></map></llsd>");
             };
             grid.PostcardUploaderHandler = async (request, _) =>
             {
@@ -44,8 +42,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                Assert.True(await client.Uploads.SendPostcardAsync("destination@example.invalid", "Fixture Bot",
-                    "Greetings", "Body text", jpeg, 128.5, 64.25, 30, token));
+                Assert.True(await client.Uploads.SendPostcardAsync("destination@example.invalid", "Fixture Bot", "Greetings", "Body text", jpeg, 128.5, 64.25, 30, token));
                 Assert.Equal(1, uploads);
 
                 await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -53,11 +50,9 @@ namespace LibFopSLop.Tests
                 await Assert.ThrowsAsync<ArgumentException>(() =>
                     client.Uploads.SendPostcardAsync("to@example.invalid", "", "", "", jpeg, 0, 0, 0, token));
                 await Assert.ThrowsAsync<ArgumentException>(() =>
-                    client.Uploads.SendPostcardAsync("to@example.invalid", "Name", "", "",
-                        ReadOnlyMemory<byte>.Empty, 0, 0, 0, token));
+                    client.Uploads.SendPostcardAsync("to@example.invalid", "Name", "", "", ReadOnlyMemory<byte>.Empty, 0, 0, 0, token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-                    client.Uploads.SendPostcardAsync("to@example.invalid", "Name", "", "", jpeg,
-                        double.NaN, 0, 0, token));
+                    client.Uploads.SendPostcardAsync("to@example.invalid", "Name", "", "", jpeg, double.NaN, 0, 0, token));
             }
             finally
             {
@@ -75,8 +70,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                Assert.False(await client.Uploads.SendPostcardAsync("to@example.invalid", "Name", "", "",
-                    new byte[] { 1 }, 0, 0, 0, token));
+                Assert.False(await client.Uploads.SendPostcardAsync("to@example.invalid", "Name", "", "", new byte[] { 1 }, 0, 0, 0, token));
             }
             finally
             {

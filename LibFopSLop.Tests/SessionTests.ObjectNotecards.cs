@@ -59,7 +59,10 @@ namespace LibFopSLop.Tests
                 "last-owner" => GridFixture.Session,
                 _ => (Guid?)null,
             };
-            var taskItem = NotecardItemMap(s_notecardTask, s_objectId, personalAsset,
+            var taskItem = NotecardItemMap(
+                s_notecardTask,
+                s_objectId,
+                personalAsset,
                 ownerMask: personalMask,
                 nextOwnerMask: outcome == "metadata" ? 0 : 57344,
                 creationDate: outcome == "normalized" ? 456 : 123,
@@ -211,10 +214,12 @@ namespace LibFopSLop.Tests
                 Assert.Equal(47u, BinaryPrimitives.ReadUInt32LittleEndian(refresh.Body.AsSpan(34)));
                 peer.Send(MessageId.ObjectUpdate, incoming++, ObjectFull(48, s_objectId, position, ObjectFlags.None));
                 var insertedItem = await inserting.WaitAsync(token);
-                Assert.Equal((s_notecardTask, s_objectId, 7, 7), (insertedItem.Details.Item.Id, insertedItem.Details.Item.ParentId,
-                    insertedItem.Details.Item.AssetType, insertedItem.Details.Item.InventoryType));
+                Assert.Equal(
+                    (s_notecardTask, s_objectId, 7, 7),
+                    (insertedItem.Details.Item.Id, insertedItem.Details.Item.ParentId, insertedItem.Details.Item.AssetType, insertedItem.Details.Item.InventoryType));
                 Assert.True(await receipts.MoveNextAsync());
-                Assert.Equal((s_objectId, s_notecardSource, s_notecardTask, personalAsset),
+                Assert.Equal(
+                    (s_objectId, s_notecardSource, s_notecardTask, personalAsset),
                     (receipts.Current.ObjectId, receipts.Current.SourceItemId, receipts.Current.Item.Details.Item.Id, receipts.Current.AssetId));
 
                 async Task ReplyTransferAsync(Guid objectId, Guid itemId, Guid requestedAsset, byte[] data, Guid resolvedAsset)
@@ -251,7 +256,10 @@ namespace LibFopSLop.Tests
                 ? Encoding.UTF8.GetBytes(NotecardCodecTests.EmbeddedNotecard(text))
                 : content;
             var taskAsset = Guid.NewGuid();
-            var item = NotecardItemMap(s_notecardTask, s_objectId, taskAsset,
+            var item = NotecardItemMap(
+                s_notecardTask,
+                s_objectId,
+                taskAsset,
                 ownerMask: outcome == "no-copy" ? 0u : 0x7fffffffu,
                 groupOwned: outcome == "group",
                 assetType: outcome == "script" ? "lsltext" : "notecard",

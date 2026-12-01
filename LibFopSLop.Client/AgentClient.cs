@@ -44,8 +44,7 @@ namespace LibFopSLop.Client
         /// required (llfloaterreporter.cpp:873-889; llviewerassetupload.cpp:854-980). The region must grant that
         /// capability, otherwise GridException.CapabilityNotGranted is reported.
         /// </summary>
-        public Task ReportAbuseAsync(AbuseReport report, ReadOnlyMemory<byte> screenshotJpeg2000,
-            CancellationToken cancellationToken = default)
+        public Task ReportAbuseAsync(AbuseReport report, ReadOnlyMemory<byte> screenshotJpeg2000, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(report);
             return _client.GetConnectedSession().ReportAbuseAsync(report, screenshotJpeg2000, cancellationToken);
@@ -90,8 +89,7 @@ namespace LibFopSLop.Client
         /// position and look-at axis; a <c>true</c> result is the server's acceptance, which it also echoes as a chat alert.
         /// </summary>
         /// <summary>Posts the default object permission masks through AgentPreferences with the viewer retry budget.</summary>
-        public Task SetDefaultObjectPermissionsAsync(ObjectPermissionBits group, ObjectPermissionBits everyone,
-            ObjectPermissionBits nextOwner, CancellationToken cancellationToken = default)
+        public Task SetDefaultObjectPermissionsAsync(ObjectPermissionBits group, ObjectPermissionBits everyone, ObjectPermissionBits nextOwner, CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().SetDefaultObjectPermissionsAsync(group, everyone, nextOwner, cancellationToken);
         }
@@ -108,8 +106,7 @@ namespace LibFopSLop.Client
         /// <summary>The last accepted, simulator-echoed home position, or null before one is set.</summary>
         public HomeLocationState? HomeLocation => _client.GetConnectedSession().CurrentHomeLocation;
 
-        public Task<bool> SetHomeLocationAsync(System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt,
-            CancellationToken cancellationToken = default)
+        public Task<bool> SetHomeLocationAsync(System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt, CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().SetHomeLocationAsync(position, lookAt, cancellationToken);
         }
@@ -124,8 +121,7 @@ namespace LibFopSLop.Client
         /// Writes the maximum maturity preference through UpdateAgentInformation and returns the value the server echoes
         /// back. The echo is the only readback the capability offers.
         /// </summary>
-        public Task<Protocol.Http.MaturityPreference> SetMaturityPreferenceAsync(Protocol.Http.MaturityPreference preference,
-            CancellationToken cancellationToken = default)
+        public Task<Protocol.Http.MaturityPreference> SetMaturityPreferenceAsync(Protocol.Http.MaturityPreference preference, CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().SetMaturityPreferenceAsync(preference, cancellationToken);
         }
@@ -191,8 +187,7 @@ namespace LibFopSLop.Client
             }
 
             _fieldOfView = clamped;
-            return SendRawAsync(MessageId.AgentFOV,
-                SimMessages.AgentFOV(login.Agent, login.Session, login.CircuitCode, clamped), true, false, token);
+            return SendRawAsync(MessageId.AgentFOV, SimMessages.AgentFOV(login.Agent, login.Session, login.CircuitCode, clamped), true, false, token);
         }
 
         internal Task SendAgentHeightWidthAsync(int height, int width, CancellationToken token)
@@ -202,9 +197,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(height, ushort.MaxValue);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(width, ushort.MaxValue);
-            return SendRawAsync(MessageId.AgentHeightWidth,
-                SimMessages.AgentHeightWidth(login.Agent, login.Session, login.CircuitCode, (ushort)height, (ushort)width),
-                true, false, token);
+            return SendRawAsync(MessageId.AgentHeightWidth, SimMessages.AgentHeightWidth(login.Agent, login.Session, login.CircuitCode, (ushort)height, (ushort)width), true, false, token);
         }
 
         internal Task SendVelocityInterpolationAsync(bool enabled, CancellationToken token)

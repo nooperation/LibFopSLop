@@ -11,8 +11,17 @@ namespace LibFopSLop.Protocol.Wire
         /// MoneyTransferRequest (Low 311, Zerocoded): the viewer's <c>give_money</c> body. Flags packs the recipient group bit and
         /// both aggregate-permission fields are AP_EMPTY for an ordinary gift.
         /// </summary>
-        internal static byte[] MoneyTransferRequest(Guid agent, Guid session, Guid source, Guid destination, byte flags,
-            int amount, byte aggregatePermNextOwner, byte aggregatePermInventory, int transactionType, string description)
+        internal static byte[] MoneyTransferRequest(
+            Guid agent,
+            Guid session,
+            Guid source,
+            Guid destination,
+            byte flags,
+            int amount,
+            byte aggregatePermNextOwner,
+            byte aggregatePermInventory,
+            int transactionType,
+            string description)
         {
             ArgumentNullException.ThrowIfNull(description);
             var descriptionSize = StringPayloadSize(description);
@@ -21,8 +30,7 @@ namespace LibFopSLop.Protocol.Wire
                 throw new ArgumentException("The transfer description must fit in one byte length prefix.", nameof(description));
             }
 
-            var body = AgentBody(agent, session,
-                2 * GuidSize + sizeof(byte) + sizeof(int) + 2 * sizeof(byte) + sizeof(int) + 1 + descriptionSize);
+            var body = AgentBody(agent, session, 2 * GuidSize + sizeof(byte) + sizeof(int) + 2 * sizeof(byte) + sizeof(int) + 1 + descriptionSize);
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(source);
             writer.Guid(destination);

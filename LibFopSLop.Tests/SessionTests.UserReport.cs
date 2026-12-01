@@ -22,8 +22,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var report = new AbuseReport(AbuseReportType.Complaint, 7, new Vector3(10, 20, 30), screenshot,
-                    target, abuser, "Summary text", "Details text", "Fixture 1.0");
+                var report = new AbuseReport(AbuseReportType.Complaint, 7, new Vector3(10, 20, 30), screenshot, target, abuser, "Summary text", "Details text", "Fixture 1.0");
                 await client.Agent.ReportAbuseAsync(report, token);
                 var packet = await grid.Simulator.ExpectAsync(MessageId.UserReport, token);
                 Assert.Equal((byte)AbuseReportType.Complaint, packet.Body[32]);
@@ -73,8 +72,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var report = new AbuseReport(AbuseReportType.Bug, 3, new Vector3(1.5f, 2.5f, 3.5f), Guid.Empty,
-                    Guid.Empty, abuser, "Cap summary", "Cap details", "Fixture 2.0");
+                var report = new AbuseReport(AbuseReportType.Bug, 3, new Vector3(1.5f, 2.5f, 3.5f), Guid.Empty, Guid.Empty, abuser, "Cap summary", "Cap details", "Fixture 2.0");
                 await client.Agent.ReportAbuseAsync(report, token);
                 var map = Assert.IsType<XElement>(posted).Element("map")!;
                 string Field(string key) => map.Elements("key").Single(element => element.Value == key).ElementsAfterSelf().First().Value;
@@ -108,8 +106,7 @@ namespace LibFopSLop.Tests
                     .ElementsAfterSelf().First().Value;
                 Assert.Equal(screenshot.ToString("D"), Field("screenshot-id"));
                 Assert.Equal("Shot summary", Field("summary"));
-                return GridFixture.Ok(
-                    "<llsd><map><key>uploader</key><string>https://example.invalid/abuse-screenshot-uploader</string></map></llsd>");
+                return GridFixture.Ok("<llsd><map><key>uploader</key><string>https://example.invalid/abuse-screenshot-uploader</string></map></llsd>");
             };
             grid.AbuseScreenshotUploaderHandler = async (request, _) =>
             {
@@ -122,8 +119,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var report = new AbuseReport(AbuseReportType.Complaint, 4, new Vector3(2, 3, 4), screenshot,
-                    Guid.Empty, Guid.NewGuid(), "Shot summary", "Shot details", "Fixture 3.0");
+                var report = new AbuseReport(AbuseReportType.Complaint, 4, new Vector3(2, 3, 4), screenshot, Guid.Empty, Guid.NewGuid(), "Shot summary", "Shot details", "Fixture 3.0");
                 await client.Agent.ReportAbuseAsync(report, image, token);
                 Assert.Equal(1, uploads);
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.UserReport, TimeSpan.FromMilliseconds(50), token));
@@ -153,8 +149,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var report = new AbuseReport(AbuseReportType.Complaint, 4, new Vector3(2, 3, 4), Guid.Empty,
-                    Guid.Empty, Guid.NewGuid(), "Summary", "Details", "Fixture 3.0");
+                var report = new AbuseReport(AbuseReportType.Complaint, 4, new Vector3(2, 3, 4), Guid.Empty, Guid.Empty, Guid.NewGuid(), "Summary", "Details", "Fixture 3.0");
                 var error = await Assert.ThrowsAsync<GridException>(() =>
                     client.Agent.ReportAbuseAsync(report, new byte[] { 1 }, token));
                 Assert.Equal(GridErrorCode.CapabilityNotGranted, error.Code);

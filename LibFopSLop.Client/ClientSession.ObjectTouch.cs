@@ -22,10 +22,18 @@ namespace LibFopSLop.Client
             {
                 var state = await Objects.GetStateAsync(objectId, ct).ConfigureAwait(false);
                 var login = _login!;
-                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectGrab,
-                    SimMessages.ObjectGrab(login.Agent, login.Session, state.LocalId, surface: surface), ct, reliable: false).ConfigureAwait(false);
-                await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectDeGrab,
-                    SimMessages.ObjectDeGrab(login.Agent, login.Session, state.LocalId, surface), ct, reliable: false).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(
+                    objectId,
+                    MessageId.ObjectGrab,
+                    SimMessages.ObjectGrab(login.Agent, login.Session, state.LocalId, surface: surface),
+                    ct,
+                    reliable: false).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(
+                    objectId,
+                    MessageId.ObjectDeGrab,
+                    SimMessages.ObjectDeGrab(login.Agent, login.Session, state.LocalId, surface),
+                    ct,
+                    reliable: false).ConfigureAwait(false);
                 _events.TryWrite(new ObjectTouchRequestedEvent(objectId));
                 return true;
             }, token);

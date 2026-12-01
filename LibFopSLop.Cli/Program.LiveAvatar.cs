@@ -121,11 +121,7 @@ namespace LibFopSLop.Cli
             return false;
         }
 
-        private static async Task<bool> VerifyDisplacementAsync(
-            SecondLifeClient client,
-            IAsyncEnumerator<ClientEvent> events,
-            AvatarPositionEvent initial,
-            CancellationToken token)
+        private static async Task<bool> VerifyDisplacementAsync(SecondLifeClient client, IAsyncEnumerator<ClientEvent> events, AvatarPositionEvent initial, CancellationToken token)
         {
             await client.Movement.PulseAsync(MovementControls.Forward, TimeSpan.FromMilliseconds(450), token);
             while (await events.MoveNextAsync() == true)

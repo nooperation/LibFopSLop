@@ -53,8 +53,7 @@ namespace LibFopSLop.Client
         /// mute-list download asks the simulator to delete the temporary remote copy (llmutelist.cpp:931-938), and its
         /// terrain download follows InitiateDownload with LL_PATH_NONE (llviewermessage.cpp:6758-6769).
         /// </summary>
-        public async Task<byte[]> RequestFileAsync(string fileName, XferPath path, CancellationToken token, bool deleteOnCompletion = false,
-            ulong regionHandle = 0)
+        public async Task<byte[]> RequestFileAsync(string fileName, XferPath path, CancellationToken token, bool deleteOnCompletion = false, ulong regionHandle = 0)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
             var login = _login ?? throw new InvalidOperationException("Xfer requests require a ready session.");
@@ -68,8 +67,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                await SendRawToRegionAsync(targetRegion, MessageId.RequestXfer,
-                    SimMessages.RequestXfer(id, fileName, (byte)path, useBigPackets: false, deleteOnCompletion), true, true, token)
+                await SendRawToRegionAsync(targetRegion, MessageId.RequestXfer, SimMessages.RequestXfer(id, fileName, (byte)path, useBigPackets: false, deleteOnCompletion), true, true, token)
                     .ConfigureAwait(false);
                 var context = GetRegionContext();
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -458,8 +456,7 @@ namespace LibFopSLop.Client
             lock (_xferServeGate)
             {
                 xfer.AckTimer?.Dispose();
-                xfer.AckTimer = _services.Time.CreateTimer(_ => OnOutgoingXferTimeout(xfer), null, s_xferAckTimeout,
-                    Timeout.InfiniteTimeSpan);
+                xfer.AckTimer = _services.Time.CreateTimer(_ => OnOutgoingXferTimeout(xfer), null, s_xferAckTimeout, Timeout.InfiniteTimeSpan);
             }
         }
 

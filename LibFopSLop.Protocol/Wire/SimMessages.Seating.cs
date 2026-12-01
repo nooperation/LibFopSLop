@@ -2,14 +2,7 @@ using System.Numerics;
 
 namespace LibFopSLop.Protocol.Wire
 {
-    public sealed record SimSitResponse(
-        Guid ObjectId,
-        bool AutoPilot,
-        Vector3 Position,
-        Quaternion Rotation,
-        Vector3 CameraEye,
-        Vector3 CameraAt,
-        bool ForceMouselook);
+    public sealed record SimSitResponse(Guid ObjectId, bool AutoPilot, Vector3 Position, Quaternion Rotation, Vector3 CameraEye, Vector3 CameraAt, bool ForceMouselook);
 
     public static partial class SimMessages
     {

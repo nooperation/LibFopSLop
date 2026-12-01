@@ -28,8 +28,7 @@ namespace LibFopSLop.Tests
                 {
                     if (request.Method == HttpMethod.Patch)
                     {
-                        patch = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(
-                            await request.Content!.ReadAsStringAsync(token))));
+                        patch = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(token))));
                         if (patch.Entries.GetValueOrDefault("name") is LlsdXml.Scalar<string> name)
                         {
                             currentName = name.Data;
@@ -69,10 +68,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal("New Name", patch.Entries.GetValueOrDefault("name") is LlsdXml.Scalar<string> name ? name.Data : null);
                 var permissions = Assert.IsType<LlsdXml.Map>(patch.Entries["permissions"]);
                 var transfer = (uint)ObjectPermissionBits.Transfer;
-                Assert.Equal(uint.MaxValue & ~transfer,
-                    unchecked((uint)Assert.IsType<LlsdXml.Scalar<int>>(permissions.Entries["base_mask"]).Data));
-                Assert.Equal(uint.MaxValue & ~transfer,
-                    unchecked((uint)Assert.IsType<LlsdXml.Scalar<int>>(permissions.Entries["owner_mask"]).Data));
+                Assert.Equal(uint.MaxValue & ~transfer, unchecked((uint)Assert.IsType<LlsdXml.Scalar<int>>(permissions.Entries["base_mask"]).Data));
+                Assert.Equal(uint.MaxValue & ~transfer, unchecked((uint)Assert.IsType<LlsdXml.Scalar<int>>(permissions.Entries["owner_mask"]).Data));
                 Assert.NotNull(uploaded);
                 var contents = SettingsCodec.Decode(uploaded);
                 Assert.Equal("New Name", SettingsCodec.ReadName(contents));
@@ -95,8 +92,7 @@ namespace LibFopSLop.Tests
                     ["type"] = new LlsdXml.Scalar<string>("sky"),
                     ["name"] = new LlsdXml.Scalar<string>("Fixture"),
                 });
-                var error = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => client.Inventory.SaveSettingsAsync(s_managementItem, settings, token));
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.SaveSettingsAsync(s_managementItem, settings, token));
                 Assert.Equal("SettingsInventoryUnsupported", error.Message);
             }, settingsInventory: taskGranted, settingsTaskGranted: false);
         }
@@ -116,16 +112,14 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
                 var settings = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
                 {
                     ["type"] = new LlsdXml.Scalar<string>("sky"),
                     ["name"] = new LlsdXml.Scalar<string>("Fixture"),
                 });
-                var error = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => client.Objects.SaveSettingsAsync(s_objectId, itemId, settings, token));
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.Objects.SaveSettingsAsync(s_objectId, itemId, settings, token));
                 Assert.Equal("SettingsInventoryUnsupported", error.Message);
             }
             finally

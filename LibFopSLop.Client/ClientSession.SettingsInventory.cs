@@ -89,8 +89,7 @@ namespace LibFopSLop.Client
         /// (llsettingsvo.cpp:220-245): clear base/owner transfer for a FLAG_NOTRANS asset the agent may currently
         /// transfer, and rename the item to the settings name.
         /// </summary>
-        private async Task<(bool Renamed, string? Name, bool ClearedTransfer)> PrepareSettingsItemAsync(Guid itemId,
-            InventoryItemDetails before, LlsdXml.Value settings, CancellationToken token)
+        private async Task<(bool Renamed, string? Name, bool ClearedTransfer)> PrepareSettingsItemAsync(Guid itemId, InventoryItemDetails before, LlsdXml.Value settings, CancellationToken token)
         {
             var name = SettingsCodec.ReadName(settings) is { } rawName ? CorrectInventoryName(rawName) : null;
             var rename = name is { Length: > 0 } && name != before.Item.Name;
@@ -130,8 +129,7 @@ namespace LibFopSLop.Client
             }
 
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(update)));
-            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType,
-                $"item/{itemId:D}").ConfigureAwait(false);
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType, $"item/{itemId:D}").ConfigureAwait(false);
             return (rename, name, clearTransfer);
         }
 

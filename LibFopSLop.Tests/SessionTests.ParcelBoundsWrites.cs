@@ -27,9 +27,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(104f, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(44)));
                 Assert.Equal(104f, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(48)));
                 Assert.Equal(0, request.Body[52]); // snapSelection false: a partial selection.
-                grid.Simulator.Send(MessageId.ParcelProperties, 150,
-                    ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Agent, status: 0,
-                        bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 150, ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
                 await dividing;
                 var divide = await grid.Simulator.ExpectAsync(MessageId.ParcelDivide, token);
                 Assert.Equal(48, divide.Body.Length);
@@ -43,13 +41,9 @@ namespace LibFopSLop.Tests
                 // A selection that resolves to multiple parcels cannot be divided out of one parcel.
                 var multiple = client.Parcels.DivideParcelAsync(100, 100, 108, 108, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 151,
-                    ParcelPropertiesBody(-10000, requestResult: 1, ownerId: GridFixture.Agent, status: 0,
-                        bitmap: new byte[512]));
-                Assert.Equal("ParcelDivideRequiresSingleParcel",
-                    (await Assert.ThrowsAsync<ParcelException>(() => multiple)).Code);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelDivide,
-                    TimeSpan.FromMilliseconds(200), token));
+                grid.Simulator.Send(MessageId.ParcelProperties, 151, ParcelPropertiesBody(-10000, requestResult: 1, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+                Assert.Equal("ParcelDivideRequiresSingleParcel", (await Assert.ThrowsAsync<ParcelException>(() => multiple)).Code);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelDivide, TimeSpan.FromMilliseconds(200), token));
 
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
                     client.Parcels.DivideParcelAsync(104, 100, 100, 104, cancellationToken: token));
@@ -77,12 +71,9 @@ namespace LibFopSLop.Tests
                     await grid.ConnectAsync(client, token);
                     var denied = client.Parcels.DivideParcelAsync(100, 100, 104, 104, cancellationToken: token);
                     await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                    grid.Simulator.Send(MessageId.ParcelProperties, 152,
-                        ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Agent, status: 0,
-                            bitmap: new byte[512]));
+                    grid.Simulator.Send(MessageId.ParcelProperties, 152, ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
                     Assert.Equal("ParcelPermissionRequired", (await Assert.ThrowsAsync<ParcelException>(() => denied)).Code);
-                    Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelDivide,
-                        TimeSpan.FromMilliseconds(200), token));
+                    Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelDivide, TimeSpan.FromMilliseconds(200), token));
                 }
                 finally
                 {
@@ -99,9 +90,7 @@ namespace LibFopSLop.Tests
                     await grid.ConnectAsync(client, token, estateManager: true, simOwner: GridFixture.Session);
                     var dividing = client.Parcels.DivideParcelAsync(100, 100, 104, 104, cancellationToken: token);
                     await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                    grid.Simulator.Send(MessageId.ParcelProperties, 153,
-                        ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Session, status: 0,
-                            bitmap: new byte[512]));
+                    grid.Simulator.Send(MessageId.ParcelProperties, 153, ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Session, status: 0, bitmap: new byte[512]));
                     await dividing;
                     await grid.Simulator.ExpectAsync(MessageId.ParcelDivide, token);
                 }
@@ -126,9 +115,7 @@ namespace LibFopSLop.Tests
                 var request = await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
                 Assert.Equal(-10000, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(32)));
                 Assert.Equal(0, request.Body[52]); // snapSelection false.
-                grid.Simulator.Send(MessageId.ParcelProperties, 160,
-                    ParcelPropertiesBody(-10000, requestResult: 1, ownerId: GridFixture.Session, status: 0,
-                        bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 160, ParcelPropertiesBody(-10000, requestResult: 1, ownerId: GridFixture.Session, status: 0, bitmap: new byte[512]));
                 await joining;
                 var join = await grid.Simulator.ExpectAsync(MessageId.ParcelJoin, token);
                 Assert.Equal(48, join.Body.Length);
@@ -142,13 +129,9 @@ namespace LibFopSLop.Tests
                 // A selection that resolves to one parcel does not match startJoinLand's multiple-owner state.
                 var single = client.Parcels.JoinParcelsAsync(100, 100, 108, 104, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequest, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 161,
-                    ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Agent, status: 0,
-                        bitmap: new byte[512]));
-                Assert.Equal("ParcelJoinRequiresMultipleOwners",
-                    (await Assert.ThrowsAsync<ParcelException>(() => single)).Code);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelJoin,
-                    TimeSpan.FromMilliseconds(200), token));
+                grid.Simulator.Send(MessageId.ParcelProperties, 161, ParcelPropertiesBody(-10000, requestResult: 0, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+                Assert.Equal("ParcelJoinRequiresMultipleOwners", (await Assert.ThrowsAsync<ParcelException>(() => single)).Code);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelJoin, TimeSpan.FromMilliseconds(200), token));
 
                 // PARCEL_UNIT_AREA is 16 m²; the Join button needs a strictly larger selection.
                 await Assert.ThrowsAsync<ParcelException>(() =>

@@ -71,20 +71,20 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "coarse-location"] or ["--bots", "2", "--feature", "coarse-location"] => (2, "coarse-location"),
                 ["--feature", "region-diagnostics"] or ["--bots", "2", "--feature", "region-diagnostics"] => (2, "region-diagnostics"),
                 ["--feature", "mute-list"] or ["--bots", "2", "--feature", "mute-list"] => (2, "mute-list"),
-        ["--feature", "region-extras"] or ["--bots", "2", "--feature", "region-extras"] => (2, "region-extras"),
-        ["--feature", "sim-alerts"] or ["--bots", "2", "--feature", "sim-alerts"] => (2, "sim-alerts"),
-        ["--feature", "sim-notices"] or ["--bots", "2", "--feature", "sim-notices"] => (2, "sim-notices"),
-        ["--feature", "event-info"] or ["--bots", "2", "--feature", "event-info"] => (2, "event-info"),
-        ["--feature", "self-appearance"] or ["--bots", "2", "--feature", "self-appearance"] => (2, "self-appearance"),
-        ["--feature", "nearby-chat"] or ["--bots", "2", "--feature", "nearby-chat"] => (2, "nearby-chat"),
-        ["--feature", "chat-conference"] or ["--bots", "2", "--feature", "chat-conference"] => (2, "chat-conference"),
-        ["--feature", "object-hover-text"] or ["--bots", "2", "--feature", "object-hover-text"] => (2, "object-hover-text"),
-        ["--feature", "mute-chat"] or ["--bots", "2", "--feature", "mute-chat"] => (2, "mute-chat"),
-        ["--feature", "name-cache"] or ["--bots", "2", "--feature", "name-cache"] => (2, "name-cache"),
-        ["--feature", "avatar-legacy-profile"] or ["--bots", "2", "--feature", "avatar-legacy-profile"] => (2, "avatar-legacy-profile"),
-        ["--feature", "directory-search"] or ["--bots", "2", "--feature", "directory-search"] => (2, "directory-search"),
-        ["--feature", "money-gift"] or ["--bots", "2", "--feature", "money-gift"] => (2, "money-gift"),
-        ["--feature", "calling-card"] or ["--bots", "2", "--feature", "calling-card"] => (2, "calling-card"),
+                ["--feature", "region-extras"] or ["--bots", "2", "--feature", "region-extras"] => (2, "region-extras"),
+                ["--feature", "sim-alerts"] or ["--bots", "2", "--feature", "sim-alerts"] => (2, "sim-alerts"),
+                ["--feature", "sim-notices"] or ["--bots", "2", "--feature", "sim-notices"] => (2, "sim-notices"),
+                ["--feature", "event-info"] or ["--bots", "2", "--feature", "event-info"] => (2, "event-info"),
+                ["--feature", "self-appearance"] or ["--bots", "2", "--feature", "self-appearance"] => (2, "self-appearance"),
+                ["--feature", "nearby-chat"] or ["--bots", "2", "--feature", "nearby-chat"] => (2, "nearby-chat"),
+                ["--feature", "chat-conference"] or ["--bots", "2", "--feature", "chat-conference"] => (2, "chat-conference"),
+                ["--feature", "object-hover-text"] or ["--bots", "2", "--feature", "object-hover-text"] => (2, "object-hover-text"),
+                ["--feature", "mute-chat"] or ["--bots", "2", "--feature", "mute-chat"] => (2, "mute-chat"),
+                ["--feature", "name-cache"] or ["--bots", "2", "--feature", "name-cache"] => (2, "name-cache"),
+                ["--feature", "avatar-legacy-profile"] or ["--bots", "2", "--feature", "avatar-legacy-profile"] => (2, "avatar-legacy-profile"),
+                ["--feature", "directory-search"] or ["--bots", "2", "--feature", "directory-search"] => (2, "directory-search"),
+                ["--feature", "money-gift"] or ["--bots", "2", "--feature", "money-gift"] => (2, "money-gift"),
+                ["--feature", "calling-card"] or ["--bots", "2", "--feature", "calling-card"] => (2, "calling-card"),
                 ["--feature", "friendship"] or ["--bots", "2", "--feature", "friendship"] => (2, "friendship"),
                 ["--feature", "object-metrics"] or ["--bots", "2", "--feature", "object-metrics"] => (2, "object-metrics"),
                 ["--feature", "persistent-chat"] or ["--bots", "2", "--feature", "persistent-chat"] => (2, "persistent-chat"),
@@ -93,19 +93,19 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "region-reads"] or ["--bots", "2", "--feature", "region-reads"] => (2, "region-reads"),
                 ["--feature", "task-notecard-save"] or ["--bots", "2", "--feature", "task-notecard-save"] => (2, "task-notecard-save"),
                 ["--feature", "gesture-save"] or ["--bots", "2", "--feature", "gesture-save"] => (2, "gesture-save"),
-        ["--feature", "material-save"] or ["--bots", "2", "--feature", "material-save"] => (2, "material-save"),
-        ["--feature", "settings-save"] or ["--bots", "2", "--feature", "settings-save"] => (2, "settings-save"),
-        ["--feature", "task-special-save"] or ["--bots", "2", "--feature", "task-special-save"] => (2, "task-special-save"),
-        ["--feature", "material-inspect"] or ["--bots", "2", "--feature", "material-inspect"] => (2, "material-inspect"),
+                ["--feature", "material-save"] or ["--bots", "2", "--feature", "material-save"] => (2, "material-save"),
+                ["--feature", "settings-save"] or ["--bots", "2", "--feature", "settings-save"] => (2, "settings-save"),
+                ["--feature", "task-special-save"] or ["--bots", "2", "--feature", "task-special-save"] => (2, "task-special-save"),
+                ["--feature", "material-inspect"] or ["--bots", "2", "--feature", "material-inspect"] => (2, "material-inspect"),
                 ["--feature", "gesture-inspect"] or ["--bots", "2", "--feature", "gesture-inspect"] => (2, "gesture-inspect"),
                 ["--feature", "agent-settings"] or ["--bots", "2", "--feature", "agent-settings"] => (2, "agent-settings"),
                 ["--feature", "experiences"] or ["--bots", "2", "--feature", "experiences"] => (2, "experiences"),
                 ["--feature", "group-invite-offline"] or ["--bots", "2", "--feature", "group-invite-offline"] => (2, "group-invite-offline"),
                 ["--feature", "offline-friendship"] or ["--bots", "2", "--feature", "offline-friendship"] => (2, "offline-friendship"),
                 ["--feature", "offline-friendship-live"] or ["--bots", "2", "--feature", "offline-friendship-live"] => (2, "offline-friendship-live"),
-        ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
-        ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
-        ["--feature", "object-buy"] or ["--bots", "2", "--feature", "object-buy"] => (2, "object-buy"),
+                ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
+                ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
+                ["--feature", "object-buy"] or ["--bots", "2", "--feature", "object-buy"] => (2, "object-buy"),
                 ["--feature", "parcel-read"] or ["--bots", "2", "--feature", "parcel-read"] => (2, "parcel-read"),
                 ["--feature", "land-query"] or ["--bots", "2", "--feature", "land-query"] => (2, "land-query"),
                 ["--feature", "parcel-info"] or ["--bots", "2", "--feature", "parcel-info"] => (2, "parcel-info"),
@@ -228,8 +228,8 @@ namespace LibFopSLop.LiveTests
             }
 
             // Nearby chat is off by default to keep logs quiet; the chat-sensitive features opt back in.
-    var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit";
-    var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: receiveChat)).ToArray();
+            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit";
+            var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: receiveChat)).ToArray();
             if (mutedId is { } muted)
             {
                 foreach (var client in clients)
@@ -345,7 +345,8 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "parcel-info")
                 {
                     await ParcelInfoChecks.RunAsync(clients[0], token);
-                }                else if (feature == "parcel-read")
+                }
+                else if (feature == "parcel-read")
                 {
                     await ParcelReadChecks.RunAsync(clients[0], clients[1], token);
                 }
@@ -354,128 +355,142 @@ namespace LibFopSLop.LiveTests
                     await LandQueryChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "capability-extras")
-            {
-                await CapabilityExtrasChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "capability-audit")
-            {
-                await CapabilityAuditChecks.RunAsync(clients[0], clients[1], token);
-            }
+                {
+                    await CapabilityExtrasChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "capability-audit")
+                {
+                    await CapabilityAuditChecks.RunAsync(clients[0], clients[1], token);
+                }
                 else if (feature == "offline-friendship-live")
                 {
                     earlyLogouts[1] = await OfflineFriendshipLiveChecks.RunAsync(clients[0], clients[1], profiles[1], token);
-                }                else if (feature == "offline-friendship")
+                }
+                else if (feature == "offline-friendship")
                 {
                     await OfflineFriendshipChecks.RunAsync(clients[0], clients[1], token);
-                }                else if (feature == "group-invite-offline")
+                }
+                else if (feature == "group-invite-offline")
                 {
                     await GroupInviteOfflineChecks.RunAsync(clients[0], token);
-                }                else if (feature == "experiences")
+                }
+                else if (feature == "experiences")
                 {
                     await ExperiencesChecks.RunAsync(clients[0], token);
-                }                else if (feature == "agent-settings")
+                }
+                else if (feature == "agent-settings")
                 {
                     await AgentSettingsChecks.RunAsync(clients[0], token);
-                }                else if (feature == "gesture-inspect")
+                }
+                else if (feature == "gesture-inspect")
                 {
                     await GestureInspectChecks.RunAsync(clients[0], clients[1], token);
-                }                else if (feature == "gesture-save")
+                }
+                else if (feature == "gesture-save")
                 {
                     await GestureSaveChecks.RunAsync(clients[0], token);
-                }                else if (feature == "task-notecard-save")
+                }
+                else if (feature == "task-notecard-save")
                 {
                     await TaskNotecardSaveChecks.RunAsync(clients[0], token);
-                }                else if (feature == "region-reads")
+                }
+                else if (feature == "region-reads")
                 {
                     await RegionReadChecks.RunAsync(clients[0], token);
-                }                else if (feature == "agent-profile")
+                }
+                else if (feature == "agent-profile")
                 {
                     await AgentProfileChecks.RunAsync(clients[0], clients[1], token);
-                }                else if (feature == "viewer-asset")
+                }
+                else if (feature == "viewer-asset")
                 {
                     await ViewerAssetChecks.RunAsync(clients[0], token);
-                }                else if (feature == "persistent-chat")
+                }
+                else if (feature == "persistent-chat")
                 {
                     await PersistentChatChecks.RunAsync(clients[0], clients[1], token);
-                }                else if (feature == "object-metrics")
+                }
+                else if (feature == "object-metrics")
                 {
                     await ObjectMetricsChecks.RunAsync(clients[0], token);
-                }                else if (feature == "friendship")
+                }
+                else if (feature == "friendship")
                 {
                     await FriendshipChecks.RunAsync(clients[0], clients[1], token);
-                }            else if (feature == "calling-card")
-            {
-                await CallingCardChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "money-gift")
-            {
-                await MoneyGiftChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "task-special-save")
-            {
-                await TaskSpecialSaveChecks.RunAsync(clients[0], token);
-            }
-            else if (feature == "settings-save")
-            {
-                await SettingsSaveChecks.RunAsync(clients[0], token);
-            }
-            else if (feature == "material-inspect")
-            {
-                await MaterialInspectChecks.RunAsync(clients[0], token);
-            }
-            else if (feature == "material-save")
-            {
-                await MaterialSaveChecks.RunAsync(clients[0], token);
-            }
-            else if (feature == "name-cache")
-            {
-                await NameCacheChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "mute-chat")
-            {
-                await MuteChatChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "object-hover-text")
-            {
-                await ObjectHoverTextChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "self-appearance")
-            {
-                await AppearanceChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "nearby-chat")
-            {
-                await NearbyChatChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "chat-conference")
-            {
-                await ChatConferenceChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "event-info")
-            {
-                await EventInfoChecks.RunAsync(clients[0], token);
-            }
-            else if (feature == "sim-notices")
-            {
-                await SimNoticeChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "sim-alerts")
-            {
-                await SimAlertChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "directory-search")
-            {
-                await DirectorySearchChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "avatar-legacy-profile")
-            {
-                await AvatarLegacyProfileChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "region-extras")
-            {
-                await RegionExtrasChecks.RunAsync(clients[0], clients[1], token);
-            }
-            else if (feature == "mute-list")
+                }
+                else if (feature == "calling-card")
+                {
+                    await CallingCardChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "money-gift")
+                {
+                    await MoneyGiftChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "task-special-save")
+                {
+                    await TaskSpecialSaveChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "settings-save")
+                {
+                    await SettingsSaveChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "material-inspect")
+                {
+                    await MaterialInspectChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "material-save")
+                {
+                    await MaterialSaveChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "name-cache")
+                {
+                    await NameCacheChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "mute-chat")
+                {
+                    await MuteChatChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "object-hover-text")
+                {
+                    await ObjectHoverTextChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "self-appearance")
+                {
+                    await AppearanceChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "nearby-chat")
+                {
+                    await NearbyChatChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "chat-conference")
+                {
+                    await ChatConferenceChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "event-info")
+                {
+                    await EventInfoChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "sim-notices")
+                {
+                    await SimNoticeChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "sim-alerts")
+                {
+                    await SimAlertChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "directory-search")
+                {
+                    await DirectorySearchChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "avatar-legacy-profile")
+                {
+                    await AvatarLegacyProfileChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "region-extras")
+                {
+                    await RegionExtrasChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "mute-list")
                 {
                     await MuteListChecks.RunAsync(clients[0], clients[1], token);
                 }
@@ -517,7 +532,8 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "asset-upload-sound")
                 {
                     await AssetUploadChecks.RunAsync(clients[0], clients[1], token, sound: true);
-                }                else if (feature == "asset-upload")
+                }
+                else if (feature == "asset-upload")
                 {
                     await AssetUploadChecks.RunAsync(clients[0], clients[1], token);
                 }

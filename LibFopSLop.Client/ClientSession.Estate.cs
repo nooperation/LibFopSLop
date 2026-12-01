@@ -28,14 +28,17 @@ namespace LibFopSLop.Client
         /// null; an empty parameter list still sends one empty Parameter row. Replies arrive as
         /// <see cref="EstateOwnerMessageReceivedEvent"/> and are matched by the caller's invoice.
         /// </summary>
-        internal Task SendEstateCommandAsync(ulong regionHandle, string method, Guid invoice,
-            IReadOnlyList<string> parameters, CancellationToken token)
+        internal Task SendEstateCommandAsync(ulong regionHandle, string method, Guid invoice, IReadOnlyList<string> parameters, CancellationToken token)
         {
             var login = _login ?? throw new InvalidOperationException("Sending an estate command requires a ready session.");
             RequireEstatePermission(regionHandle);
-            return SendRawToRegionAsync(regionHandle, MessageId.EstateOwnerMessage,
+            return SendRawToRegionAsync(
+                regionHandle,
+                MessageId.EstateOwnerMessage,
                 SimMessages.EstateOwnerMessage(login.Agent, login.Session, method, invoice, parameters),
-                reliable: true, zeroCode: true, token);
+                reliable: true,
+                zeroCode: true,
+                token);
         }
 
         /// <summary>

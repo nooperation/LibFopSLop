@@ -25,8 +25,7 @@ namespace LibFopSLop.LiveTests.Features
             // A task copy needs a complete personal item, so give each one an asset before inserting it.
             var seedGesture = new GestureFile(255, 0, "seedgesture" + nonce, string.Empty, [new GestureChatStep("/seed " + nonce)]);
             await owner.Inventory.SaveGestureAsync(personalGesture.Id, seedGesture, token);
-            await owner.Inventory.SaveMaterialAsync(personalMaterial.Id,
-                new MaterialAsset(MaterialAsset.CurrentVersion, MaterialCodec.BuildStandardMaterialJson(0.5f, 0.5f, 0.5f)), token);
+            await owner.Inventory.SaveMaterialAsync(personalMaterial.Id, new MaterialAsset(MaterialAsset.CurrentVersion, MaterialCodec.BuildStandardMaterialJson(0.5f, 0.5f, 0.5f)), token);
             var created = await owner.Objects.CreateAsync(new ObjectCreation(rezPosition - new Vector3(0, 0, 10))
             {
                 Placement = ObjectPlacement.Raycast,
@@ -46,8 +45,7 @@ namespace LibFopSLop.LiveTests.Features
                 }
 
                 var materialItem = await owner.Objects.InsertMaterialAsync(created.Id, personalMaterial.Id, token);
-                var material = new MaterialAsset(MaterialAsset.CurrentVersion,
-                    MaterialCodec.BuildStandardMaterialJson(0.3f, 0.6f, 0.2f, metallic: 0.2f, roughness: 0.4f));
+                var material = new MaterialAsset(MaterialAsset.CurrentVersion, MaterialCodec.BuildStandardMaterialJson(0.3f, 0.6f, 0.2f, metallic: 0.2f, roughness: 0.4f));
                 var materialAssetId = await owner.Objects.SaveMaterialAsync(created.Id, materialItem.Details.Item.Id, material, token);
                 var materialRead = await owner.Objects.GetMaterialAsync(created.Id, materialItem.Details.Item.Id, token);
                 if (materialRead.AssetId != materialAssetId || materialRead.Material.GltfJson != material.GltfJson)

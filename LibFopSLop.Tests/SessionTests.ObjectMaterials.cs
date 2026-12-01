@@ -27,14 +27,11 @@ namespace LibFopSLop.Tests
             Assert.IsType<LlsdXml.Undefined>(undefined);
 
             Assert.True(LlsdNotation.TryRead("b16\"00000201\"", out var hexBinary));
-            Assert.Equal(new byte[] { 0, 0, 2, 1 },
-                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(hexBinary).Data.ToArray());
+            Assert.Equal(new byte[] { 0, 0, 2, 1 }, Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(hexBinary).Data.ToArray());
             Assert.True(LlsdNotation.TryRead("b64\"AQID\"", out var base64Binary));
-            Assert.Equal(new byte[] { 1, 2, 3 },
-                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(base64Binary).Data.ToArray());
+            Assert.Equal(new byte[] { 1, 2, 3 }, Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(base64Binary).Data.ToArray());
             Assert.True(LlsdNotation.TryRead("b(2)\"AB\"", out var rawBinary));
-            Assert.Equal(new byte[] { 65, 66 },
-                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(rawBinary).Data.ToArray());
+            Assert.Equal(new byte[] { 65, 66 }, Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(rawBinary).Data.ToArray());
             Assert.False(LlsdNotation.TryRead("b16\"0\"", out _));
             Assert.False(LlsdNotation.TryRead("b64\"!\"", out _));
 
@@ -82,8 +79,7 @@ namespace LibFopSLop.Tests
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var texture = Guid.Parse("eeee1111-2222-3333-4444-555555555555");
                 var notation = $$"""{id:i9,te:[i0,i3],od:[{bc:[r1,r0.5,r0.25,r1],mf:r0.75,rf:r0.5,tex:[u"{{texture:D}}"],am:i2,ac:r0.4,ds:true,ti:[{o:[r0.1,r0.2],s:[r2,r3],r:r1.5},!]},{ec:[r0,r1,r0,r1]}]}""";
-                grid.Simulator.Send(MessageId.GenericStreamingMessage, 105,
-                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, notation), PacketFlags.None);
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 105, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, notation), PacketFlags.None);
                 var update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(reader, item => item.LocalId == 9);
                 Assert.Equal(2, update.Faces.Count);
                 Assert.Equal(0, update.Faces[0].Face);
@@ -106,8 +102,7 @@ namespace LibFopSLop.Tests
 
                 // An unknown streaming method and a malformed notation payload are ignored.
                 grid.Simulator.Send(MessageId.GenericStreamingMessage, 106, StreamingBody(0x1234, notation), PacketFlags.None);
-                grid.Simulator.Send(MessageId.GenericStreamingMessage, 107,
-                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, "{id:i9"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 107, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, "{id:i9"), PacketFlags.None);
                 grid.Simulator.Send(MessageId.StartPingCheck, 108, [1, 0, 0, 0, 0], PacketFlags.None);
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
             }
@@ -132,13 +127,11 @@ namespace LibFopSLop.Tests
                 await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var eventReader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
 
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(9, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(9, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.LocalId == 9);
 
                 var first = $$"""{id:i9,te:[i0,i1],od:[{mf:r0.2},{rf:r0.8}]}""";
-                grid.Simulator.Send(MessageId.GenericStreamingMessage, 121,
-                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, first), PacketFlags.None);
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 121, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, first), PacketFlags.None);
                 var update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 9);
                 Assert.Equal(s_objectId, update.ObjectId);
                 Assert.Equal(GridFixture.RegionHandle, update.RegionHandle);
@@ -149,8 +142,7 @@ namespace LibFopSLop.Tests
 
                 // The viewer replaces the whole override list: faces absent from "te" are reset.
                 var replacement = $$"""{id:i9,te:[i3],od:[{ec:[r0,r0.5,r1,r1]}]}""";
-                grid.Simulator.Send(MessageId.GenericStreamingMessage, 122,
-                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, replacement), PacketFlags.None);
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 122, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, replacement), PacketFlags.None);
                 update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 9);
                 Assert.Equal(3, Assert.Single(update.Faces).Face);
                 cached = client.Objects.GetMaterialOverride(GridFixture.RegionHandle, 9);
@@ -158,8 +150,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(3, Assert.Single(cached.Faces).Face);
 
                 // An empty "te" array is the viewer's full clear and removes the cached entry.
-                grid.Simulator.Send(MessageId.GenericStreamingMessage, 123,
-                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i9,te:[],od:[]}"""), PacketFlags.None);
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 123, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i9,te:[],od:[]}"""), PacketFlags.None);
                 update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 9);
                 Assert.Empty(update.Faces);
                 Assert.Null(client.Objects.GetMaterialOverride(s_objectId));
@@ -171,11 +162,9 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
                 var neighborObject = Guid.Parse("12345678-1234-5678-1234-123456789abd");
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 125,
-                    ObjectFull(9, neighborObject, new Vector3(4, 5, 6), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 125, ObjectFull(9, neighborObject, new Vector3(4, 5, 6), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == neighborObject);
-                grid.Neighbor.Send(MessageId.GenericStreamingMessage, 126,
-                    StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i9,te:[i2],od:[{am:i1}]}"""), PacketFlags.None);
+                grid.Neighbor.Send(MessageId.GenericStreamingMessage, 126, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i9,te:[i2],od:[{am:i1}]}"""), PacketFlags.None);
                 update = await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.RegionHandle == NeighborHandle);
                 Assert.Equal(neighborObject, update.ObjectId);
                 Assert.Equal(2, Assert.Single(update.Faces).Face);
@@ -280,8 +269,7 @@ namespace LibFopSLop.Tests
                 ], token);
                 Assert.Equal(1, requests);
 
-                grid.ObjectMediaHandler = (_, _) => Task.FromResult(GridFixture.Ok(
-                    "<llsd><map><key>success</key><boolean>false</boolean><key>message</key><string>denied</string></map></llsd>"));
+                grid.ObjectMediaHandler = (_, _) => Task.FromResult(GridFixture.Ok("<llsd><map><key>success</key><boolean>false</boolean><key>message</key><string>denied</string></map></llsd>"));
                 var error = await Assert.ThrowsAsync<ObjectMaterialException>(() =>
                     client.Objects.SetMaterialOverrideAsync(s_objectId, 0, "{}", token));
                 Assert.Equal("ModifyMaterialParamsRejected", error.Code);

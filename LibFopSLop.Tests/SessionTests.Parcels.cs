@@ -216,9 +216,10 @@ namespace LibFopSLop.Tests
                 using var collisions = client.Subscribe<ParcelCollisionReceivedEvent>();
                 await using var collisionReader = collisions.ReadAllAsync(token).GetAsyncEnumerator(token);
 
-                grid.Simulator.Send(MessageId.ParcelProperties, 105,
-                    ParcelPropertiesBody(-10000, localId: 1111, allowAccess: 1, includeEnvironment: true,
-                        environmentVersion: 7, environmentOverride: 1));
+                grid.Simulator.Send(
+                    MessageId.ParcelProperties,
+                    105,
+                    ParcelPropertiesBody(-10000, localId: 1111, allowAccess: 1, includeEnvironment: true, environmentVersion: 7, environmentOverride: 1));
                 await Task.Delay(20, token);
                 var selected = Assert.IsType<SimParcelProperties>(client.Parcels.Selected);
                 Assert.Equal(1111, selected.LocalId);
@@ -267,8 +268,7 @@ namespace LibFopSLop.Tests
                 using var replies = client.Subscribe<PlacesReplyReceivedEvent>();
                 await using var reader = replies.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var transaction = Guid.NewGuid();
-                var reading = client.Parcels.QueryPlacesAsync(groupId, transaction, "beach", DirFindFlags.GroupOwned,
-                    4, "Sandbox", token);
+                var reading = client.Parcels.QueryPlacesAsync(groupId, transaction, "beach", DirFindFlags.GroupOwned, 4, "Sandbox", token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.PlacesQuery, token);
                 Assert.Equal(85, request.Body.Length);
                 Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
@@ -284,15 +284,19 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Sandbox", Encoding.UTF8.GetString(request.Body, 77, 7));
 
                 var owner = Guid.NewGuid();
-                grid.Simulator.Send(MessageId.PlacesReply, 110,
-                    PlacesReplyBody(GridFixture.Agent, groupId, transaction,
+                grid.Simulator.Send(
+                    MessageId.PlacesReply,
+                    110,
+                    PlacesReplyBody(
+                        GridFixture.Agent,
+                        groupId,
+                        transaction,
                         (owner, "Beach", "Sand and water", 1024, 1024, (byte)1, 1000.5f, 2000.25f, 21f, "Sandbox", Guid.Empty, 3.5f, 5000),
                         (Guid.Empty, "Null row", "", 0, 0, (byte)0, 0f, 0f, 0f, "", Guid.Empty, 0f, 0)));
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var rows = await reading;
                 Assert.Equal(2, rows.Count);
-                Assert.Equal(new SimPlaceRow(owner, "Beach", "Sand and water", 1024, 1024, 1, 1000.5f, 2000.25f, 21f,
-                    "Sandbox", Guid.Empty, 3.5f, 5000), rows[0]);
+                Assert.Equal(new SimPlaceRow(owner, "Beach", "Sand and water", 1024, 1024, 1, 1000.5f, 2000.25f, 21f, "Sandbox", Guid.Empty, 3.5f, 5000), rows[0]);
                 var pushed = await ExpectEventAsync<PlacesReplyReceivedEvent>(reader, item => item.QueryId == groupId);
                 Assert.Equal(transaction, pushed.TransactionId);
                 Assert.Equal(rows, pushed.Rows);
@@ -303,7 +307,10 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] PlacesReplyBody(Guid agent, Guid queryId, Guid transactionId,
+        private static byte[] PlacesReplyBody(
+            Guid agent,
+            Guid queryId,
+            Guid transactionId,
             params (Guid OwnerId, string Name, string Desc, int ActualArea, int BillableArea, byte Flags, float GlobalX,
                 float GlobalY, float GlobalZ, string SimName, Guid SnapshotId, float Dwell, int Price)[] rows)
         {
@@ -352,33 +359,30 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var reports = client.Subscribe<LandStatReportReceivedEvent>();
                 await using var reader = reports.ReadAllAsync(token).GetAsyncEnumerator(token);
-                var reading = client.Parcels.GetLandStatsAsync(LandStatFlags.ReportTopColliders,
-                    LandStatFlags.ByOwner | LandStatFlags.ByParcelName, "Alice", token);
+                var reading = client.Parcels.GetLandStatsAsync(LandStatFlags.ReportTopColliders, LandStatFlags.ByOwner | LandStatFlags.ByParcelName, "Alice", token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.LandStatRequest, token);
                 Assert.Equal(51, request.Body.Length);
                 Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
                 Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
                 Assert.Equal(LandStatFlags.ReportTopColliders, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(32)));
-                Assert.Equal(LandStatFlags.ByOwner | LandStatFlags.ByParcelName,
-                    BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(36)));
+                Assert.Equal(LandStatFlags.ByOwner | LandStatFlags.ByParcelName, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(36)));
                 Assert.Equal(6, request.Body[40]);
                 Assert.Equal("Alice", Encoding.UTF8.GetString(request.Body, 41, 5));
                 Assert.Equal(0, request.Body[46]);
                 Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(47)));
 
-                var busy = await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.GetLandStatsAsync(
-                    LandStatFlags.ReportTopScripts, 0, string.Empty, token));
+                var busy = await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.GetLandStatsAsync(LandStatFlags.ReportTopScripts, 0, string.Empty, token));
                 Assert.Equal("LandStatRequestInProgress", busy.Code);
 
-                grid.Simulator.Send(MessageId.LandStatReply, 111,
-                    LandStatReplyBody(LandStatFlags.ReportTopColliders, LandStatFlags.ByOwner, 1,
-                        (7u, taskId, 10.5f, 20.25f, 30f, 12.75f, "Crate", "Alice Resident")));
+                grid.Simulator.Send(
+                    MessageId.LandStatReply,
+                    111,
+                    LandStatReplyBody(LandStatFlags.ReportTopColliders, LandStatFlags.ByOwner, 1, (7u, taskId, 10.5f, 20.25f, 30f, 12.75f, "Crate", "Alice Resident")));
                 var report = await reading;
                 Assert.Equal(LandStatFlags.ReportTopColliders, report.ReportType);
                 Assert.Equal(LandStatFlags.ByOwner, report.RequestFlags);
                 Assert.Equal(1u, report.TotalObjectCount);
-                Assert.Equal(new SimLandStatEntry(7u, taskId, 10.5f, 20.25f, 30f, 12.75f, "Crate", "Alice Resident"),
-                    Assert.Single(report.Rows));
+                Assert.Equal(new SimLandStatEntry(7u, taskId, 10.5f, 20.25f, 30f, 12.75f, "Crate", "Alice Resident"), Assert.Single(report.Rows));
                 var pushed = await ExpectEventAsync<LandStatReportReceivedEvent>(reader, item => item.Report.Rows.Count == 1);
                 Assert.Equal(report, pushed.Report);
             }
@@ -459,8 +463,7 @@ namespace LibFopSLop.Tests
 
                 using var updates = client.Subscribe<ParcelMediaUpdatedEvent>();
                 await using var updateReader = updates.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.ParcelMediaUpdate, 106,
-                    ParcelMediaBody("https://media.example/new", mediaId, 1, "text/html", "Fixture media", 640, 480, 1));
+                grid.Simulator.Send(MessageId.ParcelMediaUpdate, 106, ParcelMediaBody("https://media.example/new", mediaId, 1, "text/html", "Fixture media", 640, 480, 1));
                 var changed = await ExpectEventAsync<ParcelMediaUpdatedEvent>(updateReader, item => item.LocalId == 1234);
                 Assert.True(changed.Changed);
                 Assert.Equal(new ParcelMediaState("https://media.example/new", mediaId, 1, "text/html", "Fixture media",
@@ -475,8 +478,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(480, parcel.MediaHeight);
                 Assert.Equal(1, parcel.MediaLoop);
 
-                grid.Simulator.Send(MessageId.ParcelMediaUpdate, 107,
-                    ParcelMediaBody("https://media.example/new", mediaId, 1, "text/html", "Fixture media", 640, 480, 1));
+                grid.Simulator.Send(MessageId.ParcelMediaUpdate, 107, ParcelMediaBody("https://media.example/new", mediaId, 1, "text/html", "Fixture media", 640, 480, 1));
                 var unchanged = await ExpectEventAsync<ParcelMediaUpdatedEvent>(updateReader, item => item.LocalId == 1234);
                 Assert.False(unchanged.Changed);
 
@@ -503,8 +505,7 @@ namespace LibFopSLop.Tests
 
                 grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 111, ParcelCommandBody(1u << 1, 1, 0), PacketFlags.None);
                 Assert.Equal(ParcelMediaPlaybackMode.Paused,
-                    (await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader,
-                        item => item.State.Mode == ParcelMediaPlaybackMode.Paused)).State.Mode);
+                    (await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader, item => item.State.Mode == ParcelMediaPlaybackMode.Paused)).State.Mode);
 
                 grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 112, ParcelCommandBody(1u << 6, 6, 5.25f), PacketFlags.None);
                 var seek = await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader, item => item.State.Position == 5.25f);
@@ -512,15 +513,13 @@ namespace LibFopSLop.Tests
                 Assert.Equal(ParcelMediaPlaybackMode.Paused, seek.State.Mode);
 
                 grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 113, ParcelCommandBody(1u << 2, 2, 0), PacketFlags.None);
-                var resumed = await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader,
-                    item => item.State.Mode == ParcelMediaPlaybackMode.Playing && item.State.Position == 5.25f);
+                var resumed = await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader, item => item.State.Mode == ParcelMediaPlaybackMode.Playing && item.State.Position == 5.25f);
                 Assert.Equal(ParcelMediaPlaybackMode.Playing, resumed.State.Mode);
                 Assert.Equal(5.25f, resumed.State.Position);
 
                 grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 114, ParcelCommandBody(1u << 0, 0, 0), PacketFlags.None);
                 Assert.Equal(ParcelMediaPlaybackMode.Stopped,
-                    (await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader,
-                        item => item.State.Mode == ParcelMediaPlaybackMode.Stopped && item.State.Position == 5.25f)).State.Mode);
+                    (await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader, item => item.State.Mode == ParcelMediaPlaybackMode.Stopped && item.State.Position == 5.25f)).State.Mode);
                 Assert.Equal(ParcelMediaPlaybackMode.Stopped, client.Parcels.MediaPlayback!.Mode);
             }
             finally
@@ -538,8 +537,7 @@ namespace LibFopSLop.Tests
             return body;
         }
 
-        private static byte[] ParcelMediaBody(string url, Guid mediaId, byte autoScale, string mediaType,
-            string description, int width, int height, byte loop)
+        private static byte[] ParcelMediaBody(string url, Guid mediaId, byte autoScale, string mediaType, string description, int width, int height, byte loop)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -584,8 +582,7 @@ namespace LibFopSLop.Tests
                     client.Parcels.GetObjectOwnersAsync(1234, cancellationToken: token));
                 Assert.Equal("ParcelObjectOwnersRequestInProgress", busy.Code);
 
-                grid.Simulator.Send(MessageId.ParcelObjectOwnersReply, 105,
-                    ParcelObjectOwnersBody((owner, false, 3, true), (Guid.Empty, false, 9, false), (group, true, 5, false)));
+                grid.Simulator.Send(MessageId.ParcelObjectOwnersReply, 105, ParcelObjectOwnersBody((owner, false, 3, true), (Guid.Empty, false, 9, false), (group, true, 5, false)));
                 var owners = await requesting;
                 Assert.Equal(2, owners.Count);
                 Assert.Equal(new ParcelObjectOwner(owner, false, 3, true), owners[0]);
@@ -593,8 +590,7 @@ namespace LibFopSLop.Tests
                 var pushed = await ExpectEventAsync<ParcelObjectOwnersReceivedEvent>(reader, item => item.ParcelLocalId == 1234);
                 Assert.Equal(2, pushed.Owners.Count);
 
-                grid.Simulator.Send(MessageId.ParcelObjectOwnersReply, 106,
-                    ParcelObjectOwnersBody((group, true, 6, true)));
+                grid.Simulator.Send(MessageId.ParcelObjectOwnersReply, 106, ParcelObjectOwnersBody((group, true, 6, true)));
                 var later = await ExpectEventAsync<ParcelObjectOwnersReceivedEvent>(reader, item => item.Owners[0].Count == 6);
                 Assert.Equal(0, later.ParcelLocalId);
             }
@@ -730,8 +726,7 @@ namespace LibFopSLop.Tests
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
                 Assert.False(reading.IsCompleted);
 
-                grid.Simulator.Send(MessageId.ParcelAccessListReply, 107, ParcelAccessListBody(1234, 2,
-                    (allowed, 100, 3u), (Guid.Empty, 0, 0u), (banned, 200, 4u), (allowed, 300, 5u)));
+                grid.Simulator.Send(MessageId.ParcelAccessListReply, 107, ParcelAccessListBody(1234, 2, (allowed, 100, 3u), (Guid.Empty, 0, 0u), (banned, 200, 4u), (allowed, 300, 5u)));
                 var entries = await reading;
                 Assert.Equal(2, entries.Count);
                 Assert.Equal(new ParcelAccessEntry(allowed, 300, 5u), entries[0]);
@@ -746,8 +741,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] ParcelAccessListBody(int localId, uint flags,
-            params (Guid Id, int Time, uint Flags)[] rows)
+        private static byte[] ParcelAccessListBody(int localId, uint flags, params (Guid Id, int Time, uint Flags)[] rows)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);

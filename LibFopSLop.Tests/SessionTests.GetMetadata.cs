@@ -21,10 +21,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(HttpMethod.Post, request.Method);
                 Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType?.MediaType);
                 var map = XElement.Parse(await request.Content.ReadAsStringAsync(ct)).Element("map")!;
-                Assert.Equal(objectId.ToString("D"),
-                    map.Elements("key").Single(key => key.Value == "object-id").ElementsAfterSelf().First().Value);
-                Assert.Equal(itemId.ToString("D"),
-                    map.Elements("key").Single(key => key.Value == "item-id").ElementsAfterSelf().First().Value);
+                Assert.Equal(objectId.ToString("D"), map.Elements("key").Single(key => key.Value == "object-id").ElementsAfterSelf().First().Value);
+                Assert.Equal(itemId.ToString("D"), map.Elements("key").Single(key => key.Value == "item-id").ElementsAfterSelf().First().Value);
                 var fields = map.Elements("key").Single(key => key.Value == "fields").ElementsAfterSelf().First();
                 Assert.Equal("array", fields.Name.LocalName);
                 Assert.Equal("experience", fields.Element("string")!.Value);

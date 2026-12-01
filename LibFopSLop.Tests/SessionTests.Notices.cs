@@ -43,8 +43,7 @@ namespace LibFopSLop.Tests
                 AddString8(downloadBody, "local.dat");
                 grid.Simulator.Send(MessageId.InitiateDownload, 151, downloadBody.ToArray(), PacketFlags.None);
                 Assert.True(await downloadReader.MoveNextAsync());
-                Assert.Equal(("sim-file.dat", "local.dat"),
-                    (downloadReader.Current.SimFilename, downloadReader.Current.ViewerFilename));
+                Assert.Equal(("sim-file.dat", "local.dat"), (downloadReader.Current.SimFilename, downloadReader.Current.ViewerFilename));
 
                 // A download addressed to another agent must be ignored.
                 var foreignBody = new List<byte>();

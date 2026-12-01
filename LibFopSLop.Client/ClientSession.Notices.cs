@@ -27,8 +27,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _events.TryWrite(new LoadUrlRequestedEvent(request.ObjectName, request.ObjectId, request.OwnerId,
-                request.OwnerIsGroup, request.Message, request.Url));
+            _events.TryWrite(new LoadUrlRequestedEvent(request.ObjectName, request.ObjectId, request.OwnerId, request.OwnerIsGroup, request.Message, request.Url));
         }
 
         private void ObserveInitiateDownload(Packet packet)

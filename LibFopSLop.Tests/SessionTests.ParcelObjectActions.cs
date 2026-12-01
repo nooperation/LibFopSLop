@@ -22,8 +22,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
 
                 // Return owner objects: dummy null TaskID row and the null OwnerID placeholder.
-                var returning = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Owner,
-                    cancellationToken: token);
+                var returning = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Owner, cancellationToken: token);
                 await ReplyParcelAsync(grid, token, 120);
                 await returning;
                 var returned = await grid.Simulator.ExpectAsync(MessageId.ParcelReturnObjects, token);
@@ -39,8 +38,7 @@ namespace LibFopSLop.Tests
 
                 // The list form carries the selected owners and the owner-list ReturnType.
                 var owners = new[] { Guid.NewGuid(), Guid.NewGuid() };
-                var returningList = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.List, owners,
-                    cancellationToken: token);
+                var returningList = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.List, owners, cancellationToken: token);
                 await ReplyParcelAsync(grid, token, 121);
                 await returningList;
                 var returnedList = await grid.Simulator.ExpectAsync(MessageId.ParcelReturnObjects, token);
@@ -51,8 +49,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(owners[1], new Guid(returnedList.Body.AsSpan(74, 16), bigEndian: true));
 
                 // Select other objects: one null ReturnID row.
-                var selecting = client.Parcels.SelectObjectsAsync(1234, ParcelReturnType.Other,
-                    cancellationToken: token);
+                var selecting = client.Parcels.SelectObjectsAsync(1234, ParcelReturnType.Other, cancellationToken: token);
                 await ReplyParcelAsync(grid, token, 122);
                 await selecting;
                 var selected = await grid.Simulator.ExpectAsync(MessageId.ParcelSelectObjects, token);
@@ -63,8 +60,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1, selected.Body[40]);
                 Assert.Equal(Guid.Empty, new Guid(selected.Body.AsSpan(41, 16), bigEndian: true));
 
-                var selectingList = client.Parcels.SelectObjectsAsync(1234, ParcelReturnType.List, [owner],
-                    cancellationToken: token);
+                var selectingList = client.Parcels.SelectObjectsAsync(1234, ParcelReturnType.List, [owner], cancellationToken: token);
                 await ReplyParcelAsync(grid, token, 123);
                 await selectingList;
                 var selectedList = await grid.Simulator.ExpectAsync(MessageId.ParcelSelectObjects, token);
@@ -85,8 +81,7 @@ namespace LibFopSLop.Tests
                 var unchanged = client.Parcels.SetOtherCleanTimeAsync(1234, 3600, cancellationToken: token);
                 await ReplyParcelAsync(grid, token, 125);
                 await unchanged;
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelSetOtherCleanTime,
-                    TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelSetOtherCleanTime, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {
@@ -108,65 +103,51 @@ namespace LibFopSLop.Tests
                 // A parcel owned by another agent is not modifiable.
                 var denied = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Owner, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 105,
-                    ParcelPropertiesBody(-10000, ownerId: Guid.NewGuid(), status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 105, ParcelPropertiesBody(-10000, ownerId: Guid.NewGuid(), status: 0, bitmap: new byte[512]));
                 Assert.Equal("ParcelPermissionRequired", (await Assert.ThrowsAsync<ParcelException>(() => denied)).Code);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelReturnObjects,
-                    TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelReturnObjects, TimeSpan.FromMilliseconds(200), token));
 
                 // An agent-owned parcel whose status is not OS_LEASED is not modifiable.
                 var notLeased = client.Parcels.SelectObjectsAsync(1234, ParcelReturnType.Owner, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 106,
-                    ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 1, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 106, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 1, bitmap: new byte[512]));
                 Assert.Equal("ParcelPermissionRequired", (await Assert.ThrowsAsync<ParcelException>(() => notLeased)).Code);
 
                 // A group parcel with only GP_LAND_RETURN_NON_GROUP allows other-object actions and the
                 // clean-time control, but not the owner or group-set returns.
                 var group = Guid.NewGuid();
-                grid.Simulator.Send(MessageId.AgentGroupDataUpdate, 107,
-                    GroupPowersBody(group, GroupPowerLandReturnNonGroup));
+                grid.Simulator.Send(MessageId.AgentGroupDataUpdate, 107, GroupPowersBody(group, GroupPowerLandReturnNonGroup));
                 await WaitForAsync(() => client.Groups.Memberships.Any(item => item.GroupId == group), token);
 
-                var returningOther = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Other,
-                    cancellationToken: token);
+                var returningOther = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Other, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 108,
-                    ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 108, ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, status: 0, bitmap: new byte[512]));
                 await returningOther;
                 var returnedOther = await grid.Simulator.ExpectAsync(MessageId.ParcelReturnObjects, token);
                 Assert.Equal(8u, BinaryPrimitives.ReadUInt32LittleEndian(returnedOther.Body.AsSpan(36)));
 
-                var deniedOwner = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Owner,
-                    cancellationToken: token);
+                var deniedOwner = client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Owner, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 109,
-                    ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 109, ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, status: 0, bitmap: new byte[512]));
                 Assert.Equal("ParcelPermissionRequired", (await Assert.ThrowsAsync<ParcelException>(() => deniedOwner)).Code);
 
                 var cleaning = client.Parcels.SetOtherCleanTimeAsync(1234, 90, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 110,
-                    ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 110, ParcelPropertiesBody(-10000, ownerId: group, isGroupOwned: true, status: 0, bitmap: new byte[512]));
                 await cleaning;
                 await grid.Simulator.ExpectAsync(MessageId.ParcelSetOtherCleanTime, token);
 
                 // List validation happens before the parcel read.
                 Assert.Equal("ParcelReturnListRequired",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.ReturnObjectsAsync(1234,
-                        ParcelReturnType.List, cancellationToken: token))).Code);
+                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.List, cancellationToken: token))).Code);
                 Assert.Equal("ParcelReturnListNotAllowed",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.ReturnObjectsAsync(1234,
-                        ParcelReturnType.Owner, [Guid.NewGuid()], cancellationToken: token))).Code);
+                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.Owner, [Guid.NewGuid()], cancellationToken: token))).Code);
                 Assert.Equal("ParcelReturnListNullEntry",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.SelectObjectsAsync(1234,
-                        ParcelReturnType.List, [Guid.Empty], cancellationToken: token))).Code);
+                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.SelectObjectsAsync(1234, ParcelReturnType.List, [Guid.Empty], cancellationToken: token))).Code);
                 var tooMany = Enumerable.Range(0, 256).Select(index => new Guid(index + 1, 0, 0, new byte[8])).ToArray();
                 Assert.Equal("ParcelReturnListFull",
-                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.ReturnObjectsAsync(1234,
-                        ParcelReturnType.List, tooMany, cancellationToken: token))).Code);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelPropertiesRequestByID,
-                    TimeSpan.FromMilliseconds(200), token));
+                    (await Assert.ThrowsAsync<ParcelException>(() => client.Parcels.ReturnObjectsAsync(1234, ParcelReturnType.List, tooMany, cancellationToken: token))).Code);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelPropertiesRequestByID, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {
@@ -177,8 +158,7 @@ namespace LibFopSLop.Tests
         private static async Task ReplyParcelAsync(NameGrid grid, CancellationToken token, uint sequence)
         {
             await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-            grid.Simulator.Send(MessageId.ParcelProperties, sequence,
-                ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+            grid.Simulator.Send(MessageId.ParcelProperties, sequence, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
         }
     }
 }

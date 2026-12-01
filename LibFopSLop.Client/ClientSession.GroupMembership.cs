@@ -21,8 +21,7 @@ namespace LibFopSLop.Client
 
             var login = _login!;
             _groupMemberships[groupId] = membership with { Contribution = contribution };
-            await SendRawAsync(MessageId.SetGroupContribution,
-                SimMessages.SetGroupContribution(login.Agent, login.Session, groupId, contribution), true, false, token).ConfigureAwait(false);
+            await SendRawAsync(MessageId.SetGroupContribution, SimMessages.SetGroupContribution(login.Agent, login.Session, groupId, contribution), true, false, token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -40,8 +39,12 @@ namespace LibFopSLop.Client
             var login = _login!;
             _groupMemberships[groupId] = membership with { AcceptNotices = acceptNotices, ListInProfile = listInProfile };
             _events.TryWrite(membership with { AcceptNotices = acceptNotices, ListInProfile = listInProfile });
-            await SendRawAsync(MessageId.SetGroupAcceptNotices,
-                SimMessages.SetGroupAcceptNotices(login.Agent, login.Session, groupId, acceptNotices, listInProfile), true, false, token).ConfigureAwait(false);
+            await SendRawAsync(
+                MessageId.SetGroupAcceptNotices,
+                SimMessages.SetGroupAcceptNotices(login.Agent, login.Session, groupId, acceptNotices, listInProfile),
+                true,
+                false,
+                token).ConfigureAwait(false);
         }
     }
 }

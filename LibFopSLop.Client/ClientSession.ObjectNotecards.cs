@@ -70,8 +70,11 @@ namespace LibFopSLop.Client
                 var world = Objects.GetStateSnapshot(objectId);
                 var wire = ToWireInventoryItem(item.Details, "ObjectNotecardSave") with { AssetId = legacyAssetId };
                 var login = _login!;
-                await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory,
-                    SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire, transactionId), stop.Token).ConfigureAwait(false);
+                await QueueObjectPacketToRegionAsync(
+                    objectId,
+                    MessageId.UpdateTaskInventory,
+                    SimMessages.UpdateTaskInventory(login.Agent, login.Session, world.LocalId, wire, transactionId),
+                    stop.Token).ConfigureAwait(false);
                 assetId = legacyAssetId;
             }
             stop.Token.ThrowIfCancellationRequested();
@@ -110,8 +113,7 @@ namespace LibFopSLop.Client
                 throw new ObjectException("OwnedCopyableTaskNotecardRequired", objectId);
             }
             var login = _login!;
-            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, details.OwnerId ?? login.Agent,
-                objectId, details.Item.Id, details.AssetId ?? Guid.Empty, NotecardType);
+            var parameters = new SimInventoryAssetParameters(login.Agent, login.Session, details.OwnerId ?? login.Agent, objectId, details.Item.Id, details.AssetId ?? Guid.Empty, NotecardType);
             return DownloadInventoryAssetAsync(parameters, NotecardCodec.MaximumAssetBytes, "AbortTaskNotecardDownload", token);
         }
 

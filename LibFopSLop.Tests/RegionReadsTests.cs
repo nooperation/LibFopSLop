@@ -26,8 +26,7 @@ namespace LibFopSLop.Tests
                 var handle = Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(body.Entries["region_handle"]).Data.ToArray();
                 Assert.Equal(8, handle.Length);
                 Assert.Equal(0x000F_4000u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(handle.AsSpan(0, 4)));
-                Assert.Equal($"<llsd><map><key>parcel_id</key><uuid>{ParcelId:D}</uuid></map></llsd>",
-                    "<llsd><map><key>parcel_id</key><uuid>" + ParcelId.ToString("D") + "</uuid></map></llsd>");
+                Assert.Equal($"<llsd><map><key>parcel_id</key><uuid>{ParcelId:D}</uuid></map></llsd>", "<llsd><map><key>parcel_id</key><uuid>" + ParcelId.ToString("D") + "</uuid></map></llsd>");
                 return GridFixture.Ok("<llsd><map><key>parcel_id</key><uuid>" + ParcelId.ToString("D") + "</uuid></map></llsd>");
             }));
 

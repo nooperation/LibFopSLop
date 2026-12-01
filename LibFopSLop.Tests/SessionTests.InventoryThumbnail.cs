@@ -22,8 +22,7 @@ namespace LibFopSLop.Tests
             {
                 Assert.Equal(HttpMethod.Post, request.Method);
                 bodies.Add(XElement.Parse(await request.Content!.ReadAsStringAsync(ct)));
-                return GridFixture.Ok(
-                    "<llsd><map><key>uploader</key><string>https://example.invalid/thumbnail-uploader</string></map></llsd>");
+                return GridFixture.Ok("<llsd><map><key>uploader</key><string>https://example.invalid/thumbnail-uploader</string></map></llsd>");
             };
             grid.ThumbnailUploaderHandler = async (request, _) =>
             {
@@ -39,13 +38,9 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                Assert.Equal(new Guid("00000000-0000-0000-0000-000000000001"),
-                    await client.Inventory.UploadThumbnailAsync(item, image, cancellationToken: token));
-                Assert.Equal(new Guid("00000000-0000-0000-0000-000000000002"),
-                    await client.Inventory.UploadThumbnailAsync(category, image, isCategory: true,
-                        cancellationToken: token));
-                Assert.Equal(new Guid("00000000-0000-0000-0000-000000000003"),
-                    await client.Inventory.UploadThumbnailAsync(item, image, taskId: task, cancellationToken: token));
+                Assert.Equal(new Guid("00000000-0000-0000-0000-000000000001"), await client.Inventory.UploadThumbnailAsync(item, image, cancellationToken: token));
+                Assert.Equal(new Guid("00000000-0000-0000-0000-000000000002"), await client.Inventory.UploadThumbnailAsync(category, image, isCategory: true, cancellationToken: token));
+                Assert.Equal(new Guid("00000000-0000-0000-0000-000000000003"), await client.Inventory.UploadThumbnailAsync(item, image, taskId: task, cancellationToken: token));
                 Assert.Equal(3, uploads);
 
                 var itemBody = bodies[0].Element("map")!;
@@ -60,8 +55,7 @@ namespace LibFopSLop.Tests
                 await Assert.ThrowsAsync<ArgumentException>(() =>
                     client.Inventory.UploadThumbnailAsync(item, ReadOnlyMemory<byte>.Empty, cancellationToken: token));
                 await Assert.ThrowsAsync<ArgumentException>(() =>
-                    client.Inventory.UploadThumbnailAsync(item, image, taskId: task, isCategory: true,
-                        cancellationToken: token));
+                    client.Inventory.UploadThumbnailAsync(item, image, taskId: task, isCategory: true, cancellationToken: token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
                     client.Inventory.UploadThumbnailAsync(Guid.Empty, image, cancellationToken: token));
             }

@@ -202,7 +202,8 @@ namespace LibFopSLop.Client
                 entry = entry with { Flags = entry.Flags != 0 ? flags & ~entry.Flags : 0 };
             }
 
-            await Objects.SendAsync(MessageId.UpdateMuteListEntry,
+            await Objects.SendAsync(
+                MessageId.UpdateMuteListEntry,
                 SimMessages.UpdateMuteListEntry(_login!.Agent, _login.Session, entry.Id, entry.Name, (int)entry.Type, entry.Flags),
                 token).ConfigureAwait(false);
             if (entry.Type == ObjectMuteType.ByName)
@@ -290,8 +291,7 @@ namespace LibFopSLop.Client
                 throw new MuteListException("MuteListEntryNotApplied");
             }
 
-            await Objects.SendAsync(MessageId.RemoveMuteListEntry,
-                SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, Guid.Empty, name), token).ConfigureAwait(false);
+            await Objects.SendAsync(MessageId.RemoveMuteListEntry, SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, Guid.Empty, name), token).ConfigureAwait(false);
             _appliedNameMutes.TryRemove(name, out _);
             _serverMutes = _serverMutes.Where(entry => !(entry.Id == Guid.Empty && string.Equals(entry.Name, name, StringComparison.Ordinal)))
                 .ToArray();
@@ -337,7 +337,8 @@ namespace LibFopSLop.Client
             }
 
             var updated = existing with { Flags = combined };
-            await Objects.SendAsync(MessageId.UpdateMuteListEntry,
+            await Objects.SendAsync(
+                MessageId.UpdateMuteListEntry,
                 SimMessages.UpdateMuteListEntry(_login!.Agent, _login.Session, updated.Id, updated.Name, (int)updated.Type, updated.Flags),
                 token).ConfigureAwait(false);
             if (updated.Type == ObjectMuteType.ByName)
@@ -374,8 +375,7 @@ namespace LibFopSLop.Client
 
             _serverMutes = _serverMutes.Where(mute => mute.Id != agentId).ToArray();
             var name = server?.Name ?? applied?.Name ?? string.Empty;
-            _ = _circuit.Send(MessageId.RemoveMuteListEntry,
-                SimMessages.RemoveMuteListEntry(login.Agent, login.Session, agentId, name), true, false, Now);
+            _ = _circuit.Send(MessageId.RemoveMuteListEntry, SimMessages.RemoveMuteListEntry(login.Agent, login.Session, agentId, name), true, false, Now);
             CacheCurrentMutes();
             _events.TryWrite(new MuteListAutoRemovedEvent(agentId, "IM"));
         }
@@ -390,8 +390,7 @@ namespace LibFopSLop.Client
                 throw new MuteListException("MuteListEntryNotApplied");
             }
 
-            await Objects.SendAsync(MessageId.RemoveMuteListEntry,
-                SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, id, name), token).ConfigureAwait(false);
+            await Objects.SendAsync(MessageId.RemoveMuteListEntry, SimMessages.RemoveMuteListEntry(_login!.Agent, _login.Session, id, name), token).ConfigureAwait(false);
             _appliedMutes.TryRemove(id, out _);
             _serverMutes = _serverMutes.Where(entry => entry.Id != id).ToArray();
             CacheCurrentMutes();
@@ -422,8 +421,7 @@ namespace LibFopSLop.Client
             var name = server?.Name ?? applied?.Name ?? string.Empty;
             try
             {
-                await Objects.SendAsync(MessageId.RemoveMuteListEntry,
-                    SimMessages.RemoveMuteListEntry(login.Agent, login.Session, ownerId, name), CancellationToken.None)
+                await Objects.SendAsync(MessageId.RemoveMuteListEntry, SimMessages.RemoveMuteListEntry(login.Agent, login.Session, ownerId, name), CancellationToken.None)
                     .ConfigureAwait(false);
             }
             catch (Exception error) when (error is ObjectException or InvalidOperationException or OperationCanceledException)

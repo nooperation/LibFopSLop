@@ -79,8 +79,7 @@ namespace LibFopSLop.Tests
             Assert.False(SimMessages.TryReadSelfAppearance(body.AsSpan(0, 20), s_agent, out _));
         }
 
-        private static byte[] Appearance(Vector3? hover, (Guid Item, byte Point)? attachment, byte appearanceVersion = 1,
-            byte parameterCount = 2)
+        private static byte[] Appearance(Vector3? hover, (Guid Item, byte Point)? attachment, byte appearanceVersion = 1, byte parameterCount = 2)
         {
             var body = new List<byte>();
             body.AddRange(s_agent.ToByteArray(bigEndian: true));

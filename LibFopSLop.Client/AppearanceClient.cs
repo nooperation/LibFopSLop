@@ -65,8 +65,7 @@ namespace LibFopSLop.Client
         /// Attaches an inventory object at a chosen point; set add=false to replace the occupant instead of adding.
         /// Completion means the RezMultipleAttachmentsFromInv packet was queued, not that the attachment is visible.
         /// </summary>
-        public Task AttachItemAsync(Guid itemId, AttachmentPoint point, bool add = true,
-            CancellationToken cancellationToken = default)
+        public Task AttachItemAsync(Guid itemId, AttachmentPoint point, bool add = true, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             if (Enum.IsDefined(point) == false)

@@ -1,8 +1,7 @@
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One LandStatReply ReportData row.</summary>
-    public sealed record SimLandStatEntry(uint TaskLocalId, Guid TaskId, float LocationX, float LocationY, float LocationZ,
-        float Score, string TaskName, string OwnerName)
+    public sealed record SimLandStatEntry(uint TaskLocalId, Guid TaskId, float LocationX, float LocationY, float LocationZ, float Score, string TaskName, string OwnerName)
     {
         /// <summary>DataExtended.TimeStamp when the EventQueueGet server sends the extended row.</summary>
         public uint? MostRecentTimeStamp { get; init; }
@@ -13,8 +12,7 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>One LandStatReply: RequestData totals plus its report rows.</summary>
-    public sealed record SimLandStatReport(uint ReportType, uint RequestFlags, uint TotalObjectCount,
-        IReadOnlyList<SimLandStatEntry> Rows)
+    public sealed record SimLandStatReport(uint ReportType, uint RequestFlags, uint TotalObjectCount, IReadOnlyList<SimLandStatEntry> Rows)
     {
         public override string ToString()
         {
@@ -80,8 +78,7 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                rows[index] = new SimLandStatEntry(taskLocalId, taskId, locationX, locationY, locationZ, score, taskName,
-                    ownerName);
+                rows[index] = new SimLandStatEntry(taskLocalId, taskId, locationX, locationY, locationZ, score, taskName, ownerName);
             }
 
             if (reader.AtEnd == false)

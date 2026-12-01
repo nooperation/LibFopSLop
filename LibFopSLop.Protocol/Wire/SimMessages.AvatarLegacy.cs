@@ -4,9 +4,19 @@ namespace LibFopSLop.Protocol.Wire
     /// AvatarPropertiesReply (Low 171), the legacy profile the viewer still requests through
     /// <see cref="AvatarPropertiesRequest"/> for its legacy profile panel. About text is a Variable 2 string.
     /// </summary>
-    public sealed record SimLegacyAvatarProfile(Guid AgentId, Guid AvatarId, Guid ImageId, Guid FirstLifeImageId,
-        Guid PartnerId, string AboutText, string FirstLifeAboutText, string BornOn, string ProfileUrl,
-        byte CharterMemberIndex, string CharterMemberText, uint Flags)
+    public sealed record SimLegacyAvatarProfile(
+        Guid AgentId,
+        Guid AvatarId,
+        Guid ImageId,
+        Guid FirstLifeImageId,
+        Guid PartnerId,
+        string AboutText,
+        string FirstLifeAboutText,
+        string BornOn,
+        string ProfileUrl,
+        byte CharterMemberIndex,
+        string CharterMemberText,
+        uint Flags)
     {
         public override string ToString()
         {
@@ -15,8 +25,7 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>One AvatarGroupsReply row.</summary>
-    public sealed record SimAvatarGroup(ulong GroupPowers, bool AcceptNotices, string GroupTitle, Guid GroupId,
-        string GroupName, Guid GroupInsigniaId)
+    public sealed record SimAvatarGroup(ulong GroupPowers, bool AcceptNotices, string GroupTitle, Guid GroupId, string GroupName, Guid GroupInsigniaId)
     {
         public override string ToString()
         {
@@ -122,8 +131,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            profile = new SimLegacyAvatarProfile(agentId, avatarId, imageId, firstLifeImageId, partnerId, aboutText,
-                firstLifeAboutText, bornOn, profileUrl, charterIndex, charterText, flags);
+            profile = new SimLegacyAvatarProfile(agentId, avatarId, imageId, firstLifeImageId, partnerId, aboutText, firstLifeAboutText, bornOn, profileUrl, charterIndex, charterText, flags);
             return true;
         }
     }

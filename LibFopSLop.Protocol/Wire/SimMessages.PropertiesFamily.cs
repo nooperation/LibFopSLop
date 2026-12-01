@@ -37,13 +37,42 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            family = new SimObjectPropertiesFamily(requestFlags, objectId, ownerId, groupId, baseMask, ownerMask, groupMask,
-                everyoneMask, nextOwnerMask, ownershipCost, saleType, salePrice, category, lastOwnerId, name, description);
+            family = new SimObjectPropertiesFamily(
+                requestFlags,
+                objectId,
+                ownerId,
+                groupId,
+                baseMask,
+                ownerMask,
+                groupMask,
+                everyoneMask,
+                nextOwnerMask,
+                ownershipCost,
+                saleType,
+                salePrice,
+                category,
+                lastOwnerId,
+                name,
+                description);
             return true;
         }
     }
 
-    internal readonly record struct SimObjectPropertiesFamily(uint RequestFlags, Guid ObjectId, Guid OwnerId, Guid GroupId,
-        uint BaseMask, uint OwnerMask, uint GroupMask, uint EveryoneMask, uint NextOwnerMask, int OwnershipCost,
-        byte SaleType, int SalePrice, uint Category, Guid LastOwnerId, string Name, string Description);
+    internal readonly record struct SimObjectPropertiesFamily(
+        uint RequestFlags,
+        Guid ObjectId,
+        Guid OwnerId,
+        Guid GroupId,
+        uint BaseMask,
+        uint OwnerMask,
+        uint GroupMask,
+        uint EveryoneMask,
+        uint NextOwnerMask,
+        int OwnershipCost,
+        byte SaleType,
+        int SalePrice,
+        uint Category,
+        Guid LastOwnerId,
+        string Name,
+        string Description);
 }

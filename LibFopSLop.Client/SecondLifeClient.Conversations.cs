@@ -43,12 +43,10 @@ namespace LibFopSLop.Client
     public sealed record DoNotDisturbMessageEvent(Guid SenderId, string SenderName, string Text) : ClientEvent;
 
     /// <summary>A system notice (null sender) or a god broadcast (null recipient).</summary>
-    public sealed record SystemInstantMessageEvent(Guid SenderId, string SenderName, string Text, InstantDialog Dialog,
-        bool IsGodBroadcast) : ClientEvent;
+    public sealed record SystemInstantMessageEvent(Guid SenderId, string SenderName, string Text, InstantDialog Dialog, bool IsGodBroadcast) : ClientEvent;
 
     /// <summary>MessageBox, ConsoleAndChatHistory and GotoUrl dialogs; Url is set for GotoUrl only.</summary>
-    public sealed record InstantMessageNoticeEvent(Guid SenderId, string SenderName, Guid TransactionId, InstantDialog Dialog,
-        string Text, string Url) : ClientEvent;
+    public sealed record InstantMessageNoticeEvent(Guid SenderId, string SenderName, Guid TransactionId, InstantDialog Dialog, string Text, string Url) : ClientEvent;
 
     public enum TeleportMessageKind { Offer, Request, Declined, Accepted }
 

@@ -27,8 +27,7 @@ namespace LibFopSLop.Client
             return listings;
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> GetMarketplaceListingAsync(int listingId,
-            CancellationToken token)
+        public async Task<IReadOnlyList<MarketplaceListing>> GetMarketplaceListingAsync(int listingId, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -38,24 +37,26 @@ namespace LibFopSLop.Client
             return listings;
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> CreateMarketplaceListingAsync(string name,
-            Guid listingFolderId, Guid versionFolderId, int countOnHand, CancellationToken token)
+        public async Task<IReadOnlyList<MarketplaceListing>> CreateMarketplaceListingAsync(string name, Guid listingFolderId, Guid versionFolderId, int countOnHand, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var listings = await MarketplaceHttp.CreateMarketplaceListingAsync(context.Grants, name, listingFolderId,
-                versionFolderId, countOnHand, stop.Token).ConfigureAwait(false);
+            var listings = await MarketplaceHttp.CreateMarketplaceListingAsync(context.Grants, name, listingFolderId, versionFolderId, countOnHand, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             return listings;
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> UpdateMarketplaceListingAsync(int listingId,
-            Guid listingFolderId, Guid versionFolderId, bool isListed, int countOnHand, CancellationToken token)
+        public async Task<IReadOnlyList<MarketplaceListing>> UpdateMarketplaceListingAsync(
+            int listingId,
+            Guid listingFolderId,
+            Guid versionFolderId,
+            bool isListed,
+            int countOnHand,
+            CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var listings = await MarketplaceHttp.UpdateMarketplaceListingAsync(context.Grants, listingId,
-                listingFolderId, versionFolderId, isListed, countOnHand, stop.Token).ConfigureAwait(false);
+            var listings = await MarketplaceHttp.UpdateMarketplaceListingAsync(context.Grants, listingId, listingFolderId, versionFolderId, isListed, countOnHand, stop.Token).ConfigureAwait(false);
             if (listings.Count == 0)
             {
                 // An empty update reply is eventually-consistent: the viewer waits FORCE_UPDATE_TIMEOUT (5 s) and
@@ -69,19 +70,16 @@ namespace LibFopSLop.Client
             return listings;
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> AssociateMarketplaceInventoryAsync(int listingId,
-            Guid listingFolderId, Guid versionFolderId, CancellationToken token)
+        public async Task<IReadOnlyList<MarketplaceListing>> AssociateMarketplaceInventoryAsync(int listingId, Guid listingFolderId, Guid versionFolderId, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var listings = await MarketplaceHttp.AssociateMarketplaceInventoryAsync(context.Grants, listingId,
-                listingFolderId, versionFolderId, stop.Token).ConfigureAwait(false);
+            var listings = await MarketplaceHttp.AssociateMarketplaceInventoryAsync(context.Grants, listingId, listingFolderId, versionFolderId, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             return listings;
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> DeleteMarketplaceListingAsync(int listingId,
-            CancellationToken token)
+        public async Task<IReadOnlyList<MarketplaceListing>> DeleteMarketplaceListingAsync(int listingId, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);

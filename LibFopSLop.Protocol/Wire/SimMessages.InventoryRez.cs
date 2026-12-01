@@ -29,9 +29,18 @@ namespace LibFopSLop.Protocol.Wire
     {
         private const int InventoryItemDataSize = 6 * GuidSize + 5 * sizeof(uint) + 6 * sizeof(byte) + sizeof(uint) + 3 * sizeof(int);
 
-        internal static byte[] RezInventoryObject(Guid agentId, Guid sessionId, Guid groupId, Vector3 rayStart, Vector3 rayEnd,
-            bool bypassRaycast, SimInventoryItem item, Guid rayTargetId = default, bool removeItem = false,
-            bool rezSelected = false, Guid fromTaskId = default)
+        internal static byte[] RezInventoryObject(
+            Guid agentId,
+            Guid sessionId,
+            Guid groupId,
+            Vector3 rayStart,
+            Vector3 rayEnd,
+            bool bypassRaycast,
+            SimInventoryItem item,
+            Guid rayTargetId = default,
+            bool removeItem = false,
+            bool rezSelected = false,
+            Guid fromTaskId = default)
         {
             const int RezDataSize = 2 * GuidSize + 2 * VectorSize + 4 * sizeof(byte) + 4 * sizeof(uint);
             var strings = StringPayloadSize(item.Name, terminateEmpty: true) + StringPayloadSize(item.Description, terminateEmpty: true);
@@ -61,9 +70,23 @@ namespace LibFopSLop.Protocol.Wire
         /// containing object) and the InventoryData row naming the embedded item (message_template.msg Low 294;
         /// lltooldraganddrop.cpp:1925-1978).
         /// </summary>
-        internal static byte[] RezObjectFromNotecard(Guid agentId, Guid sessionId, Guid groupId, Vector3 rayStart, Vector3 rayEnd,
-            bool bypassRaycast, bool rezSelected, bool removeItem, Guid notecardItemId, Guid objectId, Guid itemId,
-            uint itemFlags, uint groupMask, uint everyoneMask, uint nextOwnerMask, Guid rayTargetId = default)
+        internal static byte[] RezObjectFromNotecard(
+            Guid agentId,
+            Guid sessionId,
+            Guid groupId,
+            Vector3 rayStart,
+            Vector3 rayEnd,
+            bool bypassRaycast,
+            bool rezSelected,
+            bool removeItem,
+            Guid notecardItemId,
+            Guid objectId,
+            Guid itemId,
+            uint itemFlags,
+            uint groupMask,
+            uint everyoneMask,
+            uint nextOwnerMask,
+            Guid rayTargetId = default)
         {
             const int RezDataSize = 2 * GuidSize + 2 * VectorSize + 4 * sizeof(byte) + 4 * sizeof(uint);
             var body = AgentBody(agentId, sessionId, GuidSize + RezDataSize + 2 * GuidSize + BlockCountSize + GuidSize);
@@ -88,8 +111,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] UpdateTaskInventory(Guid agentId, Guid sessionId, uint localId, SimInventoryItem item,
-            Guid assetTransactionId = default)
+        internal static byte[] UpdateTaskInventory(Guid agentId, Guid sessionId, uint localId, SimInventoryItem item, Guid assetTransactionId = default)
         {
             const byte InventoryItemKey = 0;
             var strings = StringPayloadSize(item.Name, terminateEmpty: true) + StringPayloadSize(item.Description, terminateEmpty: true);

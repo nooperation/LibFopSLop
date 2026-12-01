@@ -95,8 +95,7 @@ namespace LibFopSLop.Tests
                 var startBody = new byte[4];
                 BitConverter.TryWriteBytes(startBody, 0x20u);
                 grid.Simulator.Send(MessageId.TeleportStart, 106, startBody, PacketFlags.Reliable);
-                grid.Simulator.Send(MessageId.TeleportFinish, 107,
-                    TeleportFinishBody(GridFixture.Seed.AbsoluteUri, NeighborHandle), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TeleportFinish, 107, TeleportFinishBody(GridFixture.Seed.AbsoluteUri, NeighborHandle), PacketFlags.Reliable);
 
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);

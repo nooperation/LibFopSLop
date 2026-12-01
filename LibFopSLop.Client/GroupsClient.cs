@@ -135,8 +135,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Queues a partial GroupRoleUpdate: header/name/title/powers or powers only.</summary>
-        public Task UpdateRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers,
-            GroupRoleUpdateKind kind, CancellationToken cancellationToken = default)
+        public Task UpdateRoleAsync(Guid groupId, Guid roleId, string name, string description, string title, ulong powers, GroupRoleUpdateKind kind, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(kind, (GroupRoleUpdateKind)0);
             return WriteGroupRoleAsync(groupId, roleId, name, description, title, powers, (byte)kind, cancellationToken);
@@ -145,8 +144,7 @@ namespace LibFopSLop.Client
         /// <summary>Changes only the powers of a role, including the Everyone role's null id.</summary>
         public Task UpdateRolePowersAsync(Guid groupId, Guid roleId, ulong powers, CancellationToken cancellationToken = default)
         {
-            return WriteGroupRoleAsync(groupId, roleId, string.Empty, string.Empty, string.Empty, powers,
-                (byte)GroupRoleUpdateKind.Powers, cancellationToken);
+            return WriteGroupRoleAsync(groupId, roleId, string.Empty, string.Empty, string.Empty, powers, (byte)GroupRoleUpdateKind.Powers, cancellationToken);
         }
 
         /// <summary>Queues deletion of a custom role. Read group roles to verify removal.</summary>
@@ -199,14 +197,20 @@ namespace LibFopSLop.Client
         /// Creates a group with the viewer's 4-35 printable ASCII name rule and sends CreateGroupRequest. The server charges
         /// its group-creation fee; this call performs no balance or benefit precheck, and LiveTests never invoke it.
         /// </summary>
-        public Task<GroupCreationResult> CreateAsync(string name, string charter = "", bool showInList = true,
-            Guid? insigniaId = null, int membershipFee = 0, bool openEnrollment = false, bool allowPublish = false,
-            bool maturePublish = false, CancellationToken cancellationToken = default)
+        public Task<GroupCreationResult> CreateAsync(
+            string name,
+            string charter = "",
+            bool showInList = true,
+            Guid? insigniaId = null,
+            int membershipFee = 0,
+            bool openEnrollment = false,
+            bool allowPublish = false,
+            bool maturePublish = false,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(charter);
-            return GetConnectedSession().CreateGroupAsync(name, charter, showInList, insigniaId ?? Guid.Empty,
-                membershipFee, openEnrollment, allowPublish, maturePublish, cancellationToken);
+            return GetConnectedSession().CreateGroupAsync(name, charter, showInList, insigniaId ?? Guid.Empty, membershipFee, openEnrollment, allowPublish, maturePublish, cancellationToken);
         }
 
         /// <summary>
@@ -254,8 +258,7 @@ namespace LibFopSLop.Client
         /// Applies a ban change and returns the service's ban list. Pass <paramref name="refresh"/> to mirror the viewer's
         /// BAN_UPDATE follow-up GET.
         /// </summary>
-        public Task<IReadOnlyList<GroupBan>> SetBanAndReadAsync(Guid groupId, Guid agentId, bool banned, bool refresh = false,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<GroupBan>> SetBanAndReadAsync(Guid groupId, Guid agentId, bool banned, bool refresh = false, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(agentId, Guid.Empty);
@@ -344,8 +347,7 @@ namespace LibFopSLop.Client
         /// Reads a roster page with the viewer's sort selector. The accepted column names are name, donated, online and
         /// title; any other value sends no sort_column, matching the viewer's warning-and-continue behavior.
         /// </summary>
-        public Task<IReadOnlyList<GroupMember>> GetMembersAsync(Guid groupId, string? sortColumn, bool sortDescending,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<GroupMember>> GetMembersAsync(Guid groupId, string? sortColumn, bool sortDescending, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
             return GetConnectedSession().GetGroupMembersAsync(groupId, sortColumn, sortDescending, cancellationToken);

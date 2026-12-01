@@ -175,8 +175,7 @@ namespace LibFopSLop.Client
                         invitees[index].TryWriteBytes(bucket.AsSpan(index * 16, 16), bigEndian: true, out _);
                     }
 
-                    await QueueGroupInstantAsync(invitees[0], temporaryId, InstantDialog.SessionConferenceStart, _accountName,
-                        string.Empty, bucket, stop.Token).ConfigureAwait(false);
+                    await QueueGroupInstantAsync(invitees[0], temporaryId, InstantDialog.SessionConferenceStart, _accountName, string.Empty, bucket, stop.Token).ConfigureAwait(false);
                     return temporaryId;
                 }
 
@@ -394,8 +393,7 @@ namespace LibFopSLop.Client
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
             // A 404 from ChatSessionRequest is a session-level answer (session_does_not_exist), not an expired
             // grant, so do not re-seed and retry the verb behind the caller's back (llimview.cpp:539-553).
-            return SendCapabilityAsync("ChatSessionRequest", HttpMethod.Post, token, body, LlsdXml.MediaType, null,
-                refreshOnExpired: false);
+            return SendCapabilityAsync("ChatSessionRequest", HttpMethod.Post, token, body, LlsdXml.MediaType, null, refreshOnExpired: false);
         }
 
         private uint? SendInstantMessage(SendChat request, LoginData login)
@@ -556,8 +554,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var body = SimMessages.GenericMessage(login.Agent, login.Session, "requestonlinenotification",
-                [fromAgent.ToString("D")]);
+            var body = SimMessages.GenericMessage(login.Agent, login.Session, "requestonlinenotification", [fromAgent.ToString("D")]);
             var sequence = _circuit.Send(MessageId.GenericMessage, body, reliable: true, zeroCode: true, Now);
             _chatInFlight.Add(sequence);
         }
@@ -573,8 +570,7 @@ namespace LibFopSLop.Client
             }
 
             var reply = new SimInstantMessage(login.Agent, message.Sender, message.Conversation, dialog, _accountName, string.Empty, false);
-            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true,
-                zeroCode: true, Now);
+            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now);
             _chatInFlight.Add(sequence);
         }
 
@@ -628,13 +624,11 @@ namespace LibFopSLop.Client
             }
 
             var reply = new SimInstantMessage(login.Agent, message.Sender, message.Conversation, dialog, _accountName, text, false);
-            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true,
-                zeroCode: true, Now);
+            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now);
             _chatInFlight.Add(sequence);
         }
 
-        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket, ulong regionHandle,
-            LlsdXml.Value? metadata, string? noticeId, LlsdXml.Value? noticeData)
+        private void PublishResidentInstantMessage(SimInstantMessage message, ReadOnlySpan<byte> bucket, ulong regionHandle, LlsdXml.Value? metadata, string? noticeId, LlsdXml.Value? noticeData)
         {
             switch (message.Dialog)
             {
@@ -697,8 +691,7 @@ namespace LibFopSLop.Client
                     }
 
                     var slurl = System.Text.Encoding.UTF8.GetString(slurlBytes);
-                    _events.TryWrite(new ObjectInstantMessageEvent(objectId, message.Sender, message.FromGroup, message.SenderName, message.Text,
-                        message.Dialog == InstantDialog.ObjectAlert)
+                    _events.TryWrite(new ObjectInstantMessageEvent(objectId, message.Sender, message.FromGroup, message.SenderName, message.Text, message.Dialog == InstantDialog.ObjectAlert)
                     {
                         Slurl = slurl,
                         Metadata = metadata,
@@ -710,14 +703,12 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new DoNotDisturbMessageEvent(message.Sender, message.SenderName, message.Text));
                     break;
                 case InstantDialog.MessageBox or InstantDialog.ConsoleAndChatHistory:
-                    _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation,
-                        message.Dialog, message.Text, string.Empty));
+                    _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation, message.Dialog, message.Text, string.Empty));
                     break;
                 case InstantDialog.GotoUrl:
                     var urlBytes = bucket.Length > 0 && bucket[^1] == 0 ? bucket[..^1] : bucket;
                     var url = System.Text.Encoding.UTF8.GetString(urlBytes);
-                    _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation,
-                        message.Dialog, message.Text, url));
+                    _events.TryWrite(new InstantMessageNoticeEvent(message.Sender, message.SenderName, message.Conversation, message.Dialog, message.Text, url));
                     break;
                 case InstantDialog.GodlikeTeleportOffer when message.Conversation != Guid.Empty:
                     // The viewer's godlike branch has no mute filter: an unparseable bucket is still force-accepted.
@@ -729,13 +720,11 @@ namespace LibFopSLop.Client
                     {
                         SendLureReply(message, InstantDialog.Direct, "The Resident cannot visit this region.");
                         SendLureReply(message, InstantDialog.TeleportDeclined, string.Empty);
-                        _events.TryWrite(new TeleportLureBlockedEvent(message.Sender, message.SenderName, message.Conversation,
-                            godlikeBucket.RegionHandle, godlikeBucket.RegionAccess));
+                        _events.TryWrite(new TeleportLureBlockedEvent(message.Sender, message.SenderName, message.Conversation, godlikeBucket.RegionHandle, godlikeBucket.RegionAccess));
                         break;
                     }
 
-                    _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation,
-                        TeleportMessageKind.Offer, message.Text)
+                    _events.TryWrite(new TeleportMessageEvent(message.Sender, message.SenderName, message.Conversation, TeleportMessageKind.Offer, message.Text)
                     {
                         RegionHandle = godlikeLure ? godlikeBucket.RegionHandle : 0,
                         RegionPosition = godlikeLure ? godlikeBucket.Position : null,
@@ -764,8 +753,7 @@ namespace LibFopSLop.Client
                     {
                         SendLureReply(message, InstantDialog.Direct, "The Resident cannot visit this region.");
                         SendLureReply(message, InstantDialog.TeleportDeclined, string.Empty);
-                        _events.TryWrite(new TeleportLureBlockedEvent(message.Sender, message.SenderName, message.Conversation, lure.RegionHandle,
-                            lure.RegionAccess));
+                        _events.TryWrite(new TeleportLureBlockedEvent(message.Sender, message.SenderName, message.Conversation, lure.RegionHandle, lure.RegionAccess));
                         break;
                     }
                     if (_teleportOffers.TryAdd(message.Conversation, message.Sender))
@@ -837,8 +825,7 @@ namespace LibFopSLop.Client
                     }
 
                     var agentInfo = body.Entries.GetValueOrDefault("agent_info");
-                    _events.TryWrite(new ChatSessionStartedEvent(sessionId, agentInfo,
-                        body.Entries.GetValueOrDefault("session_info")));
+                    _events.TryWrite(new ChatSessionStartedEvent(sessionId, agentInfo, body.Entries.GetValueOrDefault("session_info")));
                     var seeded = SeedChatSessionParticipants(sessionId, agentInfo);
                     ApplyPendingChatUpdates(sessionId, seeded);
                     PublishChatSessionParticipants(sessionId, seeded);
@@ -864,9 +851,7 @@ namespace LibFopSLop.Client
                         || _groupChats.Any(pair => pair.Value == failedSession)))
                     {
                         // The viewer reports the failure only for a session it knows (llimview.cpp:2374-2396).
-                        _events.TryWrite(new ChatSessionEventFailedEvent(failedSession,
-                            ConversationText(body, "event") ?? string.Empty,
-                            ConversationText(body, "error") ?? string.Empty));
+                        _events.TryWrite(new ChatSessionEventFailedEvent(failedSession, ConversationText(body, "event") ?? string.Empty, ConversationText(body, "error") ?? string.Empty));
                     }
 
                     break;
@@ -1067,8 +1052,7 @@ namespace LibFopSLop.Client
                 {
                     if (Guid.TryParse(key, out var agent) && value is LlsdXml.Map data)
                     {
-                        pending.AgentUpdates[agent] = (ConversationText(data, "transition"),
-                            data.Entries.GetValueOrDefault("info") as LlsdXml.Map);
+                        pending.AgentUpdates[agent] = (ConversationText(data, "transition"), data.Entries.GetValueOrDefault("info") as LlsdXml.Map);
                     }
                 }
             }
@@ -1093,8 +1077,7 @@ namespace LibFopSLop.Client
                 foreach (var (key, value) in agentUpdates.Entries)
                 {
                     if (Guid.TryParse(key, out var agent) && value is LlsdXml.Map data
-                        && ApplyChatSessionUpdate(session, agent, ConversationText(data, "transition"),
-                            data.Entries.GetValueOrDefault("info") as LlsdXml.Map) is { } change)
+                        && ApplyChatSessionUpdate(session, agent, ConversationText(data, "transition"), data.Entries.GetValueOrDefault("info") as LlsdXml.Map) is { } change)
                     {
                         changes.Add(change);
                     }
@@ -1272,8 +1255,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _events.TryWrite(new ConferenceInvitationEvent(message.Conversation, message.Sender, message.SenderName,
-                string.IsNullOrEmpty(message.Text) ? null : message.Text));
+            _events.TryWrite(new ConferenceInvitationEvent(message.Conversation, message.Sender, message.SenderName, string.IsNullOrEmpty(message.Text) ? null : message.Text));
         }
 
         private static Guid ConversationId(LlsdXml.Map map, string key)

@@ -38,6 +38,5 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
-    internal readonly record struct SimGenericMessage(Guid AgentId, Guid TransactionId, string Method, Guid Invoice,
-        IReadOnlyList<string> Parameters);
+    internal readonly record struct SimGenericMessage(Guid AgentId, Guid TransactionId, string Method, Guid Invoice, IReadOnlyList<string> Parameters);
 }

@@ -37,16 +37,14 @@ namespace LibFopSLop.Client
         /// Writes region environment settings (or one track via <paramref name="trackNo"/>). This changes shared
         /// region state; estate-manager or godlike rights are required by the grid.
         /// </summary>
-        public Task<EnvironmentUpdateResult> UpdateRegionAsync(GridHttp.EnvironmentUpdate update, int? trackNo = null,
-            CancellationToken cancellationToken = default)
+        public Task<EnvironmentUpdateResult> UpdateRegionAsync(GridHttp.EnvironmentUpdate update, int? trackNo = null, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(update);
             return _client.GetConnectedSession().UpdateEnvironmentAsync(null, trackNo, update, cancellationToken);
         }
 
         /// <summary>Writes one parcel's environment settings (or one track). This changes shared parcel state.</summary>
-        public Task<EnvironmentUpdateResult> UpdateParcelAsync(int parcelId, GridHttp.EnvironmentUpdate update, int? trackNo = null,
-            CancellationToken cancellationToken = default)
+        public Task<EnvironmentUpdateResult> UpdateParcelAsync(int parcelId, GridHttp.EnvironmentUpdate update, int? trackNo = null, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(parcelId);
             ArgumentNullException.ThrowIfNull(update);

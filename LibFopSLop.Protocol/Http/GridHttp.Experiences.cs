@@ -60,8 +60,7 @@ namespace LibFopSLop.Protocol.Http
         /// Posts the experience profile package to UpdateExperience and returns the server's updated map, including any
         /// <c>removed</c> fields (llexperiencecache.cpp:884-913; llfloaterexperienceprofile.cpp:779-830).
         /// </summary>
-        public async Task<LlsdXml.Map> UpdateExperienceAsync(RegionCapabilities grants, Guid experienceId,
-            IReadOnlyDictionary<string, LlsdXml.Value> fields, CancellationToken token)
+        public async Task<LlsdXml.Map> UpdateExperienceAsync(RegionCapabilities grants, Guid experienceId, IReadOnlyDictionary<string, LlsdXml.Value> fields, CancellationToken token)
         {
             if (experienceId == Guid.Empty)
             {
@@ -73,8 +72,7 @@ namespace LibFopSLop.Protocol.Http
             {
                 ["public_id"] = new LlsdXml.Scalar<Guid>(experienceId),
             };
-            var response = await SendCapabilityAsync(grants, "UpdateExperience", HttpMethod.Post, token,
-                Body(body), LlsdXml.MediaType).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "UpdateExperience", HttpMethod.Post, token, Body(body), LlsdXml.MediaType).ConfigureAwait(false);
             return response.ReadLlsdXml() as LlsdXml.Map ?? throw InvalidCapability(response.Status);
         }
 
@@ -104,8 +102,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>The estate experience lists RegionExperiences reads and writes (llfloaterregioninfo.cpp:3121-3143).</summary>
-        public sealed record RegionExperienceSettings(IReadOnlyList<Guid> Allowed, IReadOnlyList<Guid> Blocked,
-            IReadOnlyList<Guid> Trusted, Guid? Default, LlsdXml.Map Fields);
+        public sealed record RegionExperienceSettings(IReadOnlyList<Guid> Allowed, IReadOnlyList<Guid> Blocked, IReadOnlyList<Guid> Trusted, Guid? Default, LlsdXml.Map Fields);
 
         /// <summary>Reads the estate experience lists (RegionExperiences, no body).</summary>
         public async Task<RegionExperienceSettings> GetRegionExperiencesAsync(RegionCapabilities grants, CancellationToken token)
@@ -131,12 +128,10 @@ namespace LibFopSLop.Protocol.Http
                 ["blocked"] = IdArray(blocked),
                 ["trusted"] = IdArray(trusted),
             });
-            var response = await SendCapabilityAsync(grants, "RegionExperiences", HttpMethod.Post, token, body,
-                LlsdXml.MediaType).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "RegionExperiences", HttpMethod.Post, token, body, LlsdXml.MediaType).ConfigureAwait(false);
             if (response.Body.Length == 0)
             {
-                return new RegionExperienceSettings(Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(), null,
-                    new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>()));
+                return new RegionExperienceSettings(Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(), null, new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>()));
             }
 
             return response.ReadLlsdXml() is LlsdXml.Map map
@@ -157,8 +152,7 @@ namespace LibFopSLop.Protocol.Http
 
         private static RegionExperienceSettings ReadRegionExperienceSettings(LlsdXml.Map map)
         {
-            return new RegionExperienceSettings(Ids(map, "allowed"), Ids(map, "blocked"), Ids(map, "trusted"),
-                Uuid(map, "default"), map);
+            return new RegionExperienceSettings(Ids(map, "allowed"), Ids(map, "blocked"), Ids(map, "trusted"), Uuid(map, "default"), map);
         }
 
         private static LlsdXml.Array IdArray(IReadOnlyList<Guid> ids)
@@ -212,8 +206,7 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>Forgets this agent's preference for one experience (ExperiencePreferences DELETE) and applies the reply.</summary>
         public async Task<string> ForgetExperiencePreferenceAsync(RegionCapabilities grants, Guid experienceId, CancellationToken token)
         {
-            var response = await SendCapabilityAsync(grants, "ExperiencePreferences", HttpMethod.Delete, token, null, null,
-                "?" + experienceId.ToString("D")).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "ExperiencePreferences", HttpMethod.Delete, token, null, null, "?" + experienceId.ToString("D")).ConfigureAwait(false);
             return ReadPreferencePermission(response, experienceId);
         }
 
@@ -333,8 +326,7 @@ namespace LibFopSLop.Protocol.Http
                     throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
                 }
 
-                results.Add(new ExperienceRow(publicId.Data, TextOrEmpty(row, "name"), TextOrEmpty(row, "description"),
-                    Field(row, "mature") is LlsdXml.Scalar<bool> mature ? mature.Data : null, row));
+                results.Add(new ExperienceRow(publicId.Data, TextOrEmpty(row, "name"), TextOrEmpty(row, "description"), Field(row, "mature") is LlsdXml.Scalar<bool> mature ? mature.Data : null, row));
             }
 
             return results;

@@ -70,8 +70,7 @@ namespace LibFopSLop.Tests
                 await connect.WaitAsync(token);
                 Assert.True(await regionReceived.WaitAsync(token));
 
-                var inboundChat = Convert.FromHexString(
-                    "045061740000112233445566778899AABBCCDDEEFFFFEEDDCCBBAA998877665544332211000101010000000000000000000000000300486900");
+                var inboundChat = Convert.FromHexString("045061740000112233445566778899AABBCCDDEEFFFFEEDDCCBBAA998877665544332211000101010000000000000000000000000300486900");
                 simulator.Send(MessageId.ChatFromSimulator, 106, inboundChat);
                 simulator.Send(MessageId.ChatFromSimulator, 106, inboundChat, PacketFlags.Reliable | PacketFlags.Resent);
                 simulator.Ack(104, handshake.Sequence);
@@ -82,8 +81,7 @@ namespace LibFopSLop.Tests
                 await simulator.ExpectAsync(MessageId.AgentUpdate, token);
 
                 var chat = await ExpectEventAsync<NearbyChatEvent>(events, _ => true);
-                Assert.Equal(new NearbyChatEvent("Pat", GridFixture.Agent, GridFixture.Session, ChatSource.Agent,
-                    NearbyChatKind.Normal, ChatAudibility.Fully, "Hi", Vector3.Zero), chat);
+                Assert.Equal(new NearbyChatEvent("Pat", GridFixture.Agent, GridFixture.Session, ChatSource.Agent, NearbyChatKind.Normal, ChatAudibility.Fully, "Hi", Vector3.Zero), chat);
 
                 await client.Chat.SendNearbyAsync("Hello", token);
                 var outbound = await simulator.ExpectAsync(MessageId.ChatFromViewer, token);
@@ -274,8 +272,7 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             var clock = new ManualClock();
             var simulator = new SimulatorFixture();
-            await using var client = new SecondLifeClient(new SessionServices(
-                (_, _, _, _) => Task.FromResult(GridFixture.Login()), (_, _) => Task.CompletedTask, _ => simulator, clock));
+            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(GridFixture.Login()), (_, _) => Task.CompletedTask, _ => simulator, clock));
 
             try
             {

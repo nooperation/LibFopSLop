@@ -18,6 +18,5 @@ namespace LibFopSLop.Client
         SimulatorConfirmationTimedOut,
     }
 
-    public sealed record OutfitInitializationEvent(OutfitInitializationStage Stage, int? CofVersion = null, GridErrorCode? ErrorCode = null,
-        string? Message = null) : ClientEvent;
+    public sealed record OutfitInitializationEvent(OutfitInitializationStage Stage, int? CofVersion = null, GridErrorCode? ErrorCode = null, string? Message = null) : ClientEvent;
 }

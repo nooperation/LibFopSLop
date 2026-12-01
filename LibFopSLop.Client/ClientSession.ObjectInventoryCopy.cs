@@ -94,8 +94,7 @@ namespace LibFopSLop.Client
                             {
                                 throw new ObjectException("ObjectInventoryCopyAmbiguousInspectDestination", objectId);
                             }
-                            _events.TryWrite(new ObjectInventoryCopyReadbackObservedEvent(candidates.Length, matches.Count,
-                                matches.Any(match => observed.ContainsKey(match.Details.Item.Id))));
+                            _events.TryWrite(new ObjectInventoryCopyReadbackObservedEvent(candidates.Length, matches.Count, matches.Any(match => observed.ContainsKey(match.Details.Item.Id))));
                             if (matches is not [var match] || observed.ContainsKey(match.Details.Item.Id) == false)
                             {
                                 await Task.Delay(TimeSpan.FromMilliseconds(250), _services.Time, deadline.Token).ConfigureAwait(false);

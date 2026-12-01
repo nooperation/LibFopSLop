@@ -54,8 +54,7 @@ namespace LibFopSLop.Tests
 
                 using var chats = client.Subscribe<NearbyChatEvent>();
                 await using var chatReader = chats.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 300,
-                    NearbyObjectChat(entries[0].Id, Guid.NewGuid(), "muted"), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 300, NearbyObjectChat(entries[0].Id, Guid.NewGuid(), "muted"), PacketFlags.None);
                 var allowed = Guid.NewGuid();
                 grid.Simulator.Send(MessageId.ChatFromSimulator, 301, NearbyObjectChat(allowed, allowed, "allowed"), PacketFlags.None);
                 Assert.Equal("allowed", (await ExpectEventAsync<NearbyChatEvent>(chatReader, _ => true)).Text);
@@ -348,8 +347,7 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var cachedId = 0x1111_2222_3333_4444UL;
-                grid.Simulator.Send(MessageId.RequestXfer, 430, RequestXferBody(cachedId, "asset.bin", XferPath.Cache,
-                    useBigPackets: false, vFileId: Guid.NewGuid()));
+                grid.Simulator.Send(MessageId.RequestXfer, 430, RequestXferBody(cachedId, "asset.bin", XferPath.Cache, useBigPackets: false, vFileId: Guid.NewGuid()));
                 var abort = await grid.Simulator.ExpectAsync(MessageId.AbortXfer, token);
                 Assert.Equal(cachedId, BinaryPrimitives.ReadUInt64LittleEndian(abort.Body));
                 Assert.Equal(SimMessages.XferFileNotFound, BinaryPrimitives.ReadInt32LittleEndian(abort.Body.AsSpan(sizeof(ulong))));
@@ -370,8 +368,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] RequestXferBody(ulong id, string fileName, XferPath path, bool useBigPackets, Guid? vFileId = null,
-            short vFileType = -1)
+        private static byte[] RequestXferBody(ulong id, string fileName, XferPath path, bool useBigPackets, Guid? vFileId = null, short vFileType = -1)
         {
             var name = Encoding.UTF8.GetBytes(fileName);
             var body = new byte[sizeof(ulong) + sizeof(byte) + name.Length + 1 + sizeof(byte) * 3 + 16 + sizeof(short)];

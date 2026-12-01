@@ -144,8 +144,7 @@ namespace LibFopSLop.Client
             Marketplace = new MarketplaceClient(this);
         }
 
-        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents,
-            IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore)
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore)
         {
             var requested = additionalCapabilities?.ToArray();
             var http = new GridHttp();
@@ -153,10 +152,19 @@ namespace LibFopSLop.Client
             var hub = new DatagramHub();
             // The viewer announces the UDP listen port on every capability request so uploads bind to the agent.
             http.UdpListenPort = hub.LocalEndPoint.Port;
-            return new SessionServices(http.LoginAsync, http.GrantSeedAsync, hub.Open, TimeProvider.System,
-                http, enableDisplayNames, receiveSimulatorEvents, requested, hub,
+            return new SessionServices(
+                http.LoginAsync,
+                http.GrantSeedAsync,
+                hub.Open,
+                TimeProvider.System,
+                http,
+                enableDisplayNames,
+                receiveSimulatorEvents,
+                requested,
+                hub,
                 Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
-                AutoFetchConferenceHistory: true, AgentPreferencesStore: agentPreferencesStore);
+                AutoFetchConferenceHistory: true,
+                AgentPreferencesStore: agentPreferencesStore);
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>

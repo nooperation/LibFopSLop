@@ -4,10 +4,7 @@ namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession
     {
-        private async Task<IReadOnlyList<OutfitPacket>> PrepareOutfitRuntimeChangesAsync(
-            IReadOnlyList<OutfitEntry> current,
-            IReadOnlyList<OutfitEntry> desired,
-            CancellationToken token)
+        private async Task<IReadOnlyList<OutfitPacket>> PrepareOutfitRuntimeChangesAsync(IReadOnlyList<OutfitEntry> current, IReadOnlyList<OutfitEntry> desired, CancellationToken token)
         {
             var login = _login!;
             var before = current.Where(IsRuntimeEntry).DistinctBy(entry => entry.TargetId).ToDictionary(entry => entry.TargetId);
@@ -29,8 +26,7 @@ namespace LibFopSLop.Client
                     continue;
                 }
 
-                changes.Add(new OutfitPacket(MessageId.DetachAttachmentIntoInv,
-                    SimMessages.DetachInventoryAttachment(login.Agent, entry.TargetId), entry.TargetId));
+                changes.Add(new OutfitPacket(MessageId.DetachAttachmentIntoInv, SimMessages.DetachInventoryAttachment(login.Agent, entry.TargetId), entry.TargetId));
             }
 
             var addedGestures = new List<(Guid Item, Guid? Asset)>();
@@ -50,13 +46,18 @@ namespace LibFopSLop.Client
 
                 var item = InventoryAis.ReadItem(map);
                 var permissions = InventoryAis.Map(InventoryAis.Field(map, "permissions"));
-                addedAttachments.Add(new InventoryAttachment(item.Id, InventoryAis.Id(permissions, "owner_id"),
-                    item.Flags ?? throw InventoryAis.Invalid(), ReadAttachmentMask(permissions, "group_mask"), ReadAttachmentMask(permissions, "everyone_mask"),
-                    ReadAttachmentMask(permissions, "next_owner_mask"), item.Name, item.Description));
+                addedAttachments.Add(new InventoryAttachment(
+                    item.Id,
+                    InventoryAis.Id(permissions, "owner_id"),
+                    item.Flags ?? throw InventoryAis.Invalid(),
+                    ReadAttachmentMask(permissions, "group_mask"),
+                    ReadAttachmentMask(permissions, "everyone_mask"),
+                    ReadAttachmentMask(permissions, "next_owner_mask"),
+                    item.Name,
+                    item.Description));
             }
 
-            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session,
-                removedGestures.Select(item => (item, (Guid?)null)).ToArray()))
+            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session, removedGestures.Select(item => (item, (Guid?)null)).ToArray()))
             {
                 changes.Add(new OutfitPacket(MessageId.DeactivateGestures, body));
             }

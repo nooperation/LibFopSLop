@@ -7,8 +7,7 @@ namespace LibFopSLop.Protocol.Http
         /// <c>,depth=0</c> for a single folder) and the destination in the <c>Destination</c> header
         /// (llaisapi.cpp:255-299). Returns the new category id from the response map.
         /// </summary>
-        public async Task<Guid> CopyLibraryCategoryAsync(RegionCapabilities grants, Guid sourceId, Guid destinationId,
-            bool copySubfolders, CancellationToken token)
+        public async Task<Guid> CopyLibraryCategoryAsync(RegionCapabilities grants, Guid sourceId, Guid destinationId, bool copySubfolders, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentOutOfRangeException.ThrowIfEqual(sourceId, Guid.Empty);

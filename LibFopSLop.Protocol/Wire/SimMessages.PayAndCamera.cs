@@ -12,8 +12,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadPayPriceReply(ReadOnlySpan<byte> body, out Guid objectId, out int defaultPayPrice,
-            out IReadOnlyList<int> payButtons)
+        internal static bool TryReadPayPriceReply(ReadOnlySpan<byte> body, out Guid objectId, out int defaultPayPrice, out IReadOnlyList<int> payButtons)
         {
             objectId = default;
             defaultPayPrice = 0;
@@ -74,8 +73,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         /// <summary>Reads SetFollowCamProperties: the camera source object and its typed property rows.</summary>
-        internal static bool TryReadFollowCamProperties(ReadOnlySpan<byte> body, out Guid objectId,
-            out IReadOnlyList<SimCameraProperty> properties)
+        internal static bool TryReadFollowCamProperties(ReadOnlySpan<byte> body, out Guid objectId, out IReadOnlyList<SimCameraProperty> properties)
         {
             objectId = default;
             properties = Array.Empty<SimCameraProperty>();

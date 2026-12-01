@@ -58,8 +58,7 @@ namespace LibFopSLop.Client
             _names.Tick(now);
         }
 
-        private sealed record NamePost(AvatarDisplayName Current, string NewName, CancellationToken Token,
-            TaskCompletionSource<DisplayNameChangeResult> Completion) : Input;
+        private sealed record NamePost(AvatarDisplayName Current, string NewName, CancellationToken Token, TaskCompletionSource<DisplayNameChangeResult> Completion) : Input;
         private sealed record NamePostFinished(GridException? Error) : Input;
 
         private sealed class DisplayNameController(ClientSession session)
@@ -215,7 +214,11 @@ namespace LibFopSLop.Client
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    await session._services.CapabilitiesHttp!.PostDisplayNameAsync(grants, request.Current.DisplayName, request.NewName, token,
+                    await session._services.CapabilitiesHttp!.PostDisplayNameAsync(
+                        grants,
+                        request.Current.DisplayName,
+                        request.NewName,
+                        token,
                         session._services.DisplayNameLanguage).ConfigureAwait(false);
                     session._inbox.Writer.TryWrite(new NamePostFinished(null));
                 }
@@ -232,8 +235,7 @@ namespace LibFopSLop.Client
             {
                 if (_postAccepted == true && _nameReply is { } reply)
                 {
-                    FinishNamePost(reply.Status == 200 ? DisplayNameChangeOutcome.Confirmed : DisplayNameChangeOutcome.Rejected,
-                        reply.Status, reply.Reason);
+                    FinishNamePost(reply.Status == 200 ? DisplayNameChangeOutcome.Confirmed : DisplayNameChangeOutcome.Rejected, reply.Status, reply.Reason);
                 }
             }
 

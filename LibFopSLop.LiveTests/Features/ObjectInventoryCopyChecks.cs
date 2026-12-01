@@ -5,8 +5,7 @@ namespace LibFopSLop.LiveTests.Features
 {
     internal static class ObjectInventoryCopyChecks
     {
-        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token,
-            Func<InventoryItem, CancellationToken, Task>? experiment = null)
+        public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token, Func<InventoryItem, CancellationToken, Task>? experiment = null)
         {
             var folderId = owner.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 6)?.Id
                 ?? throw new LiveCheckException("ObjectsFolderMissing");

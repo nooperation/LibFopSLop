@@ -27,8 +27,7 @@ namespace LibFopSLop.Client
         private readonly IDatagramTransport _transport;
         private readonly object _circuitGate = new();
         private readonly ReliableCircuit _circuit = new();
-        private readonly Channel<byte[]> _outbox = Channel.CreateBounded<byte[]>(
-            new BoundedChannelOptions(MaximumOutputQueue) { SingleReader = true, SingleWriter = false });
+        private readonly Channel<byte[]> _outbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaximumOutputQueue) { SingleReader = true, SingleWriter = false });
         private readonly CancellationTokenSource _stop;
         private readonly TimeProvider _time;
         private readonly long _started;

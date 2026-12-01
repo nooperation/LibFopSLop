@@ -63,8 +63,7 @@ namespace LibFopSLop.Client
                 resource += "&inventory_serial=" + cached.Serial;
             }
 
-            var reply = await SendCapabilityAsync("RequestTaskInventory", HttpMethod.Get, token, null, null, resource,
-                throwOnHttpFailure: false).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync("RequestTaskInventory", HttpMethod.Get, token, null, null, resource, throwOnHttpFailure: false).ConfigureAwait(false);
             if (reply.Status == 304)
             {
                 if (cached is null)
@@ -162,8 +161,7 @@ namespace LibFopSLop.Client
         private Task SendLegacyTaskInventoryRequestAsync(Guid objectId, uint localId, CancellationToken token)
         {
             var login = _login ?? throw new InvalidOperationException("Task-inventory reads require a ready session.");
-            return QueueObjectPacketToRegionAsync(objectId, MessageId.RequestTaskInventory,
-                SimMessages.RequestTaskInventory(login.Agent, login.Session, localId), token);
+            return QueueObjectPacketToRegionAsync(objectId, MessageId.RequestTaskInventory, SimMessages.RequestTaskInventory(login.Agent, login.Session, localId), token);
         }
 
         /// <summary>
@@ -255,8 +253,7 @@ namespace LibFopSLop.Client
                 }
                 else
                 {
-                    var bytes = await RequestFileAsync(fileName, XferPath.Cache, _stopToken, deleteOnCompletion: true,
-                        Objects.GetStateSnapshot(reply.TaskId).RegionHandle).ConfigureAwait(false);
+                    var bytes = await RequestFileAsync(fileName, XferPath.Cache, _stopToken, deleteOnCompletion: true, Objects.GetStateSnapshot(reply.TaskId).RegionHandle).ConfigureAwait(false);
                     snapshot = LegacyTaskInventory.Parse(Encoding.UTF8.GetString(bytes), reply.TaskId, reply.Serial);
                 }
 
@@ -313,15 +310,19 @@ namespace LibFopSLop.Client
             return CreateObjectScriptAsync(objectId, name, description, enabled, ScriptLanguage.Lsl, null, token);
         }
 
-        public Task<ObjectInventoryItem> CreateObjectScriptAsync(Guid objectId, string name, string description, bool enabled,
-            ScriptLanguage language, Guid? templateItemId, CancellationToken token)
+        public Task<ObjectInventoryItem> CreateObjectScriptAsync(Guid objectId, string name, string description, bool enabled, ScriptLanguage language, Guid? templateItemId, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync(objectId, "CreateScript",
-                ct => CreateObjectScriptCoreAsync(objectId, name, description, enabled, language, templateItemId, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "CreateScript", ct => CreateObjectScriptCoreAsync(objectId, name, description, enabled, language, templateItemId, ct), token);
         }
 
-        private async Task<ObjectInventoryItem> CreateObjectScriptCoreAsync(Guid objectId, string name, string description, bool enabled,
-            ScriptLanguage language, Guid? templateItemId, CancellationToken token)
+        private async Task<ObjectInventoryItem> CreateObjectScriptCoreAsync(
+            Guid objectId,
+            string name,
+            string description,
+            bool enabled,
+            ScriptLanguage language,
+            Guid? templateItemId,
+            CancellationToken token)
         {
             var world = await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var baseline = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
@@ -379,8 +380,18 @@ namespace LibFopSLop.Client
             {
                 var state = await Objects.GetStateAsync(objectId, token).ConfigureAwait(false);
                 var creationDate = checked((int)_services.Time.GetUtcNow().ToUnixTimeSeconds());
-                var body = SimMessages.RezScript(_login!.Agent, _login.Session, objectId, _activeGroup?.GroupId ?? Guid.Empty,
-                    state.LocalId, name, description, enabled, creationDate, subtype, templateItemId ?? Guid.Empty);
+                var body = SimMessages.RezScript(
+                    _login!.Agent,
+                    _login.Session,
+                    objectId,
+                    _activeGroup?.GroupId ?? Guid.Empty,
+                    state.LocalId,
+                    name,
+                    description,
+                    enabled,
+                    creationDate,
+                    subtype,
+                    templateItemId ?? Guid.Empty);
                 await QueueObjectPacketToRegionAsync(objectId, MessageId.RezScript, body, token).ConfigureAwait(false);
             }
             if (expectedId is { } returnedId && existingIds.Contains(returnedId) == true)

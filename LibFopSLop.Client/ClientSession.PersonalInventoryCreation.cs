@@ -20,15 +20,31 @@ namespace LibFopSLop.Client
             const byte GestureInventoryType = 20;
             return CreatePersonalInventoryItemAsync(folderId, name, description, GestureAssetType, GestureInventoryType, token);
         }
-        public Task<InventoryItem> CreateGenericInventoryItemAsync(Guid folderId, string name, string description,
-            byte assetType, byte inventoryType, Guid? transactionId, uint nextOwnerMask, byte inventorySubtype, CancellationToken token)
+        public Task<InventoryItem> CreateGenericInventoryItemAsync(
+            Guid folderId,
+            string name,
+            string description,
+            byte assetType,
+            byte inventoryType,
+            Guid? transactionId,
+            uint nextOwnerMask,
+            byte inventorySubtype,
+            CancellationToken token)
         {
-            return CreatePersonalInventoryItemAsync(folderId, name, description, assetType, inventoryType, token,
-                readContent: false, transactionId, nextOwnerMask, inventorySubtype);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, assetType, inventoryType, token, readContent: false, transactionId, nextOwnerMask, inventorySubtype);
         }
 
-        private async Task<InventoryItem> CreatePersonalInventoryItemAsync(Guid folderId, string name, string description, byte type, byte inventoryType,
-            CancellationToken token, bool readContent = true, Guid? transactionId = null, uint nextOwnerMask = 0x7FFFFFFF, byte inventorySubtype = 0)
+        private async Task<InventoryItem> CreatePersonalInventoryItemAsync(
+            Guid folderId,
+            string name,
+            string description,
+            byte type,
+            byte inventoryType,
+            CancellationToken token,
+            bool readContent = true,
+            Guid? transactionId = null,
+            uint nextOwnerMask = 0x7FFFFFFF,
+            byte inventorySubtype = 0)
         {
             var operation = type switch { 10 => "PersonalScript", 21 => "PersonalGesture", 56 => "PersonalSettings", 57 => "PersonalMaterial", _ => "Notecard" };
             var context = GetRegionContext();
@@ -42,8 +58,18 @@ namespace LibFopSLop.Client
                 try
                 {
                     var login = _login!;
-                    var body = SimMessages.CreateInventoryItem(login.Agent, login.Session, callbackId, folderId, name, description,
-                        type, inventoryType, transactionId, nextOwnerMask, inventorySubtype);
+                    var body = SimMessages.CreateInventoryItem(
+                        login.Agent,
+                        login.Session,
+                        callbackId,
+                        folderId,
+                        name,
+                        description,
+                        type,
+                        inventoryType,
+                        transactionId,
+                        nextOwnerMask,
+                        inventorySubtype);
                     await QueueOutfitPacketAsync(new OutfitPacket(MessageId.CreateInventoryItem, body), ct).ConfigureAwait(false);
                     InventoryCopyReply created;
                     try

@@ -31,12 +31,10 @@ namespace LibFopSLop.Client
         public Task<ObjectInventoryItem> UpdateObjectInventoryItemAsync(Guid objectId, Guid itemId, ObjectInventoryItemEdit edit, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(edit);
-            return Objects.RunInventoryMutationAsync(objectId, "UpdateInventoryMetadata",
-                ct => UpdateObjectInventoryMetadataCoreAsync(objectId, itemId, edit, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "UpdateInventoryMetadata", ct => UpdateObjectInventoryMetadataCoreAsync(objectId, itemId, edit, ct), token);
         }
 
-        private async Task<ObjectInventoryItem> UpdateObjectInventoryMetadataCoreAsync(Guid objectId, Guid itemId,
-            ObjectInventoryItemEdit edit, CancellationToken token)
+        private async Task<ObjectInventoryItem> UpdateObjectInventoryMetadataCoreAsync(Guid objectId, Guid itemId, ObjectInventoryItemEdit edit, CancellationToken token)
         {
             await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);

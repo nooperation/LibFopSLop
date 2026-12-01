@@ -10,8 +10,7 @@ namespace LibFopSLop.Protocol.Http
         /// GET DirectDelivery/merchant. The viewer follows redirects for this request; 200 is a merchant, 404 is
         /// not a merchant and 503 is an unmigrated merchant (llmarketplacefunctions.cpp:770-846).
         /// </summary>
-        public async Task<MarketplaceMerchantStatus> GetMarketplaceMerchantStatusAsync(RegionCapabilities grants,
-            CancellationToken ct)
+        public async Task<MarketplaceMerchantStatus> GetMarketplaceMerchantStatusAsync(RegionCapabilities grants, CancellationToken ct)
         {
             try
             {
@@ -37,8 +36,7 @@ namespace LibFopSLop.Protocol.Http
 
                     using var request = new HttpRequestMessage(HttpMethod.Get, location);
                     request.Headers.TryAddWithoutValidation("Accept", LlsdMediaType);
-                    var next = await SendAsync(request, null, ct, headersOnly: false, allowRedirect: true,
-                        throwOnHttpFailure: false).ConfigureAwait(false);
+                    var next = await SendAsync(request, null, ct, headersOnly: false, allowRedirect: true, throwOnHttpFailure: false).ConfigureAwait(false);
                     response = new CapabilityResponse(next.Status, next.MediaType, next.Body)
                     {
                         Location = next.Location,
@@ -48,40 +46,38 @@ namespace LibFopSLop.Protocol.Http
                 var (code, description) = MarketplaceJson.ReadError(response.Body);
                 return response.Status switch
                 {
-                    >= 200 and < 300 => new MarketplaceMerchantStatus(MarketplaceMerchantState.Merchant,
-                        response.Status, code, description),
-                    404 => new MarketplaceMerchantStatus(MarketplaceMerchantState.NotMerchant,
-                        response.Status, code, description),
-                    503 => new MarketplaceMerchantStatus(MarketplaceMerchantState.NotMigratedMerchant,
-                        response.Status, code, description),
-                    _ => new MarketplaceMerchantStatus(MarketplaceMerchantState.ConnectionFailure,
-                        response.Status, code, description),
+                    >= 200 and < 300 => new MarketplaceMerchantStatus(MarketplaceMerchantState.Merchant, response.Status, code, description),
+                    404 => new MarketplaceMerchantStatus(MarketplaceMerchantState.NotMerchant, response.Status, code, description),
+                    503 => new MarketplaceMerchantStatus(MarketplaceMerchantState.NotMigratedMerchant, response.Status, code, description),
+                    _ => new MarketplaceMerchantStatus(MarketplaceMerchantState.ConnectionFailure, response.Status, code, description),
                 };
             }
             catch (GridException error) when (error.Code != GridErrorCode.RedirectNotSupported)
             {
-                return new MarketplaceMerchantStatus(MarketplaceMerchantState.ConnectionFailure,
-                    error.HttpStatus, error.Code.ToString());
+                return new MarketplaceMerchantStatus(MarketplaceMerchantState.ConnectionFailure, error.HttpStatus, error.Code.ToString());
             }
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> GetMarketplaceListingsAsync(RegionCapabilities grants,
-            CancellationToken ct)
+        public async Task<IReadOnlyList<MarketplaceListing>> GetMarketplaceListingsAsync(RegionCapabilities grants, CancellationToken ct)
         {
             var response = await SendJsonAsync(grants, HttpMethod.Get, "listings", null, ct).ConfigureAwait(false);
             return MarketplaceJson.ReadListings(response.Body, response.Status);
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> GetMarketplaceListingAsync(RegionCapabilities grants,
-            int listingId, CancellationToken ct)
+        public async Task<IReadOnlyList<MarketplaceListing>> GetMarketplaceListingAsync(RegionCapabilities grants, int listingId, CancellationToken ct)
         {
             var response = await SendJsonAsync(grants, HttpMethod.Get, ListingResource(listingId), null, ct)
                 .ConfigureAwait(false);
             return MarketplaceJson.ReadListings(response.Body, response.Status);
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> CreateMarketplaceListingAsync(RegionCapabilities grants,
-            string name, Guid listingFolderId, Guid versionFolderId, int countOnHand, CancellationToken ct)
+        public async Task<IReadOnlyList<MarketplaceListing>> CreateMarketplaceListingAsync(
+            RegionCapabilities grants,
+            string name,
+            Guid listingFolderId,
+            Guid versionFolderId,
+            int countOnHand,
+            CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(name);
             var body = MarketplaceJson.CreateListingBody(name, listingFolderId, versionFolderId, countOnHand);
@@ -89,8 +85,14 @@ namespace LibFopSLop.Protocol.Http
             return MarketplaceJson.ReadListings(response.Body, response.Status);
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> UpdateMarketplaceListingAsync(RegionCapabilities grants,
-            int listingId, Guid listingFolderId, Guid versionFolderId, bool isListed, int countOnHand, CancellationToken ct)
+        public async Task<IReadOnlyList<MarketplaceListing>> UpdateMarketplaceListingAsync(
+            RegionCapabilities grants,
+            int listingId,
+            Guid listingFolderId,
+            Guid versionFolderId,
+            bool isListed,
+            int countOnHand,
+            CancellationToken ct)
         {
             var body = MarketplaceJson.UpdateListingBody(listingId, listingFolderId, versionFolderId, isListed, countOnHand);
             var response = await SendJsonAsync(grants, HttpMethod.Put, ListingResource(listingId), body, ct)
@@ -107,16 +109,14 @@ namespace LibFopSLop.Protocol.Http
             return MarketplaceJson.ReadListings(response.Body, response.Status);
         }
 
-        public async Task<IReadOnlyList<MarketplaceListing>> DeleteMarketplaceListingAsync(RegionCapabilities grants,
-            int listingId, CancellationToken ct)
+        public async Task<IReadOnlyList<MarketplaceListing>> DeleteMarketplaceListingAsync(RegionCapabilities grants, int listingId, CancellationToken ct)
         {
             var response = await SendJsonAsync(grants, HttpMethod.Delete, ListingResource(listingId), null, ct)
                 .ConfigureAwait(false);
             return MarketplaceJson.ReadListings(response.Body, response.Status);
         }
 
-        private async Task<CapabilityResponse> SendJsonAsync(RegionCapabilities grants, HttpMethod method, string resource,
-            byte[]? body, CancellationToken ct)
+        private async Task<CapabilityResponse> SendJsonAsync(RegionCapabilities grants, HttpMethod method, string resource, byte[]? body, CancellationToken ct)
         {
             return await SendCapabilityAsync(grants, DirectDeliveryCapability, method, ct, body,
                 body is null ? null : JsonMediaType, resource,

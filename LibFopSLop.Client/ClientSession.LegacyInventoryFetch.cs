@@ -14,8 +14,7 @@ namespace LibFopSLop.Client
         /// Recursion is performed locally because the v1 request has no depth parameter; a flat descendant list is
         /// returned exactly as the viewer applies each page to its inventory model.
         /// </summary>
-        private async Task<InventoryContents> FetchLegacyInventoryFolderAsync(Guid folderId, InventorySource source, int depth,
-            CancellationToken token)
+        private async Task<InventoryContents> FetchLegacyInventoryFolderAsync(Guid folderId, InventorySource source, int depth, CancellationToken token)
         {
             var login = _login ?? throw new GridException(GridErrorCode.InvalidCapabilityResponse);
             Guid ownerId;
@@ -60,7 +59,8 @@ namespace LibFopSLop.Client
                 if (folderRecords.TryGetValue(id, out var known) == false)
                 {
                     var isRoot = IsLoginInventoryRoot(login, source, id);
-                    var record = new InventoryFolder(id,
+                    var record = new InventoryFolder(
+                        id,
                         skeleton?.ParentId ?? (isRoot ? Guid.Empty : hasParent ? parentId : Guid.Empty),
                         skeleton?.Name ?? string.Empty,
                         skeleton?.PreferredType ?? (isRoot ? InventoryRootFolderType : InventoryAis.OrdinaryFolder),
@@ -122,13 +122,10 @@ namespace LibFopSLop.Client
 
             // The requested folder itself is reported separately, matching AIS v3 contents.
             folderOrder.Remove(folderId);
-            return new InventoryContents(requestedFolder,
-                folderOrder.Select(child => folderRecords[child]).ToList().AsReadOnly(),
-                items.AsReadOnly(), links.AsReadOnly());
+            return new InventoryContents(requestedFolder, folderOrder.Select(child => folderRecords[child]).ToList().AsReadOnly(), items.AsReadOnly(), links.AsReadOnly());
         }
 
-        private async Task<LlsdXml.Map> FetchLegacyInventoryFolderEntryAsync(string capability, Guid folderId, Guid ownerId,
-            CancellationToken token)
+        private async Task<LlsdXml.Map> FetchLegacyInventoryFolderEntryAsync(string capability, Guid folderId, Guid ownerId, CancellationToken token)
         {
             var request = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
             {
@@ -144,8 +141,7 @@ namespace LibFopSLop.Client
                     }),
                 ]),
             });
-            var reply = await SendCapabilityAsync(capability, HttpMethod.Post, token,
-                Encoding.UTF8.GetBytes(LlsdXml.Write(request)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync(capability, HttpMethod.Post, token, Encoding.UTF8.GetBytes(LlsdXml.Write(request)), LlsdXml.MediaType, null).ConfigureAwait(false);
             var response = InventoryAis.Map(reply.ReadLlsdXml());
             if (InventoryAis.Field(response, "error") is not null)
             {
@@ -233,8 +229,7 @@ namespace LibFopSLop.Client
             var target = InventoryAis.Field(map, "linked_id") is { } linked
                 ? (InventoryAis.TryId(linked, out var linkedId) ? linkedId : throw InventoryAis.Invalid())
                 : InventoryAis.ReadAssetId(map) ?? throw InventoryAis.Invalid();
-            return new InventoryLink(InventoryAis.Id(map, "item_id"), InventoryAis.Id(map, "parent_id"),
-                LegacyText(map, "name"), LegacyText(map, "desc"), target, isFolderLink, null, null);
+            return new InventoryLink(InventoryAis.Id(map, "item_id"), InventoryAis.Id(map, "parent_id"), LegacyText(map, "name"), LegacyText(map, "desc"), target, isFolderLink, null, null);
         }
 
         private static string LegacyText(LlsdXml.Map map, string key)

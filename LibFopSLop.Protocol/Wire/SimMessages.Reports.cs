@@ -14,16 +14,7 @@ namespace LibFopSLop.Protocol.Wire
     /// One UserReport/SendUserReport payload. Position is region-local; the viewer sends an empty abuse region name and
     /// a null region id, and CheckFlags is always zero (llfloaterreporter.cpp:811-866).
     /// </summary>
-    public sealed record AbuseReport(
-        AbuseReportType ReportType,
-        byte Category,
-        Vector3 Position,
-        Guid ScreenshotId,
-        Guid ObjectId,
-        Guid AbuserId,
-        string Summary,
-        string Details,
-        string VersionString)
+    public sealed record AbuseReport(AbuseReportType ReportType, byte Category, Vector3 Position, Guid ScreenshotId, Guid ObjectId, Guid AbuserId, string Summary, string Details, string VersionString)
     {
         public byte CheckFlags { get; init; }
         public string AbuseRegionName { get; init; } = string.Empty;

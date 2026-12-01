@@ -232,8 +232,7 @@ namespace LibFopSLop.Client
                 return;
             }
             var login = _login ?? throw new InvalidOperationException("Gesture deactivation requires a ready session.");
-            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session,
-                loginDeactivations.Distinct().Select(id => (id, (Guid?)null)).ToArray()))
+            foreach (var body in SimMessages.GestureStateBatches(login.Agent, login.Session, loginDeactivations.Distinct().Select(id => (id, (Guid?)null)).ToArray()))
             {
                 await QueueOutfitPacketAsync(new OutfitPacket(MessageId.DeactivateGestures, body), token).ConfigureAwait(false);
             }
@@ -366,14 +365,19 @@ namespace LibFopSLop.Client
             }
 
             var login = _login ?? throw new InvalidOperationException("Attaching requires a ready session.");
-            var attachment = new InventoryAttachment(targetId, owner, details.Item.Flags ?? 0,
-                unchecked((int)details.GroupMask.Value), unchecked((int)details.EveryoneMask.Value),
-                unchecked((int)details.NextOwnerMask.Value), details.Item.Name, details.Item.Description)
+            var attachment = new InventoryAttachment(
+                targetId,
+                owner,
+                details.Item.Flags ?? 0,
+                unchecked((int)details.GroupMask.Value),
+                unchecked((int)details.EveryoneMask.Value),
+                unchecked((int)details.NextOwnerMask.Value),
+                details.Item.Name,
+                details.Item.Description)
             {
                 AttachmentPoint = attachmentPoint,
             };
-            await QueueObjectPacketAsync(MessageId.RezMultipleAttachmentsFromInv,
-                SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment), token)
+            await QueueObjectPacketAsync(MessageId.RezMultipleAttachmentsFromInv, SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment), token)
                 .ConfigureAwait(false);
         }
 

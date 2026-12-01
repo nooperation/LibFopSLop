@@ -28,8 +28,7 @@ namespace LibFopSLop.LiveTests.Features
             await ObserveAsync(observer, id, start, moved, "ObserverRedo", token);
         }
 
-        private static async Task ObserveAsync(SecondLifeClient client, Guid id, Vector3 previous, Vector3 expected, string operation,
-            CancellationToken token)
+        private static async Task ObserveAsync(SecondLifeClient client, Guid id, Vector3 previous, Vector3 expected, string operation, CancellationToken token)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);

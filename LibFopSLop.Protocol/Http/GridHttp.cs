@@ -163,8 +163,7 @@ namespace LibFopSLop.Protocol.Http
                 && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
         }
 
-        private async Task<(XDocument Document, int Status)> PostXmlAsync(Uri endpoint, string mediaType, string body,
-            GridErrorCode invalidXmlCode, CancellationToken ct)
+        private async Task<(XDocument Document, int Status)> PostXmlAsync(Uri endpoint, string mediaType, string body, GridErrorCode invalidXmlCode, CancellationToken ct)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {
@@ -175,8 +174,7 @@ namespace LibFopSLop.Protocol.Http
             return (document!, status);
         }
 
-        private async Task<(XDocument? Document, int Status)> SendXmlAsync(HttpRequestMessage request, string mediaType,
-            GridErrorCode invalidXmlCode, CancellationToken ct, bool headersOnly = false)
+        private async Task<(XDocument? Document, int Status)> SendXmlAsync(HttpRequestMessage request, string mediaType, GridErrorCode invalidXmlCode, CancellationToken ct, bool headersOnly = false)
         {
             var (document, status, _) = await SendXmlWithLifetimeAsync(request, mediaType, invalidXmlCode, ct, headersOnly)
                 .ConfigureAwait(false);
@@ -228,8 +226,13 @@ namespace LibFopSLop.Protocol.Http
             }
         }
 
-        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location, TimeSpan? CacheLifetime)> SendAsync(HttpRequestMessage request, string? accept,
-            CancellationToken ct, bool headersOnly = false, bool allowRedirect = false, bool throwOnHttpFailure = true,
+        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location, TimeSpan? CacheLifetime)> SendAsync(
+            HttpRequestMessage request,
+            string? accept,
+            CancellationToken ct,
+            bool headersOnly = false,
+            bool allowRedirect = false,
+            bool throwOnHttpFailure = true,
             TimeSpan? timeout = null)
         {
             if (accept is not null)

@@ -48,8 +48,7 @@ namespace LibFopSLop.Client
             }
 
             var position = _avatarPosition ?? Vector3.Zero;
-            return SendRawAsync(MessageId.SoundTrigger,
-                SimMessages.SoundTrigger(soundId, login.RegionHandle, position, gain), reliable: false, zeroCode: false, token);
+            return SendRawAsync(MessageId.SoundTrigger, SimMessages.SoundTrigger(soundId, login.RegionHandle, position, gain), reliable: false, zeroCode: false, token);
         }
 
         private const int MaximumPreloadedSounds = 64;
@@ -203,7 +202,8 @@ namespace LibFopSLop.Client
             }
 
             // process_attached_sound postpones sounds for objects that have not arrived yet (llviewermessage.cpp:3885-3904).
-            _postponedAttachedSounds[attached.ObjectId] = new PostponedAttachedSound(attached,
+            _postponedAttachedSounds[attached.ObjectId] = new PostponedAttachedSound(
+                attached,
                 _services.Time.GetTimestamp() + (long)(PostponedSoundLifetime.TotalSeconds * _services.Time.TimestampFrequency));
             ApplyPostponedAttachedSounds();
         }

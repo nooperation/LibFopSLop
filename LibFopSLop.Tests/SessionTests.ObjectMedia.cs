@@ -138,8 +138,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 var rejected = await Assert.ThrowsAsync<ObjectMediaException>(() => client.Objects.GetMediaAsync(s_objectId, token));
                 Assert.Equal("ObjectMediaRejected", rejected.Code);
-                var invalid = await Assert.ThrowsAsync<ObjectMediaException>(() => client.Objects.SetMediaAsync(s_objectId,
-                    [new ObjectMediaEntry { HomeUrl = "javascript:alert(1)" }], token));
+                var invalid = await Assert.ThrowsAsync<ObjectMediaException>(() => client.Objects.SetMediaAsync(s_objectId, [new ObjectMediaEntry { HomeUrl = "javascript:alert(1)" }], token));
                 Assert.Equal("ObjectMediaUrlInvalid", invalid.Code);
                 await Assert.ThrowsAsync<ObjectMediaException>(() => client.Objects.SetMediaAsync(s_objectId, [], token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Objects.NavigateMediaAsync(s_objectId, -1, "https://example.invalid", token));

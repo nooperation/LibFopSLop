@@ -137,8 +137,7 @@ namespace LibFopSLop.LiveTests.Features
 
                 try
                 {
-                    arrived = await owner.Teleport.ToRegionAsync(destination.Handle,
-                        new Vector3(destination.X, destination.Y, destination.Z), DefaultLookAt, token);
+                    arrived = await owner.Teleport.ToRegionAsync(destination.Handle, new Vector3(destination.X, destination.Y, destination.Z), DefaultLookAt, token);
                 }
                 catch (TimeoutException)
                 {
@@ -199,8 +198,7 @@ namespace LibFopSLop.LiveTests.Features
                 throw new LiveCheckException(lastFailure ?? "NoTeleportDestinationConfigured");
             }
 
-            var back = await owner.Teleport.ToRegionAsync(originRegion.RegionHandle,
-                new Vector3(origin.X, origin.Y, origin.Z), DefaultLookAt, token);
+            var back = await owner.Teleport.ToRegionAsync(originRegion.RegionHandle, new Vector3(origin.X, origin.Y, origin.Z), DefaultLookAt, token);
             if (back.RegionHandle != originRegion.RegionHandle
                 || string.Equals(back.Name, origin.Name, StringComparison.OrdinalIgnoreCase) == false)
             {

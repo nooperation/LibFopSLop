@@ -22,8 +22,7 @@ namespace LibFopSLop.Client
     /// Published when the dataserver notifies this agent about an item it created or moved over the legacy UDP path
     /// (UpdateCreateInventoryItem) or in bulk (BulkUpdateInventory). The viewer applies the full item payload.
     /// </summary>
-    public sealed record InventoryItemNotifiedEvent(Guid ItemId, Guid FolderId, Guid AssetId, uint Callback,
-        Guid TransactionId, bool Bulk) : ClientEvent
+    public sealed record InventoryItemNotifiedEvent(Guid ItemId, Guid FolderId, Guid AssetId, uint Callback, Guid TransactionId, bool Bulk) : ClientEvent
     {
         public bool SimApproved { get; init; } = true;
         public Guid CreatorId { get; init; }
@@ -47,8 +46,7 @@ namespace LibFopSLop.Client
     }
 
     /// <summary>Published for each folder row carried by BulkUpdateInventory.</summary>
-    public sealed record InventoryFolderNotifiedEvent(Guid FolderId, Guid ParentId, int PreferredType, string Name,
-        Guid TransactionId, bool Bulk) : ClientEvent;
+    public sealed record InventoryFolderNotifiedEvent(Guid FolderId, Guid ParentId, int PreferredType, string Name, Guid TransactionId, bool Bulk) : ClientEvent;
 
     /// <summary>One row of a server-pushed MoveInventoryItem; NewName is empty when the name is unchanged.</summary>
     public sealed record InventoryMovedItem(Guid ItemId, Guid FolderId, string NewName);
@@ -93,8 +91,7 @@ namespace LibFopSLop.Client
         {
             foreach (var folder in batch.Folders)
             {
-                _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType,
-                    folder.Name, batch.TransactionId, bulk));
+                _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType, folder.Name, batch.TransactionId, bulk));
                 if (folder.FolderId != Guid.Empty && _inventoryFolderRefreshes.Count < 256
                     && _inventoryFolderRefreshes.TryAdd(folder.FolderId, 0) == true)
                 {
@@ -104,8 +101,7 @@ namespace LibFopSLop.Client
 
             foreach (var reply in batch.Items)
             {
-                _events.TryWrite(new InventoryItemNotifiedEvent(reply.ItemId, reply.FolderId, reply.AssetId, reply.Callback,
-                    batch.TransactionId, bulk)
+                _events.TryWrite(new InventoryItemNotifiedEvent(reply.ItemId, reply.FolderId, reply.AssetId, reply.Callback, batch.TransactionId, bulk)
                 {
                     SimApproved = batch.SimApproved,
                     CreatorId = reply.CreatorId,
@@ -243,8 +239,7 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawAsync(MessageId.ChangeInventoryItemFlags,
-                SimMessages.ChangeInventoryItemFlags(login.Agent, login.Session, items), true, false, token).ConfigureAwait(false);
+            await SendRawAsync(MessageId.ChangeInventoryItemFlags, SimMessages.ChangeInventoryItemFlags(login.Agent, login.Session, items), true, false, token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -265,8 +260,7 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawAsync(MessageId.MoveInventoryFolder,
-                SimMessages.MoveInventoryFolder(login.Agent, login.Session, stamp, folders), true, true, token).ConfigureAwait(false);
+            await SendRawAsync(MessageId.MoveInventoryFolder, SimMessages.MoveInventoryFolder(login.Agent, login.Session, stamp, folders), true, true, token).ConfigureAwait(false);
         }
     }
 }

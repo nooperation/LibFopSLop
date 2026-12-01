@@ -36,10 +36,7 @@ namespace LibFopSLop.Protocol.Http
         /// Reads physics flags for the requested ids, splitting the work into the viewer's 256-id requests.
         /// Application errors and missing rows are reported per id instead of aborting the whole batch.
         /// </summary>
-        public async Task<IReadOnlyList<ObjectPhysicsFetch>> GetObjectPhysicsResultsAsync(
-            RegionCapabilities grants,
-            IReadOnlyList<Guid> objectIds,
-            CancellationToken token)
+        public async Task<IReadOnlyList<ObjectPhysicsFetch>> GetObjectPhysicsResultsAsync(RegionCapabilities grants, IReadOnlyList<Guid> objectIds, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
             if (objectIds.Count == 0)
@@ -102,8 +99,12 @@ namespace LibFopSLop.Protocol.Http
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, status);
             }
-            return new ObjectPhysicsData((byte)shape.Data, PhysicsReal(map, "Density", status), PhysicsReal(map, "Friction", status),
-                PhysicsReal(map, "Restitution", status), PhysicsReal(map, "GravityMultiplier", status));
+            return new ObjectPhysicsData(
+                (byte)shape.Data,
+                PhysicsReal(map, "Density", status),
+                PhysicsReal(map, "Friction", status),
+                PhysicsReal(map, "Restitution", status),
+                PhysicsReal(map, "GravityMultiplier", status));
         }
 
         private static IEnumerable<IReadOnlyList<T>> Chunk<T>(IReadOnlyList<T> values, int size)

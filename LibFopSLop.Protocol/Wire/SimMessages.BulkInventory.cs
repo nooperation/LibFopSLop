@@ -40,8 +40,7 @@ namespace LibFopSLop.Protocol.Wire
         /// LLDispatchBulkUpdateInventory (llinventorymodel.cpp:117-318). Any item whose agent_id is not this agent
         /// rejects the whole message, as the viewer returns false before applying rows.
         /// </summary>
-        internal static bool TryReadBulkUpdateInventory(string notation, Guid agent, out IReadOnlyList<SimBulkInventoryItem> items,
-            out IReadOnlyList<SimBulkInventoryFolder> folders)
+        internal static bool TryReadBulkUpdateInventory(string notation, Guid agent, out IReadOnlyList<SimBulkInventoryItem> items, out IReadOnlyList<SimBulkInventoryFolder> folders)
         {
             items = Array.Empty<SimBulkInventoryItem>();
             folders = Array.Empty<SimBulkInventoryFolder>();

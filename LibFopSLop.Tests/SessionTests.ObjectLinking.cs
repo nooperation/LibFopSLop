@@ -75,28 +75,21 @@ namespace LibFopSLop.Tests
 
                 var flags = ObjectFlags.CanModify;
                 var neighborFlags = flags | (outcome == "permanent" ? ObjectFlags.AffectsNavigation : ObjectFlags.None);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
-                    ObjectFull(43, s_objectId, new Vector3(10, 20, 25), flags));
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
-                    ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(43, s_objectId, new Vector3(10, 20, 25), flags));
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 // The two circuits deliver in either order; consume both events without discarding one.
                 var seen = new HashSet<Guid>();
                 while (seen.Count < 2)
                 {
-                    var changed = await ExpectEventAsync<ObjectChangedEvent>(reader,
-                        value => value.Object.Id == s_objectId || value.Object.Id == neighbourId);
+                    var changed = await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId || value.Object.Id == neighbourId);
                     seen.Add(changed.Object.Id);
                 }
 
                 var link = client.Objects.LinkAsync(s_objectId, [neighbourId], token);
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 124,
-                    ObjectFull(43, s_objectId, new Vector3(10, 20, 25), flags));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 124, ObjectFull(43, s_objectId, new Vector3(10, 20, 25), flags));
                 await grid.Neighbor.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 125,
-                    ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 125, ObjectFull(44, neighbourId, new Vector3(10, 20, 25), neighborFlags, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 var error = await Assert.ThrowsAsync<ObjectException>(() => link);
                 Assert.Equal(outcome == "permanent" ? "ObjectLinkPermanentEnforced" : "ObjectLinkCrossRegion", error.Code);
             }

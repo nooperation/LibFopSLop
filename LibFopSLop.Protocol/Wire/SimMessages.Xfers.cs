@@ -163,6 +163,5 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>Decoded RequestXfer fields; VFileID is nonempty for a cached-asset request.</summary>
-    internal readonly record struct RequestXferMessage(ulong Id, string FileName, byte FilePath, bool DeleteOnCompletion,
-        bool UseBigPackets, Guid VFileId, short VFileType);
+    internal readonly record struct RequestXferMessage(ulong Id, string FileName, byte FilePath, bool DeleteOnCompletion, bool UseBigPackets, Guid VFileId, short VFileType);
 }

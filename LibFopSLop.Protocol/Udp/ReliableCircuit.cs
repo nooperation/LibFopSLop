@@ -41,8 +41,7 @@ namespace LibFopSLop.Protocol.Udp
         private uint _sequence;
         private uint _highestReceived;
 
-        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now,
-            int maxRetries = MaxRetries)
+        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now, int maxRetries = MaxRetries)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
             ArgumentNullException.ThrowIfNull(body);

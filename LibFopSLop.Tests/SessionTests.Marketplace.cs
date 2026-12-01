@@ -37,8 +37,7 @@ namespace LibFopSLop.Tests
                     3 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
                     _ => new HttpResponseMessage(HttpStatusCode.InternalServerError)
                     {
-                        Content = new StringContent("""{"error_code":"invalid_merchant","error_description":"broken"}""",
-                            Encoding.UTF8, "application/json"),
+                        Content = new StringContent("""{"error_code":"invalid_merchant","error_description":"broken"}""", Encoding.UTF8, "application/json"),
                     },
                 });
             };
@@ -47,12 +46,9 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                Assert.Equal(MarketplaceMerchantState.Merchant,
-                    (await client.Marketplace.GetMerchantStatusAsync(token)).State);
-                Assert.Equal(MarketplaceMerchantState.NotMerchant,
-                    (await client.Marketplace.GetMerchantStatusAsync(token)).State);
-                Assert.Equal(MarketplaceMerchantState.NotMigratedMerchant,
-                    (await client.Marketplace.GetMerchantStatusAsync(token)).State);
+                Assert.Equal(MarketplaceMerchantState.Merchant, (await client.Marketplace.GetMerchantStatusAsync(token)).State);
+                Assert.Equal(MarketplaceMerchantState.NotMerchant, (await client.Marketplace.GetMerchantStatusAsync(token)).State);
+                Assert.Equal(MarketplaceMerchantState.NotMigratedMerchant, (await client.Marketplace.GetMerchantStatusAsync(token)).State);
                 var failure = await client.Marketplace.GetMerchantStatusAsync(token);
                 Assert.Equal(MarketplaceMerchantState.ConnectionFailure, failure.State);
                 Assert.Equal(500, failure.HttpStatus);
@@ -96,8 +92,7 @@ namespace LibFopSLop.Tests
                 var method = request.Method.Method;
                 lock (seen)
                 {
-                    seen.Add((method, path, request.Content?.Headers.ContentType?.MediaType,
-                        string.Join(",", request.Headers.Accept), body));
+                    seen.Add((method, path, request.Content?.Headers.ContentType?.MediaType, string.Join(",", request.Headers.Accept), body));
                 }
 
                 return (method, path) switch

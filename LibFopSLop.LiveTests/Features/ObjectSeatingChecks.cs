@@ -55,8 +55,7 @@ namespace LibFopSLop.LiveTests.Features
                 using var ownStand = sitter.Subscribe<AvatarChangedEvent>();
                 using var peerStand = owner.Subscribe<AvatarChangedEvent>();
                 await sitter.Movement.StandAsync(cleanup.Token);
-                await Task.WhenAll(WaitForParentAsync(ownStand, sitter.Avatar.Id, 0, cleanup.Token),
-                    WaitForParentAsync(peerStand, sitter.Avatar.Id, 0, cleanup.Token));
+                await Task.WhenAll(WaitForParentAsync(ownStand, sitter.Avatar.Id, 0, cleanup.Token), WaitForParentAsync(peerStand, sitter.Avatar.Id, 0, cleanup.Token));
                 Write("StandingConfirmedByBothBots", objectId);
             }
 
@@ -100,8 +99,7 @@ namespace LibFopSLop.LiveTests.Features
                 using var ownStand = sitter.Subscribe<AvatarChangedEvent>();
                 using var peerStand = owner.Subscribe<AvatarChangedEvent>();
                 await sitter.Movement.StandAsync(token);
-                await Task.WhenAll(WaitForParentAsync(ownStand, sitter.Avatar.Id, 0, token),
-                    WaitForParentAsync(peerStand, sitter.Avatar.Id, 0, token));
+                await Task.WhenAll(WaitForParentAsync(ownStand, sitter.Avatar.Id, 0, token), WaitForParentAsync(peerStand, sitter.Avatar.Id, 0, token));
                 Write("ChildSeatStandingConfirmedByBothBots", child.Id);
             }
             finally

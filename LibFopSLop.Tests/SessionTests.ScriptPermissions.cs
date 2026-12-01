@@ -52,8 +52,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(itemId, new Guid(answer.Body.AsSpan(48, 16), bigEndian: true));
                 Assert.Equal((uint)granted, BinaryPrimitives.ReadUInt32LittleEndian(answer.Body.AsSpan(64)));
                 Assert.Empty(client.Scripts.PendingPermissions);
-                Assert.Equal("ScriptPermissionRequestUnavailable",
-                    (await Assert.ThrowsAsync<ScriptPermissionException>(() => client.Scripts.AnswerPermissionsAsync(request.Id, granted, token))).Code);
+                Assert.Equal("ScriptPermissionRequestUnavailable", (await Assert.ThrowsAsync<ScriptPermissionException>(() => client.Scripts.AnswerPermissionsAsync(request.Id, granted, token))).Code);
             }
             finally
             {
@@ -76,12 +75,10 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ScriptQuestion, 105,
-                    ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 105, ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
                 var first = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
                 // A second question from the same task is also pending and must be purged.
-                grid.Simulator.Send(MessageId.ScriptQuestion, 106,
-                    ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TakeControls), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 106, ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TakeControls), PacketFlags.Reliable);
                 var second = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
                 Assert.Equal(2, client.Scripts.PendingPermissions.Count);
 
@@ -118,11 +115,9 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ScriptQuestion, 105,
-                    ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 105, ScriptQuestionBody(objectId, Guid.NewGuid(), ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
                 var request = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
-                await client.Scripts.AnswerPermissionsAsync(request.Id, ScriptPermissions.TriggerAnimation,
-                    new ScriptPermissionAnswerOptions(MuteObject: true), token);
+                await client.Scripts.AnswerPermissionsAsync(request.Id, ScriptPermissions.TriggerAnimation, new ScriptPermissionAnswerOptions(MuteObject: true), token);
                 var answer = await grid.Simulator.ExpectAsync(MessageId.ScriptAnswerYes, token);
                 Assert.Equal(objectId, new Guid(answer.Body.AsSpan(32, 16), bigEndian: true));
                 var mute = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
@@ -235,16 +230,14 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 client.Chat.Mute(objectId);
-                grid.Simulator.Send(MessageId.ScriptQuestion, 105,
-                    ScriptQuestionBody(objectId, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 105, ScriptQuestionBody(objectId, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
 
                 grid.Simulator.Send(MessageId.StartPingCheck, 106, [1, 0, 0, 0, 0], PacketFlags.None);
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
                 Assert.Empty(client.Scripts.PendingPermissions);
 
                 client.Chat.Unmute(objectId);
-                grid.Simulator.Send(MessageId.ScriptQuestion, 107,
-                    ScriptQuestionBody(objectId, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptQuestion, 107, ScriptQuestionBody(objectId, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
                 var request = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
                 Assert.Equal(objectId, request.ObjectId);
             }
@@ -270,16 +263,16 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 for (var index = 0; index < 5; index++)
                 {
-                    grid.Simulator.Send(MessageId.ScriptQuestion, (uint)(105 + index),
+                    grid.Simulator.Send(
+                        MessageId.ScriptQuestion,
+                        (uint)(105 + index),
                         ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: "Throttled Owner"));
                     await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true);
                 }
 
                 Assert.Equal(5, client.Scripts.PendingPermissions.Count);
-                grid.Simulator.Send(MessageId.ScriptQuestion, 110,
-                    ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: "Throttled Owner"));
-                var diagnostic = await ExpectEventAsync<ScriptPermissionDiagnosticEvent>(diagnosticReader,
-                    item => item.Code == "ScriptPermissionThrottled");
+                grid.Simulator.Send(MessageId.ScriptQuestion, 110, ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: "Throttled Owner"));
+                var diagnostic = await ExpectEventAsync<ScriptPermissionDiagnosticEvent>(diagnosticReader, item => item.Code == "ScriptPermissionThrottled");
                 Assert.Equal("ScriptPermissionThrottled", diagnostic.Code);
                 Assert.Equal(5, client.Scripts.PendingPermissions.Count);
             }
@@ -347,8 +340,7 @@ namespace LibFopSLop.Tests
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Scripts.RequestPermissionRevocationAsync(Guid.NewGuid(), permissions, TestContext.Current.CancellationToken));
         }
 
-        private static byte[] ScriptQuestionBody(Guid objectId, Guid itemId, ScriptPermissions permissions, Guid experienceId = default,
-            string ownerName = "Untrusted owner label")
+        private static byte[] ScriptQuestionBody(Guid objectId, Guid itemId, ScriptPermissions permissions, Guid experienceId = default, string ownerName = "Untrusted owner label")
         {
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);

@@ -42,8 +42,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("https://example.invalid/page", floater.Url);
 
                 grid.Simulator.Send(MessageId.GenericMessage, 106,
-                    SimMessages.GenericMessage(GridFixture.Agent, GridFixture.Session, "classifiedclickthrough",
-                        [classified.ToString("D"), "3", "4", "5"]), PacketFlags.Reliable);
+                    SimMessages.GenericMessage(GridFixture.Agent, GridFixture.Session, "classifiedclickthrough", [classified.ToString("D"), "3", "4", "5"]), PacketFlags.Reliable);
                 var click = await ExpectEventAsync<ClassifiedClickThroughEvent>(clickReader, item => item.ClassifiedId == classified);
                 Assert.Equal((3, 4, 5), (click.TeleportClicks, click.MapClicks, click.ProfileClicks));
             }

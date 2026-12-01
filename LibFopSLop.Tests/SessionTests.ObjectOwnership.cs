@@ -35,8 +35,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(66)));
 
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 107,
-                    ObjectPropertiesBody(s_objectId, groupId, "Root", group: groupId));
+                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, groupId, "Root", group: groupId));
                 var confirmed = await deeding;
                 Assert.Equal(groupId, confirmed.OwnerId);
                 Assert.Equal(groupId, confirmed.GroupId);
@@ -86,8 +85,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal((byte)1, searchRequest.Body[37]);
                 var refresh = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(refresh.Body.AsSpan(34)));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 113,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), (ObjectFlags)((uint)ObjectFlags.None | (1u << 15))));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 113, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), (ObjectFlags)((uint)ObjectFlags.None | (1u << 15))));
                 var included = await including;
                 Assert.True(SimMessages.HasFlag((uint)included.Flags, 15));
             }

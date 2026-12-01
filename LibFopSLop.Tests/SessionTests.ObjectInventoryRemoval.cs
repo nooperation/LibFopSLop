@@ -68,8 +68,7 @@ namespace LibFopSLop.Tests
                 readback.SetResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>2</integer><key>contents</key><array>{sibling}</array></map></llsd>"));
                 var result = await removing;
                 Assert.Equal(siblingId, Assert.Single(result.Items).Details.Item.Id);
-                await ExpectEventAsync<ObjectInventoryItemRemovedEvent>(removalReader,
-                    value => value.ObjectId == s_objectId && value.ItemId == itemId && value.InventorySerial == 2);
+                await ExpectEventAsync<ObjectInventoryItemRemovedEvent>(removalReader, value => value.ObjectId == s_objectId && value.ItemId == itemId && value.InventorySerial == 2);
                 Assert.Equal(2, reads);
             }
             finally

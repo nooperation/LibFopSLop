@@ -17,15 +17,17 @@ namespace LibFopSLop.Tests
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Assert.Equal(ManagementFolderPath(s_managementFolder), request.RequestUri!.AbsolutePath);
                 Assert.Equal("?depth=0", request.RequestUri.Query);
-                return Task.FromResult(GridFixture.Ok(FolderMetadataXml(s_managementFolder, s_managementRoot, -1,
-                    s_metadataThumbnail, true, ItemFieldsXml(s_managementItem, "Target", "Description",
-                        s_metadataThumbnail, true))));
+                return Task.FromResult(GridFixture.Ok(FolderMetadataXml(
+                    s_managementFolder,
+                    s_managementRoot,
+                    -1,
+                    s_metadataThumbnail,
+                    true,
+                    ItemFieldsXml(s_managementItem, "Target", "Description", s_metadataThumbnail, true))));
             }, async (client, ct) =>
             {
-                var contents = await client.Inventory.FetchFolderAsync(s_managementFolder,
-                    InventorySource.Personal, ct);
-                Assert.Equal((s_metadataThumbnail, true),
-                    (contents.Folder.ThumbnailId!.Value, contents.Folder.Favorite));
+                var contents = await client.Inventory.FetchFolderAsync(s_managementFolder, InventorySource.Personal, ct);
+                Assert.Equal((s_metadataThumbnail, true), (contents.Folder.ThumbnailId!.Value, contents.Folder.Favorite));
                 var item = Assert.Single(contents.Items);
                 Assert.Equal((s_metadataThumbnail, true), (item.ThumbnailId!.Value, item.Favorite));
             });
@@ -48,8 +50,7 @@ namespace LibFopSLop.Tests
                 }
 
                 Assert.Equal(HttpMethod.Patch, request.Method);
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 patches.Add(body);
                 if (body.Entries.TryGetValue("thumbnail", out var thumb))
                 {
@@ -69,12 +70,9 @@ namespace LibFopSLop.Tests
                 return GridFixture.Ok("<llsd><map/></llsd>");
             }, async (client, ct) =>
             {
-                var first = await client.Inventory.UpdateObjectThumbnailAsync(s_managementItem,
-                    s_metadataThumbnail, ct);
-                Assert.Equal((s_managementItem, s_managementFolder, false, (Guid?)s_metadataThumbnail, false),
-                    (first.Id, first.ParentId, first.IsLink, first.ThumbnailId, first.Favorite));
-                var unchanged = await client.Inventory.UpdateObjectThumbnailAsync(s_managementItem,
-                    s_metadataThumbnail, ct);
+                var first = await client.Inventory.UpdateObjectThumbnailAsync(s_managementItem, s_metadataThumbnail, ct);
+                Assert.Equal((s_managementItem, s_managementFolder, false, (Guid?)s_metadataThumbnail, false), (first.Id, first.ParentId, first.IsLink, first.ThumbnailId, first.Favorite));
+                var unchanged = await client.Inventory.UpdateObjectThumbnailAsync(s_managementItem, s_metadataThumbnail, ct);
                 Assert.Equal(first, unchanged);
                 Assert.Single(patches);
 
@@ -87,8 +85,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(4, patches.Count);
 
                 var setThumbnail = Assert.IsType<LlsdXml.Map>(patches[0].Entries["thumbnail"]);
-                Assert.Equal(s_metadataThumbnail.ToString("D"),
-                    Assert.IsType<LlsdXml.Scalar<string>>(setThumbnail.Entries["asset_id"]).Data);
+                Assert.Equal(s_metadataThumbnail.ToString("D"), Assert.IsType<LlsdXml.Scalar<string>>(setThumbnail.Entries["asset_id"]).Data);
                 Assert.Empty(Assert.IsType<LlsdXml.Map>(patches[1].Entries["thumbnail"]).Entries);
                 var setFavorite = Assert.IsType<LlsdXml.Map>(patches[2].Entries["favorite"]);
                 Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(setFavorite.Entries["toggled"]).Data);
@@ -111,8 +108,7 @@ namespace LibFopSLop.Tests
                     return GridFixture.Ok($"<llsd>{LinkFieldsXml(thumbnail, favorite)}</llsd>");
                 }
 
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 if (body.Entries.TryGetValue("thumbnail", out var thumb))
                 {
                     thumbnail = thumb is LlsdXml.Map map && map.Entries.TryGetValue("asset_id", out var asset)
@@ -132,10 +128,8 @@ namespace LibFopSLop.Tests
             }, async (client, ct) =>
             {
                 var updated = await client.Inventory.UpdateObjectFavoriteAsync(s_managementLink, true, ct);
-                Assert.Equal((s_managementLink, s_managementFolder, true, true),
-                    (updated.Id, updated.ParentId, updated.IsLink, updated.Favorite));
-                var thumbed = await client.Inventory.UpdateObjectThumbnailAsync(s_managementLink,
-                    s_metadataThumbnail, ct);
+                Assert.Equal((s_managementLink, s_managementFolder, true, true), (updated.Id, updated.ParentId, updated.IsLink, updated.Favorite));
+                var thumbed = await client.Inventory.UpdateObjectThumbnailAsync(s_managementLink, s_metadataThumbnail, ct);
                 Assert.Equal(s_metadataThumbnail, thumbed.ThumbnailId);
             });
         }
@@ -153,14 +147,12 @@ namespace LibFopSLop.Tests
                 if (request.Method == HttpMethod.Get)
                 {
                     Assert.Equal(ManagementFolderPath(s_managementFolder), path);
-                    return GridFixture.Ok(FolderMetadataXml(s_managementFolder, s_managementRoot, -1,
-                        thumbnail, favorite, null));
+                    return GridFixture.Ok(FolderMetadataXml(s_managementFolder, s_managementRoot, -1, thumbnail, favorite, null));
                 }
 
                 Assert.Equal(HttpMethod.Patch, request.Method);
                 Assert.Equal($"/ais/category/{s_managementFolder:D}", path);
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 patches.Add(body);
                 if (body.Entries.TryGetValue("thumbnail", out var thumb))
                 {
@@ -180,8 +172,7 @@ namespace LibFopSLop.Tests
                 return GridFixture.Ok("<llsd><map/></llsd>");
             }, async (client, ct) =>
             {
-                var set = await client.Inventory.UpdateFolderThumbnailAsync(s_managementFolder,
-                    s_metadataThumbnail, ct);
+                var set = await client.Inventory.UpdateFolderThumbnailAsync(s_managementFolder, s_metadataThumbnail, ct);
                 Assert.Equal(s_metadataThumbnail, set.ThumbnailId);
                 var cleared = await client.Inventory.UpdateFolderThumbnailAsync(s_managementFolder, null, ct);
                 Assert.Null(cleared.ThumbnailId);
@@ -190,8 +181,7 @@ namespace LibFopSLop.Tests
                 var unfavored = await client.Inventory.UpdateFolderFavoriteAsync(s_managementFolder, false, ct);
                 Assert.False(unfavored.Favorite);
                 Assert.Equal(4, patches.Count);
-                Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(
-                    Assert.IsType<LlsdXml.Map>(patches[2].Entries["favorite"]).Entries["toggled"]).Data);
+                Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(Assert.IsType<LlsdXml.Map>(patches[2].Entries["favorite"]).Entries["toggled"]).Data);
                 Assert.Empty(Assert.IsType<LlsdXml.Map>(patches[3].Entries["favorite"]).Entries);
             });
         }
@@ -215,8 +205,7 @@ namespace LibFopSLop.Tests
                     return GridFixture.Ok($"<llsd>{ItemFieldsXml(s_managementItem, "Target", "Description", null, favorite)}</llsd>");
                 }
 
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 favorite = body.Entries.ContainsKey("favorite");
                 return GridFixture.Ok($"""
                     <llsd><map>

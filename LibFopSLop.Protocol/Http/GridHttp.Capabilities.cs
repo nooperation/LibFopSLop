@@ -109,8 +109,7 @@ namespace LibFopSLop.Protocol.Http
         /// POSTs a binary body to a simulator-provided uploader and follows HTTPS redirects, as the viewer's
         /// profile-image upload does for both stages (llpanelprofile.cpp:105-238).
         /// </summary>
-        public async Task<CapabilityResponse> PostBinaryWithRedirectsAsync(Uri endpoint, ReadOnlyMemory<byte> body, string contentType,
-            int maximumRedirects, CancellationToken ct)
+        public async Task<CapabilityResponse> PostBinaryWithRedirectsAsync(Uri endpoint, ReadOnlyMemory<byte> body, string contentType, int maximumRedirects, CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(endpoint);
             ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
@@ -199,8 +198,7 @@ namespace LibFopSLop.Protocol.Http
         public async Task<LlsdXml.Value?> SendCapabilityLlsdAsync(RegionCapabilities grants, string name, LlsdXml.Value body, GridErrorCode failureCode, CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(body);
-            var response = await SendCapabilityAsync(grants, name, HttpMethod.Post, ct,
-                System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, name, HttpMethod.Post, ct, System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType).ConfigureAwait(false);
             if (response.Status is < 200 or > 299)
             {
                 throw new GridException(failureCode, response.Status);
@@ -254,8 +252,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Fields an ExtEnvironment write may set; null fields are omitted like the viewer's UpdateInfo.</summary>
-        public sealed record EnvironmentUpdate(double? DayLength, double? DayOffset, IReadOnlyList<double>? TrackAltitudes,
-            LlsdXml.Map? DayCycle, Guid? DayAssetId, string? DayName, int Flags);
+        public sealed record EnvironmentUpdate(double? DayLength, double? DayOffset, IReadOnlyList<double>? TrackAltitudes, LlsdXml.Map? DayCycle, Guid? DayAssetId, string? DayName, int Flags);
 
         /// <summary>The ExtEnvironment write answer: success, the server message on failure and any new settings.</summary>
         public sealed record EnvironmentWriteResult(bool Success, string? Message, LlsdXml.Value? Environment);
@@ -264,8 +261,7 @@ namespace LibFopSLop.Protocol.Http
         /// Writes region, parcel or track environment settings through ExtEnvironment PUT
         /// (llenvironment.cpp:2025-2140). Region altitude tracks are only sent when no parcel is addressed.
         /// </summary>
-        public async Task<EnvironmentWriteResult> UpdateEnvironmentAsync(RegionCapabilities grants, int? parcelId, int? trackNo,
-            EnvironmentUpdate update, CancellationToken ct)
+        public async Task<EnvironmentWriteResult> UpdateEnvironmentAsync(RegionCapabilities grants, int? parcelId, int? trackNo, EnvironmentUpdate update, CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentNullException.ThrowIfNull(update);
@@ -305,8 +301,7 @@ namespace LibFopSLop.Protocol.Http
                 ["environment"] = new LlsdXml.Map(fields),
             });
             var resource = EnvironmentResource(parcelId, trackNo);
-            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Put, ct, body, LlsdXml.MediaType,
-                resource, throwOnHttpFailure: false).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Put, ct, body, LlsdXml.MediaType, resource, throwOnHttpFailure: false).ConfigureAwait(false);
             return ReadEnvironmentWrite(response, ct);
         }
 
@@ -315,8 +310,7 @@ namespace LibFopSLop.Protocol.Http
         {
             ArgumentNullException.ThrowIfNull(grants);
             var resource = EnvironmentResource(parcelId, trackNo);
-            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Delete, ct, null, null, resource,
-                throwOnHttpFailure: false).ConfigureAwait(false);
+            var response = await SendCapabilityAsync(grants, "ExtEnvironment", HttpMethod.Delete, ct, null, null, resource, throwOnHttpFailure: false).ConfigureAwait(false);
             return ReadEnvironmentWrite(response, ct);
         }
 
@@ -377,8 +371,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Legacy Windlight settings served by the EnvironmentSettings capability.</summary>
-        public sealed record LegacyEnvironmentSettings(Guid RegionId, bool MatchesRegion, LlsdXml.Value Water, LlsdXml.Value Sky,
-            LlsdXml.Value DayCycle, IReadOnlyList<LlsdXml.Value> Entries);
+        public sealed record LegacyEnvironmentSettings(Guid RegionId, bool MatchesRegion, LlsdXml.Value Water, LlsdXml.Value Sky, LlsdXml.Value DayCycle, IReadOnlyList<LlsdXml.Value> Entries);
 
         /// <summary>
         /// Reads the legacy EnvironmentSettings document, the viewer's fallback when ExtEnvironment is not granted

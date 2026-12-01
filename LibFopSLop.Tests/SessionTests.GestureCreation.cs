@@ -43,8 +43,7 @@ namespace LibFopSLop.Tests
             var newAsset = Guid.NewGuid();
             var itemId = s_managementSpecial;
             var uploaded = false;
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator,
-                GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 Gestures = [new LoginGesture(itemId, oldAsset)],
             };
@@ -59,23 +58,20 @@ namespace LibFopSLop.Tests
                 if (path == "/gesture-upload")
                 {
                     Assert.Equal(HttpMethod.Post, request.Method);
-                    return Task.FromResult(GridFixture.Ok(
-                        "<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/gesture-upload-final</uri></map></llsd>"));
+                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/gesture-upload-final</uri></map></llsd>"));
                 }
 
                 if (path == "/gesture-upload-final")
                 {
                     Assert.Equal(HttpMethod.Post, request.Method);
                     uploaded = true;
-                    return Task.FromResult(GridFixture.Ok(
-                        $"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{newAsset:D}</uuid></map></llsd>"));
+                    return Task.FromResult(GridFixture.Ok($"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{newAsset:D}</uuid></map></llsd>"));
                 }
 
                 throw new InvalidOperationException("Unexpected inventory request " + path);
             }, async (client, ct) =>
             {
-                var saved = await client.Inventory.SaveGestureAsync(itemId,
-                    new GestureFile(0, 0, "trigger", string.Empty, []), ct);
+                var saved = await client.Inventory.SaveGestureAsync(itemId, new GestureFile(0, 0, "trigger", string.Empty, []), ct);
                 Assert.Equal(newAsset, saved);
                 // The viewer reloads and re-informs the server for an active gesture (llgesturemgr.cpp:497-513).
                 var activation = await peer.ExpectAsync(MessageId.ActivateGestures, ct);

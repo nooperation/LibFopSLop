@@ -85,8 +85,7 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await QueueObjectPacketAsync(MessageId.TransferRequest,
-                    SimMessages.RequestEstateAsset(transfer.Id, login.Agent, login.Session, 0), stop.Token).ConfigureAwait(false);
+                await QueueObjectPacketAsync(MessageId.TransferRequest, SimMessages.RequestEstateAsset(transfer.Id, login.Agent, login.Session, 0), stop.Token).ConfigureAwait(false);
                 var asset = await transfer.Completion.WaitAsync(stop.Token).ConfigureAwait(false);
                 received = true;
                 var text = NotecardCodec.Decode(asset.Data.Span);
@@ -172,8 +171,7 @@ namespace LibFopSLop.Client
         {
             var login = _login!;
             using var subscription = _events.Subscribe<EstateCovenantEvent>(4);
-            await SendRawAsync(MessageId.EstateCovenantRequest,
-                SimMessages.EstateCovenantRequest(login.Agent, login.Session), true, false, token).ConfigureAwait(false);
+            await SendRawAsync(MessageId.EstateCovenantRequest, SimMessages.EstateCovenantRequest(login.Agent, login.Session), true, false, token).ConfigureAwait(false);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             try

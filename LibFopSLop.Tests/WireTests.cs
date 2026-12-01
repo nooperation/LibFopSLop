@@ -105,8 +105,7 @@ namespace LibFopSLop.Tests
 
             var datagram = PacketCodec.Encode(MessageId.UseCircuitCode, 0x01020304, body, PacketFlags.Reliable);
 
-            Assert.Equal(Convert.FromHexString(
-                "400102030400FFFF000312345678FFEEDDCCBBAA9988776655443322110000112233445566778899AABBCCDDEEFF"), datagram);
+            Assert.Equal(Convert.FromHexString("400102030400FFFF000312345678FFEEDDCCBBAA9988776655443322110000112233445566778899AABBCCDDEEFF"), datagram);
         }
 
         [Fact]
@@ -115,8 +114,7 @@ namespace LibFopSLop.Tests
             // ID FF FF 00 95, four zeros in the body, then an uncompressed network-order ACK.
             var fixture = Convert.FromHexString("D00102030400FFFF00019500040002000301");
 
-            var encoded = PacketCodec.Encode(MessageId.RegionHandshakeReply, 0x01020304, new byte[4],
-                PacketFlags.Reliable, zeroCode: true, acks: [0x00020003]);
+            var encoded = PacketCodec.Encode(MessageId.RegionHandshakeReply, 0x01020304, new byte[4], PacketFlags.Reliable, zeroCode: true, acks: [0x00020003]);
 
             // Isolated zeros in the ID cost one byte, but the four-byte run saves two.
             Assert.Equal(fixture, encoded);
@@ -226,8 +224,7 @@ namespace LibFopSLop.Tests
         [Fact]
         public void AttachmentBatchesShareOneCompoundAndKeepTheFullHeaderTotal()
         {
-            var items = Enumerable.Range(0, 5).Select(index => new InventoryAttachment(Guid.NewGuid(), GridFixture.Agent, 0,
-                0, 0, 0, $"Name {index}", $"Description {index}")).ToArray();
+            var items = Enumerable.Range(0, 5).Select(index => new InventoryAttachment(Guid.NewGuid(), GridFixture.Agent, 0, 0, 0, 0, $"Name {index}", $"Description {index}")).ToArray();
             var compound = Guid.NewGuid();
             var packets = SimMessages.AttachInventoryObjects(GridFixture.Agent, GridFixture.Session, compound, items);
 
@@ -245,8 +242,7 @@ namespace LibFopSLop.Tests
         [Fact]
         public void AgentUpdateCarriesStateAndFlagsAtTheTemplateOffsets()
         {
-            var body = SimMessages.Update(GridFixture.Agent, GridFixture.Session, System.Numerics.Vector3.Zero,
-                System.Numerics.Vector3.UnitY, controls: 0, state: 2, flags: 1);
+            var body = SimMessages.Update(GridFixture.Agent, GridFixture.Session, System.Numerics.Vector3.Zero, System.Numerics.Vector3.UnitY, controls: 0, state: 2, flags: 1);
             Assert.Equal(2, body[56]);
             Assert.Equal(1, body[113]);
         }

@@ -5,8 +5,7 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Client
 {
     /// <summary>ExperienceEvent generic dispatch: the LLSD entry plus the object and parcel names appended by the viewer.</summary>
-    public sealed record ExperienceLogReceivedEvent(Guid PublicId, LlsdXml.Value Entry, string ObjectName, string ParcelName,
-        IReadOnlyList<string> Parameters) : ClientEvent;
+    public sealed record ExperienceLogReceivedEvent(Guid PublicId, LlsdXml.Value Entry, string ObjectName, string ParcelName, IReadOnlyList<string> Parameters) : ClientEvent;
 
     /// <summary>URLFloater generic dispatch (llurlfloaterdispatchhandler.cpp:72).</summary>
     public sealed record UrlFloaterRequestedEvent(string Floater, string Url, LlsdXml.Value? Parameters, Guid Invoice) : ClientEvent;
@@ -29,8 +28,7 @@ namespace LibFopSLop.Client
 
                     var objectName = message.Parameters.Count > 1 ? message.Parameters[1] : string.Empty;
                     var parcelName = message.Parameters.Count > 2 ? message.Parameters[2] : string.Empty;
-                    _events.TryWrite(new ExperienceLogReceivedEvent(message.Invoice, entry, objectName, parcelName,
-                        message.Parameters));
+                    _events.TryWrite(new ExperienceLogReceivedEvent(message.Invoice, entry, objectName, parcelName, message.Parameters));
                     return true;
                 }
                 case "URLFloater":
@@ -69,12 +67,9 @@ namespace LibFopSLop.Client
                 {
                     if (message.Parameters.Count != 4
                         || Guid.TryParse(message.Parameters[0], out var classifiedId) == false
-                        || int.TryParse(message.Parameters[1], System.Globalization.NumberStyles.Integer,
-                            System.Globalization.CultureInfo.InvariantCulture, out var teleport) == false
-                        || int.TryParse(message.Parameters[2], System.Globalization.NumberStyles.Integer,
-                            System.Globalization.CultureInfo.InvariantCulture, out var mapClicks) == false
-                        || int.TryParse(message.Parameters[3], System.Globalization.NumberStyles.Integer,
-                            System.Globalization.CultureInfo.InvariantCulture, out var profile) == false)
+                        || int.TryParse(message.Parameters[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var teleport) == false
+                        || int.TryParse(message.Parameters[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var mapClicks) == false
+                        || int.TryParse(message.Parameters[3], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var profile) == false)
                     {
                         return true;
                     }

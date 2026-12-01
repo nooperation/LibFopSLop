@@ -34,14 +34,12 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var terrain = await client.Features.GetPathfindingTerrainLinksetAsync(token);
-                Assert.Equal(new PathfindingTerrainLinkset(PathfindingLinksetUse.Walkable, false, 10, 20, 30, 40),
-                    terrain);
+                Assert.Equal(new PathfindingTerrainLinkset(PathfindingLinksetUse.Walkable, false, 10, 20, 30, 40), terrain);
 
                 // A response without a category leaves the use unknown; the coefficients still parse.
                 var sparse = await client.Features.GetPathfindingTerrainLinksetAsync(token);
                 Assert.Equal(PathfindingLinksetUse.Unknown, sparse.Use);
-                Assert.Equal((1, 0, 0, 0), (sparse.WalkabilityA, sparse.WalkabilityB, sparse.WalkabilityC,
-                    sparse.WalkabilityD));
+                Assert.Equal((1, 0, 0, 0), (sparse.WalkabilityA, sparse.WalkabilityB, sparse.WalkabilityC, sparse.WalkabilityD));
             }
             finally
             {
@@ -79,8 +77,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await client.Features.SetPathfindingTerrainLinksetAsync(walkabilityA: 60, walkabilityB: 20,
-                    cancellationToken: token);
+                await client.Features.SetPathfindingTerrainLinksetAsync(walkabilityA: 60, walkabilityB: 20, cancellationToken: token);
 
                 var body = Assert.Single(puts).Element("map")!;
                 var keys = body.Elements("key").Select(key => key.Value).ToArray();
@@ -88,8 +85,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("60", body.Elements("key").Single().ElementsAfterSelf().First().Value);
 
                 // No changed coefficients means no PUT.
-                await client.Features.SetPathfindingTerrainLinksetAsync(walkabilityA: 10, walkabilityD: 40,
-                    cancellationToken: token);
+                await client.Features.SetPathfindingTerrainLinksetAsync(walkabilityA: 10, walkabilityD: 40, cancellationToken: token);
                 Assert.Single(puts);
 
                 // Out-of-range values are clamped like the viewer.

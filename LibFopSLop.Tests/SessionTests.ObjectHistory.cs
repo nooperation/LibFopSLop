@@ -24,12 +24,9 @@ namespace LibFopSLop.Tests
                 var root = Guid.Parse("11110000-0000-0000-0000-000000000001");
                 var child = Guid.Parse("11110000-0000-0000-0000-000000000002");
                 var otherRoot = Guid.Parse("11110000-0000-0000-0000-000000000003");
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(10, root, new Vector3(10, 10, 10), ObjectFlags.None));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
-                    ObjectFull(11, child, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
-                    ObjectFull(12, otherRoot, new Vector3(20, 20, 20), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(10, root, new Vector3(10, 10, 10), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(11, child, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(12, otherRoot, new Vector3(20, 20, 20), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(changeReader, item => item.Object.Id == otherRoot);
 
                 await client.Objects.UndoAsync([root, child, otherRoot], editLinkedParts: false, cancellationToken: token);
@@ -76,16 +73,14 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 var active = Guid.Parse("22220000-0000-0000-0000-000000000001");
                 var neighbor = Guid.Parse("22220000-0000-0000-0000-000000000002");
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(10, active, new Vector3(10, 10, 10), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(10, active, new Vector3(10, 10, 10), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == active);
                 grid.Simulator.Send(MessageId.EnableSimulator, 121, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 122,
-                    ObjectFull(10, neighbor, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 122, ObjectFull(10, neighbor, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == neighbor);
 
                 await client.Objects.UndoAsync([active, neighbor], cancellationToken: token);

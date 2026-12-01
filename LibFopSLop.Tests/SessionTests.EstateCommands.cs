@@ -20,8 +20,7 @@ namespace LibFopSLop.Tests
                 try
                 {
                     await grid.ConnectAsync(client, token, estateManager: true, simOwner: GridFixture.Session);
-                    await client.Regions.SendEstateCommandAsync("estatechangeinfo", invoice, ["1", "2"],
-                        cancellationToken: token);
+                    await client.Regions.SendEstateCommandAsync("estatechangeinfo", invoice, ["1", "2"], cancellationToken: token);
                     var command = await grid.Simulator.ExpectAsync(MessageId.EstateOwnerMessage, token);
                     Assert.Equal(89, command.Body.Length);
                     Assert.True(command.Flags.HasFlag(PacketFlags.Reliable));
@@ -71,8 +70,7 @@ namespace LibFopSLop.Tests
                     var denied = await Assert.ThrowsAsync<EstateException>(() =>
                         client.Regions.SendEstateCommandAsync("regioninfo", invoice, cancellationToken: token));
                     Assert.Equal("EstatePermissionRequired", denied.Code);
-                    Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage,
-                        TimeSpan.FromMilliseconds(200), token));
+                    Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage, TimeSpan.FromMilliseconds(200), token));
                 }
                 finally
                 {
@@ -94,11 +92,9 @@ namespace LibFopSLop.Tests
                 using var events = client.Subscribe<EstateOwnerMessageReceivedEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
                 var invoice = Guid.NewGuid();
-                var body = SimMessages.EstateOwnerMessage(GridFixture.Agent, GridFixture.Session, "telehub", invoice,
-                    ["info", "ui", "1.5"]);
+                var body = SimMessages.EstateOwnerMessage(GridFixture.Agent, GridFixture.Session, "telehub", invoice, ["info", "ui", "1.5"]);
                 grid.Simulator.Send(MessageId.EstateOwnerMessage, 230, body, PacketFlags.Reliable);
-                var received = await ExpectEventAsync<EstateOwnerMessageReceivedEvent>(reader,
-                    item => item.Message.Invoice == invoice);
+                var received = await ExpectEventAsync<EstateOwnerMessageReceivedEvent>(reader, item => item.Message.Invoice == invoice);
                 Assert.Equal(GridFixture.RegionHandle, received.RegionHandle);
                 Assert.Equal("telehub", received.Message.Method);
                 Assert.Equal(GridFixture.Agent, received.Message.AgentId);

@@ -8,14 +8,29 @@ namespace LibFopSLop.Client
     /// One legacy bluff (normal/specular) material from the RenderMaterials capability. Offsets, repeats and rotation
     /// are the viewer's float values; the wire form scales them by 10000 and rounds (llmaterial.cpp:335-440).
     /// </summary>
-    public sealed record LegacyMaterial(Guid NormalMap, float NormalOffsetX, float NormalOffsetY, float NormalRepeatX,
-        float NormalRepeatY, float NormalRotation, Guid SpecularMap, float SpecularOffsetX, float SpecularOffsetY,
-        float SpecularRepeatX, float SpecularRepeatY, float SpecularRotation, byte SpecularRed, byte SpecularGreen,
-        byte SpecularBlue, byte SpecularAlpha, int SpecularExponent, int EnvironmentIntensity, int DiffuseAlphaMode,
+    public sealed record LegacyMaterial(
+        Guid NormalMap,
+        float NormalOffsetX,
+        float NormalOffsetY,
+        float NormalRepeatX,
+        float NormalRepeatY,
+        float NormalRotation,
+        Guid SpecularMap,
+        float SpecularOffsetX,
+        float SpecularOffsetY,
+        float SpecularRepeatX,
+        float SpecularRepeatY,
+        float SpecularRotation,
+        byte SpecularRed,
+        byte SpecularGreen,
+        byte SpecularBlue,
+        byte SpecularAlpha,
+        int SpecularExponent,
+        int EnvironmentIntensity,
+        int DiffuseAlphaMode,
         int AlphaMaskCutoff)
     {
-        public static LegacyMaterial Default { get; } = new(Guid.Empty, 0, 0, 1, 1, 0, Guid.Empty, 0, 0, 1, 1, 0,
-            255, 255, 255, 255, 51, 0, 1, 0);
+        public static LegacyMaterial Default { get; } = new(Guid.Empty, 0, 0, 1, 1, 0, Guid.Empty, 0, 0, 1, 1, 0, 255, 255, 255, 255, 51, 0, 1, 0);
     }
 
     /// <summary>One face's material change for the RenderMaterials PUT; a null material clears the face.</summary>
@@ -69,8 +84,7 @@ namespace LibFopSLop.Client
         /// POSTs material ids to RenderMaterials and returns the matching definitions (LLMaterialMgr::processGetQueue,
         /// llmaterialmgr.cpp:608-690). The ids are sent as a zipped LLSD array of 16-byte binary values.
         /// </summary>
-        internal async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsAsync(
-            IReadOnlyList<Guid> materialIds, CancellationToken token)
+        internal async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsAsync(IReadOnlyList<Guid> materialIds, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(materialIds);
             if (materialIds.Count == 0)
@@ -81,8 +95,7 @@ namespace LibFopSLop.Client
             var maximum = Math.Max(1, GetRegionFeatures()?.MaxMaterialsPerTransaction ?? 50);
             if (materialIds.Count > maximum)
             {
-                throw new ArgumentOutOfRangeException(nameof(materialIds), materialIds.Count,
-                    $"The region accepts at most {maximum} materials per transaction.");
+                throw new ArgumentOutOfRangeException(nameof(materialIds), materialIds.Count, $"The region accepts at most {maximum} materials per transaction.");
             }
 
             var rows = materialIds
@@ -94,8 +107,7 @@ namespace LibFopSLop.Client
                 ["Zipped"] = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(payload),
             });
             await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
-            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Post, token,
-                System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Post, token, System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
             return ReadLegacyMaterialResponse(reply.ReadLlsdXml(), reply.Status);
         }
 
@@ -103,8 +115,7 @@ namespace LibFopSLop.Client
         /// PUTs face material changes to RenderMaterials (LLMaterialMgr::processPutQueue, llmaterialmgr.cpp:894-990):
         /// a zipped {"FullMaterialsPerFace":[{"Face", "ID", "Material"?}]} document. A null material clears the face.
         /// </summary>
-        internal async Task SetLegacyFaceMaterialsAsync(IReadOnlyList<LegacyFaceMaterialUpdate> updates,
-            CancellationToken token)
+        internal async Task SetLegacyFaceMaterialsAsync(IReadOnlyList<LegacyFaceMaterialUpdate> updates, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(updates);
             if (updates.Count == 0)
@@ -115,8 +126,7 @@ namespace LibFopSLop.Client
             var maximum = Math.Max(1, GetRegionFeatures()?.MaxMaterialsPerTransaction ?? 50);
             if (updates.Count > maximum)
             {
-                throw new ArgumentOutOfRangeException(nameof(updates), updates.Count,
-                    $"The region accepts at most {maximum} faces per transaction.");
+                throw new ArgumentOutOfRangeException(nameof(updates), updates.Count, $"The region accepts at most {maximum} faces per transaction.");
             }
 
             var rows = new LlsdXml.Value[updates.Count];
@@ -126,8 +136,7 @@ namespace LibFopSLop.Client
                 ArgumentOutOfRangeException.ThrowIfZero(update.LocalId);
                 if (update.Face is < 0 or > 255)
                 {
-                    throw new ArgumentOutOfRangeException(nameof(updates), update.Face,
-                        "A face index must be within 0-255.");
+                    throw new ArgumentOutOfRangeException(nameof(updates), update.Face, "A face index must be within 0-255.");
                 }
 
                 var fields = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
@@ -153,16 +162,14 @@ namespace LibFopSLop.Client
                 ["Zipped"] = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(payload),
             });
             await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
-            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Put, token,
-                System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Put, token, System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
             if (reply.Status is < 200 or >= 300)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
             }
         }
 
-        private static IReadOnlyDictionary<Guid, LegacyMaterial> ReadLegacyMaterialResponse(LlsdXml.Value content,
-            int status)
+        private static IReadOnlyDictionary<Guid, LegacyMaterial> ReadLegacyMaterialResponse(LlsdXml.Value content, int status)
         {
             if (content is not LlsdXml.Map map
                 || map.Entries.GetValueOrDefault("Zipped") is not LlsdXml.Scalar<ReadOnlyMemory<byte>> zipped)

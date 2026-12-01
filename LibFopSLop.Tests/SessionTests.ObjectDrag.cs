@@ -235,8 +235,7 @@ namespace LibFopSLop.Tests
 
         private static Vector3 ReadVector(ReadOnlySpan<byte> bytes)
         {
-            return new Vector3(BinaryPrimitives.ReadSingleLittleEndian(bytes), BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]),
-                BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]));
+            return new Vector3(BinaryPrimitives.ReadSingleLittleEndian(bytes), BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]), BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]));
         }
     }
 }

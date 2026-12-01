@@ -16,16 +16,17 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             var store = new MemoryAgentPreferencesStore();
-            var saved = new AgentPreferences(1.5f,
+            var saved = new AgentPreferences(
+                1.5f,
                 ObjectPermissionBits.Copy | ObjectPermissionBits.Move | ObjectPermissionBits.Modify,
-                ObjectPermissionBits.Copy, ObjectPermissionBits.Move | ObjectPermissionBits.Transfer);
+                ObjectPermissionBits.Copy,
+                ObjectPermissionBits.Move | ObjectPermissionBits.Transfer);
             store.Values[GridFixture.Agent] = saved;
             var posted = Channel.CreateUnbounded<LlsdXml.Map>();
             grid.PreferencesHandler = async (request, ct) =>
             {
                 Assert.Equal(HttpMethod.Post, request.Method);
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 await posted.Writer.WriteAsync(body, ct);
                 return GridFixture.Ok(string.Empty);
             };
@@ -43,12 +44,9 @@ namespace LibFopSLop.Tests
                 var hover = ReferenceEquals(perms, first) ? second : first;
                 Assert.Equal(1.5, Assert.IsType<LlsdXml.Scalar<double>>(hover.Entries["hover_height"]).Data);
                 var masks = Assert.IsType<LlsdXml.Map>(perms.Entries["default_object_perm_masks"]);
-                Assert.Equal((int)saved.DefaultGroup,
-                    Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Group"]).Data);
-                Assert.Equal((int)saved.DefaultEveryone,
-                    Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Everyone"]).Data);
-                Assert.Equal((int)saved.DefaultNextOwner,
-                    Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["NextOwner"]).Data);
+                Assert.Equal((int)saved.DefaultGroup, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Group"]).Data);
+                Assert.Equal((int)saved.DefaultEveryone, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Everyone"]).Data);
+                Assert.Equal((int)saved.DefaultNextOwner, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["NextOwner"]).Data);
                 Assert.Equal(1.5f, client.Agent.HoverHeight);
                 await ExpectEventAsync<DefaultObjectPermissionsUpdatedEvent>(permissionReader, _ => true);
                 Assert.Equal(1, store.Loads);
@@ -57,8 +55,7 @@ namespace LibFopSLop.Tests
                 using var entered = client.Subscribe<RegionEnteredEvent>();
                 await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.CrossedRegion, 105,
-                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, Vector3.Zero), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, Vector3.Zero), PacketFlags.Reliable);
                 await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
@@ -96,8 +93,7 @@ namespace LibFopSLop.Tests
             var posted = Channel.CreateUnbounded<LlsdXml.Map>();
             grid.PreferencesHandler = async (request, ct) =>
             {
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 await posted.Writer.WriteAsync(body, ct);
                 return GridFixture.Ok(string.Empty);
             };
@@ -114,15 +110,12 @@ namespace LibFopSLop.Tests
                     Assert.Equal(3.0, Assert.IsType<LlsdXml.Scalar<double>>(hover.Entries["hover_height"]).Data);
                     Assert.Equal(3f, client.Agent.HoverHeight);
 
-                    await client.Agent.SetDefaultObjectPermissionsAsync(group, ObjectPermissionBits.Copy,
-                        nextOwner, token);
-                    var masks = Assert.IsType<LlsdXml.Map>(
-                        Assert.IsType<LlsdXml.Map>((await posted.Reader.ReadAsync(token)).Entries["default_object_perm_masks"]));
+                    await client.Agent.SetDefaultObjectPermissionsAsync(group, ObjectPermissionBits.Copy, nextOwner, token);
+                    var masks = Assert.IsType<LlsdXml.Map>(Assert.IsType<LlsdXml.Map>((await posted.Reader.ReadAsync(token)).Entries["default_object_perm_masks"]));
                     Assert.Equal((int)group, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Group"]).Data);
                     Assert.Equal((int)nextOwner, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["NextOwner"]).Data);
 
-                    Assert.Equal(new AgentPreferences(3f, group, ObjectPermissionBits.Copy, nextOwner),
-                        store.Values[GridFixture.Agent]);
+                    Assert.Equal(new AgentPreferences(3f, group, ObjectPermissionBits.Copy, nextOwner), store.Values[GridFixture.Agent]);
                     Assert.True(store.Saves >= 2);
                 }
                 finally
@@ -135,13 +128,11 @@ namespace LibFopSLop.Tests
             var reloaded = Channel.CreateUnbounded<LlsdXml.Map>();
             reloadGrid.PreferencesHandler = async (request, ct) =>
             {
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 await reloaded.Writer.WriteAsync(body, ct);
                 return GridFixture.Ok(string.Empty);
             };
-            await using var reloadClient = reloadGrid.CreateClient(enableDisplayNames: false,
-                agentPreferencesStore: store);
+            await using var reloadClient = reloadGrid.CreateClient(enableDisplayNames: false, agentPreferencesStore: store);
             try
             {
                 await reloadGrid.ConnectAsync(reloadClient, token);
@@ -169,13 +160,11 @@ namespace LibFopSLop.Tests
             var posted = Channel.CreateUnbounded<LlsdXml.Map>();
             grid.PreferencesHandler = async (request, ct) =>
             {
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
                 await posted.Writer.WriteAsync(body, ct);
                 return GridFixture.Ok(string.Empty);
             };
-            await using var client = grid.CreateClient(enableDisplayNames: false,
-                agentPreferencesStore: new MemoryAgentPreferencesStore());
+            await using var client = grid.CreateClient(enableDisplayNames: false, agentPreferencesStore: new MemoryAgentPreferencesStore());
 
             try
             {
@@ -188,8 +177,7 @@ namespace LibFopSLop.Tests
                 var masks = Assert.IsType<LlsdXml.Map>(perms.Entries["default_object_perm_masks"]);
                 Assert.Equal(0, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Group"]).Data);
                 Assert.Equal(0, Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["Everyone"]).Data);
-                Assert.Equal((int)(ObjectPermissionBits.Move | ObjectPermissionBits.Transfer),
-                    Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["NextOwner"]).Data);
+                Assert.Equal((int)(ObjectPermissionBits.Move | ObjectPermissionBits.Transfer), Assert.IsType<LlsdXml.Scalar<int>>(masks.Entries["NextOwner"]).Data);
                 Assert.Equal(0f, client.Agent.HoverHeight);
             }
             finally

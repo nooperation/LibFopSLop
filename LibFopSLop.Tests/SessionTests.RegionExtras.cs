@@ -245,8 +245,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(2, items[0].Extra);
                 Assert.Equal("fixturebot", items[0].Name);
 
-                grid.Simulator.Send(MessageId.MapItemReply, 107,
-                    MapItemBody(GridFixture.Agent, MapItemType.Telehub, [(1u, 2u, Guid.Empty, 0, 0, "hub")]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.MapItemReply, 107, MapItemBody(GridFixture.Agent, MapItemType.Telehub, [(1u, 2u, Guid.Empty, 0, 0, "hub")]), PacketFlags.Reliable);
                 var unsolicited = await ExpectEventAsync<MapItemsEvent>(reader, item => item.ItemType == MapItemType.Telehub);
                 Assert.Single(unsolicited.Items);
             }

@@ -13,8 +13,7 @@ namespace LibFopSLop.Client
     {
         public Task<InventoryItem> CopyObjectInventoryItemAsync(Guid objectId, Guid itemId, Guid folderId, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync(objectId, "CopyInventoryItem",
-                ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, allowMove: false, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "CopyInventoryItem", ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, allowMove: false, ct), token);
         }
 
         /// <summary>
@@ -23,12 +22,10 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<InventoryItem> MoveObjectInventoryItemAsync(Guid objectId, Guid itemId, Guid folderId, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync(objectId, "MoveInventoryItem",
-                ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, allowMove: true, ct), token);
+            return Objects.RunInventoryMutationAsync(objectId, "MoveInventoryItem", ct => CopyObjectInventoryItemCoreAsync(objectId, itemId, folderId, allowMove: true, ct), token);
         }
 
-        private async Task<InventoryItem> CopyObjectInventoryItemCoreAsync(Guid objectId, Guid itemId, Guid folderId,
-            bool allowMove, CancellationToken token)
+        private async Task<InventoryItem> CopyObjectInventoryItemCoreAsync(Guid objectId, Guid itemId, Guid folderId, bool allowMove, CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -77,8 +74,11 @@ namespace LibFopSLop.Client
                 try
                 {
                     var login = _login!;
-                    await QueueObjectPacketToRegionAsync(objectId, MessageId.MoveTaskInventory,
-                        SimMessages.CopyTaskInventoryItem(login.Agent, login.Session, folderId, state.LocalId, itemId), ct).ConfigureAwait(false);
+                    await QueueObjectPacketToRegionAsync(
+                        objectId,
+                        MessageId.MoveTaskInventory,
+                        SimMessages.CopyTaskInventoryItem(login.Agent, login.Session, folderId, state.LocalId, itemId),
+                        ct).ConfigureAwait(false);
                     using var timeout = new CancellationTokenSource(s_inventoryWriteTimeout, _services.Time);
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
                     try

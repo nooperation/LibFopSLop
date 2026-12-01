@@ -61,8 +61,7 @@ namespace LibFopSLop.LiveTests.Features
                         {
                             ["dir_visibility"] = new LibFopSLop.Protocol.LlsdXml.Scalar<string>(visibility),
                         })));
-                    var raw = await owner.Capabilities.SendAsync("UserInfo", HttpMethod.Post, token, body,
-                        LibFopSLop.Protocol.LlsdXml.MediaType);
+                    var raw = await owner.Capabilities.SendAsync("UserInfo", HttpMethod.Post, token, body, LibFopSLop.Protocol.LlsdXml.MediaType);
                     writeResponse = raw.ReadText();
                 }
 

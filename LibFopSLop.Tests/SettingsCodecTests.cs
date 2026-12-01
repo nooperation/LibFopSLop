@@ -29,10 +29,8 @@ namespace LibFopSLop.Tests
 
             var decoded = Assert.IsType<LlsdXml.Map>(SettingsCodec.Decode(encoded));
             Assert.Equal("sky", SettingsCodec.ReadType(decoded));
-            Assert.Equal(0.2, Assert.IsType<LlsdXml.Scalar<double>>(
-                Assert.IsType<LlsdXml.Array>(decoded.Entries["sky_top_color"]).Items[1]).Data);
-            Assert.Equal(new Guid("6b4a4b0e-8b39-4d5d-9a3a-1b2c3d4e5f60"),
-                Assert.IsType<LlsdXml.Scalar<Guid>>(decoded.Entries["sun_texture_id"]).Data);
+            Assert.Equal(0.2, Assert.IsType<LlsdXml.Scalar<double>>(Assert.IsType<LlsdXml.Array>(decoded.Entries["sky_top_color"]).Items[1]).Data);
+            Assert.Equal(new Guid("6b4a4b0e-8b39-4d5d-9a3a-1b2c3d4e5f60"), Assert.IsType<LlsdXml.Scalar<Guid>>(decoded.Entries["sun_texture_id"]).Data);
         }
 
         [Fact]
@@ -56,8 +54,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(40, map.Entries.Count);
             Assert.Equal("Deterministic Midday", Assert.IsType<LlsdXml.Scalar<string>>(map.Entries["name"]).Data);
             Assert.Equal(0.0, Assert.IsType<LlsdXml.Scalar<double>>(map.Entries["cloud_variance"]).Data);
-            Assert.Equal(new Guid("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef"),
-                Assert.IsType<LlsdXml.Scalar<Guid>>(map.Entries["bloom_id"]).Data);
+            Assert.Equal(new Guid("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef"), Assert.IsType<LlsdXml.Scalar<Guid>>(map.Entries["bloom_id"]).Data);
             var haze = Assert.IsType<LlsdXml.Map>(map.Entries["legacy_haze"]);
             Assert.Equal(7, haze.Entries.Count);
 

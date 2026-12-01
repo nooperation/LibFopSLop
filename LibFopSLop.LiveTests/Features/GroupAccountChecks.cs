@@ -133,8 +133,7 @@ namespace LibFopSLop.LiveTests.Features
             }));
         }
 
-        private static async Task<GroupNoticePageEvent?> ReadNoticePageAsync(EventSubscription<GroupNoticePageEvent> pages,
-            Guid group, CancellationToken token)
+        private static async Task<GroupNoticePageEvent?> ReadNoticePageAsync(EventSubscription<GroupNoticePageEvent> pages, Guid group, CancellationToken token)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -156,8 +155,7 @@ namespace LibFopSLop.LiveTests.Features
             return null;
         }
 
-        private static async Task<RequestedGroupNoticeEvent?> ReadRequestedNoticeAsync(
-            EventSubscription<RequestedGroupNoticeEvent> notices, Guid group, CancellationToken token)
+        private static async Task<RequestedGroupNoticeEvent?> ReadRequestedNoticeAsync(EventSubscription<RequestedGroupNoticeEvent> notices, Guid group, CancellationToken token)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(20));

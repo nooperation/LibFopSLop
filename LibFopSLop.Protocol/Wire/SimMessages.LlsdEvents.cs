@@ -112,10 +112,40 @@ namespace LibFopSLop.Protocol.Wire
             var hasGroupAvSounds = data.Entries.ContainsKey("GroupAVSounds");
             var hasNewParcelLimitData = hasSeeAvs && hasAnyAvSounds && hasGroupAvSounds;
 
-            properties = new SimParcelProperties(requestResult, sequenceId, localId, ownerId, isGroupOwned, groupId, area,
-                parcelFlags, salePrice, name, description, musicUrl, mediaUrl, mediaId, passPrice, passHours, category,
-                claimPrice, rentPrice, otherCleanTime, maxPrims, totalPrims, ownerPrims, groupPrims, otherPrims, primBonus,
-                landingType, regionPushOverride, denyAnonymous, denyIdentified, denyTransacted, allowAccess, status)
+            properties = new SimParcelProperties(
+                requestResult,
+                sequenceId,
+                localId,
+                ownerId,
+                isGroupOwned,
+                groupId,
+                area,
+                parcelFlags,
+                salePrice,
+                name,
+                description,
+                musicUrl,
+                mediaUrl,
+                mediaId,
+                passPrice,
+                passHours,
+                category,
+                claimPrice,
+                rentPrice,
+                otherCleanTime,
+                maxPrims,
+                totalPrims,
+                ownerPrims,
+                groupPrims,
+                otherPrims,
+                primBonus,
+                landingType,
+                regionPushOverride,
+                denyAnonymous,
+                denyIdentified,
+                denyTransacted,
+                allowAccess,
+                status)
             {
                 SnapSelection = snapSelection,
                 SelfCount = selfCount,
@@ -168,8 +198,7 @@ namespace LibFopSLop.Protocol.Wire
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
-                result[index] = new SimParcelObjectOwner(Uuid(row, "OwnerID"), Bool(row, "IsGroupOwned"),
-                    Int(row, "Count"), Bool(row, "OnlineStatus"))
+                result[index] = new SimParcelObjectOwner(Uuid(row, "OwnerID"), Bool(row, "IsGroupOwned"), Int(row, "Count"), Bool(row, "OnlineStatus"))
                 {
                     MostRecentTimeStamp = extended is not null && index < extended.Count
                         ? UInt(extended[index], "TimeStamp")
@@ -196,9 +225,15 @@ namespace LibFopSLop.Protocol.Wire
             {
                 var row = rows[index];
                 var extra = extended is not null && index < extended.Count ? extended[index] : null;
-                entries[index] = new SimLandStatEntry(UInt(row, "TaskLocalID"), Uuid(row, "TaskID"),
-                    Float(row, "LocationX"), Float(row, "LocationY"), Float(row, "LocationZ"), Float(row, "Score"),
-                    Text(row, "TaskName"), Text(row, "OwnerName"))
+                entries[index] = new SimLandStatEntry(
+                    UInt(row, "TaskLocalID"),
+                    Uuid(row, "TaskID"),
+                    Float(row, "LocationX"),
+                    Float(row, "LocationY"),
+                    Float(row, "LocationZ"),
+                    Float(row, "Score"),
+                    Text(row, "TaskName"),
+                    Text(row, "OwnerName"))
                 {
                     MostRecentTimeStamp = extra is null ? null : UInt(extra, "TimeStamp"),
                     MonoScore = extra is null ? null : Float(extra, "MonoScore"),
@@ -208,8 +243,7 @@ namespace LibFopSLop.Protocol.Wire
                 };
             }
 
-            report = new SimLandStatReport(UInt(request, "ReportType"), UInt(request, "RequestFlags"),
-                UInt(request, "TotalObjectCount"), Array.AsReadOnly(entries));
+            report = new SimLandStatReport(UInt(request, "ReportType"), UInt(request, "RequestFlags"), UInt(request, "TotalObjectCount"), Array.AsReadOnly(entries));
             return true;
         }
 
@@ -227,14 +261,23 @@ namespace LibFopSLop.Protocol.Wire
             for (var index = 0; index < rows.Count; index++)
             {
                 var row = rows[index];
-                places[index] = new SimPlaceRow(Uuid(row, "OwnerID"), Text(row, "Name"), Text(row, "Desc"),
-                    Int(row, "ActualArea"), Int(row, "BillableArea"), (byte)Int(row, "Flags"), Float(row, "GlobalX"),
-                    Float(row, "GlobalY"), Float(row, "GlobalZ"), Text(row, "SimName"), Uuid(row, "SnapshotID"),
-                    Float(row, "Dwell"), Int(row, "Price"));
+                places[index] = new SimPlaceRow(
+                    Uuid(row, "OwnerID"),
+                    Text(row, "Name"),
+                    Text(row, "Desc"),
+                    Int(row, "ActualArea"),
+                    Int(row, "BillableArea"),
+                    (byte)Int(row, "Flags"),
+                    Float(row, "GlobalX"),
+                    Float(row, "GlobalY"),
+                    Float(row, "GlobalZ"),
+                    Text(row, "SimName"),
+                    Uuid(row, "SnapshotID"),
+                    Float(row, "Dwell"),
+                    Int(row, "Price"));
             }
 
-            reply = new SimPlacesReply(Uuid(agentData, "AgentID"), Uuid(agentData, "QueryID"),
-                Uuid(transaction, "TransactionID"), Array.AsReadOnly(places));
+            reply = new SimPlacesReply(Uuid(agentData, "AgentID"), Uuid(agentData, "QueryID"), Uuid(transaction, "TransactionID"), Array.AsReadOnly(places));
             return true;
         }
 
@@ -332,8 +375,7 @@ namespace LibFopSLop.Protocol.Wire
                 endpoint = endpoint with { RegionHandle = handle };
             }
 
-            region = new SimCrossedRegion(Uuid(agentData, "AgentID"), Uuid(agentData, "SessionID"), endpoint,
-                Text(regionData, "SeedCapability"), Vector(info, "Position"), Vector(info, "LookAt"));
+            region = new SimCrossedRegion(Uuid(agentData, "AgentID"), Uuid(agentData, "SessionID"), endpoint, Text(regionData, "SeedCapability"), Vector(info, "Position"), Vector(info, "LookAt"));
             return true;
         }
 
@@ -423,8 +465,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         /// <summary>Reads the EventQueueGet RemoveInventoryObjects form for this agent.</summary>
-        internal static bool TryReadRemoveInventoryObjectsLlsd(LlsdXml.Value body, Guid agent, out IReadOnlyList<Guid> folderIds,
-            out IReadOnlyList<Guid> itemIds)
+        internal static bool TryReadRemoveInventoryObjectsLlsd(LlsdXml.Value body, Guid agent, out IReadOnlyList<Guid> folderIds, out IReadOnlyList<Guid> itemIds)
         {
             folderIds = Array.Empty<Guid>();
             itemIds = Array.Empty<Guid>();

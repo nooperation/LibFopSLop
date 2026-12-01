@@ -57,10 +57,8 @@ namespace LibFopSLop.Tests
 
                 // A group the agent does not belong to is refused before any packet, as LLAgent does.
                 var other = Guid.NewGuid();
-                Assert.Equal("GroupMembershipRequired",
-                    (await Assert.ThrowsAsync<GroupException>(() => client.Groups.SetContributionAsync(other, 5, token))).Code);
-                Assert.Equal("GroupMembershipRequired",
-                    (await Assert.ThrowsAsync<GroupException>(() => client.Groups.SetAcceptNoticesAsync(other, true, true, token))).Code);
+                Assert.Equal("GroupMembershipRequired", (await Assert.ThrowsAsync<GroupException>(() => client.Groups.SetContributionAsync(other, 5, token))).Code);
+                Assert.Equal("GroupMembershipRequired", (await Assert.ThrowsAsync<GroupException>(() => client.Groups.SetAcceptNoticesAsync(other, true, true, token))).Code);
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.SetGroupContribution, TimeSpan.FromMilliseconds(50), token));
             }
             finally

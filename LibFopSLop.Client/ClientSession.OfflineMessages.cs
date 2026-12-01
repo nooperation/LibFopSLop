@@ -110,13 +110,18 @@ namespace LibFopSLop.Client
             }
 
             var bucket = message.BinaryBucket.Length == 0 ? new byte[] { 0 } : message.BinaryBucket.ToArray();
-            var instant = new SimInstantMessage(message.FromAgentId, message.ToAgentId, message.SessionId,
-                (InstantDialog)(byte)message.Dialog, message.FromAgentName, message.Message, message.FromGroup)
+            var instant = new SimInstantMessage(
+                message.FromAgentId,
+                message.ToAgentId,
+                message.SessionId,
+                (InstantDialog)(byte)message.Dialog,
+                message.FromAgentName,
+                message.Message,
+                message.FromGroup)
             {
                 IsOffline = message.Offline != 0,
             };
-            var body = SimMessages.OfflineInstantMessageBody(instant, bucket, unchecked((uint)message.ParentEstateId),
-                message.RegionId, message.Position, message.Timestamp);
+            var body = SimMessages.OfflineInstantMessageBody(instant, bucket, unchecked((uint)message.ParentEstateId), message.RegionId, message.Position, message.Timestamp);
             PublishInstantMessage(body, login.Agent, login.RegionHandle);
         }
 

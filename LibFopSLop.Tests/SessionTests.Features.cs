@@ -242,8 +242,7 @@ namespace LibFopSLop.Tests
             grid.ScriptDefinitionsHandler = (_, _) =>
             {
                 Interlocked.Increment(ref requests);
-                return Task.FromResult(GridFixture.Ok(
-                    "<llsd><map><key>files</key><map><key>lsl_keywords.xml</key><string>defs</string></map></map></llsd>"));
+                return Task.FromResult(GridFixture.Ok("<llsd><map><key>files</key><map><key>lsl_keywords.xml</key><string>defs</string></map></map></llsd>"));
             };
             await using var client = grid.CreateClient(enableDisplayNames: false);
             try
@@ -273,8 +272,7 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             grid.SimulatorFeaturesHandler = (_, _) => Task.FromResult(GridFixture.Ok(FeatureDocument));
-            grid.LslSyntaxHandler = (_, _) => Task.FromResult(GridFixture.Ok(
-                "<llsd><map><key>llsd-lsl-syntax-version</key><integer>2</integer><key>keywords</key><array /></map></llsd>"));
+            grid.LslSyntaxHandler = (_, _) => Task.FromResult(GridFixture.Ok("<llsd><map><key>llsd-lsl-syntax-version</key><integer>2</integer><key>keywords</key><array /></map></llsd>"));
             await using var client = grid.CreateClient(enableDisplayNames: false);
             try
             {

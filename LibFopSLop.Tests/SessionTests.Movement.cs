@@ -39,8 +39,11 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var setting = client.Agent.SetDefaultObjectPermissionsAsync(ObjectPermissionBits.Copy,
-                    ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer, ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer, token);
+                var setting = client.Agent.SetDefaultObjectPermissionsAsync(
+                    ObjectPermissionBits.Copy,
+                    ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer,
+                    ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer,
+                    token);
                 while (grid.Clock.HasOneShotTimer(TimeSpan.FromSeconds(5)) == false)
                 {
                     token.ThrowIfCancellationRequested();

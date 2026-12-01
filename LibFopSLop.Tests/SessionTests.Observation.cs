@@ -174,10 +174,8 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(50, rootId, new Vector3(10, 10, 10), ObjectFlags.None));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                    ObjectFull(51, childId, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 50));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(50, rootId, new Vector3(10, 10, 10), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(51, childId, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 50));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(avatarId, 50, localId: 52));
                 await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == childId), token);
                 await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId);
@@ -192,8 +190,7 @@ namespace LibFopSLop.Tests
                 }
 
                 // The seated avatar is unparented but is not removed when its seat dies.
-                var freed = await ExpectEventAsync<AvatarChangedEvent>(avatarReader,
-                    item => item.Entity.Id == avatarId && item.Entity.ParentLocalId == 0);
+                var freed = await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId && item.Entity.ParentLocalId == 0);
                 Assert.Equal(0u, freed.Entity.ParentLocalId);
                 Assert.DoesNotContain(client.Objects.GetObserved(), item => item.Id == childId || item.Id == rootId);
             }

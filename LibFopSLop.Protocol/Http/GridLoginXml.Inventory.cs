@@ -92,8 +92,7 @@ namespace LibFopSLop.Protocol.Http
                 var row = ReadStruct(entry);
                 _ = uint.TryParse(OptionalScalar(row, "event_id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var eventId);
                 _ = uint.TryParse(OptionalScalar(row, "event_date_ut"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var eventDateUt);
-                rows.Add(new LoginEventNotification(eventId, OptionalScalar(row, "event_name") ?? string.Empty,
-                    OptionalScalar(row, "event_date") ?? string.Empty, eventDateUt));
+                rows.Add(new LoginEventNotification(eventId, OptionalScalar(row, "event_name") ?? string.Empty, OptionalScalar(row, "event_date") ?? string.Empty, eventDateUt));
             }
 
             return rows.AsReadOnly();

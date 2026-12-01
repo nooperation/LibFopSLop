@@ -21,14 +21,12 @@ namespace LibFopSLop.Tests
             Assert.Equal((itemId, folderId, assetId), (item.ItemId, item.ParentId, item.AssetId));
             Assert.Equal((7u, 6, 6, 0x201u), (item.Callback, item.AssetType, item.InventoryType, item.Flags));
             Assert.Equal((creatorId, agent, groupId, true), (item.CreatorId, item.OwnerId, item.GroupId, item.GroupOwned));
-            Assert.Equal((0x7FFFFFFFu, 0x0008F000u, 0u, 0u, 0x0008F000u),
-                (item.BaseMask, item.OwnerMask, item.GroupMask, item.EveryoneMask, item.NextOwnerMask));
+            Assert.Equal((0x7FFFFFFFu, 0x0008F000u, 0u, 0u, 0x0008F000u), (item.BaseMask, item.OwnerMask, item.GroupMask, item.EveryoneMask, item.NextOwnerMask));
             Assert.Equal((2, 100), (item.SaleType, item.SalePrice));
             Assert.Equal(("Bulk Item", "Bulk description"), (item.Name, item.Description));
             Assert.Equal((1_700_000_000L, 0x12345678u), (item.CreatedAt, item.Crc));
             var folder = Assert.Single(folders);
-            Assert.Equal((folderId, parentFolderId, -1, "Bulk Folder"),
-                (folder.FolderId, folder.ParentId, folder.PreferredType, folder.Name));
+            Assert.Equal((folderId, parentFolderId, -1, "Bulk Folder"), (folder.FolderId, folder.ParentId, folder.PreferredType, folder.Name));
 
             // Any item carrying another agent id rejects the whole message before rows or folders are applied.
             Assert.False(SimMessages.TryReadBulkUpdateInventory(payload, Guid.NewGuid(), out _, out _));

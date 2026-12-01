@@ -20,15 +20,12 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 var reading = client.Parcels.GetParcelByIdAsync(1234, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 220,
-                    ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 220, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
                 var parcel = await reading;
 
-                var updating = client.Parcels.UpdateParcelPropertiesAsync(
-                    parcel with { Name = "Edited parcel" }, cancellationToken: token);
+                var updating = client.Parcels.UpdateParcelPropertiesAsync(parcel with { Name = "Edited parcel" }, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 221,
-                    ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 221, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
                 await updating;
                 var update = await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesUpdate, token);
                 Assert.True(update.Flags.HasFlag(PacketFlags.Reliable));
@@ -40,15 +37,11 @@ namespace LibFopSLop.Tests
                 Assert.Equal("Edited parcel", Encoding.UTF8.GetString(update.Body, 49, 13));
 
                 // A parcel owned by someone else is refused before either transport is used.
-                var denied = client.Parcels.UpdateParcelPropertiesAsync(
-                    parcel with { OwnerId = Guid.NewGuid() }, cancellationToken: token);
+                var denied = client.Parcels.UpdateParcelPropertiesAsync(parcel with { OwnerId = Guid.NewGuid() }, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 222,
-                    ParcelPropertiesBody(-10000, ownerId: Guid.NewGuid(), status: 0, bitmap: new byte[512]));
-                Assert.Equal("ParcelPermissionRequired",
-                    (await Assert.ThrowsAsync<ParcelException>(() => denied)).Code);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelPropertiesUpdate,
-                    TimeSpan.FromMilliseconds(200), token));
+                grid.Simulator.Send(MessageId.ParcelProperties, 222, ParcelPropertiesBody(-10000, ownerId: Guid.NewGuid(), status: 0, bitmap: new byte[512]));
+                Assert.Equal("ParcelPermissionRequired", (await Assert.ThrowsAsync<ParcelException>(() => denied)).Code);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelPropertiesUpdate, TimeSpan.FromMilliseconds(200), token));
 
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
                     client.Parcels.UpdateParcelPropertiesAsync(parcel with { LocalId = 0 }, cancellationToken: token));
@@ -79,15 +72,12 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 var reading = client.Parcels.GetParcelByIdAsync(1234, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 223,
-                    ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 223, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
                 var parcel = await reading;
 
-                var updating = client.Parcels.UpdateParcelPropertiesAsync(
-                    parcel with { Name = "Capability parcel", Description = "LLSD edit" }, cancellationToken: token);
+                var updating = client.Parcels.UpdateParcelPropertiesAsync(parcel with { Name = "Capability parcel", Description = "LLSD edit" }, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ParcelPropertiesRequestByID, token);
-                grid.Simulator.Send(MessageId.ParcelProperties, 224,
-                    ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
+                grid.Simulator.Send(MessageId.ParcelProperties, 224, ParcelPropertiesBody(-10000, ownerId: GridFixture.Agent, status: 0, bitmap: new byte[512]));
                 await updating;
 
                 Assert.NotNull(posted);
@@ -104,8 +94,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(SimMessages.LegacyParcelMediaType, Entry(map, "media_type").Value);
                 Assert.Equal("true", Entry(map, "see_avs").Value);
                 Assert.Equal(3, Entry(map, "user_location").Elements("real").Count());
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelPropertiesUpdate,
-                    TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ParcelPropertiesUpdate, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {

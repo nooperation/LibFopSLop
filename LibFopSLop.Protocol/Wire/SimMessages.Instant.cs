@@ -88,14 +88,12 @@ namespace LibFopSLop.Protocol.Wire
             return BuildInstantMessage(agent, session, message, bucket, default, hasMetadata: false);
         }
 
-        internal static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket,
-            ReadOnlySpan<byte> metadata)
+        internal static byte[] InstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket, ReadOnlySpan<byte> metadata)
         {
             return BuildInstantMessage(agent, session, message, bucket, metadata, hasMetadata: true);
         }
 
-        private static byte[] BuildInstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket,
-            ReadOnlySpan<byte> metadata, bool hasMetadata)
+        private static byte[] BuildInstantMessage(Guid agent, Guid session, SimInstantMessage message, ReadOnlySpan<byte> bucket, ReadOnlySpan<byte> metadata, bool hasMetadata)
         {
             var nameLength = StringPayloadSize(message.SenderName, terminateEmpty: true);
             var textLength = StringPayloadSize(message.Text);
@@ -135,8 +133,7 @@ namespace LibFopSLop.Protocol.Wire
         /// Builds the ImprovedInstantMessage-shaped row the viewer feeds into processNewMessage for a ReadOfflineMsgs
         /// entry (llimprocessing.cpp:1680-1708). AgentData carries the sender and an empty session.
         /// </summary>
-        internal static byte[] OfflineInstantMessageBody(SimInstantMessage message, ReadOnlySpan<byte> bucket, uint parentEstateId,
-            Guid regionId, Vector3 position, uint timestamp)
+        internal static byte[] OfflineInstantMessageBody(SimInstantMessage message, ReadOnlySpan<byte> bucket, uint parentEstateId, Guid regionId, Vector3 position, uint timestamp)
         {
             var nameLength = StringPayloadSize(message.SenderName, terminateEmpty: true);
             var textLength = StringPayloadSize(message.Text);
@@ -191,8 +188,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         /// <summary>Reads the first MetaData block (binary LLSD) when present; the viewer decodes only block zero.</summary>
-        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message, out ReadOnlySpan<byte> bucket,
-            out ReadOnlySpan<byte> metadata)
+        public static bool TryReadInstantMessage(ReadOnlySpan<byte> body, out SimInstantMessage message, out ReadOnlySpan<byte> bucket, out ReadOnlySpan<byte> metadata)
         {
             message = default;
             bucket = default;
@@ -274,8 +270,7 @@ namespace LibFopSLop.Protocol.Wire
             Span<int> values = stackalloc int[8];
             for (var index = 0; index < values.Length; index++)
             {
-                if (int.TryParse(parts[index], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture,
-                        out values[index]) == false)
+                if (int.TryParse(parts[index], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out values[index]) == false)
                 {
                     return false;
                 }
@@ -288,8 +283,7 @@ namespace LibFopSLop.Protocol.Wire
                 "PG" => (byte)13,
                 _ => (byte)0,
             } : (byte)0;
-            lure = new SimLureBucket(((ulong)(uint)values[0] << 32) | (uint)values[1],
-                new Vector3(values[2], values[3], values[4]), new Vector3(values[5], values[6], values[7]), access);
+            lure = new SimLureBucket(((ulong)(uint)values[0] << 32) | (uint)values[1], new Vector3(values[2], values[3], values[4]), new Vector3(values[5], values[6], values[7]), access);
             return true;
         }
 

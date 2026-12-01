@@ -59,18 +59,7 @@ namespace LibFopSLop.Client
             // The store tracks sequences per object/channel but keeps older prompts, so the viewer's stacked dialogs
             // are all available while a stale retransmission is still ignored.
             if (_scriptDialogs.Observe((dialog.ObjectId, dialog.Channel), packet.Sequence, (id, expiresAt) =>
-                new ScriptDialogRequest(
-                    id,
-                    dialog.ObjectId,
-                    dialog.FirstName,
-                    dialog.LastName,
-                    dialog.ObjectName,
-                    dialog.Message,
-                    dialog.Channel,
-                    dialog.ImageId,
-                    buttons,
-                    owners,
-                    expiresAt)
+                new ScriptDialogRequest(id, dialog.ObjectId, dialog.FirstName, dialog.LastName, dialog.ObjectName, dialog.Message, dialog.Channel, dialog.ImageId, buttons, owners, expiresAt)
                 {
                     SenderRegionHandle = senderRegionHandle,
                 },

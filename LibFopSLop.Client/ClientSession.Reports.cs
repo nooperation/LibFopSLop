@@ -62,19 +62,16 @@ namespace LibFopSLop.Client
             }
 
             var login = _login ?? throw new InvalidOperationException("Reporting requires a ready session.");
-            await QueuePacketToRegionAsync(login.RegionHandle, MessageId.UserReport,
-                SimMessages.UserReport(login.Agent, login.Session, report), reliable: true, token).ConfigureAwait(false);
+            await QueuePacketToRegionAsync(login.RegionHandle, MessageId.UserReport, SimMessages.UserReport(login.Agent, login.Session, report), reliable: true, token).ConfigureAwait(false);
         }
 
-        private async Task ReportAbuseWithScreenshotAsync(AbuseReport report, ReadOnlyMemory<byte> image,
-            CancellationToken token)
+        private async Task ReportAbuseWithScreenshotAsync(AbuseReport report, ReadOnlyMemory<byte> image, CancellationToken token)
         {
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(AbuseReportLlsd(report)));
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
             for (var attempt = 1; attempt <= 3; attempt++)
             {
-                var issued = await SendCapabilityAsync("SendUserReportWithScreenshot", HttpMethod.Post, token, body,
-                    LlsdXml.MediaType, null).ConfigureAwait(false);
+                var issued = await SendCapabilityAsync("SendUserReportWithScreenshot", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
                 var uploader = ReadAssetUploader(issued);
                 CapabilityResponse uploaded;
                 try

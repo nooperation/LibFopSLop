@@ -25,17 +25,14 @@ namespace LibFopSLop.Cli
 
             var direct = ProbeText();
             await first.Chat.SendDirectAsync(secondId, direct, token);
-            passed &= await ObserveDeliveryAsync(toSecond, "DirectIM", 1, timer, token,
-                update => update is InstantMessageReceivedEvent im && im.SenderId == firstId && im.Text == direct);
+            passed &= await ObserveDeliveryAsync(toSecond, "DirectIM", 1, timer, token, update => update is InstantMessageReceivedEvent im && im.SenderId == firstId && im.Text == direct);
 
             direct = ProbeText();
             await second.Chat.SendDirectAsync(firstId, direct, token);
-            passed &= await ObserveDeliveryAsync(toFirst, "DirectIM", 2, timer, token,
-                update => update is InstantMessageReceivedEvent im && im.SenderId == secondId && im.Text == direct);
+            passed &= await ObserveDeliveryAsync(toFirst, "DirectIM", 2, timer, token, update => update is InstantMessageReceivedEvent im && im.SenderId == secondId && im.Text == direct);
 
             await first.Chat.SetTypingAsync(secondId, true, token);
-            passed &= await ObserveDeliveryAsync(toSecond, "TypingStart", 1, timer, token,
-                update => update is InstantMessageTypingEvent typing && typing.SenderId == firstId && typing.IsTyping);
+            passed &= await ObserveDeliveryAsync(toSecond, "TypingStart", 1, timer, token, update => update is InstantMessageTypingEvent typing && typing.SenderId == firstId && typing.IsTyping);
             await first.Chat.SetTypingAsync(secondId, false, token);
             passed &= await ObserveDeliveryAsync(toSecond, "TypingStop", 1, timer, token,
                 update => update is InstantMessageTypingEvent typing && typing.SenderId == firstId && typing.IsTyping == false);
@@ -95,13 +92,7 @@ namespace LibFopSLop.Cli
             return passed;
         }
 
-        private static async Task<bool> ObserveDeliveryAsync(
-            ChatProbe recipient,
-            string kind,
-            int sender,
-            Stopwatch timer,
-            CancellationToken token,
-            Func<ClientEvent, bool> matches)
+        private static async Task<bool> ObserveDeliveryAsync(ChatProbe recipient, string kind, int sender, Stopwatch timer, CancellationToken token, Func<ClientEvent, bool> matches)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));

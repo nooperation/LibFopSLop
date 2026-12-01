@@ -111,8 +111,7 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
 
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 108,
-                    ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 108, ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 var update = await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
                 Assert.Equal(NeighborHandle, update.Object.RegionHandle);
 
@@ -219,35 +218,30 @@ namespace LibFopSLop.Tests
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
 
                 var neighborObject = Guid.Parse("12345678-1234-5678-1234-123456789abe");
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 132,
-                    ObjectFull(9, neighborObject, new Vector3(4, 5, 6), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 132, ObjectFull(9, neighborObject, new Vector3(4, 5, 6), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == neighborObject);
 
                 var stateRequest = client.Objects.GetStateAsync(neighborObject, token);
                 var request = await grid.Neighbor.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal(9u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(34)));
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 133,
-                    ObjectFull(9, neighborObject, new Vector3(7, 8, 9), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 133, ObjectFull(9, neighborObject, new Vector3(7, 8, 9), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 var state = await stateRequest;
                 Assert.Equal(new Vector3(7, 8, 9), state.Position);
 
                 var familyRequest = client.Objects.GetPropertiesFamilyAsync(neighborObject, token);
                 var familyAsk = await grid.Neighbor.ExpectAsync(MessageId.RequestObjectPropertiesFamily, token);
                 Assert.Equal(neighborObject, new Guid(familyAsk.Body.AsSpan(36, 16), bigEndian: true));
-                grid.Neighbor.Send(MessageId.ObjectPropertiesFamily, 134,
-                    PropertiesFamilyBody(neighborObject, Guid.NewGuid(), "Neighbour", ""));
+                grid.Neighbor.Send(MessageId.ObjectPropertiesFamily, 134, PropertiesFamilyBody(neighborObject, Guid.NewGuid(), "Neighbour", ""));
                 Assert.Equal("Neighbour", (await familyRequest).Name);
 
                 var setting = client.Objects.SetNameAsync(neighborObject, "Renamed", token);
                 var select = await grid.Neighbor.ExpectAsync(MessageId.ObjectSelect, token);
                 Assert.Equal(9u, BinaryPrimitives.ReadUInt32LittleEndian(select.Body.AsSpan(33)));
-                grid.Neighbor.Send(MessageId.ObjectProperties, 135,
-                    ObjectPropertiesBody(neighborObject, GridFixture.Agent, "Before"));
+                grid.Neighbor.Send(MessageId.ObjectProperties, 135, ObjectPropertiesBody(neighborObject, GridFixture.Agent, "Before"));
                 await grid.Neighbor.ExpectAsync(MessageId.ObjectDeselect, token);
                 await grid.Neighbor.ExpectAsync(MessageId.ObjectName, token);
                 await grid.Neighbor.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Neighbor.Send(MessageId.ObjectProperties, 136,
-                    ObjectPropertiesBody(neighborObject, GridFixture.Agent, "Renamed"));
+                grid.Neighbor.Send(MessageId.ObjectProperties, 136, ObjectPropertiesBody(neighborObject, GridFixture.Agent, "Renamed"));
                 await grid.Neighbor.ExpectAsync(MessageId.ObjectDeselect, token);
                 Assert.Equal("Renamed", (await setting).Name);
             }
@@ -278,16 +272,13 @@ namespace LibFopSLop.Tests
 
                 var activeObject = Guid.Parse("12345678-1234-5678-1234-123456789abf");
                 var neighborObject = Guid.Parse("12345678-1234-5678-1234-123456789ac0");
-                grid.Simulator.Send(MessageId.ObjectUpdate, 142,
-                    ObjectFull(9, activeObject, new Vector3(10, 10, 10), ObjectFlags.None), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 142, ObjectFull(9, activeObject, new Vector3(10, 10, 10), ObjectFlags.None), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == activeObject);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 143,
-                    ObjectFull(9, neighborObject, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 143, ObjectFull(9, neighborObject, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == neighborObject);
                 Assert.Equal(2, client.Objects.GetObserved().Count(item => item.LocalId == 9));
 
-                grid.Neighbor.Send(MessageId.ImprovedTerseObjectUpdate, 144,
-                    ObjectTerse(9, new Vector3(30, 30, 30), Quaternion.Identity, regionHandle: NeighborHandle), PacketFlags.None);
+                grid.Neighbor.Send(MessageId.ImprovedTerseObjectUpdate, 144, ObjectTerse(9, new Vector3(30, 30, 30), Quaternion.Identity, regionHandle: NeighborHandle), PacketFlags.None);
                 var moved = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == neighborObject
                     && item.Object.Position == new Vector3(30, 30, 30));
                 Assert.Equal(NeighborHandle, moved.Object.RegionHandle);
@@ -339,10 +330,8 @@ namespace LibFopSLop.Tests
             var tracker = new SceneTracker(() => GridFixture.Agent, events.Add);
             var activeId = Guid.Parse("12345678-1234-5678-1234-123456789ac1");
             var neighborId = Guid.Parse("12345678-1234-5678-1234-123456789ac2");
-            tracker.Observe(new Packet(MessageId.ObjectUpdate, 1,
-                ObjectFull(9, activeId, new Vector3(10, 10, 10), ObjectFlags.None), PacketFlags.None, []), GridFixture.RegionHandle);
-            tracker.Observe(new Packet(MessageId.ObjectUpdate, 2,
-                ObjectFull(9, neighborId, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.None, []),
+            tracker.Observe(new Packet(MessageId.ObjectUpdate, 1, ObjectFull(9, activeId, new Vector3(10, 10, 10), ObjectFlags.None), PacketFlags.None, []), GridFixture.RegionHandle);
+            tracker.Observe(new Packet(MessageId.ObjectUpdate, 2, ObjectFull(9, neighborId, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.None, []),
                 NeighborHandle);
             Assert.Contains(events, item => item is WorldObjectChangedEvent { Change: SceneChange.Added, Entity.Id: var id } && id == activeId);
             Assert.Contains(events, item => item is WorldObjectChangedEvent { Change: SceneChange.Added, Entity.Id: var id } && id == neighborId);
@@ -379,9 +368,7 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
 
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 103,
-                    ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.CanModify, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 103, ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.CanModify, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
 
                 var reading = client.Objects.GetScriptSourceAsync(s_objectId, itemId, token);
@@ -398,12 +385,9 @@ namespace LibFopSLop.Tests
 
                 var transferId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
                 var resolved = parameters with { AssetId = TransferFixture.Parameters.AssetId };
-                grid.Neighbor.Send(MessageId.TransferPacket, 104, TransferFixture.Data(transferId, 0, 1, "neighbour source").Body,
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.TransferPacket, 104, TransferFixture.Data(transferId, 0, 1, "neighbour source").Body, PacketFlags.Reliable);
                 Assert.False(reading.IsCompleted);
-                grid.Neighbor.Send(MessageId.TransferInfo, 105,
-                    TransferFixture.Info(transferId, Encoding.UTF8.GetByteCount("neighbour source"), resolved).Body,
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.TransferInfo, 105, TransferFixture.Info(transferId, Encoding.UTF8.GetByteCount("neighbour source"), resolved).Body, PacketFlags.Reliable);
                 var source = await reading;
                 Assert.Equal("neighbour source", source.Source);
                 Assert.Equal(resolved.AssetId, source.AssetId);

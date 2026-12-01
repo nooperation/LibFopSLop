@@ -35,12 +35,10 @@ namespace LibFopSLop.Tests
                 };
 
                 // A reply with another invoice is the simulator's unsolicited traffic and must not resolve the request.
-                var foreign = SimMessages.EstateOwnerMessage(GridFixture.Agent, GridFixture.Session, "estateupdateinfo",
-                    Guid.NewGuid(), parameters);
+                var foreign = SimMessages.EstateOwnerMessage(GridFixture.Agent, GridFixture.Session, "estateupdateinfo", Guid.NewGuid(), parameters);
                 grid.Simulator.Send(MessageId.EstateOwnerMessage, 180, foreign, PacketFlags.Reliable);
 
-                var reply = SimMessages.EstateOwnerMessage(GridFixture.Agent, GridFixture.Session, "estateupdateinfo",
-                    command.Invoice, parameters);
+                var reply = SimMessages.EstateOwnerMessage(GridFixture.Agent, GridFixture.Session, "estateupdateinfo", command.Invoice, parameters);
                 grid.Simulator.Send(MessageId.EstateOwnerMessage, 181, reply, PacketFlags.Reliable);
 
                 var info = await requesting;
@@ -58,9 +56,7 @@ namespace LibFopSLop.Tests
                 var observed = await ExpectEventAsync<EstateInfoReceivedEvent>(reader, item => item.Info == info);
 
                 Assert.False(SimMessages.TryReadEstateOwnerMessage(foreign[..^1], out _));
-                Assert.False(ClientSession.TryReadEstateInfo(
-                    new SimEstateOwnerMessage(GridFixture.Agent, GridFixture.Session, Guid.Empty, "estateupdateinfo",
-                        Guid.Empty, ["too", "few"]), out _));
+                Assert.False(ClientSession.TryReadEstateInfo(new SimEstateOwnerMessage(GridFixture.Agent, GridFixture.Session, Guid.Empty, "estateupdateinfo", Guid.Empty, ["too", "few"]), out _));
             }
             finally
             {
@@ -111,8 +107,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("false", estate["override_public_access"].Value);
                 Assert.NotEqual(Guid.Empty, Guid.Parse(estate["invoice"].Value));
 
-                await client.Regions.SetRegionInfoAsync(new RegionInfoUpdate(true, false, true, false, 40f, 1.5f,
-                    13, true, true)
+                await client.Regions.SetRegionInfoAsync(new RegionInfoUpdate(true, false, true, false, 40f, 1.5f, 13, true, true)
                 {
                     BlockFlyOver = true,
                     BlockParcelSearch = true,
@@ -131,8 +126,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("true", region["block_parcel_search"].Value);
 
                 // The capability path does not also send the EstateOwnerMessage form.
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage,
-                    TimeSpan.FromMilliseconds(200), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EstateOwnerMessage, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {

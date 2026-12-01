@@ -28,8 +28,7 @@ namespace LibFopSLop.Client
         /// <summary>
         /// Saves an edited experience profile through UpdateExperience and returns the server map with any removed fields.
         /// </summary>
-        public async Task<LlsdXml.Map> UpdateExperienceAsync(Guid experienceId, IReadOnlyDictionary<string, LlsdXml.Value> fields,
-            CancellationToken token)
+        public async Task<LlsdXml.Map> UpdateExperienceAsync(Guid experienceId, IReadOnlyDictionary<string, LlsdXml.Value> fields, CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -83,8 +82,7 @@ namespace LibFopSLop.Client
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var settings = await _services.CapabilitiesHttp!.UpdateRegionExperiencesAsync(context.Grants, allowed, blocked,
-                trusted, stop.Token).ConfigureAwait(false);
+            var settings = await _services.CapabilitiesHttp!.UpdateRegionExperiencesAsync(context.Grants, allowed, blocked, trusted, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
             return settings;
         }

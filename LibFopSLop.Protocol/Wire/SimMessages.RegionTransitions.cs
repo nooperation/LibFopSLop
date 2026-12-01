@@ -70,8 +70,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            region = new SimCrossedRegion(agent, session, new SimulatorEndpoint(handle, new IPEndPoint(address, port)),
-                seed, position, lookAt);
+            region = new SimCrossedRegion(agent, session, new SimulatorEndpoint(handle, new IPEndPoint(address, port)), seed, position, lookAt);
             return true;
         }
 
@@ -114,8 +113,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            finish = new SimTeleportFinish(agent, locationId, new SimulatorEndpoint(handle, new IPEndPoint(address, port)),
-                seed, simAccess, teleportFlags);
+            finish = new SimTeleportFinish(agent, locationId, new SimulatorEndpoint(handle, new IPEndPoint(address, port)), seed, simAccess, teleportFlags);
             return true;
         }
 

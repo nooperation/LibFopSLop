@@ -62,8 +62,7 @@ namespace LibFopSLop.Protocol.Http
                         throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
                     }
 
-                    groups.Add(new AgentProfileGroup(Uuid(group, "id", response.Status), Text(group, "name", response.Status),
-                        Uuid(group, "image_id", response.Status)));
+                    groups.Add(new AgentProfileGroup(Uuid(group, "id", response.Status), Text(group, "name", response.Status), Uuid(group, "image_id", response.Status)));
                 }
             }
 

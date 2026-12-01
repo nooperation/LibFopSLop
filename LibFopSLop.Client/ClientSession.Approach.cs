@@ -12,8 +12,7 @@ namespace LibFopSLop.Client
 
             public Task QueueApproachAsync(Vector3 target, Quaternion rotation, IReadOnlyCollection<uint> seatLocalIds, CancellationToken token)
             {
-                var request = new ChangeMotion(MotionCommand.Approach, MovementControls.None, null, false, token,
-                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                var request = new ChangeMotion(MotionCommand.Approach, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
                 {
                     Target = target,
                     TargetRotation = rotation,
@@ -24,8 +23,7 @@ namespace LibFopSLop.Client
 
             public Task ReleaseApproachAsync(CancellationToken owner, CancellationToken token)
             {
-                var request = new ChangeMotion(MotionCommand.ReleaseApproach, MovementControls.None, null, false, token,
-                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                var request = new ChangeMotion(MotionCommand.ReleaseApproach, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
                 {
                     ApproachOwner = owner,
                 };

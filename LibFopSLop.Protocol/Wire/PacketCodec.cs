@@ -61,13 +61,7 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        public static byte[] Encode(
-            MessageId message,
-            uint sequence,
-            ReadOnlySpan<byte> body,
-            PacketFlags flags = 0,
-            bool zeroCode = false,
-            ReadOnlySpan<uint> acks = default)
+        public static byte[] Encode(MessageId message, uint sequence, ReadOnlySpan<byte> body, PacketFlags flags = 0, bool zeroCode = false, ReadOnlySpan<uint> acks = default)
         {
             var id = (uint)message;
             var idLength = GetIdLength(id);

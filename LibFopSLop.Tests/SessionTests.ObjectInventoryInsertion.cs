@@ -23,8 +23,7 @@ namespace LibFopSLop.Tests
                 {
                     var inserted = Interlocked.Increment(ref reads) > 1;
                     var contents = inserted ? InsertableItemXml(taskItemId, s_objectId, assetId) : "";
-                    return Task.FromResult(GridFixture.Ok(
-                        $"<llsd><map><key>inventory_serial</key><integer>{(inserted ? 2 : 1)}</integer><key>contents</key><array>{contents}</array></map></llsd>"));
+                    return Task.FromResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>{(inserted ? 2 : 1)}</integer><key>contents</key><array>{contents}</array></map></llsd>"));
                 }
 
                 if (path == ManagementItemPath(itemId))
@@ -88,8 +87,7 @@ namespace LibFopSLop.Tests
             }, peer, taskInventory: true);
         }
 
-        private static string InsertableItemXml(Guid itemId, Guid parentId, Guid assetId, string assetType = "texture",
-            string inventoryType = "texture")
+        private static string InsertableItemXml(Guid itemId, Guid parentId, Guid assetId, string assetType = "texture", string inventoryType = "texture")
         {
             return $"""
                 <map><key>item_id</key><uuid>{itemId:D}</uuid><key>parent_id</key><uuid>{parentId:D}</uuid>

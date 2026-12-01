@@ -42,8 +42,7 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             var nonce = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-            var draft = new AvatarPickDraft($"LibFopSLop pick {nonce}", $"Created by LibFopSLop {nonce}\r\nSecond line",
-                Guid.Empty, location.GlobalX, location.GlobalY, location.GlobalZ);
+            var draft = new AvatarPickDraft($"LibFopSLop pick {nonce}", $"Created by LibFopSLop {nonce}\r\nSecond line", Guid.Empty, location.GlobalX, location.GlobalY, location.GlobalZ);
             var created = await owner.Avatar.SavePickAsync(draft, cancellationToken: token);
             try
             {

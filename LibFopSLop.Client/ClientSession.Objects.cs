@@ -155,8 +155,7 @@ namespace LibFopSLop.Client
             _scene.ApplyNameValues(objectId, pairs, packet.Message == MessageId.RemoveNameValuePair);
         }
 
-        internal Task<Guid> DeRezObjectsAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId,
-            CancellationToken token)
+        internal Task<Guid> DeRezObjectsAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId, CancellationToken token)
         {
             return Objects.DeRezAsync(objectIds, destination, _activeGroup?.GroupId ?? Guid.Empty, destinationId, token);
         }

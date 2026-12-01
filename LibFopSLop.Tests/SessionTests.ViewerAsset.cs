@@ -35,9 +35,7 @@ namespace LibFopSLop.Tests
                 using var transitions = client.Subscribe<RegionTransitionStartedEvent>();
                 await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
 
-                grid.Simulator.Send(MessageId.CrossedRegion, 105,
-                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new System.Numerics.Vector3(10, 20, 30)),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new System.Numerics.Vector3(10, 20, 30)), PacketFlags.Reliable);
                 await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
 
                 // The promotion has closed the old capability scope; StartCapabilities waits for the new circuit.
@@ -70,8 +68,7 @@ namespace LibFopSLop.Tests
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            grid.ViewerAssetHandler = (_, _) => Task.FromException<HttpResponseMessage>(
-                new Xunit.Sdk.XunitException("The asset request must not be sent."));
+            grid.ViewerAssetHandler = (_, _) => Task.FromException<HttpResponseMessage>(new Xunit.Sdk.XunitException("The asset request must not be sent."));
             await using var client = grid.CreateClient(enableDisplayNames: false);
 
             try
@@ -80,9 +77,7 @@ namespace LibFopSLop.Tests
                 using var transitions = client.Subscribe<RegionTransitionStartedEvent>();
                 await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
 
-                grid.Simulator.Send(MessageId.CrossedRegion, 105,
-                    CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, System.Numerics.Vector3.Zero),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, System.Numerics.Vector3.Zero), PacketFlags.Reliable);
                 await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);

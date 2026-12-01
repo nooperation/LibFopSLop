@@ -82,8 +82,7 @@ namespace LibFopSLop.Tests
             const int CreationDate = 1234567890;
             var group = Guid.NewGuid();
             var template = Guid.NewGuid();
-            var body = SimMessages.RezScript(GridFixture.Agent, GridFixture.Session, s_objectId, group, 43, "Lua",
-                "Description", true, CreationDate, 1, template);
+            var body = SimMessages.RezScript(GridFixture.Agent, GridFixture.Session, s_objectId, group, 43, "Lua", "Description", true, CreationDate, 1, template);
             Assert.Equal(224, body.Length);
             Assert.Equal(group, new Guid(body.AsSpan(32, 16), bigEndian: true));
             Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(48)));

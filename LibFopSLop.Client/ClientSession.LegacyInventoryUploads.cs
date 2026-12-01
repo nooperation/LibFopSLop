@@ -11,8 +11,7 @@ namespace LibFopSLop.Client
         /// returned transaction id with the item (AIS hash_id for personal items, UpdateTaskInventory
         /// for task items), matching LLViewerInventoryItem::setTransactionID/updateServer.
         /// </summary>
-        private async Task<(Guid AssetId, Guid TransactionId)> UploadLegacyInventoryAssetAsync(
-            byte assetType, ReadOnlyMemory<byte> data, CancellationToken token)
+        private async Task<(Guid AssetId, Guid TransactionId)> UploadLegacyInventoryAssetAsync(byte assetType, ReadOnlyMemory<byte> data, CancellationToken token)
         {
             var login = _login ?? throw new AssetUploadException("AssetUploadSessionRequired");
             var transactionId = Guid.NewGuid();

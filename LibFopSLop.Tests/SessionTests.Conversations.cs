@@ -21,16 +21,13 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 Send(104, 19, "Named object", "Task text");
-                Assert.Equal(new ObjectInstantMessageEvent(id, sender, false, "Named object", "Task text", false),
-                    await ExpectEventAsync<ObjectInstantMessageEvent>(events, _ => true));
+                Assert.Equal(new ObjectInstantMessageEvent(id, sender, false, "Named object", "Task text", false), await ExpectEventAsync<ObjectInstantMessageEvent>(events, _ => true));
 
                 Send(105, 31, "Named object", "Task alert");
-                Assert.Equal(new ObjectInstantMessageEvent(null, sender, false, "Named object", "Task alert", true),
-                    await ExpectEventAsync<ObjectInstantMessageEvent>(events, _ => true));
+                Assert.Equal(new ObjectInstantMessageEvent(null, sender, false, "Named object", "Task alert", true), await ExpectEventAsync<ObjectInstantMessageEvent>(events, _ => true));
 
                 Send(106, 20, "Peer", "Not available");
-                Assert.Equal(new DoNotDisturbMessageEvent(sender, "Peer", "Not available"),
-                    await ExpectEventAsync<DoNotDisturbMessageEvent>(events, _ => true));
+                Assert.Equal(new DoNotDisturbMessageEvent(sender, "Peer", "Not available"), await ExpectEventAsync<DoNotDisturbMessageEvent>(events, _ => true));
 
                 Send(107, 38, "Peer", "Friendship offer");
                 Assert.Equal(new FriendshipOfferEvent(sender, "Peer", id, "Friendship offer") { SourceRegionHandle = GridFixture.RegionHandle },
@@ -66,8 +63,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var message = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipAccepted,
-                    "Peer", string.Empty, false);
+                var message = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipAccepted, "Peer", string.Empty, false);
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty, message));
                 var observed = await ExpectEventAsync<FriendshipAcceptedEvent>(reader, item => item.SenderId == sender);
                 Assert.Equal("Peer", observed.SenderName);
@@ -130,35 +126,25 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var system = new SimInstantMessage(Guid.Empty, GridFixture.Agent, Guid.Empty, InstantDialog.Direct,
-                    string.Empty, "System notice", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104,
-                    SimMessages.InstantMessage(Guid.Empty, Guid.Empty, system));
+                var system = new SimInstantMessage(Guid.Empty, GridFixture.Agent, Guid.Empty, InstantDialog.Direct, string.Empty, "System notice", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(Guid.Empty, Guid.Empty, system));
                 Assert.Equal(new SystemInstantMessageEvent(Guid.Empty, string.Empty, "System notice", InstantDialog.Direct, false),
                     await ExpectEventAsync<SystemInstantMessageEvent>(events, item => item.IsGodBroadcast == false));
 
-                var broadcast = new SimInstantMessage(sender, Guid.Empty, Guid.Empty, InstantDialog.Direct,
-                    "Godlike", "Broadcast", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105,
-                    SimMessages.InstantMessage(sender, Guid.Empty, broadcast));
+                var broadcast = new SimInstantMessage(sender, Guid.Empty, Guid.Empty, InstantDialog.Direct, "Godlike", "Broadcast", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105, SimMessages.InstantMessage(sender, Guid.Empty, broadcast));
                 Assert.Equal(new SystemInstantMessageEvent(sender, "Godlike", "Broadcast", InstantDialog.Direct, true),
                     await ExpectEventAsync<SystemInstantMessageEvent>(events, item => item.IsGodBroadcast == true));
 
                 var conversation = Guid.NewGuid();
-                var url = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.GotoUrl,
-                    "Peer", "Visit this", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 106,
-                    SimMessages.InstantMessage(sender, Guid.Empty, url, System.Text.Encoding.UTF8.GetBytes("https://example.invalid/page ")));
-                Assert.Equal(new InstantMessageNoticeEvent(sender, "Peer", conversation, InstantDialog.GotoUrl,
-                    "Visit this", "https://example.invalid/page"),
+                var url = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.GotoUrl, "Peer", "Visit this", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 106, SimMessages.InstantMessage(sender, Guid.Empty, url, System.Text.Encoding.UTF8.GetBytes("https://example.invalid/page ")));
+                Assert.Equal(new InstantMessageNoticeEvent(sender, "Peer", conversation, InstantDialog.GotoUrl, "Visit this", "https://example.invalid/page"),
                     await ExpectEventAsync<InstantMessageNoticeEvent>(events, item => item.Dialog == InstantDialog.GotoUrl));
 
-                var box = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.MessageBox,
-                    "Peer", "Box text", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 107,
-                    SimMessages.InstantMessage(sender, Guid.Empty, box));
-                Assert.Equal(new InstantMessageNoticeEvent(sender, "Peer", conversation, InstantDialog.MessageBox,
-                    "Box text", string.Empty),
+                var box = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.MessageBox, "Peer", "Box text", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 107, SimMessages.InstantMessage(sender, Guid.Empty, box));
+                Assert.Equal(new InstantMessageNoticeEvent(sender, "Peer", conversation, InstantDialog.MessageBox, "Box text", string.Empty),
                     await ExpectEventAsync<InstantMessageNoticeEvent>(events, item => item.Dialog == InstantDialog.MessageBox));
             }
             finally
@@ -182,8 +168,7 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 await client.Agent.SetDoNotDisturbAsync(true, "Busy now", token);
-                var offer = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipOffered,
-                    "Peer", "Friendship offer", false);
+                var offer = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipOffered, "Peer", "Friendship offer", false);
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty, offer));
                 var received = await ExpectEventAsync<FriendshipOfferEvent>(reader, item => item.SenderId == sender);
                 Assert.False(received.IsOffline);
@@ -221,16 +206,24 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 client.Chat.Mute(muted);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(muted, Guid.Empty,
-                    new SimInstantMessage(muted, GridFixture.Agent, mutedTransaction, InstantDialog.FriendshipOffered,
-                        "Muted Peer", "Muted offer", false)));
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    104,
+                    SimMessages.InstantMessage(
+                        muted,
+                        Guid.Empty,
+                        new SimInstantMessage(muted, GridFixture.Agent, mutedTransaction, InstantDialog.FriendshipOffered, "Muted Peer", "Muted offer", false)));
                 var decline = await grid.Simulator.ExpectAsync(MessageId.DeclineFriendship, token);
                 Assert.Equal(mutedTransaction, new Guid(decline.Body.AsSpan(32, 16), bigEndian: true));
 
                 // The muted offer produced no event; the next visible offer is the unmuted sender's.
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105, SimMessages.InstantMessage(allowed, Guid.Empty,
-                    new SimInstantMessage(allowed, GridFixture.Agent, allowedTransaction, InstantDialog.FriendshipOffered,
-                        "Allowed Peer", "Allowed offer", false)));
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    105,
+                    SimMessages.InstantMessage(
+                        allowed,
+                        Guid.Empty,
+                        new SimInstantMessage(allowed, GridFixture.Agent, allowedTransaction, InstantDialog.FriendshipOffered, "Allowed Peer", "Allowed offer", false)));
                 var received = await ExpectEventAsync<FriendshipOfferEvent>(reader, item => item.SenderId == allowed);
                 Assert.Equal(allowedTransaction, received.TransactionId);
             }
@@ -263,8 +256,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var offer = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipOffered,
-                    "Peer", "Offline offer", false) { IsOffline = true };
+                var offer = new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.FriendshipOffered, "Peer", "Offline offer", false) { IsOffline = true };
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty, offer));
                 var received = await ExpectEventAsync<FriendshipOfferEvent>(reader, item => item.SenderId == sender);
                 Assert.True(received.IsOffline);

@@ -98,8 +98,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
 
                 await client.Objects.StartSpinAsync(s_objectId, token);
@@ -119,8 +118,7 @@ namespace LibFopSLop.Tests
 
                 await client.Objects.StopSpinAsync(s_objectId, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSpinStop, token);
-                await Assert.ThrowsAsync<ObjectException>(() => client.Objects.SpinByAsync(s_objectId, 0.1f, 0,
-                    Vector3.UnitX, token));
+                await Assert.ThrowsAsync<ObjectException>(() => client.Objects.SpinByAsync(s_objectId, 0.1f, 0, Vector3.UnitX, token));
             }
             finally
             {
@@ -147,8 +145,7 @@ namespace LibFopSLop.Tests
                 await using var activeReader = active.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var constraintReader = constraint.ReadAllAsync(token).GetAsyncEnumerator(token);
 
-                grid.Simulator.Send(MessageId.SetFollowCamProperties, 105,
-                    FollowCamBody(s_objectId, (12, 1f), (7, 3.5f)), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.SetFollowCamProperties, 105, FollowCamBody(s_objectId, (12, 1f), (7, 3.5f)), PacketFlags.Reliable);
                 var update = await ExpectEventAsync<CameraFollowPropertiesEvent>(propertiesReader, item => item.SourceId == s_objectId);
                 Assert.Equal(2, update.Properties.Count);
                 Assert.Equal(12, update.Properties[0].Type);
@@ -165,8 +162,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(s_objectId, activeUpdate.SourceId);
 
                 // Partial updates merge into the source's existing rows; a touched vector gets zero components.
-                grid.Simulator.Send(MessageId.SetFollowCamProperties, 106,
-                    FollowCamBody(s_objectId, (7, 4.5f), (14, 1f), (15, 2f)), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.SetFollowCamProperties, 106, FollowCamBody(s_objectId, (7, 4.5f), (14, 1f), (15, 2f)), PacketFlags.Reliable);
                 var merged = await ExpectEventAsync<CameraFollowPropertiesEvent>(propertiesReader, item => item.SourceId == s_objectId);
                 Assert.Equal(5, merged.Properties.Count);
                 Assert.Equal(12, merged.Properties[0].Type);
@@ -181,8 +177,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(new Vector4(0, 1, 0, 2.5f), plane.Plane);
                 Assert.Equal(new Vector4(0, 1, 0, 2.5f), client.Camera.ConstraintPlane!.Value);
 
-                grid.Simulator.Send(MessageId.SetFollowCamProperties, 108,
-                    FollowCamBody(s_objectId, (12, 0f)), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.SetFollowCamProperties, 108, FollowCamBody(s_objectId, (12, 0f)), PacketFlags.Reliable);
                 var inactive = await ExpectEventAsync<CameraFollowActiveEvent>(activeReader, item => item.SourceId is null);
                 Assert.Null(inactive.SourceId);
                 Assert.Null(client.Camera.ActiveSource);

@@ -64,8 +64,7 @@ namespace LibFopSLop.Client
     }
 
     /// <summary>The simulator's LogoutReply; CredentialsMatched is false when the reply named another agent/session.</summary>
-    public sealed record LogoutReplyReceivedEvent(Guid AgentId, Guid SessionId, bool CredentialsMatched,
-        IReadOnlyList<Guid> ItemIds) : ClientEvent;
+    public sealed record LogoutReplyReceivedEvent(Guid AgentId, Guid SessionId, bool CredentialsMatched, IReadOnlyList<Guid> ItemIds) : ClientEvent;
 
     public sealed record LogoutEvent(LogoutOutcome Outcome) : ClientEvent
     {

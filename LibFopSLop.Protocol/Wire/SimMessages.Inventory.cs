@@ -29,8 +29,7 @@ namespace LibFopSLop.Protocol.Wire
             return MoveInventoryItems(agent, session, [(item, destination, string.Empty)], stamp);
         }
 
-        internal static byte[] MoveInventoryItems(Guid agent, Guid session,
-            IReadOnlyList<(Guid ItemId, Guid FolderId, string NewName)> rows, bool stamp)
+        internal static byte[] MoveInventoryItems(Guid agent, Guid session, IReadOnlyList<(Guid ItemId, Guid FolderId, string NewName)> rows, bool stamp)
         {
             ArgumentNullException.ThrowIfNull(rows);
             if (rows.Count is 0 or > byte.MaxValue)
@@ -192,9 +191,29 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                entries[index] = new InventoryCopyReply(callback, itemId, folderId, assetId, creatorId, ownerId, groupId,
-                    baseMask, ownerMask, groupMask, everyoneMask, nextOwnerMask, groupOwned, assetType, inventoryType,
-                    flags, saleType, salePrice, name, description, creationDate, checksum);
+                entries[index] = new InventoryCopyReply(
+                    callback,
+                    itemId,
+                    folderId,
+                    assetId,
+                    creatorId,
+                    ownerId,
+                    groupId,
+                    baseMask,
+                    ownerMask,
+                    groupMask,
+                    everyoneMask,
+                    nextOwnerMask,
+                    groupOwned,
+                    assetType,
+                    inventoryType,
+                    flags,
+                    saleType,
+                    salePrice,
+                    name,
+                    description,
+                    creationDate,
+                    checksum);
             }
             if (reader.AtEnd == false)
             {
@@ -205,8 +224,18 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        internal static byte[] CreateInventoryItem(Guid agentId, Guid sessionId, uint callback, Guid folderId, string name, string description,
-            byte assetType, byte inventoryType, Guid? transactionId = null, uint nextOwnerMask = 0x7FFFFFFF, byte inventorySubtype = 0)
+        internal static byte[] CreateInventoryItem(
+            Guid agentId,
+            Guid sessionId,
+            uint callback,
+            Guid folderId,
+            string name,
+            string description,
+            byte assetType,
+            byte inventoryType,
+            Guid? transactionId = null,
+            uint nextOwnerMask = 0x7FFFFFFF,
+            byte inventorySubtype = 0)
         {
             var strings = 2 * sizeof(byte) + StringPayloadSize(name, terminateEmpty: true) + StringPayloadSize(description, terminateEmpty: true);
             var body = AgentBody(agentId, sessionId, 2 * sizeof(uint) + 2 * GuidSize + 3 * sizeof(byte) + strings);
@@ -263,15 +292,33 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
-    internal readonly record struct InventoryCopyReply(uint Callback, Guid ItemId, Guid FolderId, Guid AssetId,
-        Guid CreatorId, Guid OwnerId, Guid GroupId, uint BaseMask, uint OwnerMask, uint GroupMask, uint EveryoneMask,
-        uint NextOwnerMask, bool GroupOwned, sbyte AssetType, sbyte InventoryType, uint Flags, byte SaleType,
-        int SalePrice, string Name, string Description, int CreationDate, uint Checksum);
+    internal readonly record struct InventoryCopyReply(
+        uint Callback,
+        Guid ItemId,
+        Guid FolderId,
+        Guid AssetId,
+        Guid CreatorId,
+        Guid OwnerId,
+        Guid GroupId,
+        uint BaseMask,
+        uint OwnerMask,
+        uint GroupMask,
+        uint EveryoneMask,
+        uint NextOwnerMask,
+        bool GroupOwned,
+        sbyte AssetType,
+        sbyte InventoryType,
+        uint Flags,
+        byte SaleType,
+        int SalePrice,
+        string Name,
+        string Description,
+        int CreationDate,
+        uint Checksum);
 
     internal readonly record struct InventoryFolderReply(Guid FolderId, Guid ParentId, sbyte PreferredType, string Name);
 
     public sealed record SimInventoryMove(Guid ItemId, Guid FolderId, string NewName);
 
-    internal sealed record InventoryCopyBatch(bool SimApproved, Guid TransactionId,
-        IReadOnlyList<InventoryFolderReply> Folders, IReadOnlyList<InventoryCopyReply> Items);
+    internal sealed record InventoryCopyBatch(bool SimApproved, Guid TransactionId, IReadOnlyList<InventoryFolderReply> Folders, IReadOnlyList<InventoryCopyReply> Items);
 }

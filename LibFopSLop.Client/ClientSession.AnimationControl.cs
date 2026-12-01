@@ -46,13 +46,14 @@ namespace LibFopSLop.Client
                         .ConfigureAwait(false);
                 }
 
-                await QueueObjectPacketAsync(MessageId.AgentAnimation,
-                    SimMessages.SetAnimations(login.Agent, login.Session, [(Guid.Empty, false)]), stop.Token).ConfigureAwait(false);
+                await QueueObjectPacketAsync(MessageId.AgentAnimation, SimMessages.SetAnimations(login.Agent, login.Session, [(Guid.Empty, false)]), stop.Token).ConfigureAwait(false);
                 if (revokePermissions == true && _regionId != Guid.Empty)
                 {
                     var permissions = (uint)(ScriptPermissions.TriggerAnimation | ScriptPermissions.OverrideAnimations);
-                    await QueueObjectPacketAsync(MessageId.RevokePermissions,
-                        SimMessages.RevokeScriptPermissions(login.Agent, login.Session, _regionId, permissions), stop.Token).ConfigureAwait(false);
+                    await QueueObjectPacketAsync(
+                        MessageId.RevokePermissions,
+                        SimMessages.RevokeScriptPermissions(login.Agent, login.Session, _regionId, permissions),
+                        stop.Token).ConfigureAwait(false);
 
                     // The viewer stands the agent up after revoking the auto-granted sit permission
                     // (LLAgent::stopCurrentAnimations, llagent.cpp:4630-4645).
@@ -62,8 +63,7 @@ namespace LibFopSLop.Client
                     }
                 }
 
-                await QueueObjectPacketAsync(MessageId.AgentAnimation,
-                    SimMessages.SetAnimations(login.Agent, login.Session, [(StandAnimation, true)]), stop.Token).ConfigureAwait(false);
+                await QueueObjectPacketAsync(MessageId.AgentAnimation, SimMessages.SetAnimations(login.Agent, login.Session, [(StandAnimation, true)]), stop.Token).ConfigureAwait(false);
             }
             finally
             {

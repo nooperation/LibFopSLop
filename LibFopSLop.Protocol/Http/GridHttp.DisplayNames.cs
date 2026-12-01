@@ -12,8 +12,7 @@ namespace LibFopSLop.Protocol.Http
             return (await GetDisplayNameWithLifetimeAsync(grants, agent, ct).ConfigureAwait(false)).Name;
         }
 
-        public async Task<AvatarDisplayNameResult> GetDisplayNameWithLifetimeAsync(RegionCapabilities grants, Guid agent,
-            CancellationToken ct)
+        public async Task<AvatarDisplayNameResult> GetDisplayNameWithLifetimeAsync(RegionCapabilities grants, Guid agent, CancellationToken ct)
         {
             var endpoint = grants.Find("GetDisplayNames") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
             var uri = new UriBuilder(endpoint);
@@ -25,8 +24,7 @@ namespace LibFopSLop.Protocol.Http
 
             uri.Query = query;
             using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
-            var (document, status, lifetime) = await SendXmlWithLifetimeAsync(request, LlsdXml.MediaType,
-                GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+            var (document, status, lifetime) = await SendXmlWithLifetimeAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
             if (ReadCapability(document!, status) is LlsdXml.Map map && Field(map, "agents") is LlsdXml.Array agents)
             {
                 foreach (var item in agents.Items)
@@ -91,8 +89,7 @@ namespace LibFopSLop.Protocol.Http
                 var query = string.Join("&", batch.Select(id => "ids=" + id.ToString("D")));
                 uri.Query = baseQuery.Length == 0 ? query : baseQuery + "&" + query;
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri.Uri);
-                var (document, status, lifetime) = await SendXmlWithLifetimeAsync(request, LlsdXml.MediaType,
-                    GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+                var (document, status, lifetime) = await SendXmlWithLifetimeAsync(request, LlsdXml.MediaType, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
                 cacheLifetime = lifetime ?? s_defaultNameLifetime;
                 if (ReadCapability(document!, status) is LlsdXml.Map map)
                 {
@@ -132,8 +129,7 @@ namespace LibFopSLop.Protocol.Http
             };
         }
 
-        public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct,
-            string acceptLanguage = "en")
+        public async Task PostDisplayNameAsync(RegionCapabilities grants, string oldName, string newName, CancellationToken ct, string acceptLanguage = "en")
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(acceptLanguage);
             var endpoint = grants.Find("SetDisplayName") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);

@@ -18,8 +18,7 @@ namespace LibFopSLop.Tests
             var requests = new List<(string Method, string Query, string? Destination)>();
             using var http = new GridHttp(new StubHttpHandler((request, _) =>
             {
-                requests.Add((request.Method.Method, request.RequestUri!.Query,
-                    request.Headers.TryGetValues("Destination", out var values) ? values.Single() : null));
+                requests.Add((request.Method.Method, request.RequestUri!.Query, request.Headers.TryGetValues("Destination", out var values) ? values.Single() : null));
                 return Task.FromResult(GridFixture.Ok($"<llsd><map><key>category_id</key><uuid>{created:D}</uuid></map></llsd>"));
             }));
 
@@ -70,8 +69,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var error = await Assert.ThrowsAsync<GridException>(() => client.Inventory.CopyLibraryFolderAsync(
-                    Guid.NewGuid(), Guid.NewGuid(), copySubfolders: true, token));
+                var error = await Assert.ThrowsAsync<GridException>(() => client.Inventory.CopyLibraryFolderAsync(Guid.NewGuid(), Guid.NewGuid(), copySubfolders: true, token));
                 Assert.Equal(GridErrorCode.CapabilityNotGranted, error.Code);
             }
             finally

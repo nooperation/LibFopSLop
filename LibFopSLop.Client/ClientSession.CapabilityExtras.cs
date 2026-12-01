@@ -63,8 +63,7 @@ namespace LibFopSLop.Client
                     continue;
                 }
 
-                products.Add(new CapabilityProductInfo(ReadScalarString(entry, "sku"), ReadScalarString(entry, "name"),
-                    ReadScalarString(entry, "description")));
+                products.Add(new CapabilityProductInfo(ReadScalarString(entry, "sku"), ReadScalarString(entry, "name"), ReadScalarString(entry, "description")));
             }
 
             return products;

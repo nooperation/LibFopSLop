@@ -37,8 +37,7 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>One DirClassifiedReply row; <see cref="ClassifiedFlags"/> uses the viewer's U8 classified flags.</summary>
-    public sealed record SimDirClassified(Guid ClassifiedId, string Name, byte ClassifiedFlags, uint CreationDate,
-        uint ExpirationDate, int PriceForListing, uint Status)
+    public sealed record SimDirClassified(Guid ClassifiedId, string Name, byte ClassifiedFlags, uint CreationDate, uint ExpirationDate, int PriceForListing, uint Status)
     {
         public override string ToString()
         {
@@ -120,8 +119,7 @@ namespace LibFopSLop.Protocol.Wire
         /// DirClassifiedQuery: the viewer's classifieds search (Zerocoded, Low 39). QueryFlags is one byte packed by
         /// <see cref="ClassifiedFlags.PackQuery"/>; Category is a U32 where zero means any category.
         /// </summary>
-        internal static byte[] DirClassifiedQuery(Guid agent, Guid session, Guid queryId, string queryText, uint queryFlags,
-            uint category, int queryStart)
+        internal static byte[] DirClassifiedQuery(Guid agent, Guid session, Guid queryId, string queryText, uint queryFlags, uint category, int queryStart)
         {
             ArgumentNullException.ThrowIfNull(queryText);
             var textSize = StringPayloadSize(queryText);
@@ -141,8 +139,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         /// <summary>DirClassifiedReply: QueryReplies and StatusData are variable blocks; rows pair with statuses by index.</summary>
-        internal static bool TryReadDirClassifiedReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
-            out IReadOnlyList<SimDirClassified> classifieds, out IReadOnlyList<uint> statuses)
+        internal static bool TryReadDirClassifiedReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId, out IReadOnlyList<SimDirClassified> classifieds, out IReadOnlyList<uint> statuses)
         {
             agentId = default;
             queryId = default;
@@ -227,8 +224,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadDirPeopleReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
-            out IReadOnlyList<SimDirPerson> people)
+        internal static bool TryReadDirPeopleReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId, out IReadOnlyList<SimDirPerson> people)
         {
             agentId = default;
             queryId = default;
@@ -272,8 +268,7 @@ namespace LibFopSLop.Protocol.Wire
         /// DirPlacesQuery: the viewer's place search (Zerocoded, Low 33) with a category byte and an unused SimName field; the
         /// viewer documents that region-name filtering is no longer supported and always sends an empty name.
         /// </summary>
-        internal static byte[] DirPlacesQuery(Guid agent, Guid session, Guid queryId, string queryText, uint queryFlags,
-            sbyte category, string simName, int queryStart)
+        internal static byte[] DirPlacesQuery(Guid agent, Guid session, Guid queryId, string queryText, uint queryFlags, sbyte category, string simName, int queryStart)
         {
             ArgumentNullException.ThrowIfNull(queryText);
             ArgumentNullException.ThrowIfNull(simName);
@@ -284,8 +279,7 @@ namespace LibFopSLop.Protocol.Wire
                 throw new ArgumentException("The place query text and region name must each fit in one byte length prefix.");
             }
 
-            var body = AgentBody(agent, session,
-                GuidSize + 1 + textSize + sizeof(uint) + sizeof(sbyte) + 1 + simSize + sizeof(int));
+            var body = AgentBody(agent, session, GuidSize + 1 + textSize + sizeof(uint) + sizeof(sbyte) + 1 + simSize + sizeof(int));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(queryId);
             writer.String8(queryText);
@@ -299,8 +293,7 @@ namespace LibFopSLop.Protocol.Wire
         /// <summary>
         /// DirPlacesReply: QueryData, QueryReplies and StatusData are all variable blocks, so rows pair with statuses by index.
         /// </summary>
-        internal static bool TryReadDirEventsReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
-            out IReadOnlyList<SimDirEvent> events, out IReadOnlyList<uint> statuses)
+        internal static bool TryReadDirEventsReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId, out IReadOnlyList<SimDirEvent> events, out IReadOnlyList<uint> statuses)
         {
             agentId = default;
             queryId = default;
@@ -363,8 +356,7 @@ namespace LibFopSLop.Protocol.Wire
             statuses = Array.AsReadOnly(readStatuses);
             return true;
         }
-        internal static bool TryReadDirPlacesReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
-            out IReadOnlyList<SimDirPlace> places, out IReadOnlyList<uint> statuses)
+        internal static bool TryReadDirPlacesReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId, out IReadOnlyList<SimDirPlace> places, out IReadOnlyList<uint> statuses)
         {
             agentId = default;
             queryId = default;
@@ -441,8 +433,7 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        internal static bool TryReadDirGroupsReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId,
-            out IReadOnlyList<SimDirGroup> groups)
+        internal static bool TryReadDirGroupsReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid queryId, out IReadOnlyList<SimDirGroup> groups)
         {
             agentId = default;
             queryId = default;

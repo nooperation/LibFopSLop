@@ -21,8 +21,7 @@ namespace LibFopSLop.Client
         {
             return _client.GetConnectedSession().GetMeshUploadPermissionAsync(cancellationToken);
         }
-        public Task<UploadedAsset> UploadTextureAsync(ReadOnlyMemory<byte> jpeg2000, string name, string description = "",
-            Guid? folderId = null, CancellationToken cancellationToken = default)
+        public Task<UploadedAsset> UploadTextureAsync(ReadOnlyMemory<byte> jpeg2000, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default)
         {
             return UploadAsync(new AssetUploadRequest(AssetUploadKind.Texture, jpeg2000)
             {
@@ -33,8 +32,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Uploads a sound asset, which the grid bills per the account's benefits and requires caller-encoded bytes.</summary>
-        public Task<UploadedAsset> UploadSoundAsync(ReadOnlyMemory<byte> sound, string name, string description = "",
-            Guid? folderId = null, CancellationToken cancellationToken = default)
+        public Task<UploadedAsset> UploadSoundAsync(ReadOnlyMemory<byte> sound, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default)
         {
             return UploadAsync(new AssetUploadRequest(AssetUploadKind.Sound, sound)
             {
@@ -45,8 +43,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Uploads an animation asset, which the grid bills per the account's benefits and requires the viewer's animation format.</summary>
-        public Task<UploadedAsset> UploadAnimationAsync(ReadOnlyMemory<byte> animation, string name, string description = "",
-            Guid? folderId = null, CancellationToken cancellationToken = default)
+        public Task<UploadedAsset> UploadAnimationAsync(ReadOnlyMemory<byte> animation, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default)
         {
             return UploadAsync(new AssetUploadRequest(AssetUploadKind.Animation, animation)
             {
@@ -89,8 +86,7 @@ namespace LibFopSLop.Client
             ReadOnlyMemory<byte> jpegBytes, double globalX, double globalY, double globalZ,
             CancellationToken cancellationToken = default)
         {
-            return _client.GetConnectedSession().SendPostcardAsync(toEmail, fromName, subject, message, jpegBytes,
-                globalX, globalY, globalZ, cancellationToken);
+            return _client.GetConnectedSession().SendPostcardAsync(toEmail, fromName, subject, message, jpegBytes, globalX, globalY, globalZ, cancellationToken);
         }
     }
 }

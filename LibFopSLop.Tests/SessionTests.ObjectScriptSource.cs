@@ -106,8 +106,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanModify));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
                 var reading = client.Objects.GetScriptSourceAsync(s_objectId, itemId, token);
                 if (modifiable == false)

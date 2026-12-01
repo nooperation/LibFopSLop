@@ -197,8 +197,7 @@ namespace LibFopSLop.Client
 
             try
             {
-                SendPacketFromActor(regionHandle, MessageId.DeclineFriendship,
-                    SimMessages.FriendshipResponse(login.Agent, login.Session, message.Conversation, null));
+                SendPacketFromActor(regionHandle, MessageId.DeclineFriendship, SimMessages.FriendshipResponse(login.Agent, login.Session, message.Conversation, null));
             }
             catch (ObjectException)
             {

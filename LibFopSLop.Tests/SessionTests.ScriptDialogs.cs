@@ -32,16 +32,13 @@ namespace LibFopSLop.Tests
                 Assert.DoesNotContain("Private fixture message", request.ToString());
                 if (textBox == false)
                 {
-                    Assert.Equal("ScriptDialogReplyKindMismatch",
-                        (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.SubmitTextAsync(request.Id, text, token))).Code);
-                    Assert.Equal("ScriptDialogButtonUnavailable",
-                        (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 11, token))).Code);
+                    Assert.Equal("ScriptDialogReplyKindMismatch", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.SubmitTextAsync(request.Id, text, token))).Code);
+                    Assert.Equal("ScriptDialogButtonUnavailable", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 11, token))).Code);
                     await client.Scripts.ReplyDialogAsync(request.Id, 1, token);
                 }
                 else
                 {
-                    Assert.Equal("ScriptDialogReplyKindMismatch",
-                        (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 0, token))).Code);
+                    Assert.Equal("ScriptDialogReplyKindMismatch", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 0, token))).Code);
                     await client.Scripts.SubmitTextAsync(request.Id, text, token);
                 }
 
@@ -57,8 +54,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(text, Encoding.UTF8.GetString(answer.Body.AsSpan(57, answer.Body[56] - 1)));
                 Assert.Equal(0, answer.Body[^1]);
                 Assert.Empty(client.Scripts.PendingDialogs);
-                Assert.Equal("ScriptDialogRequestUnavailable",
-                    (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.DismissDialogAsync(request.Id, token))).Code);
+                Assert.Equal("ScriptDialogRequestUnavailable", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.DismissDialogAsync(request.Id, token))).Code);
             }
             finally
             {
@@ -99,8 +95,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(dialogObject, new Guid(dialogReply.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ScriptDialogReply, TimeSpan.FromMilliseconds(300), token));
 
-                grid.Neighbor.Send(MessageId.ScriptQuestion, 103,
-                    ScriptQuestionBody(questionObject, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ScriptQuestion, 103, ScriptQuestionBody(questionObject, itemId, ScriptPermissions.TriggerAnimation), PacketFlags.Reliable);
                 var question = (await ExpectEventAsync<ScriptPermissionRequestEvent>(questionReader, item => item.Request.ObjectId == questionObject)).Request;
                 Assert.Equal(NeighborHandle, question.SenderRegionHandle);
                 await client.Scripts.AnswerPermissionsAsync(question.Id, ScriptPermissions.TriggerAnimation, token);
@@ -191,8 +186,7 @@ namespace LibFopSLop.Tests
                 Assert.Contains(client.Chat.AppliedServerMutes, entry => entry.Id == objectId && entry.Type == ObjectMuteType.Object);
 
                 // Muting sends no ScriptDialogReply; answering afterwards is refused as muted.
-                Assert.Equal("ScriptDialogMuted",
-                    (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 0, token))).Code);
+                Assert.Equal("ScriptDialogMuted", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 0, token))).Code);
             }
             finally
             {

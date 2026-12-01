@@ -39,8 +39,7 @@ namespace LibFopSLop.Tests
                     poll = await grid.Polls.Reader.ReadAsync(token);
                 }
 
-                var exhausted = await ExpectEventAsync<EventQueueDiagnosticEvent>(reader,
-                    item => item.Code == "EventQueueFailed");
+                var exhausted = await ExpectEventAsync<EventQueueDiagnosticEvent>(reader, item => item.Code == "EventQueueFailed");
                 Assert.Equal("EventQueueFailed", exhausted.Code);
                 await grid.Simulator.ExpectAsync(MessageId.LogoutRequest, token);
                 grid.Simulator.Send(MessageId.LogoutReply, 120, LogoutBody());

@@ -63,8 +63,7 @@ namespace LibFopSLop.Tests
             var empty = new InventoryAssetTransfer(GridFixture.Agent, parameters, 100);
             empty.Receive(TransferFixture.Info(empty.Id, 0, parameters));
             empty.Receive(TransferFixture.Data(empty.Id, 0, 1, ""));
-            Assert.Equal("InventoryAssetTransferNoData",
-                (await Assert.ThrowsAsync<InventoryAssetTransferException>(() => empty.Completion)).Code);
+            Assert.Equal("InventoryAssetTransferNoData", (await Assert.ThrowsAsync<InventoryAssetTransferException>(() => empty.Completion)).Code);
         }
 
         [Fact]
@@ -84,8 +83,14 @@ namespace LibFopSLop.Tests
 
     internal static class TransferFixture
     {
-        internal static SimInventoryAssetParameters Parameters { get; } = new(GridFixture.Agent, GridFixture.Session, GridFixture.Agent, Guid.Parse("12345678-1234-5678-1234-123456789abc"),
-            Guid.Parse("12340000-0000-0000-0000-000000000001"), Guid.Parse("12340000-0000-0000-0000-000000000002"), 10);
+        internal static SimInventoryAssetParameters Parameters { get; } = new(
+            GridFixture.Agent,
+            GridFixture.Session,
+            GridFixture.Agent,
+            Guid.Parse("12345678-1234-5678-1234-123456789abc"),
+            Guid.Parse("12340000-0000-0000-0000-000000000001"),
+            Guid.Parse("12340000-0000-0000-0000-000000000002"),
+            10);
 
         internal static Packet Info(Guid id, int size, SimInventoryAssetParameters parameters, int status = 0, int targetType = 0)
         {

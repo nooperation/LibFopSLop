@@ -10,8 +10,7 @@ namespace LibFopSLop.Client
     /// ScriptTeleportRequest: a script offered a destination through <c>llMapDestination</c>/<c>llTeleportAgent</c>.
     /// The viewer only opens its map with a beacon; a client decides for itself whether to follow it.
     /// </summary>
-    public sealed record ScriptTeleportRequestedEvent(string ObjectName, string SimName,
-        System.Numerics.Vector3 Position, System.Numerics.Vector3 LookAt, uint Flags) : ClientEvent;
+    public sealed record ScriptTeleportRequestedEvent(string ObjectName, string SimName, System.Numerics.Vector3 Position, System.Numerics.Vector3 LookAt, uint Flags) : ClientEvent;
 
     internal sealed partial class ClientSession
     {
@@ -31,8 +30,7 @@ namespace LibFopSLop.Client
                 case MessageId.ScriptTeleportRequest:
                     if (SimMessages.TryReadScriptTeleportRequest(packet.Body, out var request) == true)
                     {
-                        _events.TryWrite(new ScriptTeleportRequestedEvent(request.ObjectName, request.SimName,
-                            request.Position, request.LookAt, request.Flags));
+                        _events.TryWrite(new ScriptTeleportRequestedEvent(request.ObjectName, request.SimName, request.Position, request.LookAt, request.Flags));
                     }
 
                     break;

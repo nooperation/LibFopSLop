@@ -88,8 +88,7 @@ namespace LibFopSLop.Protocol.Wire
         /// Builds RezMultipleAttachmentsFromInv packets with four ObjectData rows each, matching the viewer.
         /// HeaderData.TotalObjects is the whole compound count in every packet, not the packet's row count.
         /// </summary>
-        internal static IReadOnlyList<byte[]> AttachInventoryObjects(Guid agent, Guid session, Guid compound,
-            IReadOnlyList<InventoryAttachment> items)
+        internal static IReadOnlyList<byte[]> AttachInventoryObjects(Guid agent, Guid session, Guid compound, IReadOnlyList<InventoryAttachment> items)
         {
             ArgumentNullException.ThrowIfNull(items);
             if (items.Count == 0)
@@ -101,15 +100,13 @@ namespace LibFopSLop.Protocol.Wire
             var packets = new List<byte[]>((items.Count + ObjectsPerPacket - 1) / ObjectsPerPacket);
             for (var start = 0; start < items.Count; start += ObjectsPerPacket)
             {
-                packets.Add(BuildAttachments(agent, session, compound, checked((byte)items.Count),
-                    items.Skip(start).Take(ObjectsPerPacket).ToArray()));
+                packets.Add(BuildAttachments(agent, session, compound, checked((byte)items.Count), items.Skip(start).Take(ObjectsPerPacket).ToArray()));
             }
 
             return packets;
         }
 
-        private static byte[] BuildAttachments(Guid agent, Guid session, Guid compound, byte totalObjects,
-            IReadOnlyList<InventoryAttachment> items)
+        private static byte[] BuildAttachments(Guid agent, Guid session, Guid compound, byte totalObjects, IReadOnlyList<InventoryAttachment> items)
         {
             const int headerSize = GuidSize + 2 * sizeof(byte);
             const int objectRowSize = 2 * GuidSize + sizeof(byte) + 4 * sizeof(uint) + 2 * (sizeof(byte) + 1);

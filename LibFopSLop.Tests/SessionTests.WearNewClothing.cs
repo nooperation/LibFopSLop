@@ -24,32 +24,27 @@ namespace LibFopSLop.Tests
                 var foreign = Guid.NewGuid();
 
                 client.Objects.RequestWearNewClothingOnNextInventoryUpdate();
-                grid.Simulator.Send(MessageId.BulkUpdateInventory, 110,
-                    InventoryCopyCallback(0, bulk: true, first, 18, transaction));
+                grid.Simulator.Send(MessageId.BulkUpdateInventory, 110, InventoryCopyCallback(0, bulk: true, first, 18, transaction));
                 var firstEvent = await ExpectEventAsync<WearNewClothingArrivedEvent>(reader, item => item.ItemIds.Contains(first));
                 Assert.Equal(new[] { first }, firstEvent.ItemIds);
 
                 // Another packet in the same purchase transaction still wears its wearable.
-                grid.Simulator.Send(MessageId.BulkUpdateInventory, 111,
-                    InventoryCopyCallback(0, bulk: true, second, 18, transaction));
+                grid.Simulator.Send(MessageId.BulkUpdateInventory, 111, InventoryCopyCallback(0, bulk: true, second, 18, transaction));
                 var secondEvent = await ExpectEventAsync<WearNewClothingArrivedEvent>(reader, item => item.ItemIds.Contains(second));
                 Assert.Equal(new[] { second }, secondEvent.ItemIds);
 
                 // A different transaction and a non-wearable row do nothing.
                 await AssertNoWearEventAsync(client, () =>
                 {
-                    grid.Simulator.Send(MessageId.BulkUpdateInventory, 112,
-                        InventoryCopyCallback(0, bulk: true, foreign, 18, otherTransaction));
-                    grid.Simulator.Send(MessageId.BulkUpdateInventory, 113,
-                        InventoryCopyCallback(0, bulk: true, foreign, 0, transaction));
+                    grid.Simulator.Send(MessageId.BulkUpdateInventory, 112, InventoryCopyCallback(0, bulk: true, foreign, 18, otherTransaction));
+                    grid.Simulator.Send(MessageId.BulkUpdateInventory, 113, InventoryCopyCallback(0, bulk: true, foreign, 0, transaction));
                 }, token);
 
                 // Re-arming records the next transaction even when it arrives alongside other rows.
                 var nextTransaction = Guid.NewGuid();
                 var third = Guid.NewGuid();
                 client.Objects.RequestWearNewClothingOnNextInventoryUpdate();
-                grid.Simulator.Send(MessageId.BulkUpdateInventory, 114,
-                    InventoryCopyCallback(0, bulk: true, third, 18, nextTransaction));
+                grid.Simulator.Send(MessageId.BulkUpdateInventory, 114, InventoryCopyCallback(0, bulk: true, third, 18, nextTransaction));
                 var thirdEvent = await ExpectEventAsync<WearNewClothingArrivedEvent>(reader, item => item.ItemIds.Contains(third));
                 Assert.Equal(new[] { third }, thirdEvent.ItemIds);
             }
@@ -75,18 +70,15 @@ namespace LibFopSLop.Tests
                 var wearable = Guid.NewGuid();
                 client.Objects.RequestWearNewClothingOnNextInventoryUpdate();
                 await AssertNoWearEventAsync(client, () =>
-                    grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 120,
-                        InventoryCopyCallback(0, bulk: false, nonWearable, 0)), token);
+                    grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 120, InventoryCopyCallback(0, bulk: false, nonWearable, 0)), token);
 
                 // The flag is only consumed by a single update that actually contains a wearable.
-                grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 121,
-                    InventoryCopyCallback(0, bulk: false, wearable, 18));
+                grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 121, InventoryCopyCallback(0, bulk: false, wearable, 18));
                 var arrived = await ExpectEventAsync<WearNewClothingArrivedEvent>(reader, item => item.ItemIds.Contains(wearable));
                 Assert.Equal(new[] { wearable }, arrived.ItemIds);
 
                 await AssertNoWearEventAsync(client, () =>
-                    grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 122,
-                        InventoryCopyCallback(0, bulk: false, Guid.NewGuid(), 18)), token);
+                    grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 122, InventoryCopyCallback(0, bulk: false, Guid.NewGuid(), 18)), token);
             }
             finally
             {

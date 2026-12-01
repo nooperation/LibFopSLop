@@ -1,8 +1,7 @@
 namespace LibFopSLop.Protocol.Http
 {
     /// <summary>The six click counters SearchStatRequest returns (llpanelclassified.cpp:207-217).</summary>
-    public sealed record ClassifiedStats(int TeleportClicks, int MapClicks, int ProfileClicks,
-        int SearchTeleportClicks, int SearchMapClicks, int SearchProfileClicks);
+    public sealed record ClassifiedStats(int TeleportClicks, int MapClicks, int ProfileClicks, int SearchTeleportClicks, int SearchMapClicks, int SearchProfileClicks);
 
     public sealed partial class GridHttp
     {
@@ -25,16 +24,28 @@ namespace LibFopSLop.Protocol.Http
                 throw InvalidCapability(response.Status);
             }
 
-            return new ClassifiedStats(Integer(map, "teleport_clicks"), Integer(map, "map_clicks"), Integer(map, "profile_clicks"),
-                Integer(map, "search_teleport_clicks"), Integer(map, "search_map_clicks"), Integer(map, "search_profile_clicks"));
+            return new ClassifiedStats(
+                Integer(map, "teleport_clicks"),
+                Integer(map, "map_clicks"),
+                Integer(map, "profile_clicks"),
+                Integer(map, "search_teleport_clicks"),
+                Integer(map, "search_map_clicks"),
+                Integer(map, "search_profile_clicks"));
         }
 
         /// <summary>
         /// Reports a classified click through SearchStatTracking. Type is "teleport", "map" or "profile"
         /// (llpanelclassified.cpp:537-548).
         /// </summary>
-        public async Task TrackClassifiedClickAsync(RegionCapabilities grants, string type, bool fromSearch, Guid classifiedId,
-            Guid parcelId, (double X, double Y, double Z) destination, string regionName, CancellationToken token)
+        public async Task TrackClassifiedClickAsync(
+            RegionCapabilities grants,
+            string type,
+            bool fromSearch,
+            Guid classifiedId,
+            Guid parcelId,
+            (double X, double Y, double Z) destination,
+            string regionName,
+            CancellationToken token)
         {
             if (type is not ("teleport" or "map" or "profile"))
             {

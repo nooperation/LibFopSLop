@@ -13,8 +13,7 @@ namespace LibFopSLop.Tests
         public void InstantMessageMetadataRoundTrips()
         {
             var metadata = NoticeMetadata("TestNotice", "hello");
-            var message = new SimInstantMessage(Guid.NewGuid(), GridFixture.Agent, Guid.NewGuid(), InstantDialog.Direct,
-                "Peer", "Hello", false);
+            var message = new SimInstantMessage(Guid.NewGuid(), GridFixture.Agent, Guid.NewGuid(), InstantDialog.Direct, "Peer", "Hello", false);
             var raw = SimMessages.InstantMessage(message.Sender, Guid.Empty, message, [], metadata);
             Assert.True(PacketCodec.TryDecode(PacketCodec.Encode(MessageId.ImprovedInstantMessage, 1, raw), out var packet));
             Assert.Equal(raw, packet.Body);
@@ -47,9 +46,7 @@ namespace LibFopSLop.Tests
 
                 // ImprovedInstantMessage MetaData is binary LLSD; the viewer exposes notice.id and notice.data.
                 var direct = new SimInstantMessage(sender, GridFixture.Agent, conversation, InstantDialog.Direct, "Peer", "Hello", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 120,
-                    SimMessages.InstantMessage(sender, Guid.Empty, direct, [], NoticeMetadata("TestNotice", "hello")),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 120, SimMessages.InstantMessage(sender, Guid.Empty, direct, [], NoticeMetadata("TestNotice", "hello")), PacketFlags.Reliable);
                 var received = await ExpectEventAsync<InstantMessageReceivedEvent>(messageReader, item => item.SenderId == sender);
                 var metadata = Assert.IsType<LlsdXml.Map>(received.Metadata);
                 Assert.True(metadata.Entries.ContainsKey("notice"));
@@ -60,8 +57,7 @@ namespace LibFopSLop.Tests
                 // Object IMs carry a NUL-terminated slurl bucket; the viewer stops at the first NUL.
                 var objectMessage = new SimInstantMessage(sender, GridFixture.Agent, objectId, InstantDialog.ObjectMessage, "Object", "Touched", false);
                 var bucket = Encoding.UTF8.GetBytes("secondlife://Fixture/1/2/3\0ignored");
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 121,
-                    SimMessages.InstantMessage(sender, Guid.Empty, objectMessage, bucket), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 121, SimMessages.InstantMessage(sender, Guid.Empty, objectMessage, bucket), PacketFlags.Reliable);
                 var observed = await ExpectEventAsync<ObjectInstantMessageEvent>(objectReader, item => item.ObjectId == objectId);
                 Assert.Equal("secondlife://Fixture/1/2/3", observed.Slurl);
                 Assert.False(observed.IsAlert);
@@ -87,8 +83,13 @@ namespace LibFopSLop.Tests
 
                 // An offline presence notification primes the status consumed when the friendship forms.
                 grid.Simulator.Send(MessageId.OfflineNotification, 130, PresenceBody(friend), PacketFlags.Reliable);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 131, SimMessages.InstantMessage(friend, Guid.Empty,
-                    new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted, "Friend", "", false)),
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    131,
+                    SimMessages.InstantMessage(
+                        friend,
+                        Guid.Empty,
+                        new SimInstantMessage(friend, GridFixture.Agent, Guid.NewGuid(), InstantDialog.FriendshipAccepted, "Friend", "", false)),
                     PacketFlags.Reliable);
                 await WaitForAsync(() => client.Friends.Buddies.Any(buddy => buddy.AgentId == friend), token);
                 Assert.False(Assert.Single(client.Friends.Buddies, buddy => buddy.AgentId == friend).Online);
@@ -122,8 +123,15 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
 
                 var godlike = new SimInstantMessage(sender, GridFixture.Agent, lure, InstantDialog.GodlikeTeleportOffer, "God", "Come here", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 122, SimMessages.InstantMessage(sender, Guid.Empty, godlike,
-                    Encoding.UTF8.GetBytes("1024|2048|10|20|30|1|2|3|PG")), PacketFlags.Reliable);
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    122,
+                    SimMessages.InstantMessage(
+                        sender,
+                        Guid.Empty,
+                        godlike,
+                        Encoding.UTF8.GetBytes("1024|2048|10|20|30|1|2|3|PG")),
+                    PacketFlags.Reliable);
                 var offer = await ExpectEventAsync<TeleportMessageEvent>(offerReader, item => item.Godlike);
                 Assert.Equal(lure, offer.TransactionId);
                 Assert.Equal(((ulong)1024 << 32) | 2048, offer.RegionHandle);
@@ -136,8 +144,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(GridFixture.Agent, new Guid(request.Body.AsSpan(0, 16), bigEndian: true));
                 Assert.Equal(GridFixture.Session, new Guid(request.Body.AsSpan(16, 16), bigEndian: true));
                 Assert.Equal(lure, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
-                Assert.Equal(TeleportFlags.ViaGodlikeLure | TeleportFlags.DisableCancel,
-                    BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(48, 4)));
+                Assert.Equal(TeleportFlags.ViaGodlikeLure | TeleportFlags.DisableCancel, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(48, 4)));
             }
             finally
             {
@@ -162,22 +169,27 @@ namespace LibFopSLop.Tests
 
                 // An empty agent_access_max is the viewer's teen account: mature and adult destinations are blocked.
                 var godlike = new SimInstantMessage(sender, GridFixture.Agent, lure, InstantDialog.GodlikeTeleportOffer, "God", "Come here", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 123, SimMessages.InstantMessage(sender, Guid.Empty, godlike,
-                    Encoding.UTF8.GetBytes("1024|2048|10|20|30|1|2|3|M")), PacketFlags.Reliable);
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    123,
+                    SimMessages.InstantMessage(
+                        sender,
+                        Guid.Empty,
+                        godlike,
+                        Encoding.UTF8.GetBytes("1024|2048|10|20|30|1|2|3|M")),
+                    PacketFlags.Reliable);
                 var denied = await ExpectEventAsync<TeleportLureBlockedEvent>(blockedReader, item => item.TransactionId == lure);
                 Assert.Equal(((ulong)1024 << 32) | 2048, denied.RegionHandle);
                 Assert.Equal((byte)21, denied.RegionAccess);
 
                 var notice = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(notice.Body, out var noticeMessage, out _));
-                Assert.Equal((GridFixture.Agent, sender, lure, InstantDialog.Direct),
-                    (noticeMessage.Sender, noticeMessage.Recipient, noticeMessage.Conversation, noticeMessage.Dialog));
+                Assert.Equal((GridFixture.Agent, sender, lure, InstantDialog.Direct), (noticeMessage.Sender, noticeMessage.Recipient, noticeMessage.Conversation, noticeMessage.Dialog));
                 Assert.Equal("The Resident cannot visit this region.", noticeMessage.Text);
 
                 var decline = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(decline.Body, out var declineMessage, out _));
-                Assert.Equal((GridFixture.Agent, sender, lure, InstantDialog.TeleportDeclined),
-                    (declineMessage.Sender, declineMessage.Recipient, declineMessage.Conversation, declineMessage.Dialog));
+                Assert.Equal((GridFixture.Agent, sender, lure, InstantDialog.TeleportDeclined), (declineMessage.Sender, declineMessage.Recipient, declineMessage.Conversation, declineMessage.Dialog));
                 Assert.Equal(string.Empty, declineMessage.Text);
             }
             finally
@@ -192,8 +204,17 @@ namespace LibFopSLop.Tests
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator,
-                GridFixture.RegionHandle, GridFixture.Seed) { AgentAccessMax = "A", AgentRegionAccess = "M" };
+            var login = new LoginData(
+                GridFixture.Agent,
+                GridFixture.Session,
+                GridFixture.CircuitCode,
+                GridFixture.Simulator,
+                GridFixture.RegionHandle,
+                GridFixture.Seed)
+            {
+                AgentAccessMax = "A",
+                AgentRegionAccess = "M"
+            };
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
             using var offers = client.Subscribe<TeleportMessageEvent>();
             await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -204,8 +225,15 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
 
                 var godlike = new SimInstantMessage(sender, GridFixture.Agent, lure, InstantDialog.GodlikeTeleportOffer, "God", "Come here", false);
-                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 124, SimMessages.InstantMessage(sender, Guid.Empty, godlike,
-                    Encoding.UTF8.GetBytes("1024|2048|10|20|30|1|2|3|A")), PacketFlags.Reliable);
+                grid.Simulator.Send(
+                    MessageId.ImprovedInstantMessage,
+                    124,
+                    SimMessages.InstantMessage(
+                        sender,
+                        Guid.Empty,
+                        godlike,
+                        Encoding.UTF8.GetBytes("1024|2048|10|20|30|1|2|3|A")),
+                    PacketFlags.Reliable);
                 var offer = await ExpectEventAsync<TeleportMessageEvent>(offerReader, item => item.Godlike);
                 Assert.True(offer.RequiresMaturityIncrease);
                 Assert.Equal((byte)42, offer.RegionAccess);

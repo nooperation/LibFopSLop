@@ -9,8 +9,7 @@ namespace LibFopSLop.Client
     public sealed record HomeLocationUpdatedEvent(HomeLocationState Home) : ClientEvent;
 
     /// <summary>Published after the AgentPreferences default object permission masks are accepted.</summary>
-    public sealed record DefaultObjectPermissionsUpdatedEvent(ObjectPermissionBits Group, ObjectPermissionBits Everyone,
-        ObjectPermissionBits NextOwner) : ClientEvent;
+    public sealed record DefaultObjectPermissionsUpdatedEvent(ObjectPermissionBits Group, ObjectPermissionBits Everyone, ObjectPermissionBits NextOwner) : ClientEvent;
 
     internal sealed partial class ClientSession
     {
@@ -72,7 +71,8 @@ namespace LibFopSLop.Client
             }
 
             var defaults = _defaultObjectPermissions;
-            var preferences = new AgentPreferences(_hoverHeight,
+            var preferences = new AgentPreferences(
+                _hoverHeight,
                 defaults?.Group ?? AgentPreferences.ViewerDefaults.DefaultGroup,
                 defaults?.Everyone ?? AgentPreferences.ViewerDefaults.DefaultEveryone,
                 defaults?.NextOwner ?? AgentPreferences.ViewerDefaults.DefaultNextOwner);
@@ -91,8 +91,7 @@ namespace LibFopSLop.Client
         /// Posts the viewer default object permission masks to AgentPreferences. LLFloaterPermsDefault retries any HTTP
         /// failure five times, five seconds apart; the same budget is applied here through the session clock.
         /// </summary>
-        public async Task SetDefaultObjectPermissionsAsync(ObjectPermissionBits group, ObjectPermissionBits everyone,
-            ObjectPermissionBits nextOwner, CancellationToken token)
+        public async Task SetDefaultObjectPermissionsAsync(ObjectPermissionBits group, ObjectPermissionBits everyone, ObjectPermissionBits nextOwner, CancellationToken token)
         {
             // getGroupPerms adds PERM_MOVE when sharing is enabled and getNextOwnerPerms always starts with PERM_MOVE
             // (llfloaterperms.cpp:61-95).

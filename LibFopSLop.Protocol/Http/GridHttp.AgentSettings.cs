@@ -54,8 +54,7 @@ namespace LibFopSLop.Protocol.Http
         /// posts <c>LocationId</c> 1 (home), the region-local position and the look-at axis, and treats a string
         /// <c>success</c> of "true" as acceptance; the server also echoes a chat alert.
         /// </summary>
-        public async Task<bool> SetHomeLocationAsync(RegionCapabilities grants, System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt,
-            CancellationToken token)
+        public async Task<bool> SetHomeLocationAsync(RegionCapabilities grants, System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt, CancellationToken token)
         {
             var reply = await SetHomeLocationDetailedAsync(grants, position, lookAt, token).ConfigureAwait(false);
             return reply.Success && reply.Position is not null;
@@ -64,8 +63,7 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>
         /// The viewer requires both success and the echoed HomeLocation.LocationPos before applying the new home.
         /// </summary>
-        public async Task<HomeLocationReply> SetHomeLocationDetailedAsync(RegionCapabilities grants, System.Numerics.Vector3 position,
-            System.Numerics.Vector3 lookAt, CancellationToken token)
+        public async Task<HomeLocationReply> SetHomeLocationDetailedAsync(RegionCapabilities grants, System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt, CancellationToken token)
         {
             var body = Body(new Dictionary<string, LlsdXml.Value>
             {

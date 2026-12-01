@@ -27,8 +27,7 @@ namespace LibFopSLop.Client
         {
             if (value is not LlsdXml.Map map)
             {
-                return new InventoryAisDelta(Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(),
-                    new Dictionary<Guid, int>());
+                return new InventoryAisDelta(Array.Empty<Guid>(), Array.Empty<Guid>(), Array.Empty<Guid>(), new Dictionary<Guid, int>());
             }
 
             // The viewer merges categories, category items, ordinary removals and broken links into one deleted set.
@@ -51,8 +50,7 @@ namespace LibFopSLop.Client
                 }
             }
 
-            return new InventoryAisDelta(removed.AsReadOnly(), ReadIds(map, "_created_items"),
-                ReadIds(map, "_created_categories"), versions);
+            return new InventoryAisDelta(removed.AsReadOnly(), ReadIds(map, "_created_items"), ReadIds(map, "_created_categories"), versions);
         }
 
         private static IReadOnlyList<Guid> ReadIds(LlsdXml.Map map, string key)

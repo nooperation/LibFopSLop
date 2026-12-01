@@ -68,8 +68,7 @@ namespace LibFopSLop.Tests
             {
                 Assert.Equal(HttpMethod.Put, request.Method);
                 Assert.Equal("application/llsd+xml", request.Content!.Headers.ContentType?.MediaType);
-                posted = Assert.IsType<LlsdXml.Map>(
-                    ReadZipped(XElement.Parse(await request.Content.ReadAsStringAsync(ct))));
+                posted = Assert.IsType<LlsdXml.Map>(ReadZipped(XElement.Parse(await request.Content.ReadAsStringAsync(ct))));
                 return GridFixture.Ok("<llsd><map/></llsd>");
             };
             await using var client = grid.CreateClient(enableDisplayNames: false);
@@ -100,11 +99,9 @@ namespace LibFopSLop.Tests
                 await Assert.ThrowsAsync<ArgumentException>(() =>
                     client.Objects.SetLegacyFaceMaterialsAsync([], token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-                    client.Objects.SetLegacyFaceMaterialsAsync(
-                        [new LegacyFaceMaterialUpdate(0, 0, LegacyMaterial.Default)], token));
+                    client.Objects.SetLegacyFaceMaterialsAsync([new LegacyFaceMaterialUpdate(0, 0, LegacyMaterial.Default)], token));
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-                    client.Objects.SetLegacyFaceMaterialsAsync(
-                        [new LegacyFaceMaterialUpdate(1, 300, LegacyMaterial.Default)], token));
+                    client.Objects.SetLegacyFaceMaterialsAsync([new LegacyFaceMaterialUpdate(1, 300, LegacyMaterial.Default)], token));
             }
             finally
             {
@@ -138,7 +135,8 @@ namespace LibFopSLop.Tests
             Assert.Equal(0.5f, material.NormalOffsetX);
             Assert.Equal(1f, material.NormalRepeatX);
             Assert.Equal(s_legacySpecularMap, material.SpecularMap);
-            Assert.Equal((10, 20, 30, 40, 51, 2, 1, 5),
+            Assert.Equal(
+                (10, 20, 30, 40, 51, 2, 1, 5),
                 (material.SpecularRed, material.SpecularGreen, material.SpecularBlue, material.SpecularAlpha,
                     material.SpecularExponent, material.EnvironmentIntensity, material.DiffuseAlphaMode,
                     material.AlphaMaskCutoff));

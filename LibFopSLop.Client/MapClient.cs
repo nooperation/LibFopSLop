@@ -54,18 +54,15 @@ namespace LibFopSLop.Client
         /// Requests one map layer (telehubs, events, land for sale, classifieds or agent locations). The region handle only
         /// matters for <see cref="MapItemType.AgentLocations"/>; the viewer documents the other layers as grid-wide queries.
         /// </summary>
-        public async Task<IReadOnlyList<MapItem>> GetItemsAsync(ulong regionHandle, uint itemType,
-            CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyList<MapItem>> GetItemsAsync(ulong regionHandle, uint itemType, CancellationToken cancellationToken = default)
         {
             var rows = await _client.GetConnectedSession().RequestMapItemsAsync(regionHandle, itemType, cancellationToken).ConfigureAwait(false);
             return rows.Select(row => new MapItem(row.X, row.Y, row.Id, row.Extra, row.Extra2, row.Name)).ToArray();
         }
         /// <summary>Loads a world-map rectangle in region-width grid units through MapBlockRequest.</summary>
-        public Task<IReadOnlyList<MapRegion>> GetRegionsAsync(ushort minX, ushort minY, ushort maxX, ushort maxY,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<MapRegion>> GetRegionsAsync(ushort minX, ushort minY, ushort maxX, ushort maxY, CancellationToken cancellationToken = default)
         {
-            return _client.GetConnectedSession().GetMapBlockAsync(minX, minY, maxX, maxY,
-                () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+            return _client.GetConnectedSession().GetMapBlockAsync(minX, minY, maxX, maxY, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
         }
 
         /// <summary>
@@ -74,8 +71,7 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<MapRegion?> GetRegionByHandleAsync(ulong regionHandle, CancellationToken cancellationToken = default)
         {
-            return _client.GetConnectedSession().GetMapRegionByHandleAsync(regionHandle,
-                () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+            return _client.GetConnectedSession().GetMapRegionByHandleAsync(regionHandle, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
         }
 
         /// <summary>Latest coarse map-avatar picture; it excludes you and your tracked target, and is empty until the first update.</summary>

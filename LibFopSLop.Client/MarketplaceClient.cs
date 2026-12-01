@@ -31,43 +31,41 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>GET /listing/{id}.</summary>
-        public Task<IReadOnlyList<MarketplaceListing>> GetListingAsync(int listingId,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<MarketplaceListing>> GetListingAsync(int listingId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(listingId);
             return Session.GetMarketplaceListingAsync(listingId, cancellationToken);
         }
 
         /// <summary>POST /listings with the folder name and its inventory association.</summary>
-        public Task<IReadOnlyList<MarketplaceListing>> CreateListingAsync(string name, Guid listingFolderId,
-            Guid versionFolderId, int countOnHand, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<MarketplaceListing>> CreateListingAsync(string name, Guid listingFolderId, Guid versionFolderId, int countOnHand, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(name);
-            return Session.CreateMarketplaceListingAsync(name, listingFolderId, versionFolderId, countOnHand,
-                cancellationToken);
+            return Session.CreateMarketplaceListingAsync(name, listingFolderId, versionFolderId, countOnHand, cancellationToken);
         }
 
         /// <summary>PUT /listing/{id} with the activation state and inventory association.</summary>
-        public Task<IReadOnlyList<MarketplaceListing>> UpdateListingAsync(int listingId, Guid listingFolderId,
-            Guid versionFolderId, bool isListed, int countOnHand, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<MarketplaceListing>> UpdateListingAsync(
+            int listingId,
+            Guid listingFolderId,
+            Guid versionFolderId,
+            bool isListed,
+            int countOnHand,
+            CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(listingId);
-            return Session.UpdateMarketplaceListingAsync(listingId, listingFolderId, versionFolderId, isListed,
-                countOnHand, cancellationToken);
+            return Session.UpdateMarketplaceListingAsync(listingId, listingFolderId, versionFolderId, isListed, countOnHand, cancellationToken);
         }
 
         /// <summary>PUT /associate_inventory/{id}; the body carries the folders but no stock count.</summary>
-        public Task<IReadOnlyList<MarketplaceListing>> AssociateInventoryAsync(int listingId, Guid listingFolderId,
-            Guid versionFolderId, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<MarketplaceListing>> AssociateInventoryAsync(int listingId, Guid listingFolderId, Guid versionFolderId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(listingId);
-            return Session.AssociateMarketplaceInventoryAsync(listingId, listingFolderId, versionFolderId,
-                cancellationToken);
+            return Session.AssociateMarketplaceInventoryAsync(listingId, listingFolderId, versionFolderId, cancellationToken);
         }
 
         /// <summary>DELETE /listing/{id}; the reply lists the deleted listings.</summary>
-        public Task<IReadOnlyList<MarketplaceListing>> DeleteListingAsync(int listingId,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<MarketplaceListing>> DeleteListingAsync(int listingId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(listingId);
             return Session.DeleteMarketplaceListingAsync(listingId, cancellationToken);

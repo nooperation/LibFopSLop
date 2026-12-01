@@ -23,15 +23,7 @@ namespace LibFopSLop.Client
         UseGameControls = 1 << 20,
     }
 
-    public sealed record ScriptPermissionRequest(
-        Guid Id,
-        Guid ObjectId,
-        Guid ItemId,
-        string ObjectName,
-        string OwnerName,
-        ScriptPermissions Requested,
-        Guid ExperienceId,
-        DateTimeOffset ExpiresAt)
+    public sealed record ScriptPermissionRequest(Guid Id, Guid ObjectId, Guid ItemId, string ObjectName, string OwnerName, ScriptPermissions Requested, Guid ExperienceId, DateTimeOffset ExpiresAt)
     {
         /// <summary>
         /// The region whose circuit delivered the prompt. The viewer replies to the sender host, which can be a
@@ -218,8 +210,7 @@ namespace LibFopSLop.Client
         /// Answers a permission prompt and then applies the viewer's optional Mute/BlockExperience follow-ups. The mute is
         /// written to the grid mute list as an object mute; BlockExperience writes the experience preference "Block".
         /// </summary>
-        public async Task AnswerPermissionsAsync(Guid requestId, ScriptPermissions permissions,
-            ScriptPermissionAnswerOptions options, CancellationToken cancellationToken = default)
+        public async Task AnswerPermissionsAsync(Guid requestId, ScriptPermissions permissions, ScriptPermissionAnswerOptions options, CancellationToken cancellationToken = default)
         {
             if (requestId == Guid.Empty)
             {
@@ -241,8 +232,7 @@ namespace LibFopSLop.Client
                 }
                 if (options.MuteObject == true)
                 {
-                    await _client.Chat.AddServerMuteAsync(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0,
-                        cancellationToken).ConfigureAwait(false);
+                    await _client.Chat.AddServerMuteAsync(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0, cancellationToken).ConfigureAwait(false);
                 }
                 if (options.BlockExperience == true && request.ExperienceId != Guid.Empty)
                 {

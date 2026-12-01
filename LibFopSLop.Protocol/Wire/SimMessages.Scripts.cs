@@ -41,8 +41,18 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] RezScript(Guid agent, Guid session, Guid objectId, Guid groupId, uint localId, string name,
-            string description, bool enabled, int creationDate, int subtype = 0, Guid templateItemId = default)
+        internal static byte[] RezScript(
+            Guid agent,
+            Guid session,
+            Guid objectId,
+            Guid groupId,
+            uint localId,
+            string name,
+            string description,
+            bool enabled,
+            int creationDate,
+            int subtype = 0,
+            Guid templateItemId = default)
         {
             const uint AllPermissions = 0x7fffffff;
             const uint NextOwnerPermissions = (1u << 13) | (1u << 14) | (1u << 15) | (1u << 19);
@@ -57,8 +67,7 @@ namespace LibFopSLop.Protocol.Wire
             return RezScript(agent, session, groupId, localId, enabled, item, templateItemId);
         }
 
-        internal static byte[] RezScript(Guid agent, Guid session, Guid groupId, uint localId, bool enabled,
-            SimInventoryItem item, Guid templateItemId = default)
+        internal static byte[] RezScript(Guid agent, Guid session, Guid groupId, uint localId, bool enabled, SimInventoryItem item, Guid templateItemId = default)
         {
             var templateBlocks = item.AssetId == Guid.Empty && templateItemId != Guid.Empty ? 1 : 0;
             var strings = StringPayloadSize(item.Name, true) + StringPayloadSize(item.Description, true);

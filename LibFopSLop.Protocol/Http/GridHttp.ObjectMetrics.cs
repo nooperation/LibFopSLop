@@ -78,9 +78,16 @@ namespace LibFopSLop.Protocol.Http
                     continue;
                 }
 
-                rows.Add(new ObjectCostFetch(objectId, new ServerObjectCost(objectId, Real(row, "resource_cost", response.Status),
-                    Real(row, "linked_set_resource_cost", response.Status), Real(row, "physics_cost", response.Status),
-                    Real(row, "linked_set_physics_cost", response.Status)), null, null));
+                rows.Add(new ObjectCostFetch(
+                    objectId,
+                    new ServerObjectCost(
+                        objectId,
+                        Real(row, "resource_cost", response.Status),
+                        Real(row, "linked_set_resource_cost", response.Status),
+                        Real(row, "physics_cost", response.Status),
+                        Real(row, "linked_set_physics_cost", response.Status)),
+                    null,
+                    null));
             }
 
             return rows;
@@ -120,8 +127,7 @@ namespace LibFopSLop.Protocol.Http
                 throw InvalidCapability(response.Status);
             }
 
-            return new SelectionCost(Real(selected, "physics", response.Status), Real(selected, "streaming", response.Status),
-                Real(selected, "simulation", response.Status));
+            return new SelectionCost(Real(selected, "physics", response.Status), Real(selected, "streaming", response.Status), Real(selected, "simulation", response.Status));
         }
 
         private static float Real(LlsdXml.Map map, string key, int status)

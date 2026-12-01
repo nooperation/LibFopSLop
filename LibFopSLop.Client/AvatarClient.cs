@@ -154,8 +154,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Creates (null id) or edits a classified and confirms the stored row by ClassifiedInfoRequest.</summary>
-        public Task<AvatarClassified> SaveClassifiedAsync(ClassifiedDraft draft, Guid? classifiedId = null,
-            CancellationToken cancellationToken = default)
+        public Task<AvatarClassified> SaveClassifiedAsync(ClassifiedDraft draft, Guid? classifiedId = null, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(draft);
             return GetConnectedSession().SaveClassifiedAsync(classifiedId, draft, cancellationToken);
@@ -176,12 +175,17 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Reports a teleport, map or profile classified click through SearchStatTracking.</summary>
-        public Task TrackClassifiedClickAsync(string type, bool fromSearch, Guid classifiedId, Guid parcelId,
-            (double X, double Y, double Z) destination, string regionName, CancellationToken cancellationToken = default)
+        public Task TrackClassifiedClickAsync(
+            string type,
+            bool fromSearch,
+            Guid classifiedId,
+            Guid parcelId,
+            (double X, double Y, double Z) destination,
+            string regionName,
+            CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
-            return GetConnectedSession().TrackClassifiedClickAsync(type, fromSearch, classifiedId, parcelId, destination,
-                regionName, cancellationToken);
+            return GetConnectedSession().TrackClassifiedClickAsync(type, fromSearch, classifiedId, parcelId, destination, regionName, cancellationToken);
         }
 
         /// <summary>Creates a pick when pickId is null, otherwise edits it, then confirms the stored fields by readback.</summary>

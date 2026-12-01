@@ -94,37 +94,32 @@ namespace LibFopSLop.Tests
                 var original = CreateCubeFaces();
                 var entry = SimTextureEntries.Encode(original);
                 var ids = original.Select(face => face.TextureId).ToArray();
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
 
                 var reading = client.Objects.GetSurfaceFaceAsync(s_objectId, 1, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", textureIds: ids));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 106,
-                    ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
                 var read = await reading;
                 Assert.Equal(original[1].TextureId, read.TextureId);
                 Assert.Equal(original[1].Red, read.Red);
 
                 var material = Guid.NewGuid();
-                var replacement = new ObjectSurfaceFace(Guid.NewGuid(), 11, 22, 33, 44, 1.25f, 0.75f, -3, 4, 64,
-                    0b1010_0101, 0b0000_0110, 77, material);
+                var replacement = new ObjectSurfaceFace(Guid.NewGuid(), 11, 22, 33, 44, 1.25f, 0.75f, -3, 4, 64, 0b1010_0101, 0b0000_0110, 77, material);
                 var editing = client.Objects.SetSurfaceFaceAsync(s_objectId, 1, replacement, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", textureIds: ids));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
-                    ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
                 var image = await grid.Simulator.ExpectAsync(MessageId.ObjectImage, token);
                 var mediaLength = image.Body[37];
                 var textureOffset = 38 + mediaLength;
                 var textureLength = BinaryPrimitives.ReadUInt16LittleEndian(image.Body.AsSpan(textureOffset));
                 var sent = SimTextureEntries.Decode(image.Body.AsSpan(textureOffset + 2, textureLength), CubeFaceCount);
                 Assert.Equal(replacement.TextureId, sent[1].TextureId);
-                Assert.Equal((replacement.Red, replacement.Green, replacement.Blue, replacement.Alpha),
-                    (sent[1].Red, sent[1].Green, sent[1].Blue, sent[1].Alpha));
+                Assert.Equal((replacement.Red, replacement.Green, replacement.Blue, replacement.Alpha), (sent[1].Red, sent[1].Green, sent[1].Blue, sent[1].Alpha));
                 Assert.Equal((replacement.ScaleS, replacement.ScaleT, replacement.OffsetS, replacement.OffsetT, replacement.Rotation),
                     (sent[1].ScaleS, sent[1].ScaleT, sent[1].OffsetS, sent[1].OffsetT, sent[1].Rotation));
                 Assert.Equal((replacement.BumpShinyFullbright, replacement.MediaFlags, replacement.Glow, material),
@@ -134,8 +129,7 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Ack(109, image.Sequence);
                 var updated = SimTextureEntries.Encode(sent);
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 110,
-                    ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: updated, mediaUrl: SurfaceMediaUrl));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: updated, mediaUrl: SurfaceMediaUrl));
                 var result = await editing;
                 Assert.Equal(replacement, result);
                 var receipt = await ExpectEventAsync<ObjectSurfaceFaceUpdatedEvent>(receiptReader, item => item.Face == 1);
@@ -174,8 +168,7 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: baseEntry));
                 if (outcome == "child")
                 {
-                    grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                        ObjectFull(44, childId, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43, textureEntry: entry));
+                    grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, Vector3.UnitX, ObjectFlags.None, parentLocalId: 43, textureEntry: entry));
                 }
 
                 await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == target);
@@ -183,8 +176,7 @@ namespace LibFopSLop.Tests
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
                 var edit = client.Objects.SetSurfaceTextureAsync(target, face, Guid.NewGuid(), cancellation.Token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(target, GridFixture.Agent, "Object", ownerMask: outcome == "modify" ? 0u : uint.MaxValue,
-                    textureIds: ids));
+                grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(target, GridFixture.Agent, "Object", ownerMask: outcome == "modify" ? 0u : uint.MaxValue, textureIds: ids));
                 if (outcome == "modify")
                 {
                     Assert.Equal("ObjectNotModifiable", (await Assert.ThrowsAsync<ObjectException>(() => edit)).Code);
@@ -279,8 +271,11 @@ namespace LibFopSLop.Tests
             await using var client = grid.CreateClient(enableDisplayNames: false);
             Assert.Throws<ArgumentOutOfRangeException>(() =>
             {
-                _ = client.Objects.SetSurfaceTextureAsync(s_objectId, invalid == "negative-face" ? -1 : 0,
-                    invalid == "empty-texture" ? Guid.Empty : Guid.NewGuid(), TestContext.Current.CancellationToken);
+                _ = client.Objects.SetSurfaceTextureAsync(
+                    s_objectId,
+                    invalid == "negative-face" ? -1 : 0,
+                    invalid == "empty-texture" ? Guid.Empty : Guid.NewGuid(),
+                    TestContext.Current.CancellationToken);
             });
         }
 

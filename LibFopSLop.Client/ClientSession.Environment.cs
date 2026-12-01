@@ -70,8 +70,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Writes region, parcel or track environment settings. This changes shared environment state.</summary>
-        public async Task<EnvironmentUpdateResult> UpdateEnvironmentAsync(int? parcelId, int? trackNo,
-            GridHttp.EnvironmentUpdate update, CancellationToken token)
+        public async Task<EnvironmentUpdateResult> UpdateEnvironmentAsync(int? parcelId, int? trackNo, GridHttp.EnvironmentUpdate update, CancellationToken token)
         {
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
@@ -79,8 +78,7 @@ namespace LibFopSLop.Client
             GridHttp.EnvironmentWriteResult result;
             try
             {
-                result = await WithCapabilityRefreshAsync(context,
-                    (grants, ct) => http.UpdateEnvironmentAsync(grants, parcelId, trackNo, update, ct), linked.Token).ConfigureAwait(false);
+                result = await WithCapabilityRefreshAsync(context, (grants, ct) => http.UpdateEnvironmentAsync(grants, parcelId, trackNo, update, ct), linked.Token).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {
@@ -103,8 +101,7 @@ namespace LibFopSLop.Client
             GridHttp.EnvironmentWriteResult result;
             try
             {
-                result = await WithCapabilityRefreshAsync(context,
-                    (grants, ct) => http.ResetEnvironmentAsync(grants, parcelId, trackNo, ct), linked.Token).ConfigureAwait(false);
+                result = await WithCapabilityRefreshAsync(context, (grants, ct) => http.ResetEnvironmentAsync(grants, parcelId, trackNo, ct), linked.Token).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {
@@ -226,14 +223,12 @@ namespace LibFopSLop.Client
 
             foreach (var folder in folders)
             {
-                _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType,
-                    folder.Name, message.Invoice, true));
+                _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType, folder.Name, message.Invoice, true));
             }
 
             foreach (var item in items)
             {
-                _events.TryWrite(new InventoryItemNotifiedEvent(item.ItemId, item.ParentId, item.AssetId, item.Callback,
-                    message.Invoice, true)
+                _events.TryWrite(new InventoryItemNotifiedEvent(item.ItemId, item.ParentId, item.AssetId, item.Callback, message.Invoice, true)
                 {
                     CreatorId = item.CreatorId,
                     OwnerId = item.OwnerId,

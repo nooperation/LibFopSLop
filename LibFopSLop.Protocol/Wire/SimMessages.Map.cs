@@ -84,8 +84,7 @@ namespace LibFopSLop.Protocol.Wire
         /// MapItemRequest (Low 410): the viewer map layers ask for telehubs, events, land for sale, classifieds or agent
         /// locations. The region handle only matters for agent locations; the viewer notes every other type is a grid query.
         /// </summary>
-        internal static byte[] MapItemRequest(Guid agent, Guid session, uint flags, uint estateId, bool godlike,
-            uint itemType, ulong regionHandle)
+        internal static byte[] MapItemRequest(Guid agent, Guid session, uint flags, uint estateId, bool godlike, uint itemType, ulong regionHandle)
         {
             var body = AgentBody(agent, session, 2 * sizeof(uint) + sizeof(byte) + sizeof(uint) + sizeof(ulong));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
@@ -97,8 +96,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadMapItemReply(ReadOnlySpan<byte> body, out Guid agentId, out uint flags, out uint itemType,
-            out IReadOnlyList<SimMapItem> items)
+        internal static bool TryReadMapItemReply(ReadOnlySpan<byte> body, out Guid agentId, out uint flags, out uint itemType, out IReadOnlyList<SimMapItem> items)
         {
             agentId = default;
             flags = 0;

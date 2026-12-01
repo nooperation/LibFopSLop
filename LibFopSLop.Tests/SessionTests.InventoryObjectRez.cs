@@ -15,8 +15,7 @@ namespace LibFopSLop.Tests
             {
                 return Guid.Parse($"00000000-0000-0000-0000-{value:D12}");
             }
-            var item = new SimInventoryItem(Id(1), Id(2), Id(3), Id(4), Id(5), Id(6), Id(7), Id(8),
-                0x7FFFFFFF, 0xA000, 0x2000, 0x8000, 0xC000, 0x10, 2, 10, 123, "Copy", "", 6, 6);
+            var item = new SimInventoryItem(Id(1), Id(2), Id(3), Id(4), Id(5), Id(6), Id(7), Id(8), 0x7FFFFFFF, 0xA000, 0x2000, 0x8000, 0xC000, 0x10, 2, 10, 123, "Copy", "", 6, 6);
             var body = SimMessages.RezInventoryObject(GridFixture.Agent, GridFixture.Session, Id(9), Vector3.One, new Vector3(2, 3, 4), false, item);
             Assert.Equal(268, body.Length);
             using var reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8);
@@ -50,8 +49,17 @@ namespace LibFopSLop.Tests
             Assert.Equal(0xB20FA1CCu, reader.ReadUInt32());
             Assert.Equal(body.Length, reader.BaseStream.Position);
 
-            var taskBody = SimMessages.RezInventoryObject(GridFixture.Agent, GridFixture.Session, Id(9), Vector3.One,
-                new Vector3(2, 3, 4), false, item, removeItem: true, rezSelected: true, fromTaskId: Id(10));
+            var taskBody = SimMessages.RezInventoryObject(
+                GridFixture.Agent,
+                GridFixture.Session,
+                Id(9),
+                Vector3.One,
+                new Vector3(2, 3, 4),
+                false,
+                item,
+                removeItem: true,
+                rezSelected: true,
+                fromTaskId: Id(10));
             Assert.Equal(Id(10), new Guid(taskBody.AsSpan(48, 16), bigEndian: true));
             Assert.Equal(1, taskBody[106]);
             Assert.Equal(1, taskBody[107]);
@@ -133,8 +141,7 @@ namespace LibFopSLop.Tests
                 }
                 Assert.Equal(id, (await creating.WaitAsync(token)).Id);
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
-                Assert.Equal(new InventoryObjectRezzedEvent(s_managementItem, id, outcome == "reference"),
-                    await ExpectEventAsync<InventoryObjectRezzedEvent>(reader, _ => true));
+                Assert.Equal(new InventoryObjectRezzedEvent(s_managementItem, id, outcome == "reference"), await ExpectEventAsync<InventoryObjectRezzedEvent>(reader, _ => true));
             }, peer, time: clock);
         }
 

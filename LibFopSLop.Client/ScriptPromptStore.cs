@@ -18,8 +18,7 @@ namespace LibFopSLop.Client
         private bool _pendingLimitReported;
         private bool _trackingLimitReported;
 
-        public ScriptPromptStore(string prefix, TimeProvider time, Func<TimeSpan> now, Action<Guid, string> closed, Action<string> diagnostic,
-            bool supersedeExisting = true)
+        public ScriptPromptStore(string prefix, TimeProvider time, Func<TimeSpan> now, Action<Guid, string> closed, Action<string> diagnostic, bool supersedeExisting = true)
         {
             _prefix = prefix;
             _time = time;

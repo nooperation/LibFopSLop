@@ -113,8 +113,7 @@ namespace LibFopSLop.Tests
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
-                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 EventNotifications =
                 [
@@ -142,8 +141,7 @@ namespace LibFopSLop.Tests
                 await client.Directory.SetEventNotificationAsync(44, add: false, token);
                 grid.Simulator.Send(MessageId.StartPingCheck, 162, [3, 0, 0, 0, 0], PacketFlags.None);
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
-                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EventNotificationRemoveRequest,
-                    TimeSpan.FromMilliseconds(250), token));
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.EventNotificationRemoveRequest, TimeSpan.FromMilliseconds(250), token));
             }
             finally
             {

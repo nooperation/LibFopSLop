@@ -44,10 +44,8 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var reply = new SimInstantMessage(ownAgent, message.Sender, sessionId, InstantDialog.DoNotDisturb,
-                _accountName, _doNotDisturbResponse, false);
-            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage,
-                SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now);
+            var reply = new SimInstantMessage(ownAgent, message.Sender, sessionId, InstantDialog.DoNotDisturb, _accountName, _doNotDisturbResponse, false);
+            var sequence = _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), reliable: true, zeroCode: true, Now);
             _chatInFlight.Add(sequence);
         }
     }

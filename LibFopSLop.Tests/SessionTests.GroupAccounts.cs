@@ -28,8 +28,7 @@ namespace LibFopSLop.Tests
                 Assert.NotEqual(Guid.Empty, requestId);
                 Assert.Equal(7, BitConverter.ToInt32(request.Body, 64));
                 Assert.Equal(0, BitConverter.ToInt32(request.Body, 68));
-                grid.Simulator.Send(MessageId.GroupAccountSummaryReply, 105,
-                    GroupAccountSummaryBody(group, requestId, 7, 0, balance: 1250, credits: 4000, debits: 2750));
+                grid.Simulator.Send(MessageId.GroupAccountSummaryReply, 105, GroupAccountSummaryBody(group, requestId, 7, 0, balance: 1250, credits: 4000, debits: 2750));
                 var summary = await requesting;
                 Assert.Equal(group, summary.GroupId);
                 Assert.Equal(requestId, summary.RequestId);
@@ -65,14 +64,12 @@ namespace LibFopSLop.Tests
                 var requestId = new Guid(request.Body.AsSpan(48, 16), bigEndian: true);
 
                 // The viewer keys replies by pending request ID and drops a reply for another request, even for the same group.
-                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 105,
-                    GroupAccountDetailsBody(group, Guid.NewGuid(), 1, 1, [("Other", 5)]));
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 105, GroupAccountDetailsBody(group, Guid.NewGuid(), 1, 1, [("Other", 5)]));
                 grid.Simulator.Send(MessageId.StartPingCheck, 106, [42, 0, 0, 0, 0], PacketFlags.None);
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
                 Assert.False(requesting.IsCompleted);
 
-                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 107,
-                    GroupAccountDetailsBody(group, requestId, 1, 1, [("Tier payment", -100), ("Land use fee", -25)]));
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 107, GroupAccountDetailsBody(group, requestId, 1, 1, [("Tier payment", -100), ("Land use fee", -25)]));
                 var details = await requesting;
                 Assert.Equal(-125, details.Total);
                 Assert.Equal(2, details.Rows.Count);
@@ -99,9 +96,7 @@ namespace LibFopSLop.Tests
                 var request = await grid.Simulator.ExpectAsync(MessageId.GroupAccountTransactionsRequest, token);
                 Assert.Equal(30, BitConverter.ToInt32(request.Body, 64));
                 var requestId = new Guid(request.Body.AsSpan(48, 16), bigEndian: true);
-                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105,
-                    GroupAccountTransactionsBody(group, requestId, 30, 0,
-                    [("2026-01-02 03:04", "Resident One", 1, "Object sale", 100)]));
+                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105, GroupAccountTransactionsBody(group, requestId, 30, 0, [("2026-01-02 03:04", "Resident One", 1, "Object sale", 100)]));
                 // The task finishes after the page quiesce window because the wire has no end marker.
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var transactions = await requesting;
@@ -137,8 +132,7 @@ namespace LibFopSLop.Tests
                 var requesting = client.Groups.GetAccountSummaryAsync(group, 7, 0, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.GroupAccountSummaryRequest, token);
                 var requestId = new Guid(request.Body.AsSpan(48, 16), bigEndian: true);
-                grid.Simulator.Send(MessageId.GroupAccountSummaryReply, 105,
-                    GroupAccountSummaryBody(group, requestId, 1, 0, 0, 0, 0));
+                grid.Simulator.Send(MessageId.GroupAccountSummaryReply, 105, GroupAccountSummaryBody(group, requestId, 1, 0, 0, 0, 0));
                 var error = await Assert.ThrowsAsync<GroupException>(() => requesting);
                 Assert.Equal("GroupAccountIntervalMismatch", error.Code);
             }
@@ -186,11 +180,9 @@ namespace LibFopSLop.Tests
                 var transactions = client.Groups.GetAccountTransactionsAsync(group, 30, 0, token);
                 var transactionRequest = await grid.Simulator.ExpectAsync(MessageId.GroupAccountTransactionsRequest, token);
                 var transactionId = new Guid(transactionRequest.Body.AsSpan(48, 16), bigEndian: true);
-                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105,
-                    GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T1", "User", 1, "First", 10)]));
+                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 105, GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T1", "User", 1, "First", 10)]));
                 await ExpectEventAsync<GroupAccountTransactionsReceivedEvent>(transactionReader, _ => true);
-                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 106,
-                    GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T2", "User", 1, "Second", 20)]));
+                grid.Simulator.Send(MessageId.GroupAccountTransactionsReply, 106, GroupAccountTransactionsBody(group, transactionId, 30, 0, [("T2", "User", 1, "Second", 20)]));
                 var secondPage = await ExpectEventAsync<GroupAccountTransactionsReceivedEvent>(transactionReader, item => item.Transactions.Rows.Count == 2);
                 Assert.Equal(2, secondPage.Transactions.Rows.Count);
                 Assert.Equal("Second", secondPage.Transactions.Rows[1].Item);
@@ -210,12 +202,9 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 107, firstDetails);
                 Assert.Single((await details).Rows);
                 await ExpectEventAsync<GroupAccountDetailsReceivedEvent>(detailReader, _ => true);
-                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 108,
-                    GroupAccountDetailsBody(group, Guid.NewGuid(), 30, 0, [("Wrong request", 99)]));
-                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 109,
-                    GroupAccountDetailsBody(group, detailId, 30, 0, [("Second page", 7)]));
-                var detailPage = await ExpectEventAsync<GroupAccountDetailsReceivedEvent>(detailReader,
-                    item => item.Details.Rows.Any(row => row.Description == "Second page"));
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 108, GroupAccountDetailsBody(group, Guid.NewGuid(), 30, 0, [("Wrong request", 99)]));
+                grid.Simulator.Send(MessageId.GroupAccountDetailsReply, 109, GroupAccountDetailsBody(group, detailId, 30, 0, [("Second page", 7)]));
+                var detailPage = await ExpectEventAsync<GroupAccountDetailsReceivedEvent>(detailReader, item => item.Details.Rows.Any(row => row.Description == "Second page"));
                 Assert.Equal(detailId, detailPage.Details.RequestId);
             }
             finally
@@ -224,8 +213,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] GroupAccountSummaryBody(Guid group, Guid requestId, int intervalDays, int currentInterval,
-            int balance, int credits, int debits)
+        private static byte[] GroupAccountSummaryBody(Guid group, Guid requestId, int intervalDays, int currentInterval, int balance, int credits, int debits)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -249,8 +237,7 @@ namespace LibFopSLop.Tests
             return stream.ToArray();
         }
 
-        private static byte[] GroupAccountDetailsBody(Guid group, Guid requestId, int intervalDays, int currentInterval,
-            (string Description, int Amount)[] rows)
+        private static byte[] GroupAccountDetailsBody(Guid group, Guid requestId, int intervalDays, int currentInterval, (string Description, int Amount)[] rows)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -270,8 +257,7 @@ namespace LibFopSLop.Tests
             return stream.ToArray();
         }
 
-        private static byte[] GroupAccountTransactionsBody(Guid group, Guid requestId, int intervalDays,
-            int currentInterval, (string Time, string User, int Type, string Item, int Amount)[] rows)
+        private static byte[] GroupAccountTransactionsBody(Guid group, Guid requestId, int intervalDays, int currentInterval, (string Time, string User, int Type, string Item, int Amount)[] rows)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);

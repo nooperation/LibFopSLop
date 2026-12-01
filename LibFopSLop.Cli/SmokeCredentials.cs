@@ -243,8 +243,7 @@ namespace LibFopSLop.Cli
         }
 
         [SupportedOSPlatform("windows")]
-        private static SmokeClientProfile? ReadSmokeProfile(JsonElement client, int index, bool requireLocation,
-            Dictionary<int, byte[]> migrated)
+        private static SmokeClientProfile? ReadSmokeProfile(JsonElement client, int index, bool requireLocation, Dictionary<int, byte[]> migrated)
         {
             if (client.ValueKind != JsonValueKind.Object)
             {
@@ -308,8 +307,7 @@ namespace LibFopSLop.Cli
                     }
                 }
 
-                simulators.Add(new SmokeSimulatorProfile(location, ReadBool(entry, "scriptsEnabled"),
-                    ReadBool(entry, "buildEnabled"), ReadBool(entry, "lowPopulation"), neighbors.AsReadOnly()));
+                simulators.Add(new SmokeSimulatorProfile(location, ReadBool(entry, "scriptsEnabled"), ReadBool(entry, "buildEnabled"), ReadBool(entry, "lowPopulation"), neighbors.AsReadOnly()));
             }
 
             return simulators.AsReadOnly();

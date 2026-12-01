@@ -135,9 +135,21 @@ namespace LibFopSLop.Protocol.Wire
                 const int PrimitiveShapeSize = 23;
                 if (body.Length < ParentAndFlagsSize + PrimitiveShapeSize
                     || TryReadPrimitiveShape(body.Slice(ParentAndFlagsSize, PrimitiveShapeSize), packed: false, out var shape) == false
-                    || TrySkipObjectFields(ref body, out var nameValues, out var ownerId, out var sculpted, out var textureEntry,
-                        out var mediaUrl, out var extraParams, out var text, out var textColor, out var genericData,
-                        out var soundId, out var soundGain, out var soundFlags, out var soundRadius) == false)
+                    || TrySkipObjectFields(
+                        ref body,
+                        out var nameValues,
+                        out var ownerId,
+                        out var sculpted,
+                        out var textureEntry,
+                        out var mediaUrl,
+                        out var extraParams,
+                        out var text,
+                        out var textColor,
+                        out var genericData,
+                        out var soundId,
+                        out var soundGain,
+                        out var soundFlags,
+                        out var soundRadius) == false)
                 {
                     return false;
                 }
@@ -151,8 +163,7 @@ namespace LibFopSLop.Protocol.Wire
                 var acceleration = hasFullMotion ? FiniteVector(transform[(motionOffset + 24)..]) : null;
                 var rotation = hasFullMotion ? ReadObjectRotation(transform[(motionOffset + 36)..]) : null;
                 var angularVelocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 48)..]) : null;
-                entries.Add(new SimSceneObject(localId, parent, objectId,
-                    AttachmentItemId(nameValues), pcode == 47, position)
+                entries.Add(new SimSceneObject(localId, parent, objectId, AttachmentItemId(nameValues), pcode == 47, position)
                 {
                     Scale = IsFinitePosition(scale) == true ? scale : null,
                     Rotation = rotation,
@@ -303,8 +314,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         /// <summary>One ImprovedTerseObjectUpdate row. Velocity, acceleration and angular velocity are in region units per second.</summary>
-        internal readonly record struct SimSceneDelta(uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation,
-            Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity)
+        internal readonly record struct SimSceneDelta(uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation, Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity)
         {
             /// <summary>TextureEntry bytes when the terse row carries them; empty when the field is absent.</summary>
             public ReadOnlyMemory<byte> TextureEntry { get; init; }
@@ -591,27 +601,37 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _,
-                out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _,
-                out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _,
-                out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
             out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out textureEntry, out mediaUrl, out extraParams,
-                out text, out textColor, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(
+                ref body,
+                out nameValues,
+                out ownerId,
+                out sculpted,
+                out textureEntry,
+                out mediaUrl,
+                out extraParams,
+                out text,
+                out textColor,
+                out _,
+                out _,
+                out _,
+                out _,
+                out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
@@ -715,8 +735,7 @@ namespace LibFopSLop.Protocol.Wire
         /// Parses the viewer's newline-separated name-value list ("Name Type [R|RW] [S|DS|SV|DSV] value"). A read-only
         /// pair already present is not replaced, matching LLViewerObject::addNVPair.
         /// </summary>
-        private static IReadOnlyDictionary<string, string>? ParseNameValueList(ReadOnlySpan<byte> blob,
-            out IReadOnlyCollection<string>? readOnlyNames)
+        private static IReadOnlyDictionary<string, string>? ParseNameValueList(ReadOnlySpan<byte> blob, out IReadOnlyCollection<string>? readOnlyNames)
         {
             readOnlyNames = null;
             if (blob.IsEmpty == true)

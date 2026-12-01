@@ -141,12 +141,7 @@ namespace LibFopSLop.Cli
             }
         }
 
-        private static async Task VerifyGroupMembershipCycleAsync(
-            SecondLifeClient owner,
-            SecondLifeClient member,
-            ChannelReader<ClientEvent> events,
-            Stopwatch clock,
-            CancellationToken token)
+        private static async Task VerifyGroupMembershipCycleAsync(SecondLifeClient owner, SecondLifeClient member, ChannelReader<ClientEvent> events, Stopwatch clock, CancellationToken token)
         {
             var memberId = member.Avatar.Id;
             var bans = await owner.Groups.GetBansAsync(s_smokeGroup, token);
@@ -196,8 +191,7 @@ namespace LibFopSLop.Cli
             await VerifyRosterMembershipAsync(owner, memberId, false, token);
 
             await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: token);
-            var replacement = await ReadGroupProbeAsync<GroupInvitationEvent>(events,
-                item => item.GroupId == s_smokeGroup && item.InvitationId != declined.InvitationId, token);
+            var replacement = await ReadGroupProbeAsync<GroupInvitationEvent>(events, item => item.GroupId == s_smokeGroup && item.InvitationId != declined.InvitationId, token);
             WriteSmokeEvent("group", "DeclineAndFreshInvitationObserved", elapsedMs: clock.ElapsedMilliseconds, client: 2);
             await member.Groups.RespondToInvitationAsync(replacement.InvitationId, true, token);
             await ReadGroupProbeAsync<GroupMembershipEvent>(events, item => item.GroupId == s_smokeGroup, token);

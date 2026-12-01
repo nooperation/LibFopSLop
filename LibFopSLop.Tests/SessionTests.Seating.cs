@@ -191,8 +191,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, Vector3.Zero, ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, Vector3.Zero, ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(objectReader, _ => true);
 
                 // No SitOnAsync is pending: the server-initiated approval must drive the same autopilot path.

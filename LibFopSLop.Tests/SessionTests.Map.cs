@@ -89,8 +89,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1001, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(43)));
                 Assert.Equal(1100, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(45)));
                 Assert.Equal(1101, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(47)));
-                grid.Simulator.Send(MessageId.MapBlockReply, 105,
-                    MapBlockReplyBody(0x2u, ("Fixture One", 1000, 1100, (byte)13), ("Fixture Two", 1001, 1101, (byte)13)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 105, MapBlockReplyBody(0x2u, ("Fixture One", 1000, 1100, (byte)13), ("Fixture Two", 1001, 1101, (byte)13)));
                 var rows = await range;
                 Assert.Equal(2, rows.Count);
                 Assert.Equal("Fixture One", rows[0].Name);
@@ -104,14 +103,12 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1001, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(43)));
                 Assert.Equal(1101, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(45)));
                 Assert.Equal(1101, BinaryPrimitives.ReadUInt16LittleEndian(existsRequest.Body.AsSpan(47)));
-                grid.Simulator.Send(MessageId.MapBlockReply, 106,
-                    MapBlockReplyBody(0x00010000u, ("Fixture Two", 1001, 1101, (byte)13)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 106, MapBlockReplyBody(0x00010000u, ("Fixture Two", 1001, 1101, (byte)13)));
                 Assert.Equal(handle, (await existence)?.RegionHandle);
 
                 var missing = client.Map.GetRegionByHandleAsync(handle, token);
                 await grid.Simulator.ExpectAsync(MessageId.MapBlockRequest, token);
-                grid.Simulator.Send(MessageId.MapBlockReply, 107,
-                    MapBlockReplyBody(0x00010000u, (string.Empty, 1001, 1101, byte.MaxValue)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 107, MapBlockReplyBody(0x00010000u, (string.Empty, 1001, 1101, byte.MaxValue)));
                 Assert.Null(await missing);
             }
             finally

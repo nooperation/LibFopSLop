@@ -25,16 +25,14 @@ namespace LibFopSLop.Client
                 {
                     // Once the capabilities exist the viewer builds the URL and issues the request; a later region
                     // change does not cancel that HTTP exchange.
-                    return await _services.CapabilitiesHttp!.GetViewerAssetAsync(context.Grants, type, assetId,
-                        request.Token).ConfigureAwait(false);
+                    return await _services.CapabilitiesHttp!.GetViewerAssetAsync(context.Grants, type, assetId, request.Token).ConfigureAwait(false);
                 }
 
                 await WaitForRegionContextAsync(changed, timeout, token).ConfigureAwait(false);
             }
         }
 
-        private async Task WaitForRegionContextAsync(TaskCompletionSource changed, CancellationTokenSource timeout,
-            CancellationToken token)
+        private async Task WaitForRegionContextAsync(TaskCompletionSource changed, CancellationTokenSource timeout, CancellationToken token)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken, timeout.Token);
             try

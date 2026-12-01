@@ -25,10 +25,8 @@ namespace LibFopSLop.Tests
                 using var avatars = client.Subscribe<AvatarChangedEvent>();
                 await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(source, 0, localId: 50));
-                grid.Simulator.Send(MessageId.NameValuePair, 105,
-                    NameValueBody(source, "FirstName STRING RW S Source", "LastName STRING RW S Resident"));
-                await ExpectEventAsync<AvatarChangedEvent>(avatarReader,
-                    item => item.Entity.Id == source && item.Entity.NameValues?.ContainsKey("FirstName") == true);
+                grid.Simulator.Send(MessageId.NameValuePair, 105, NameValueBody(source, "FirstName STRING RW S Source", "LastName STRING RW S Resident"));
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == source && item.Entity.NameValues?.ContainsKey("FirstName") == true);
                 grid.Simulator.Send(MessageId.OfferCallingCard, 106, OfferBody(source, transactionId), PacketFlags.Reliable);
                 var offer = await ExpectEventAsync<CallingCardOfferedEvent>(reader, item => item.TransactionId == transactionId);
                 Assert.Equal((source, "Source Resident"), (offer.SourceId, offer.SourceName));
@@ -85,11 +83,9 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 client.Chat.Mute(muted);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(muted, 0, localId: 50));
-                grid.Simulator.Send(MessageId.NameValuePair, 105,
-                    NameValueBody(muted, "FirstName STRING RW S Muted", "LastName STRING RW S Resident"));
+                grid.Simulator.Send(MessageId.NameValuePair, 105, NameValueBody(muted, "FirstName STRING RW S Muted", "LastName STRING RW S Resident"));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(allowed, 0, localId: 51));
-                grid.Simulator.Send(MessageId.NameValuePair, 107,
-                    NameValueBody(allowed, "FirstName STRING RW S Allowed", "LastName STRING RW S Resident"));
+                grid.Simulator.Send(MessageId.NameValuePair, 107, NameValueBody(allowed, "FirstName STRING RW S Allowed", "LastName STRING RW S Resident"));
                 grid.Simulator.Send(MessageId.OfferCallingCard, 108, OfferBody(muted, mutedTransaction), PacketFlags.Reliable);
                 var decline = await grid.Simulator.ExpectAsync(MessageId.DeclineCallingCard, token);
                 Assert.Equal(mutedTransaction, new Guid(decline.Body.AsSpan(32, 16), bigEndian: true));
@@ -120,8 +116,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.OfferCallingCard, 105, OfferBody(unknown, Guid.NewGuid()), PacketFlags.Reliable);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(known, 0, localId: 52));
-                grid.Simulator.Send(MessageId.NameValuePair, 107,
-                    NameValueBody(known, "FirstName STRING RW S Known", "LastName STRING RW S Resident"));
+                grid.Simulator.Send(MessageId.NameValuePair, 107, NameValueBody(known, "FirstName STRING RW S Known", "LastName STRING RW S Resident"));
                 var knownTransaction = Guid.NewGuid();
                 grid.Simulator.Send(MessageId.OfferCallingCard, 108, OfferBody(known, knownTransaction), PacketFlags.Reliable);
                 var offer = await ExpectEventAsync<CallingCardOfferedEvent>(reader, item => item.TransactionId == knownTransaction);

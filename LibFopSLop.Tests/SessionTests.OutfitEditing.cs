@@ -131,8 +131,7 @@ namespace LibFopSLop.Tests
                 written = true;
                 return GridFixture.Ok("<llsd><map/></llsd>");
             }));
-            await using var client = new SecondLifeClient(new SessionServices(
-                (_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
             try
             {
                 var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
@@ -146,8 +145,7 @@ namespace LibFopSLop.Tests
                 await connecting.WaitAsync(token);
 
                 var activating = client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token);
-                var assetBytes = GestureCodec.Encode(new GestureFile(0xFF, 0, "wave", string.Empty,
-                    [new GestureChatStep("hello")]));
+                var assetBytes = GestureCodec.Encode(new GestureFile(0xFF, 0, "wave", string.Empty, [new GestureChatStep("hello")]));
                 var transfer = await simulator.ExpectAsync(MessageId.TransferRequest, token);
                 Assert.True(SimMessages.TryReadInventoryAssetParameters(transfer.Body.AsSpan(30), out var parameters));
                 Assert.Equal((gesture.TargetId, asset, (short)21), (parameters.ItemId, parameters.AssetId, parameters.AssetType));

@@ -22,8 +22,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
                 await ExpectEventAsync<ObjectChangedEvent>(changeReader, item => item.Object.Id == s_objectId);
                 var destinationId = Guid.Parse("abcdabcd-1111-2222-3333-444444444444");
                 var deleting = client.Objects.DeRezAsync([s_objectId], ObjectDeRezDestination.Trash, destinationId, token);
@@ -61,8 +60,7 @@ namespace LibFopSLop.Tests
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             var root = Guid.Parse("dddd0000-0000-0000-0000-000000000001");
             var trash = Guid.Parse("dddd0000-0000-0000-0000-0000000000ff");
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator,
-                GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 Inventory = new LoginInventory(root, [new LoginInventoryFolder(trash, root, "Trash", 14, 1)]),
             };
@@ -74,8 +72,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou));
                 await ExpectEventAsync<ObjectChangedEvent>(changeReader, item => item.Object.Id == s_objectId);
                 var deleting = client.Objects.DeleteAsync(s_objectId, token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
@@ -123,8 +120,7 @@ namespace LibFopSLop.Tests
                 var child = Guid.Parse("bbbb6666-7777-8888-9999-aaaaaaaaaaaa");
                 var neighbor = Guid.Parse("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
                 grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(10, root, new Vector3(10, 10, 10), ObjectFlags.None));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
-                    ObjectFull(11, child, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(11, child, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 10));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == child);
                 var childError = await Assert.ThrowsAsync<ObjectException>(() =>
                     client.Objects.DeRezAsync([child], ObjectDeRezDestination.Trash, cancellationToken: token));
@@ -135,8 +131,7 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
-                    ObjectFull(12, neighbor, new Vector3(10, 10, 10), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(12, neighbor, new Vector3(10, 10, 10), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == neighbor);
                 var crossError = await Assert.ThrowsAsync<ObjectException>(() =>
                     client.Objects.DeRezAsync([root, neighbor], ObjectDeRezDestination.Trash, cancellationToken: token));
@@ -161,8 +156,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
 
                 var returning = client.Objects.DeRezAsync([s_objectId], ObjectDeRezDestination.ReturnToOwner, cancellationToken: token);
@@ -207,13 +201,11 @@ namespace LibFopSLop.Tests
                     grid.Simulator.Send(MessageId.AgentGroupDataUpdate, 121, stream.ToArray());
                 }
 
-                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
                 var deleting = client.Objects.DeRezAsync([s_objectId], ObjectDeRezDestination.Trash, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 123,
-                    ObjectPropertiesBody(s_objectId, Guid.Empty, "Group object", group: group, ownerMask: 0));
+                grid.Simulator.Send(MessageId.ObjectProperties, 123, ObjectPropertiesBody(s_objectId, Guid.Empty, "Group object", group: group, ownerMask: 0));
                 if (hasPower == true)
                 {
                     var packet = await grid.Simulator.ExpectAsync(MessageId.DeRezObject, token);
@@ -238,8 +230,7 @@ namespace LibFopSLop.Tests
             var second = Guid.Parse("22222222-2222-2222-2222-222222222222");
             var destination = Guid.Parse("33333333-3333-3333-3333-333333333333");
             var transaction = Guid.Parse("44444444-4444-4444-4444-444444444444");
-            var body = SimMessages.DeRezObject(GridFixture.Agent, GridFixture.Session, Guid.Empty, 2, destination, transaction, 2, 1,
-                [45u, 46u, 47u]);
+            var body = SimMessages.DeRezObject(GridFixture.Agent, GridFixture.Session, Guid.Empty, 2, destination, transaction, 2, 1, [45u, 46u, 47u]);
             Assert.Equal(32 + 48 + 3 + 1 + 12, body.Length);
             Assert.Equal(GridFixture.Agent, new Guid(body.AsSpan(0, 16), bigEndian: true));
             Assert.Equal((byte)2, body[48]);

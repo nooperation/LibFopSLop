@@ -32,8 +32,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Lists the account's persistent-chat conversations (PersistentChatConversationsRequest, no body).</summary>
-        public async Task<IReadOnlyList<PersistentChatConversation>> GetPersistentChatConversationsAsync(RegionCapabilities grants,
-            Guid agentId, CancellationToken token)
+        public async Task<IReadOnlyList<PersistentChatConversation>> GetPersistentChatConversationsAsync(RegionCapabilities grants, Guid agentId, CancellationToken token)
         {
             if (agentId == Guid.Empty)
             {
@@ -68,8 +67,7 @@ namespace LibFopSLop.Protocol.Http
                 if (type != "direct")
                 {
                     // Non-direct rows are only shape-checked; the viewer ignores them for direct history.
-                    conversations.Add(new PersistentChatConversation(type, conversationId, Guid.Empty,
-                        TextOrEmpty(entry, "last_msg_id")));
+                    conversations.Add(new PersistentChatConversation(type, conversationId, Guid.Empty, TextOrEmpty(entry, "last_msg_id")));
                     continue;
                 }
 
@@ -94,8 +92,7 @@ namespace LibFopSLop.Protocol.Http
         /// Reads one page of persistent direct-message history (PersistentChatHistoryRequest). The cursor pages backwards:
         /// pass the previous page's <see cref="PersistentChatPage.NextCursor"/> to read older messages.
         /// </summary>
-        public async Task<PersistentChatPage> GetPersistentChatHistoryAsync(RegionCapabilities grants, Guid agentId, Guid residentId,
-            string? beforeMessageId, CancellationToken token)
+        public async Task<PersistentChatPage> GetPersistentChatHistoryAsync(RegionCapabilities grants, Guid agentId, Guid residentId, string? beforeMessageId, CancellationToken token)
         {
             if (agentId == Guid.Empty || residentId == Guid.Empty)
             {
@@ -192,8 +189,7 @@ namespace LibFopSLop.Protocol.Http
 
                 havePrevious = true;
                 previous = ticks;
-                messages.Add(new PersistentChatMessage(messageConversation, messageId, fromId, fromName, messageText,
-                    dialog, createdAt));
+                messages.Add(new PersistentChatMessage(messageConversation, messageId, fromId, fromName, messageText, dialog, createdAt));
             }
 
             return new PersistentChatPage(conversationId, PersistentChatPageSize, beforeMessageId ?? string.Empty, messages);

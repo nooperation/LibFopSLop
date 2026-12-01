@@ -3,9 +3,21 @@ using System.Numerics;
 namespace LibFopSLop.Protocol.Http
 {
     /// <summary>One pending offline message from the ReadOfflineMsgs capability.</summary>
-    public sealed record OfflineMessage(Guid FromAgentId, Guid ToAgentId, string FromAgentName, string Message,
-        int Dialog, uint Timestamp, int Offline, bool FromGroup, Guid TransactionId, Guid AssetId, Guid RegionId,
-        Vector3 Position, int ParentEstateId, int BinaryBucketLength)
+    public sealed record OfflineMessage(
+        Guid FromAgentId,
+        Guid ToAgentId,
+        string FromAgentName,
+        string Message,
+        int Dialog,
+        uint Timestamp,
+        int Offline,
+        bool FromGroup,
+        Guid TransactionId,
+        Guid AssetId,
+        Guid RegionId,
+        Vector3 Position,
+        int ParentEstateId,
+        int BinaryBucketLength)
     {
         /// <summary>The raw binary_bucket bytes; the viewer substitutes one zero byte when the key is absent.</summary>
         public ReadOnlyMemory<byte> BinaryBucket { get; init; }
@@ -82,7 +94,8 @@ namespace LibFopSLop.Protocol.Http
             // empty/null values rather than rejecting the whole batch.
             var position = message.Entries.TryGetValue("position", out var vector) && vector is LlsdXml.Array { Items.Count: 3 } coordinates
                 ? new Vector3((float)ReadReal(coordinates.Items[0]), (float)ReadReal(coordinates.Items[1]), (float)ReadReal(coordinates.Items[2]))
-                : new Vector3((float)ReadReal(message.Entries.GetValueOrDefault("local_x")),
+                : new Vector3(
+                    (float)ReadReal(message.Entries.GetValueOrDefault("local_x")),
                     (float)ReadReal(message.Entries.GetValueOrDefault("local_y")),
                     (float)ReadReal(message.Entries.GetValueOrDefault("local_z")));
             var fromGroup = message.Entries.TryGetValue("from_group", out var group) && group switch
@@ -142,8 +155,7 @@ namespace LibFopSLop.Protocol.Http
                 LlsdXml.Scalar<uint> { Data: <= int.MaxValue } number => (int)number.Data,
                 LlsdXml.Scalar<double> number when number.Data is >= int.MinValue and <= int.MaxValue => (int)number.Data,
                 LlsdXml.Scalar<bool> flag => flag.Data ? 1 : 0,
-                LlsdXml.Scalar<string> text when int.TryParse(text.Data, System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
+                LlsdXml.Scalar<string> text when int.TryParse(text.Data, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
                 _ => 0,
             };
         }
@@ -155,8 +167,7 @@ namespace LibFopSLop.Protocol.Http
                 LlsdXml.Scalar<double> real => real.Data,
                 LlsdXml.Scalar<int> number => number.Data,
                 LlsdXml.Scalar<uint> number => number.Data,
-                LlsdXml.Scalar<string> text when double.TryParse(text.Data, System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
+                LlsdXml.Scalar<string> text when double.TryParse(text.Data, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
                 _ => 0,
             };
         }

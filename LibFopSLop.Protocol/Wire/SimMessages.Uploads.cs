@@ -7,8 +7,7 @@ namespace LibFopSLop.Protocol.Wire
         /// uploads are inlined; larger ones are served from the client's VFile cache when the simulator sends
         /// RequestXfer with this asset id (llviewerassetstorage.cpp:156-235; llxfermanager.cpp:783-804).
         /// </summary>
-        internal static byte[] AssetUploadRequest(Guid transactionId, sbyte assetType, bool tempFile, bool storeLocal,
-            ReadOnlySpan<byte> assetData)
+        internal static byte[] AssetUploadRequest(Guid transactionId, sbyte assetType, bool tempFile, bool storeLocal, ReadOnlySpan<byte> assetData)
         {
             var body = new byte[GuidSize + 3 * sizeof(byte) + sizeof(ushort) + assetData.Length];
             var writer = new FieldWriter(body);

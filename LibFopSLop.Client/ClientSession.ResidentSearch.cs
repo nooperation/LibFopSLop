@@ -24,8 +24,7 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await SendRawAsync(MessageId.AvatarPickerRequest, SimMessages.AvatarPickerRequest(login.Agent, login.Session, queryId, query),
-                    true, false, token).ConfigureAwait(false);
+                await SendRawAsync(MessageId.AvatarPickerRequest, SimMessages.AvatarPickerRequest(login.Agent, login.Session, queryId, query), true, false, token).ConfigureAwait(false);
                 return await completion.Task.WaitAsync(TimeSpan.FromSeconds(20), _services.Time, token).ConfigureAwait(false);
             }
             finally
@@ -91,11 +90,9 @@ namespace LibFopSLop.Client
                     var legacy = await ResolveAgentNamesAsync(lookup.BadIds, stop.Token).ConfigureAwait(false);
                     foreach (var name in legacy)
                     {
-                        var displayName = new AvatarDisplayName(name.AgentId,
-                            (name.FirstName + "." + name.LastName).ToLowerInvariant(), name.FullName, null);
+                        var displayName = new AvatarDisplayName(name.AgentId, (name.FirstName + "." + name.LastName).ToLowerInvariant(), name.FullName, null);
                         namesById[name.AgentId] = displayName;
-                        _displayNameCache[name.AgentId] = new DisplayNameCacheEntry(displayName,
-                            Now + s_legacyDisplayNameLifetime);
+                        _displayNameCache[name.AgentId] = new DisplayNameCacheEntry(displayName, Now + s_legacyDisplayNameLifetime);
                     }
                 }
             }

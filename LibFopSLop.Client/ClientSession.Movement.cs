@@ -73,15 +73,32 @@ namespace LibFopSLop.Client
 
             public Task SetRenderStateAsync(byte state, byte flags, CancellationToken token)
             {
-                var request = new ChangeMotion(MotionCommand.UpdateState, MovementControls.None, null, false, token,
-                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { State = state, Flags = flags };
+                var request = new ChangeMotion(
+                    MotionCommand.UpdateState,
+                    MovementControls.None,
+                    null,
+                    false,
+                    token,
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    State = state,
+                    Flags = flags
+                };
                 return QueueMotionRequest(request);
             }
 
             public Task SetDrawDistanceAsync(float meters, CancellationToken token)
             {
-                var request = new ChangeMotion(MotionCommand.UpdateDrawDistance, MovementControls.None, null, false, token,
-                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { DrawDistance = meters };
+                var request = new ChangeMotion(
+                    MotionCommand.UpdateDrawDistance,
+                    MovementControls.None,
+                    null,
+                    false,
+                    token,
+                    new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    DrawDistance = meters
+                };
                 return QueueMotionRequest(request);
             }
 

@@ -10,13 +10,7 @@ namespace LibFopSLop.Protocol.Http
         public const int MaximumScriptSourceBytes = 1024 * 1024;
 
         /// <summary>Uploads task-script source once to a server-issued same-origin HTTPS endpoint. Never accepts a paid upload.</summary>
-        public Task<TaskScriptUploadResult> UploadTaskScriptAsync(
-            RegionCapabilities grants,
-            Guid objectId,
-            Guid itemId,
-            bool running,
-            ReadOnlyMemory<byte> source,
-            CancellationToken token)
+        public Task<TaskScriptUploadResult> UploadTaskScriptAsync(RegionCapabilities grants, Guid objectId, Guid itemId, bool running, ReadOnlyMemory<byte> source, CancellationToken token)
         {
             return UploadTaskScriptAsync(grants, objectId, itemId, running, "mono", Guid.Empty, source, token);
         }
@@ -61,8 +55,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Uploads personal-script source with the editor's selected compile target.</summary>
-        public async Task<PersonalScriptUploadResult> UploadPersonalScriptAsync(RegionCapabilities grants, Guid itemId,
-            string target, ReadOnlyMemory<byte> source, CancellationToken token)
+        public async Task<PersonalScriptUploadResult> UploadPersonalScriptAsync(RegionCapabilities grants, Guid itemId, string target, ReadOnlyMemory<byte> source, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(grants);
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
@@ -263,8 +256,7 @@ namespace LibFopSLop.Protocol.Http
                     await DelayAsync(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
                 }
 
-                var first = await SendCapabilityAsync(grants, capability, HttpMethod.Post, token, body, LlsdXml.MediaType,
-                    throwOnHttpFailure: false).ConfigureAwait(false);
+                var first = await SendCapabilityAsync(grants, capability, HttpMethod.Post, token, body, LlsdXml.MediaType, throwOnHttpFailure: false).ConfigureAwait(false);
                 var offer = TryReadUploadMap(first);
                 if (first.Status is < 200 or > 299 || offer is null || offer.Entries.ContainsKey("error"))
                 {

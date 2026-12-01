@@ -4,14 +4,7 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record AvatarSitResponseEvent(
-        Guid ObjectId,
-        bool AutoPilot,
-        Vector3 Position,
-        Quaternion Rotation,
-        Vector3 CameraEye,
-        Vector3 CameraAt,
-        bool ForceMouselook) : ClientEvent;
+    public sealed record AvatarSitResponseEvent(Guid ObjectId, bool AutoPilot, Vector3 Position, Quaternion Rotation, Vector3 CameraEye, Vector3 CameraAt, bool ForceMouselook) : ClientEvent;
 
     public sealed record AvatarSeatedEvent(Guid ObjectId, SceneEntity Avatar) : ClientEvent;
     public sealed record AvatarSitApproachReachedEvent(Guid ObjectId, Vector3 Target) : ClientEvent;
@@ -153,8 +146,7 @@ namespace LibFopSLop.Client
                 _motion.ClearFlying(login, movement);
             }
 
-            _events.TryWrite(new AvatarSitResponseEvent(sit.ObjectId, sit.AutoPilot, sit.Position, sit.Rotation, sit.CameraEye,
-                sit.CameraAt, sit.ForceMouselook));
+            _events.TryWrite(new AvatarSitResponseEvent(sit.ObjectId, sit.AutoPilot, sit.Position, sit.Rotation, sit.CameraEye, sit.CameraAt, sit.ForceMouselook));
 
             // A solicited response is driven by SitOnObjectAsync, which owns the approach and AgentSit handshake.
             if (sit.AutoPilot == false || Volatile.Read(ref _sitRequestInFlight) != 0)
@@ -254,8 +246,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private static async Task<AvatarSitResponseEvent> ReadSitApprovalAsync(EventSubscription<AvatarSitResponseEvent> events,
-            IReadOnlySet<Guid> seatObjects, CancellationToken token)
+        private static async Task<AvatarSitResponseEvent> ReadSitApprovalAsync(EventSubscription<AvatarSitResponseEvent> events, IReadOnlySet<Guid> seatObjects, CancellationToken token)
         {
             await foreach (var update in events.ReadAllAsync(token).ConfigureAwait(false))
             {
@@ -268,8 +259,7 @@ namespace LibFopSLop.Client
             throw new AvatarSeatingException("SitResponseStreamClosed");
         }
 
-        private static async Task<SceneEntity> ReadSeatedAvatarAsync(EventSubscription<AvatarChangedEvent> events, Guid agentId,
-            IReadOnlySet<uint> seatLocalIds, CancellationToken token)
+        private static async Task<SceneEntity> ReadSeatedAvatarAsync(EventSubscription<AvatarChangedEvent> events, Guid agentId, IReadOnlySet<uint> seatLocalIds, CancellationToken token)
         {
             await foreach (var update in events.ReadAllAsync(token).ConfigureAwait(false))
             {

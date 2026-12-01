@@ -3,10 +3,24 @@ using System.Numerics;
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>EconomyData (Low 25): the simulator's published economy and upload prices for this region.</summary>
-    public sealed record SimEconomyData(int ObjectCapacity, int ObjectCount, int PriceEnergyUnit, int PriceObjectClaim,
-        int PricePublicObjectDecay, int PricePublicObjectDelete, int PriceParcelClaim, float PriceParcelClaimFactor,
-        int PriceUpload, int PriceRentLight, int TeleportMinPrice, float TeleportPriceExponent, float EnergyEfficiency,
-        float PriceObjectRent, float PriceObjectScaleFactor, int PriceParcelRent, int PriceGroupCreate)
+    public sealed record SimEconomyData(
+        int ObjectCapacity,
+        int ObjectCount,
+        int PriceEnergyUnit,
+        int PriceObjectClaim,
+        int PricePublicObjectDecay,
+        int PricePublicObjectDelete,
+        int PriceParcelClaim,
+        float PriceParcelClaimFactor,
+        int PriceUpload,
+        int PriceRentLight,
+        int TeleportMinPrice,
+        float TeleportPriceExponent,
+        float EnergyEfficiency,
+        float PriceObjectRent,
+        float PriceObjectScaleFactor,
+        int PriceParcelRent,
+        int PriceGroupCreate)
     {
         public override string ToString()
         {
@@ -15,8 +29,7 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>TelehubInfo (Low 10): the region telehub object, its fallback transform and the spawn points.</summary>
-    public sealed record SimTelehubInfo(Guid ObjectId, string ObjectName, Vector3 Position, Quaternion Rotation,
-        IReadOnlyList<Vector3> SpawnPoints)
+    public sealed record SimTelehubInfo(Guid ObjectId, string ObjectName, Vector3 Position, Quaternion Rotation, IReadOnlyList<Vector3> SpawnPoints)
     {
         public override string ToString()
         {
@@ -61,10 +74,24 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            economy = new SimEconomyData(objectCapacity, objectCount, priceEnergyUnit, priceObjectClaim,
-                pricePublicObjectDecay, pricePublicObjectDelete, priceParcelClaim, priceParcelClaimFactor, priceUpload,
-                priceRentLight, teleportMinPrice, teleportPriceExponent, energyEfficiency, priceObjectRent,
-                priceObjectScaleFactor, priceParcelRent, priceGroupCreate);
+            economy = new SimEconomyData(
+                objectCapacity,
+                objectCount,
+                priceEnergyUnit,
+                priceObjectClaim,
+                pricePublicObjectDecay,
+                pricePublicObjectDelete,
+                priceParcelClaim,
+                priceParcelClaimFactor,
+                priceUpload,
+                priceRentLight,
+                teleportMinPrice,
+                teleportPriceExponent,
+                energyEfficiency,
+                priceObjectRent,
+                priceObjectScaleFactor,
+                priceParcelRent,
+                priceGroupCreate);
             return true;
         }
 

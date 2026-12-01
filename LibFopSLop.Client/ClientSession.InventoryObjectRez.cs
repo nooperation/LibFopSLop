@@ -72,8 +72,16 @@ namespace LibFopSLop.Client
         /// Rezzes an object embedded in a notecard. The embedded item's permission slam is supplied by the caller because
         /// it comes from the notecard asset (lltooldraganddrop.cpp:1925-1978).
         /// </summary>
-        public Task<WorldObjectSnapshot> RezFromNotecardAsync(Guid notecardItemId, Guid objectId, Guid itemId, uint itemFlags,
-            uint groupMask, uint everyoneMask, uint nextOwnerMask, InventoryObjectPlacement placement, CancellationToken token)
+        public Task<WorldObjectSnapshot> RezFromNotecardAsync(
+            Guid notecardItemId,
+            Guid objectId,
+            Guid itemId,
+            uint itemFlags,
+            uint groupMask,
+            uint everyoneMask,
+            uint nextOwnerMask,
+            InventoryObjectPlacement placement,
+            CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(notecardItemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
@@ -88,8 +96,16 @@ namespace LibFopSLop.Client
                     throw new ObjectException("RezInventoryRegionUnavailable");
                 }
 
-                var world = await Objects.RezFromNotecardWithinMutationAsync(notecardItemId, objectId, itemId, itemFlags,
-                    groupMask, everyoneMask, nextOwnerMask, placement, stop.Token).ConfigureAwait(false);
+                var world = await Objects.RezFromNotecardWithinMutationAsync(
+                    notecardItemId,
+                    objectId,
+                    itemId,
+                    itemFlags,
+                    groupMask,
+                    everyoneMask,
+                    nextOwnerMask,
+                    placement,
+                    stop.Token).ConfigureAwait(false);
                 _events.TryWrite(new InventoryObjectRezzedEvent(itemId, world.Id, world.Properties?.ItemId == itemId));
                 return world;
             }, token);
@@ -103,8 +119,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
-            return Objects.RunInventoryMutationAsync<WorldObjectSnapshot>(objectId, "RezTaskInventory",
-                ct => RezTaskInventoryObjectCoreAsync(objectId, itemId, placement, ct), token);
+            return Objects.RunInventoryMutationAsync<WorldObjectSnapshot>(objectId, "RezTaskInventory", ct => RezTaskInventoryObjectCoreAsync(objectId, itemId, placement, ct), token);
         }
 
         private async Task<WorldObjectSnapshot> RezTaskInventoryObjectCoreAsync(Guid objectId, Guid itemId, InventoryObjectPlacement placement, CancellationToken token)

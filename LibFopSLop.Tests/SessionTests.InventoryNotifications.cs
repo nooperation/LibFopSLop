@@ -106,8 +106,7 @@ namespace LibFopSLop.Tests
                 var itemId = new Guid("abcabcab-1111-2222-3333-cdecdecdecde");
                 var folderId = new Guid("fedffedf-4444-5555-6666-77778888fedf");
                 var assetId = new Guid("99999999-aaaa-bbbb-cccc-dddddddddddd");
-                grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 106,
-                    CreatedItemBody(itemId, folderId, assetId, callback: 7, approved: false), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.UpdateCreateInventoryItem, 106, CreatedItemBody(itemId, folderId, assetId, callback: 7, approved: false), PacketFlags.Reliable);
                 var observed = await ExpectEventAsync<InventoryItemNotifiedEvent>(reader, item => item.ItemId == itemId);
                 Assert.Equal(folderId, observed.FolderId);
                 Assert.Equal(assetId, observed.AssetId);
@@ -147,8 +146,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var moved = client.Subscribe<InventoryItemsMovedEvent>();
                 await using var reader = moved.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.MoveInventoryItem, 107,
-                    MoveInventoryBody([(first, folder, "Renamed"), (second, folder, string.Empty)]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.MoveInventoryItem, 107, MoveInventoryBody([(first, folder, "Renamed"), (second, folder, string.Empty)]), PacketFlags.Reliable);
                 var observed = await ExpectEventAsync<InventoryItemsMovedEvent>(reader, item => item.Moves.Any(row => row.ItemId == first));
                 Assert.Equal(2, observed.Moves.Count);
                 Assert.Equal(new InventoryMovedItem(first, folder, "Renamed"), observed.Moves[0]);
@@ -173,9 +171,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var sending = client.Inventory.MoveItemsAsync(
-                    [new InventoryMovedItem(first, folder, "Renamed"), new InventoryMovedItem(second, folder, string.Empty)],
-                    stamp: true, token);
+                var sending = client.Inventory.MoveItemsAsync([new InventoryMovedItem(first, folder, "Renamed"), new InventoryMovedItem(second, folder, string.Empty)], stamp: true, token);
                 await sending;
                 var packet = await grid.Simulator.ExpectAsync(MessageId.MoveInventoryItem, token);
                 Assert.Equal(GridFixture.Agent, new Guid(packet.Body.AsSpan(0, 16), bigEndian: true));

@@ -95,8 +95,7 @@ namespace LibFopSLop.LiveTests.Features
             return new Vector3(Math.Clamp(position.X, 1, 254), Math.Clamp(position.Y, 1, 254), Math.Clamp(position.Z, 1, 4000));
         }
 
-        private static async Task<NearbyChatEvent?> TryReadAsync(System.Collections.Generic.IAsyncEnumerator<NearbyChatEvent> reader,
-            string text, TimeSpan window, CancellationToken token)
+        private static async Task<NearbyChatEvent?> TryReadAsync(System.Collections.Generic.IAsyncEnumerator<NearbyChatEvent> reader, string text, TimeSpan window, CancellationToken token)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(window);

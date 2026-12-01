@@ -57,11 +57,9 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var changes = client.Subscribe<ObjectChangedEvent>();
                 await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, rotation: firstRotation));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, rotation: firstRotation));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                    ObjectFull(44, secondId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, rotation: secondRotation));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, secondId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, rotation: secondRotation));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == secondId);
 
                 var attaching = client.Objects.AttachAsync([s_objectId, secondId], AttachmentPoint.Chest, cancellationToken: token);
@@ -80,11 +78,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal(secondRotation.Z, BinaryPrimitives.ReadSingleLittleEndian(request.Body.AsSpan(62)), 4);
 
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 109,
-                    ObjectFull(44, secondId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(44, secondId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99));
                 var attached = await attaching;
                 Assert.Equal(2, attached.Count);
                 Assert.All(attached, snapshot => Assert.Equal(99u, snapshot.ParentLocalId));
@@ -107,8 +103,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                await ObserveRootAsync(grid, client, token, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou,
-                    parentLocalId: 99, state: 1));
+                await ObserveRootAsync(grid, client, token, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
                 var dropping = client.Objects.DropAttachmentAsync(s_objectId, token);
                 var drop = await grid.Simulator.ExpectAsync(MessageId.ObjectDrop, token);
                 Assert.Equal(37, drop.Body.Length);
@@ -120,8 +115,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0u, dropped.ParentLocalId);
 
                 var reattached = new Vector3(122, 130, 25);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou,
-                    parentLocalId: 99, state: 1));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
                 await ExpectEventAsync<ObjectChangedEvent>(updateReader, update => update.Object.Id == s_objectId
                     && update.Object.ParentLocalId == 99 && update.Object.Position == reattached);
                 await client.Objects.DetachAttachmentAsync(s_objectId, token);
@@ -130,8 +124,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(detach.Body.AsSpan(33)));
 
                 // A world object with no attachment state is rejected before any ObjectDrop is sent.
-                grid.Simulator.Send(MessageId.ObjectUpdate, 108,
-                    ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(43, s_objectId, reattached, ObjectFlags.OwnedByYou));
                 await ExpectEventAsync<ObjectChangedEvent>(updateReader, update => update.Object.Id == s_objectId
                     && update.Object.AttachmentState != 1);
                 var worldError = await Assert.ThrowsAsync<ObjectException>(() => client.Objects.DropAttachmentAsync(s_objectId, token));
@@ -156,10 +149,8 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
-                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                    ObjectFull(44, otherId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, otherId, new Vector3(121, 130, 25), ObjectFlags.OwnedByYou, parentLocalId: 99, state: 1));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == otherId);
 

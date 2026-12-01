@@ -22,8 +22,7 @@ namespace LibFopSLop.Tests
                 // IM_SESSION_INVITE (13) is the legacy ad-hoc conference invitation the viewer still accepts.
                 Send(108, 13, session, "Conference invite", "Peer");
                 var invitation = await ExpectEventAsync<ConferenceInvitationEvent>(events, _ => true);
-                Assert.Equal((session, sender, "Peer", "Conference invite"),
-                    (invitation.ConferenceId, invitation.SenderId, invitation.SenderName, invitation.InitialText));
+                Assert.Equal((session, sender, "Peer", "Conference invite"), (invitation.ConferenceId, invitation.SenderId, invitation.SenderName, invitation.InitialText));
 
                 // A repeated invite for the same session is ignored.
                 Send(109, 13, session, "Again", "Peer");

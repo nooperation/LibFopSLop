@@ -48,8 +48,7 @@ namespace LibFopSLop.Client
                 CapabilityResponse issued;
                 try
                 {
-                    issued = await SendCapabilityAsync("SendPostcard", HttpMethod.Post, token,
-                        Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
+                    issued = await SendCapabilityAsync("SendPostcard", HttpMethod.Post, token, Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
                 }
                 catch (GridException)
                 {

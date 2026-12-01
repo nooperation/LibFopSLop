@@ -8,16 +8,29 @@ namespace LibFopSLop.Client
     /// One pathfinding character from the CharacterProperties capability: the base pathfinding object fields plus
     /// the character's CPU time and footprint (llpathfindingobject.cpp:145-175; llpathfindingcharacter.cpp:83-105).
     /// </summary>
-    public sealed record PathfindingCharacter(Guid Id, string Name, string Description, Guid OwnerId,
-        bool OwnerIsGroup, Vector3 Position, float CpuTime, bool Horizontal, float Length, float Radius);
+    public sealed record PathfindingCharacter(Guid Id, string Name, string Description, Guid OwnerId, bool OwnerIsGroup, Vector3 Position, float CpuTime, bool Horizontal, float Length, float Radius);
 
     /// <summary>
     /// One pathfinding linkset from the RegionObjects capability: the pathfinding object fields plus the land
     /// impact, modifiability, script flag, phantom/category use and walkability coefficients (llpathfindinglinkset.cpp).
     /// </summary>
-    public sealed record PathfindingLinkset(Guid Id, string Name, string Description, Guid OwnerId, bool OwnerIsGroup,
-        Vector3 Position, int LandImpact, bool Modifiable, bool? IsScripted, bool Phantom, int NavMeshCategory,
-        bool CanBeVolume, int WalkabilityA, int WalkabilityB, int WalkabilityC, int WalkabilityD)
+    public sealed record PathfindingLinkset(
+        Guid Id,
+        string Name,
+        string Description,
+        Guid OwnerId,
+        bool OwnerIsGroup,
+        Vector3 Position,
+        int LandImpact,
+        bool Modifiable,
+        bool? IsScripted,
+        bool Phantom,
+        int NavMeshCategory,
+        bool CanBeVolume,
+        int WalkabilityA,
+        int WalkabilityB,
+        int WalkabilityC,
+        int WalkabilityD)
     {
         public PathfindingLinksetUse Use => PathfindingLinksetUses.From(Phantom, NavMeshCategory);
     }
@@ -56,15 +69,13 @@ namespace LibFopSLop.Client
     /// The region's terrain linkset from TerrainNavMeshProperties: phantom/category use plus can_be_volume and the
     /// four walkability coefficients (LLPathfindingLinkset terrain constructor, llpathfindinglinkset.cpp:60-105).
     /// </summary>
-    public sealed record PathfindingTerrainLinkset(PathfindingLinksetUse Use, bool CanBeVolume, int WalkabilityA,
-        int WalkabilityB, int WalkabilityC, int WalkabilityD);
+    public sealed record PathfindingTerrainLinkset(PathfindingLinksetUse Use, bool CanBeVolume, int WalkabilityA, int WalkabilityB, int WalkabilityC, int WalkabilityD);
 
     /// <summary>
     /// One requested linkset change for the ObjectNavMeshProperties PUT. Supplied coefficients are compared with the
     /// current linkset and only changed fields are sent, matching LLPathfindingLinkset::encodeAlteredFields.
     /// </summary>
-    public sealed record PathfindingLinksetUpdate(Guid Id, PathfindingLinksetUse Use, int? WalkabilityA = null,
-        int? WalkabilityB = null, int? WalkabilityC = null, int? WalkabilityD = null);
+    public sealed record PathfindingLinksetUpdate(Guid Id, PathfindingLinksetUse Use, int? WalkabilityA = null, int? WalkabilityB = null, int? WalkabilityC = null, int? WalkabilityD = null);
 
     internal static class PathfindingLinksetUses
     {
@@ -126,7 +137,8 @@ namespace LibFopSLop.Client
                     continue;
                 }
 
-                characters.Add(new PathfindingCharacter(id,
+                characters.Add(new PathfindingCharacter(
+                    id,
                     ReadPathfindingText(data, "name"),
                     ReadPathfindingText(data, "description"),
                     ReadPathfindingId(data, "owner"),
@@ -166,7 +178,8 @@ namespace LibFopSLop.Client
                     continue;
                 }
 
-                linksets.Add(new PathfindingLinkset(id,
+                linksets.Add(new PathfindingLinkset(
+                    id,
                     ReadPathfindingText(data, "name"),
                     ReadPathfindingText(data, "description"),
                     ReadPathfindingId(data, "owner"),
@@ -193,8 +206,7 @@ namespace LibFopSLop.Client
         /// Each linkset is diffed against a fresh RegionObjects read, and only the changed phantom/category and
         /// coefficient fields are sent. Coefficients are clamped to 0-100 as the viewer does.
         /// </summary>
-        internal async Task SetPathfindingLinksetsAsync(IReadOnlyList<PathfindingLinksetUpdate> updates,
-            CancellationToken token)
+        internal async Task SetPathfindingLinksetsAsync(IReadOnlyList<PathfindingLinksetUpdate> updates, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(updates);
             if (updates.Count == 0)
@@ -246,8 +258,7 @@ namespace LibFopSLop.Client
             }
 
             var bytes = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(body)));
-            var response = await SendCapabilityAsync("ObjectNavMeshProperties", HttpMethod.Put, token, bytes,
-                LlsdXml.MediaType, null).ConfigureAwait(false);
+            var response = await SendCapabilityAsync("ObjectNavMeshProperties", HttpMethod.Put, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
             if (response.Status is < 200 or >= 300)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
@@ -284,8 +295,7 @@ namespace LibFopSLop.Client
                 {
                     ["command"] = new LlsdXml.Scalar<string>("rebuild"),
                 }));
-                var response = await SendCapabilityAsync("NavMeshGenerationStatus", HttpMethod.Post, token,
-                    System.Text.Encoding.UTF8.GetBytes(body), LlsdXml.MediaType, null).ConfigureAwait(false);
+                var response = await SendCapabilityAsync("NavMeshGenerationStatus", HttpMethod.Post, token, System.Text.Encoding.UTF8.GetBytes(body), LlsdXml.MediaType, null).ConfigureAwait(false);
                 return response.Status is >= 200 and < 300;
             }
             catch (GridException)
@@ -338,8 +348,7 @@ namespace LibFopSLop.Client
             return true;
         }
 
-        private static void AddChangedCoefficient(Dictionary<string, LlsdXml.Value> fields, string key, int? requested,
-            int current)
+        private static void AddChangedCoefficient(Dictionary<string, LlsdXml.Value> fields, string key, int? requested, int current)
         {
             if (requested is not { } value || value == current)
             {
@@ -366,7 +375,9 @@ namespace LibFopSLop.Client
             var use = map.Entries.ContainsKey("navmesh_category")
                 ? PathfindingLinksetUses.From(phantom, (int)(ReadPathfindingReal(map, "navmesh_category") ?? 2))
                 : PathfindingLinksetUse.Unknown;
-            return new PathfindingTerrainLinkset(use, ReadPathfindingBool(map, "can_be_volume"),
+            return new PathfindingTerrainLinkset(
+                use,
+                ReadPathfindingBool(map, "can_be_volume"),
                 (int)(ReadPathfindingReal(map, "A") ?? 0),
                 (int)(ReadPathfindingReal(map, "B") ?? 0),
                 (int)(ReadPathfindingReal(map, "C") ?? 0),
@@ -377,8 +388,7 @@ namespace LibFopSLop.Client
         /// PUTs terrain walkability changes to TerrainNavMeshProperties. LLPathfindingLinkset::encodeAlteredFields
         /// skips the use/category fields for terrain (the isTerrain guard), so only changed coefficients are sent.
         /// </summary>
-        internal async Task SetPathfindingTerrainLinksetAsync(int? walkabilityA, int? walkabilityB, int? walkabilityC,
-            int? walkabilityD, CancellationToken token)
+        internal async Task SetPathfindingTerrainLinksetAsync(int? walkabilityA, int? walkabilityB, int? walkabilityC, int? walkabilityD, CancellationToken token)
         {
             var current = await GetPathfindingTerrainLinksetAsync(token).ConfigureAwait(false);
             var fields = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal);
@@ -392,8 +402,7 @@ namespace LibFopSLop.Client
             }
 
             var bytes = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
-            var response = await SendCapabilityAsync("TerrainNavMeshProperties", HttpMethod.Put, token, bytes,
-                LlsdXml.MediaType, null).ConfigureAwait(false);
+            var response = await SendCapabilityAsync("TerrainNavMeshProperties", HttpMethod.Put, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
             if (response.Status is < 200 or >= 300)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);

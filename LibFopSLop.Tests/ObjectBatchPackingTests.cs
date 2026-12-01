@@ -26,8 +26,7 @@ namespace LibFopSLop.Tests
             }
 
             (uint, byte, bool, uint)[] changes = [(43, 8, true, 0x8000), (44, 8, true, 0x8000), (45, 16, false, 0x2000)];
-            using (var reader = new BinaryReader(new MemoryStream(SimMessages.ObjectPermissions(GridFixture.Agent, GridFixture.Session, changes,
-                overridePermissions: true)), Encoding.UTF8))
+            using (var reader = new BinaryReader(new MemoryStream(SimMessages.ObjectPermissions(GridFixture.Agent, GridFixture.Session, changes, overridePermissions: true)), Encoding.UTF8))
             {
                 reader.BaseStream.Position = 32;
                 Assert.True(reader.ReadBoolean());
@@ -91,8 +90,7 @@ namespace LibFopSLop.Tests
         public void BatchEditMessagesRejectEmptyAndOversizedRows()
         {
             Assert.Throws<ArgumentOutOfRangeException>(() => SimMessages.ObjectGroup(GridFixture.Agent, GridFixture.Session, GroupId, []));
-            Assert.Throws<ArgumentOutOfRangeException>(() => SimMessages.ObjectIncludeInSearch(GridFixture.Agent, GridFixture.Session,
-                new (uint, bool)[256]));
+            Assert.Throws<ArgumentOutOfRangeException>(() => SimMessages.ObjectIncludeInSearch(GridFixture.Agent, GridFixture.Session, new (uint, bool)[256]));
             Assert.Throws<ArgumentOutOfRangeException>(() => SimMessages.ObjectSaleInfo(GridFixture.Agent, GridFixture.Session, new (uint, byte, int)[256]));
         }
 

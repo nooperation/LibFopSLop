@@ -61,8 +61,7 @@ namespace LibFopSLop.Tests
                 var searching = client.Directory.FindPeopleAsync("fixture", cancellationToken: token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.DirFindQuery, token);
                 var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
-                grid.Simulator.Send(MessageId.DirPeopleReply, 106,
-                    PeopleReplyBody(GridFixture.Agent, queryId, [("First", "Page", "Testers", true, 1)]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.DirPeopleReply, 106, PeopleReplyBody(GridFixture.Agent, queryId, [("First", "Page", "Testers", true, 1)]), PacketFlags.Reliable);
                 while (grid.Clock.HasOneShotTimer(TimeSpan.FromMilliseconds(500)) == false)
                 {
                     token.ThrowIfCancellationRequested();
@@ -71,8 +70,7 @@ namespace LibFopSLop.Tests
 
                 // The first quiet window is not over when the second page arrives; it restarts.
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(300));
-                grid.Simulator.Send(MessageId.DirPeopleReply, 107,
-                    PeopleReplyBody(GridFixture.Agent, queryId, [("Second", "Page", "Testers", false, 2)]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.DirPeopleReply, 107, PeopleReplyBody(GridFixture.Agent, queryId, [("Second", "Page", "Testers", false, 2)]), PacketFlags.Reliable);
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var people = await searching;
                 Assert.Equal(2, people.Count);
@@ -99,8 +97,7 @@ namespace LibFopSLop.Tests
                 var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
                 var firstId = Guid.NewGuid();
                 var secondId = Guid.NewGuid();
-                grid.Simulator.Send(MessageId.AvatarPickerReply, 106, PickerReplyBody(GridFixture.Agent, queryId,
-                    [(firstId, "First", "Page")]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.AvatarPickerReply, 106, PickerReplyBody(GridFixture.Agent, queryId, [(firstId, "First", "Page")]), PacketFlags.Reliable);
                 while (grid.Clock.HasOneShotTimer(TimeSpan.FromMilliseconds(500)) == false)
                 {
                     token.ThrowIfCancellationRequested();
@@ -108,8 +105,7 @@ namespace LibFopSLop.Tests
                 }
 
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(300));
-                grid.Simulator.Send(MessageId.AvatarPickerReply, 107, PickerReplyBody(GridFixture.Agent, queryId,
-                    [(Guid.Empty, "No", "Body"), (secondId, "Second", "Page")]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.AvatarPickerReply, 107, PickerReplyBody(GridFixture.Agent, queryId, [(Guid.Empty, "No", "Body"), (secondId, "Second", "Page")]), PacketFlags.Reliable);
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var names = await searching;
                 Assert.Equal([firstId, secondId], names.Select(name => name.AgentId));
@@ -216,8 +212,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0, request.Body[54 + textSize]);
                 Assert.Equal(0, BitConverter.ToInt32(request.Body, 55 + textSize));
 
-                grid.Simulator.Send(MessageId.DirPlacesReply, 106, PlacesReplyBody(GridFixture.Agent, queryId,
-                    [("Sandbox Park", true, false, 12.5f)], [0x1u]), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.DirPlacesReply, 106, PlacesReplyBody(GridFixture.Agent, queryId, [("Sandbox Park", true, false, 12.5f)], [0x1u]), PacketFlags.Reliable);
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 var places = await searching;
                 Assert.Single(places);
@@ -250,8 +245,7 @@ namespace LibFopSLop.Tests
                 var textSize = request.Body[48];
                 Assert.Equal("u|3|music", System.Text.Encoding.UTF8.GetString(request.Body, 49, textSize - 1));
                 Assert.Equal(flags, BitConverter.ToUInt32(request.Body, 49 + textSize));
-                grid.Simulator.Send(MessageId.DirEventsReply, 106,
-                    EventsReplyBody(GridFixture.Agent, queryId, [], [0x2u]));
+                grid.Simulator.Send(MessageId.DirEventsReply, 106, EventsReplyBody(GridFixture.Agent, queryId, [], [0x2u]));
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 Assert.Empty(await searching);
             }
@@ -279,10 +273,8 @@ namespace LibFopSLop.Tests
                 var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
                 var textSize = request.Body[48];
                 Assert.Equal(flags, BitConverter.ToUInt32(request.Body, 49 + textSize));
-                grid.Simulator.Send(MessageId.DirPlacesReply, 106,
-                    PlacesReplyBody(GridFixture.Agent, queryId, [], [0x2u]), PacketFlags.Reliable);
-                var status = await ExpectEventAsync<DirectoryQueryStatusEvent>(reader,
-                    item => item.QueryId == queryId && item.Kind == DirectoryQueryKind.Places);
+                grid.Simulator.Send(MessageId.DirPlacesReply, 106, PlacesReplyBody(GridFixture.Agent, queryId, [], [0x2u]), PacketFlags.Reliable);
+                var status = await ExpectEventAsync<DirectoryQueryStatusEvent>(reader, item => item.QueryId == queryId && item.Kind == DirectoryQueryKind.Places);
                 Assert.Equal([0x2u], status.Statuses);
                 await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
                 Assert.Empty(await searching);
@@ -303,16 +295,14 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var searching = client.Directory.FindClassifiedsAsync("music", category: 7, includeMature: false,
-                    includeAdult: true, cancellationToken: token);
+                var searching = client.Directory.FindClassifiedsAsync("music", category: 7, includeMature: false, includeAdult: true, cancellationToken: token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.DirClassifiedQuery, token);
                 Assert.True((request.Flags & PacketFlags.Reliable) != 0);
                 var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
                 var textSize = request.Body[48];
                 Assert.Equal("music", System.Text.Encoding.UTF8.GetString(request.Body, 49, textSize - 1));
                 var offset = 49 + textSize;
-                Assert.Equal((uint)(ClassifiedFlags.QueryIncludePg | ClassifiedFlags.QueryIncludeAdult | ClassifiedFlags.Mature),
-                    BitConverter.ToUInt32(request.Body, offset));
+                Assert.Equal((uint)(ClassifiedFlags.QueryIncludePg | ClassifiedFlags.QueryIncludeAdult | ClassifiedFlags.Mature), BitConverter.ToUInt32(request.Body, offset));
                 Assert.Equal(7u, BitConverter.ToUInt32(request.Body, offset + 4));
                 Assert.Equal(0, BitConverter.ToInt32(request.Body, offset + 8));
 
@@ -335,7 +325,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-[Fact]
+        [Fact]
         public async Task SimAlertMessagesUpdateHealthFrozenStateAndCollisions()
         {
             using var deadline = Watchdog();
@@ -375,8 +365,7 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.MeanCollisionAlert, 122, body.ToArray(), PacketFlags.None);
                 var collisionEvent = await ReadSubscribedAsync(collisionReader);
                 var row = Assert.Single(collisionEvent.Collisions);
-                Assert.Equal((victim, perp, 1_700_000_123u, 2.5f, (byte)3),
-                    (row.Victim, row.Perpetrator, row.Time, row.Magnitude, row.CollisionType));
+                Assert.Equal((victim, perp, 1_700_000_123u, 2.5f, (byte)3), (row.Victim, row.Perpetrator, row.Time, row.Magnitude, row.CollisionType));
 
                 // A repeated state must not publish a second frozen event.
                 grid.Simulator.Send(MessageId.ViewerFrozenMessage, 123, [1], PacketFlags.None);
@@ -401,8 +390,7 @@ namespace LibFopSLop.Tests
             return reader.Current;
         }
 
-        private static byte[] ClassifiedReplyBody(Guid agent, Guid queryId,
-            (string Name, byte Flags, uint CreationDate, uint ExpirationDate, int Price)[] rows, uint[] statuses)
+        private static byte[] ClassifiedReplyBody(Guid agent, Guid queryId, (string Name, byte Flags, uint CreationDate, uint ExpirationDate, int Price)[] rows, uint[] statuses)
         {
             var classifiedId = new Guid("9a9a9a9a-1111-2222-3333-444444444444");
             var body = new System.Collections.Generic.List<byte>();
@@ -427,8 +415,7 @@ namespace LibFopSLop.Tests
 
             return body.ToArray();
         }
-        private static byte[] EventsReplyBody(Guid agent, Guid queryId,
-            (string Name, uint EventId, string Date, uint UnixTime, uint EventFlags)[] rows, uint[] statuses)
+        private static byte[] EventsReplyBody(Guid agent, Guid queryId, (string Name, uint EventId, string Date, uint UnixTime, uint EventFlags)[] rows, uint[] statuses)
         {
             var body = new System.Collections.Generic.List<byte>();
             body.AddRange(agent.ToByteArray(bigEndian: true));
@@ -454,8 +441,7 @@ namespace LibFopSLop.Tests
             return body.ToArray();
         }
 
-        private static byte[] PlacesReplyBody(Guid agent, Guid queryId,
-            (string Name, bool ForSale, bool Auction, float Dwell)[] rows, uint[] statuses)
+        private static byte[] PlacesReplyBody(Guid agent, Guid queryId, (string Name, bool ForSale, bool Auction, float Dwell)[] rows, uint[] statuses)
         {
             var body = new System.Collections.Generic.List<byte>();
             body.AddRange(agent.ToByteArray(bigEndian: true));

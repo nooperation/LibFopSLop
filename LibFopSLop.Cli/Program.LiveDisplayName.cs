@@ -10,8 +10,7 @@ namespace LibFopSLop.Cli
         private const string DisplayNameTarget = "Beep Boop";
         private const string DisplayNameAccount = "nopbot Resident";
 
-        private static async Task<int> VerifyDisplayNameAsync(SmokeClientProfile first, SmokeClientProfile second, bool write,
-            CancellationToken token)
+        private static async Task<int> VerifyDisplayNameAsync(SmokeClientProfile first, SmokeClientProfile second, bool write, CancellationToken token)
         {
             if (!IsDisplayNameAccount(second.Username) || IsDisplayNameAccount(first.Username))
             {
@@ -54,8 +53,7 @@ namespace LibFopSLop.Cli
                         {
                             var update = await observed.Task.WaitAsync(TimeSpan.FromSeconds(35), token);
                             passed = update.Name.AgentId == before.AgentId && update.OldDisplayName == before.DisplayName;
-                            WriteSmokeEvent("display-name", passed ? "ObserverReceivedUpdate" : "ObserverUpdateMismatch",
-                                elapsedMs: timer.ElapsedMilliseconds, client: 1);
+                            WriteSmokeEvent("display-name", passed ? "ObserverReceivedUpdate" : "ObserverUpdateMismatch", elapsedMs: timer.ElapsedMilliseconds, client: 1);
                         }
                     }
                     else
@@ -70,8 +68,7 @@ namespace LibFopSLop.Cli
             }
             catch (GridException error)
             {
-                WriteSmokeEvent("display-name", error.Code.ToString(), elapsedMs: timer.ElapsedMilliseconds, httpStatus: error.HttpStatus,
-                    httpError: error.RequestError?.ToString());
+                WriteSmokeEvent("display-name", error.Code.ToString(), elapsedMs: timer.ElapsedMilliseconds, httpStatus: error.HttpStatus, httpError: error.RequestError?.ToString());
             }
             catch (TimeoutException)
             {
@@ -83,8 +80,7 @@ namespace LibFopSLop.Cli
             }
             finally
             {
-                logouts = await Task.WhenAll(CloseChatCheckClientAsync(observer, observerEvents, 1, timer),
-                    CloseChatCheckClientAsync(setter, setterEvents, 2, timer));
+                logouts = await Task.WhenAll(CloseChatCheckClientAsync(observer, observerEvents, 1, timer), CloseChatCheckClientAsync(setter, setterEvents, 2, timer));
             }
 
             var succeeded = passed && logouts.All(outcome => outcome == LogoutOutcome.PeerConfirmed);
@@ -126,8 +122,7 @@ namespace LibFopSLop.Cli
             return null;
         }
 
-        private static async Task ObserveDisplayNamesAsync(SecondLifeClient client, int role, Stopwatch timer,
-            TaskCompletionSource<AvatarDisplayNameUpdate>? observed)
+        private static async Task ObserveDisplayNamesAsync(SecondLifeClient client, int role, Stopwatch timer, TaskCompletionSource<AvatarDisplayNameUpdate>? observed)
         {
             await foreach (var update in client.ReadEventsAsync())
             {

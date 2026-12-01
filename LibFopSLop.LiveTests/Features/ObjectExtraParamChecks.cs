@@ -53,8 +53,17 @@ namespace LibFopSLop.LiveTests.Features
 
             if (originalLight is { } previousLight)
             {
-                await owner.Objects.SetLightAsync(objectId, new ObjectLight(previousLight.Red, previousLight.Green, previousLight.Blue,
-                    previousLight.Alpha, previousLight.Radius, previousLight.Cutoff, previousLight.Falloff), token);
+                await owner.Objects.SetLightAsync(
+                    objectId,
+                    new ObjectLight(
+                        previousLight.Red,
+                        previousLight.Green,
+                        previousLight.Blue,
+                        previousLight.Alpha,
+                        previousLight.Radius,
+                        previousLight.Cutoff,
+                        previousLight.Falloff),
+                    token);
             }
 
             var restored = await owner.Objects.ClearFlexibleAsync(objectId, token);
@@ -65,8 +74,16 @@ namespace LibFopSLop.LiveTests.Features
 
             if (originalFlexible is { } previousFlexible)
             {
-                await owner.Objects.SetFlexibleAsync(objectId, new ObjectFlexible(previousFlexible.Tension, previousFlexible.AirFriction,
-                    previousFlexible.Gravity, previousFlexible.WindSensitivity, previousFlexible.UserForce, previousFlexible.SimulateLod), token);
+                await owner.Objects.SetFlexibleAsync(
+                    objectId,
+                    new ObjectFlexible(
+                        previousFlexible.Tension,
+                        previousFlexible.AirFriction,
+                        previousFlexible.Gravity,
+                        previousFlexible.WindSensitivity,
+                        previousFlexible.UserForce,
+                        previousFlexible.SimulateLod),
+                    token);
             }
 
             var observerFinal = await observer.Objects.GetStateAsync(objectId, token);
@@ -97,8 +114,7 @@ namespace LibFopSLop.LiveTests.Features
 
             if (originalExtendedMesh is not null)
             {
-                await owner.Objects.SetExtendedMeshAsync(objectId,
-                    new ObjectExtendedMesh((originalExtendedMesh.Flags & SimExtendedMeshParams.AnimatedMeshEnabled) != 0), token);
+                await owner.Objects.SetExtendedMeshAsync(objectId, new ObjectExtendedMesh((originalExtendedMesh.Flags & SimExtendedMeshParams.AnimatedMeshEnabled) != 0), token);
             }
 
             var probe = new ObjectReflectionProbe(50, 64, BoxVolume: true);
@@ -122,10 +138,15 @@ namespace LibFopSLop.LiveTests.Features
 
             if (originalReflectionProbe is { } previousProbe)
             {
-                await owner.Objects.SetReflectionProbeAsync(objectId, new ObjectReflectionProbe(previousProbe.Ambiance,
-                    previousProbe.ClipDistance, (previousProbe.Flags & SimReflectionProbeParams.BoxVolume) != 0,
-                    (previousProbe.Flags & SimReflectionProbeParams.Dynamic) != 0,
-                    (previousProbe.Flags & SimReflectionProbeParams.Mirror) != 0), token);
+                await owner.Objects.SetReflectionProbeAsync(
+                    objectId,
+                    new ObjectReflectionProbe(
+                        previousProbe.Ambiance,
+                        previousProbe.ClipDistance,
+                        (previousProbe.Flags & SimReflectionProbeParams.BoxVolume) != 0,
+                        (previousProbe.Flags & SimReflectionProbeParams.Dynamic) != 0,
+                        (previousProbe.Flags & SimReflectionProbeParams.Mirror) != 0),
+                    token);
             }
 
             Console.WriteLine(JsonSerializer.Serialize(new

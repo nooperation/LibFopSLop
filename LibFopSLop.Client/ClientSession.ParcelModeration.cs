@@ -103,8 +103,7 @@ namespace LibFopSLop.Client
         {
             var west = MathF.Floor(position.X / 4) * 4;
             var south = MathF.Floor(position.Y / 4) * 4;
-            return RequestParcelAsync(regionHandle, west, south, west + 4, south + 4, SelectedParcelSequenceId,
-                snapSelection: true, token);
+            return RequestParcelAsync(regionHandle, west, south, west + 4, south + 4, SelectedParcelSequenceId, snapSelection: true, token);
         }
 
         /// <summary>Resolves an observed other avatar to the position and region the viewer's action uses.</summary>
@@ -151,9 +150,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.FreezeUser,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.FreezeUser,
                 SimMessages.FreezeUser(login.Agent, login.Session, avatarId, unfreeze ? 1u : 0u),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -182,9 +185,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.EjectUser,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.EjectUser,
                 SimMessages.EjectUser(login.Agent, login.Session, avatarId, ban ? 1u : 0u),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -194,8 +201,7 @@ namespace LibFopSLop.Client
         /// complete section is resent in viewer-sized chunks with one transaction id; an empty section sends
         /// the viewer's null placeholder row.
         /// </summary>
-        internal async Task UpdateParcelAccessListAsync(int localId, ulong regionHandle, ParcelAccessListKind kind,
-            IReadOnlyList<ParcelAccessEntry> entries, CancellationToken token)
+        internal async Task UpdateParcelAccessListAsync(int localId, ulong regionHandle, ParcelAccessListKind kind, IReadOnlyList<ParcelAccessEntry> entries, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(entries);
             var power = kind switch
@@ -246,12 +252,10 @@ namespace LibFopSLop.Client
 
             var login = _login!;
             var rows = entries.Select(entry => (entry.Id, entry.Time, entry.Flags)).ToArray();
-            var packets = SimMessages.ParcelAccessListUpdate(login.Agent, login.Session, Guid.NewGuid(),
-                (uint)kind, localId, rows);
+            var packets = SimMessages.ParcelAccessListUpdate(login.Agent, login.Session, Guid.NewGuid(), (uint)kind, localId, rows);
             foreach (var packet in packets)
             {
-                await SendRawToRegionAsync(regionHandle, MessageId.ParcelAccessListUpdate, packet,
-                    reliable: true, zeroCode: true, token).ConfigureAwait(false);
+                await SendRawToRegionAsync(regionHandle, MessageId.ParcelAccessListUpdate, packet, reliable: true, zeroCode: true, token).ConfigureAwait(false);
             }
         }
 
@@ -331,8 +335,7 @@ namespace LibFopSLop.Client
         /// set with ParcelSelectObjects and confirms before this packet; the wire body always carries the
         /// null TaskID row and either the owner list or a null OwnerID row.
         /// </summary>
-        internal async Task ReturnParcelObjectsAsync(int localId, ulong regionHandle, ParcelReturnType type,
-            IReadOnlyList<Guid>? ownerIds, CancellationToken token)
+        internal async Task ReturnParcelObjectsAsync(int localId, ulong regionHandle, ParcelReturnType type, IReadOnlyList<Guid>? ownerIds, CancellationToken token)
         {
             ValidateParcelReturnList(type, ownerIds);
             var parcel = await RequestParcelByIdAsync(localId, regionHandle, token).ConfigureAwait(false);
@@ -342,9 +345,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelReturnObjects,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelReturnObjects,
                 SimMessages.ParcelReturnObjects(login.Agent, login.Session, localId, (uint)type, ownerIds),
-                reliable: true, zeroCode: true, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -352,8 +359,7 @@ namespace LibFopSLop.Client
         /// owner/group/other set or an owner list under the same return powers. Owner/group/other send the
         /// viewer's null ReturnID row.
         /// </summary>
-        internal async Task SelectParcelObjectsAsync(int localId, ulong regionHandle, ParcelReturnType type,
-            IReadOnlyList<Guid>? ownerIds, CancellationToken token)
+        internal async Task SelectParcelObjectsAsync(int localId, ulong regionHandle, ParcelReturnType type, IReadOnlyList<Guid>? ownerIds, CancellationToken token)
         {
             ValidateParcelReturnList(type, ownerIds);
             var parcel = await RequestParcelByIdAsync(localId, regionHandle, token).ConfigureAwait(false);
@@ -366,17 +372,20 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelSelectObjects,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelSelectObjects,
                 SimMessages.ParcelSelectObjects(login.Agent, login.Session, localId, (uint)type, ownerIds),
-                reliable: true, zeroCode: true, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
         /// ParcelSetOtherCleanTime (llfloaterland.cpp:1365-1381,1850-1861): the Objects panel enables the
         /// control when any return power is modifiable and its commit only sends a changed value.
         /// </summary>
-        internal async Task SetParcelOtherCleanTimeAsync(int localId, ulong regionHandle, int otherCleanTime,
-            CancellationToken token)
+        internal async Task SetParcelOtherCleanTimeAsync(int localId, ulong regionHandle, int otherCleanTime, CancellationToken token)
         {
             var parcel = await RequestParcelByIdAsync(localId, regionHandle, token).ConfigureAwait(false);
             if (CanReturnParcelObjects(parcel, ParcelReturnType.List) == false)
@@ -390,9 +399,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelSetOtherCleanTime,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelSetOtherCleanTime,
                 SimMessages.ParcelSetOtherCleanTime(login.Agent, login.Session, localId, otherCleanTime),
-                reliable: true, zeroCode: true, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -410,9 +423,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelRelease,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelRelease,
                 SimMessages.ParcelRelease(login.Agent, login.Session, localId),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -433,9 +450,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelDeedToGroup,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelDeedToGroup,
                 SimMessages.ParcelDeedToGroup(login.Agent, login.Session, parcel.GroupId, localId),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>The active or neighbour handshake fields the estate-manager land gates read.</summary>
@@ -460,11 +481,9 @@ namespace LibFopSLop.Client
         /// (llpanelland.cpp:161-186). The selection request must resolve to one parcel and marks the rectangle
         /// as a partial selection, matching startDivideLand's whole-parcel refusal.
         /// </summary>
-        internal async Task DivideParcelAsync(ulong regionHandle, float west, float south, float east, float north,
-            CancellationToken token)
+        internal async Task DivideParcelAsync(ulong regionHandle, float west, float south, float east, float north, CancellationToken token)
         {
-            var parcel = await RequestParcelAsync(regionHandle, west, south, east, north, SelectedParcelSequenceId,
-                snapSelection: false, token).ConfigureAwait(false);
+            var parcel = await RequestParcelAsync(regionHandle, west, south, east, north, SelectedParcelSequenceId, snapSelection: false, token).ConfigureAwait(false);
             if (parcel.RequestResult == 1)
             {
                 throw new ParcelException("ParcelDivideRequiresSingleParcel");
@@ -482,9 +501,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelDivide,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelDivide,
                 SimMessages.ParcelDivide(login.Agent, login.Session, west, south, east, north),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -492,20 +515,22 @@ namespace LibFopSLop.Client
         /// PARCEL_UNIT_AREA (16 m²) and startJoinLand needs a multiple-parcel selection; the owner requirement
         /// is enforced by the simulator and the viewer's button does not pre-check it.
         /// </summary>
-        internal async Task JoinParcelsAsync(ulong regionHandle, float west, float south, float east, float north,
-            CancellationToken token)
+        internal async Task JoinParcelsAsync(ulong regionHandle, float west, float south, float east, float north, CancellationToken token)
         {
-            var parcel = await RequestParcelAsync(regionHandle, west, south, east, north, SelectedParcelSequenceId,
-                snapSelection: false, token).ConfigureAwait(false);
+            var parcel = await RequestParcelAsync(regionHandle, west, south, east, north, SelectedParcelSequenceId, snapSelection: false, token).ConfigureAwait(false);
             if (parcel.RequestResult != 1)
             {
                 throw new ParcelException("ParcelJoinRequiresMultipleOwners");
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelJoin,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelJoin,
                 SimMessages.ParcelJoin(login.Agent, login.Session, west, south, east, north),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -545,11 +570,9 @@ namespace LibFopSLop.Client
         /// claim needs GP_LAND_DEED in the active group (llfloaterbuyland.cpp:213-217). The rectangle is the
         /// selection the claim covers; the simulator charges the claim price.
         /// </summary>
-        internal async Task ClaimParcelAsync(ulong regionHandle, float west, float south, float east, float north,
-            bool forGroup, CancellationToken token)
+        internal async Task ClaimParcelAsync(ulong regionHandle, float west, float south, float east, float north, bool forGroup, CancellationToken token)
         {
-            var parcel = await RequestParcelAsync(regionHandle, west, south, east, north, SelectedParcelSequenceId,
-                snapSelection: false, token).ConfigureAwait(false);
+            var parcel = await RequestParcelAsync(regionHandle, west, south, east, north, SelectedParcelSequenceId, snapSelection: false, token).ConfigureAwait(false);
             if (parcel.OwnerId != Guid.Empty || parcel.RequestResult == 1)
             {
                 throw new ParcelException("ParcelClaimRequiresPublicLand");
@@ -562,9 +585,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelClaim,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelClaim,
                 SimMessages.ParcelClaim(login.Agent, login.Session, activeGroup, forGroup, west, south, east, north),
-                reliable: true, zeroCode: true, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -572,8 +599,7 @@ namespace LibFopSLop.Client
         /// the parcel's sale price and area with the active group and the remove-contribution choice. The
         /// simulator charges the price, so this is offline-only in the audit.
         /// </summary>
-        internal async Task BuyParcelAsync(int localId, ulong regionHandle, bool forGroup, bool removeContribution,
-            CancellationToken token)
+        internal async Task BuyParcelAsync(int localId, ulong regionHandle, bool forGroup, bool removeContribution, CancellationToken token)
         {
             var parcel = await RequestParcelByIdAsync(localId, regionHandle, token).ConfigureAwait(false);
             if (CanBuyParcel(parcel, forGroup) == false)
@@ -583,10 +609,13 @@ namespace LibFopSLop.Client
 
             var login = _login!;
             var activeGroup = _activeGroup?.GroupId ?? Guid.Empty;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelBuy,
-                SimMessages.ParcelBuy(login.Agent, login.Session, activeGroup, forGroup, removeContribution,
-                    localId, parcel.SalePrice, parcel.Area),
-                reliable: true, zeroCode: true, token).ConfigureAwait(false);
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelBuy,
+                SimMessages.ParcelBuy(login.Agent, login.Session, activeGroup, forGroup, removeContribution, localId, parcel.SalePrice, parcel.Area),
+                reliable: true,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -604,9 +633,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelBuyPass,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelBuyPass,
                 SimMessages.ParcelBuyPass(login.Agent, login.Session, localId),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -626,9 +659,13 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelReclaim,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelReclaim,
                 SimMessages.ParcelReclaim(login.Agent, login.Session, localId),
-                reliable: true, zeroCode: false, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: false,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>The deprecated ModifyBlock.BrushSize index from lltoolbrush.cpp:97-112.</summary>
@@ -653,8 +690,17 @@ namespace LibFopSLop.Client
         /// parcel, GP_LAND_ALLOW_EDIT_LAND, or PF_ALLOW_TERRAFORM) before a stroke. The hover path probes the
         /// 4 m cell under the point; a selection probes its rectangle. The packet is sent unreliably.
         /// </summary>
-        internal async Task ModifyLandAsync(ulong regionHandle, ParcelTerrainAction action, float brushSize,
-            float seconds, float height, float west, float south, float east, float north, int parcelLocalId,
+        internal async Task ModifyLandAsync(
+            ulong regionHandle,
+            ParcelTerrainAction action,
+            float brushSize,
+            float seconds,
+            float height,
+            float west,
+            float south,
+            float east,
+            float north,
+            int parcelLocalId,
             CancellationToken token)
         {
             var estate = RegionEstateState(regionHandle);
@@ -674,8 +720,7 @@ namespace LibFopSLop.Client
             var probeSouth = pointMode ? Math.Clamp(MathF.Floor(south / 4) * 4, 0, 252) : south;
             var probeEast = pointMode ? probeWest + 4 : east;
             var probeNorth = pointMode ? probeSouth + 4 : north;
-            var parcel = await RequestParcelAsync(regionHandle, probeWest, probeSouth, probeEast, probeNorth,
-                SelectedParcelSequenceId, snapSelection: false, token).ConfigureAwait(false);
+            var parcel = await RequestParcelAsync(regionHandle, probeWest, probeSouth, probeEast, probeNorth, SelectedParcelSequenceId, snapSelection: false, token).ConfigureAwait(false);
 
             var allowed = canManage
                 || parcel.OwnerId == region.SimOwner
@@ -687,18 +732,20 @@ namespace LibFopSLop.Client
             }
 
             var login = _login!;
-            await SendRawToRegionAsync(regionHandle, MessageId.ModifyLand,
-                SimMessages.ModifyLand(login.Agent, login.Session, (byte)action, ParcelBrushIndex(brushSize),
-                    seconds, height, parcelLocalId, west, south, east, north, brushSize),
-                reliable: false, zeroCode: true, token).ConfigureAwait(false);
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ModifyLand,
+                SimMessages.ModifyLand(login.Agent, login.Session, (byte)action, ParcelBrushIndex(brushSize), seconds, height, parcelLocalId, west, south, east, north, brushSize),
+                reliable: false,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>UndoLand (lltoolbrush.cpp:641-654): the AgentData-only unencoded packet, sent unreliably.</summary>
         internal Task UndoLandAsync(ulong regionHandle, CancellationToken token)
         {
             var login = _login ?? throw new InvalidOperationException("Undo land requires a ready session.");
-            return SendRawToRegionAsync(regionHandle, MessageId.UndoLand,
-                SimMessages.UndoLand(login.Agent, login.Session), reliable: false, zeroCode: false, token);
+            return SendRawToRegionAsync(regionHandle, MessageId.UndoLand, SimMessages.UndoLand(login.Agent, login.Session), reliable: false, zeroCode: false, token);
         }
 
         /// <summary>
@@ -709,8 +756,7 @@ namespace LibFopSLop.Client
         /// viewer's per-field About Land power matrix, diffed against the freshly fetched parcel, so group members
         /// with narrower powers are no longer over-gated. The simulator still enforces the real permissions.
         /// </summary>
-        internal async Task UpdateParcelPropertiesAsync(SimParcelProperties parcel, ulong regionHandle,
-            CancellationToken token)
+        internal async Task UpdateParcelPropertiesAsync(SimParcelProperties parcel, ulong regionHandle, CancellationToken token)
         {
             var login = _login ?? throw new InvalidOperationException("Updating a parcel requires a ready session.");
             var current = await RequestParcelByIdAsync(parcel.LocalId, regionHandle, token).ConfigureAwait(false);
@@ -735,8 +781,7 @@ namespace LibFopSLop.Client
             if (_capabilities?.Contains("ParcelPropertiesUpdate") == true)
             {
                 var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(ParcelPropertiesUpdateLlsd(parcel)));
-                var response = await SendCapabilityAsync("ParcelPropertiesUpdate", HttpMethod.Post, token, bytes,
-                    LlsdXml.MediaType, null).ConfigureAwait(false);
+                var response = await SendCapabilityAsync("ParcelPropertiesUpdate", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null).ConfigureAwait(false);
                 if (response.Status is < 200 or >= 300)
                 {
                     throw new ParcelException("ParcelPropertiesUpdateRejected");
@@ -745,17 +790,20 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            await SendRawToRegionAsync(regionHandle, MessageId.ParcelPropertiesUpdate,
+            await SendRawToRegionAsync(
+                regionHandle,
+                MessageId.ParcelPropertiesUpdate,
                 SimMessages.ParcelPropertiesUpdate(login.Agent, login.Session, parcel),
-                reliable: true, zeroCode: true, token).ConfigureAwait(false);
+                reliable: true,
+                zeroCode: true,
+                token).ConfigureAwait(false);
         }
 
         /// <summary>
         /// The About Land field groups a non-owner may change, each with the group power the viewer's panel checks.
         /// A changed field group without that power is refused locally; unchanged fields are not gated.
         /// </summary>
-        private void RequireParcelUpdatePowers(SimParcelProperties current, SimParcelProperties requested,
-            ulong regionHandle)
+        private void RequireParcelUpdatePowers(SimParcelProperties current, SimParcelProperties requested, ulong regionHandle)
         {
             // A non-owner still needs at least one About Land power: the viewer only reaches the send path from a
             // panel whose controls are enabled by one of these powers (llfloaterland.cpp:726,2051,2094,2100,2669).
@@ -901,8 +949,7 @@ namespace LibFopSLop.Client
                 || requested.MediaHeight != current.MediaHeight
                 || requested.MediaAutoScale != current.MediaAutoScale
                 || requested.MediaLoop != current.MediaLoop
-                || string.Equals(requested.MediaCurrentUrl ?? string.Empty, current.MediaCurrentUrl ?? string.Empty,
-                    StringComparison.Ordinal) == false
+                || string.Equals(requested.MediaCurrentUrl ?? string.Empty, current.MediaCurrentUrl ?? string.Empty, StringComparison.Ordinal) == false
                 || requested.MediaAllowNavigate != current.MediaAllowNavigate
                 || requested.MediaPreventCameraZoom != current.MediaPreventCameraZoom
                 || requested.MediaUrlTimeout != current.MediaUrlTimeout;

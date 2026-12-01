@@ -29,14 +29,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal(HttpMethod.Post, request.Method);
                 Assert.Equal("/legacy-inventory", request.RequestUri!.AbsolutePath);
                 Assert.Equal(string.Empty, request.RequestUri.Query);
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
-                Assert.Equal(GridFixture.Agent,
-                    Assert.IsType<LlsdXml.Scalar<Guid>>(body.Entries["agent_id"]).Data);
-                var item = Assert.IsType<LlsdXml.Map>(
-                    Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["items"]).Items));
-                Assert.Equal(GridFixture.Agent,
-                    Assert.IsType<LlsdXml.Scalar<Guid>>(item.Entries["owner_id"]).Data);
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                Assert.Equal(GridFixture.Agent, Assert.IsType<LlsdXml.Scalar<Guid>>(body.Entries["agent_id"]).Data);
+                var item = Assert.IsType<LlsdXml.Map>(Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["items"]).Items));
+                Assert.Equal(GridFixture.Agent, Assert.IsType<LlsdXml.Scalar<Guid>>(item.Entries["owner_id"]).Data);
                 Assert.Equal(s_legacyItem, Assert.IsType<LlsdXml.Scalar<Guid>>(item.Entries["item_id"]).Data);
                 return GridFixture.Ok(LegacyItemsReply("Legacy Shirt"));
             };
@@ -45,12 +41,10 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var details = await client.Inventory.FetchItemDetailsAsync(s_legacyItem,
-                    InventorySource.Personal, token);
+                var details = await client.Inventory.FetchItemDetailsAsync(s_legacyItem, InventorySource.Personal, token);
 
                 Assert.Equal(1, Volatile.Read(ref requests));
-                Assert.Equal((s_legacyItem, s_legacyFolder, "Legacy Shirt", "From v1"),
-                    (details.Item.Id, details.Item.ParentId, details.Item.Name, details.Item.Description));
+                Assert.Equal((s_legacyItem, s_legacyFolder, "Legacy Shirt", "From v1"), (details.Item.Id, details.Item.ParentId, details.Item.Name, details.Item.Description));
                 Assert.Equal(s_legacyAsset, details.AssetId);
                 Assert.Equal(GridFixture.Agent, details.OwnerId);
                 Assert.Equal(0x7FFFFFFFu, details.BaseMask!.Value);
@@ -76,19 +70,14 @@ namespace LibFopSLop.Tests
                 Interlocked.Increment(ref requests);
                 Assert.Equal(HttpMethod.Post, request.Method);
                 Assert.Equal("/legacy-library", request.RequestUri!.AbsolutePath);
-                var body = Assert.IsType<LlsdXml.Map>(
-                    LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
-                Assert.Equal(GridFixture.Agent,
-                    Assert.IsType<LlsdXml.Scalar<Guid>>(body.Entries["agent_id"]).Data);
-                var item = Assert.IsType<LlsdXml.Map>(
-                    Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["items"]).Items));
-                Assert.Equal(s_libraryOwner,
-                    Assert.IsType<LlsdXml.Scalar<Guid>>(item.Entries["owner_id"]).Data);
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                Assert.Equal(GridFixture.Agent, Assert.IsType<LlsdXml.Scalar<Guid>>(body.Entries["agent_id"]).Data);
+                var item = Assert.IsType<LlsdXml.Map>(Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["items"]).Items));
+                Assert.Equal(s_libraryOwner, Assert.IsType<LlsdXml.Scalar<Guid>>(item.Entries["owner_id"]).Data);
                 Assert.Equal(s_legacyItem, Assert.IsType<LlsdXml.Scalar<Guid>>(item.Entries["item_id"]).Data);
                 return GridFixture.Ok(LegacyItemsReply("Library Shirt"));
             };
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
-                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 LibraryOwnerId = s_libraryOwner,
             };
@@ -97,8 +86,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var details = await client.Inventory.FetchItemDetailsAsync(s_legacyItem,
-                    InventorySource.Library, token);
+                var details = await client.Inventory.FetchItemDetailsAsync(s_legacyItem, InventorySource.Library, token);
 
                 Assert.Equal(1, Volatile.Read(ref requests));
                 Assert.Equal("Library Shirt", details.Item.Name);
@@ -154,14 +142,15 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1, Assert.IsType<LlsdXml.Scalar<int>>(folder.Entries["sort_order"]).Data);
                 Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(folder.Entries["fetch_folders"]).Data);
                 Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(folder.Entries["fetch_items"]).Data);
-                return GridFixture.Ok(LegacyFolderReply(s_legacyFolder, GridFixture.Agent, 7,
+                return GridFixture.Ok(LegacyFolderReply(
+                    s_legacyFolder,
+                    GridFixture.Agent,
+                    7,
                     LegacyCategoryRow(s_legacyChild, s_legacyFolder, -1, "Child"),
                     LegacyItemRow(s_legacyItem, s_legacyFolder, "Root item")
                     + LegacyLinkRow(s_legacyLink, s_legacyFolder, s_legacyLinkTarget, "Link")));
             };
-            var login = LegacyLogin(s_legacyRoot,
-                new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Folder", -1, 5),
-                new LoginInventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, 3));
+            var login = LegacyLogin(s_legacyRoot, new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Folder", -1, 5), new LoginInventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, 3));
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
 
             try
@@ -171,14 +160,11 @@ namespace LibFopSLop.Tests
 
                 Assert.Equal(1, Volatile.Read(ref requests));
                 Assert.Equal(new InventoryFolder(s_legacyFolder, s_legacyRoot, "Folder", -1, 7), contents.Folder);
-                Assert.Equal(new InventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, null),
-                    Assert.Single(contents.Folders));
+                Assert.Equal(new InventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, null), Assert.Single(contents.Folders));
                 var item = Assert.Single(contents.Items);
-                Assert.Equal((s_legacyItem, s_legacyFolder, "Root item", 6, 6),
-                    (item.Id, item.ParentId, item.Name, item.AssetType, item.InventoryType));
+                Assert.Equal((s_legacyItem, s_legacyFolder, "Root item", 6, 6), (item.Id, item.ParentId, item.Name, item.AssetType, item.InventoryType));
                 var link = Assert.Single(contents.Links);
-                Assert.Equal((s_legacyLink, s_legacyFolder, s_legacyLinkTarget, false),
-                    (link.Id, link.ParentId, link.TargetId, link.IsFolderLink));
+                Assert.Equal((s_legacyLink, s_legacyFolder, s_legacyLinkTarget, false), (link.Id, link.ParentId, link.TargetId, link.IsFolderLink));
             }
             finally
             {
@@ -203,17 +189,12 @@ namespace LibFopSLop.Tests
                 }
 
                 return id == s_legacyFolder
-                    ? GridFixture.Ok(LegacyFolderReply(id, GridFixture.Agent, 7,
-                        LegacyCategoryRow(s_legacyChild, id, -1, "Child"),
-                        LegacyItemRow(s_legacyItem, id, "Root item")))
+                    ? GridFixture.Ok(LegacyFolderReply(id, GridFixture.Agent, 7, LegacyCategoryRow(s_legacyChild, id, -1, "Child"), LegacyItemRow(s_legacyItem, id, "Root item")))
                     : id == s_legacyChild
-                        ? GridFixture.Ok(LegacyFolderReply(id, GridFixture.Agent, 9, string.Empty,
-                            LegacyItemRow(s_legacyChildItem, id, "Child item")))
+                        ? GridFixture.Ok(LegacyFolderReply(id, GridFixture.Agent, 9, string.Empty, LegacyItemRow(s_legacyChildItem, id, "Child item")))
                         : throw new Xunit.Sdk.XunitException("Unexpected legacy folder page.");
             };
-            var login = LegacyLogin(s_legacyRoot,
-                new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Folder", -1, 5),
-                new LoginInventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, 3));
+            var login = LegacyLogin(s_legacyRoot, new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Folder", -1, 5), new LoginInventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, 3));
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
 
             try
@@ -245,15 +226,12 @@ namespace LibFopSLop.Tests
                 var folder = await ReadLegacyFolderRequestAsync(request, ct);
                 Assert.Equal(s_legacyFolder, Assert.IsType<LlsdXml.Scalar<Guid>>(folder.Entries["folder_id"]).Data);
                 Assert.Equal(s_libraryOwner, Assert.IsType<LlsdXml.Scalar<Guid>>(folder.Entries["owner_id"]).Data);
-                return GridFixture.Ok(LegacyFolderReply(s_legacyFolder, s_libraryOwner, 11, string.Empty,
-                    LegacyItemRow(s_legacyItem, s_legacyFolder, "Library item")));
+                return GridFixture.Ok(LegacyFolderReply(s_legacyFolder, s_libraryOwner, 11, string.Empty, LegacyItemRow(s_legacyItem, s_legacyFolder, "Library item")));
             };
-            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
-                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 LibraryOwnerId = s_libraryOwner,
-                Library = new LoginInventory(s_legacyRoot,
-                    [new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Library Folder", 6, 4)]),
+                Library = new LoginInventory(s_legacyRoot, [new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Library Folder", 6, 4)]),
             };
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
 
@@ -274,8 +252,7 @@ namespace LibFopSLop.Tests
 
         private static LoginData LegacyLogin(Guid root, params LoginInventoryFolder[] folders)
         {
-            return new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
-                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            return new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
                 Inventory = new LoginInventory(root, folders),
             };
@@ -284,10 +261,8 @@ namespace LibFopSLop.Tests
         private static async Task<LlsdXml.Map> ReadLegacyFolderRequestAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Assert.Equal(HttpMethod.Post, request.Method);
-            var body = Assert.IsType<LlsdXml.Map>(
-                LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
-            return Assert.IsType<LlsdXml.Map>(
-                Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["folders"]).Items));
+            var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+            return Assert.IsType<LlsdXml.Map>(Assert.Single(Assert.IsType<LlsdXml.Array>(body.Entries["folders"]).Items));
         }
 
         private static string LegacyFolderReply(Guid folderId, Guid ownerId, int version, string categories, string items)

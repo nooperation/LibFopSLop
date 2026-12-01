@@ -237,8 +237,15 @@ namespace LibFopSLop.Cli
             return await RunSessionAsync(username, credential, startLocation, false, token, chatStatus: chatStatus);
         }
 
-        private static async Task<int> RunSessionAsync(string username, LoginCredential credential, string start, bool smoke, CancellationToken token,
-            bool diagnostics = false, bool chatStatus = false, string? expectedRegion = null)
+        private static async Task<int> RunSessionAsync(
+            string username,
+            LoginCredential credential,
+            string start,
+            bool smoke,
+            CancellationToken token,
+            bool diagnostics = false,
+            bool chatStatus = false,
+            string? expectedRegion = null)
         {
             var client = new SecondLifeClient(receiveNearbyChat: !smoke);
             using var regions = client.Subscribe<RegionEnteredEvent>();
@@ -418,8 +425,16 @@ namespace LibFopSLop.Cli
                     WriteSmokeEvent("stage", connection.Stage.ToString(), connection.Stage, elapsedMs, client: client);
                     break;
                 case ConnectionFailureEvent failure:
-                    WriteSmokeEvent("failure", failure.Code, failure.Stage, elapsedMs, failure.HttpStatus,
-                        failure.HttpRequestError?.ToString(), failure.SocketError?.ToString(), failure.Circuit, client);
+                    WriteSmokeEvent(
+                        "failure",
+                        failure.Code,
+                        failure.Stage,
+                        elapsedMs,
+                        failure.HttpStatus,
+                        failure.HttpRequestError?.ToString(),
+                        failure.SocketError?.ToString(),
+                        failure.Circuit,
+                        client);
                     break;
                 case LogoutEvent logout:
                     WriteSmokeEvent("logout", logout.Outcome.ToString(), elapsedMs: elapsedMs, circuit: logout.Circuit, client: client);
@@ -428,14 +443,21 @@ namespace LibFopSLop.Cli
                     WriteSmokeEvent("capabilities", "CapabilitiesGranted", elapsedMs: elapsedMs, client: client, count: grants.Names.Count);
                     break;
                 case EventQueueDiagnosticEvent queue:
-                    WriteSmokeEvent("event-queue", queue.Code, elapsedMs: elapsedMs, httpStatus: queue.HttpStatus,
-                        httpError: queue.RequestError?.ToString(), client: client, count: queue.Count);
+                    WriteSmokeEvent("event-queue", queue.Code, elapsedMs: elapsedMs, httpStatus: queue.HttpStatus, httpError: queue.RequestError?.ToString(), client: client, count: queue.Count);
                     break;
             }
         }
 
-        private static void WriteSmokeEvent(string kind, string code, ConnectionStage? stage = null, long? elapsedMs = null,
-            int? httpStatus = null, string? httpError = null, string? socketError = null, CircuitObservations? circuit = null, int? client = null,
+        private static void WriteSmokeEvent(
+            string kind,
+            string code,
+            ConnectionStage? stage = null,
+            long? elapsedMs = null,
+            int? httpStatus = null,
+            string? httpError = null,
+            string? socketError = null,
+            CircuitObservations? circuit = null,
+            int? client = null,
             int? count = null)
         {
             Console.WriteLine(JsonSerializer.Serialize(new

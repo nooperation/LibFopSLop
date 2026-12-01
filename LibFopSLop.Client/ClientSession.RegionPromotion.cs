@@ -66,8 +66,7 @@ namespace LibFopSLop.Client
                 Objects.Reset();
                 ResetRegionScopedSessionState();
 
-                var next = new LoginData(previous.Agent, previous.Session, previous.CircuitCode, simulator.EndPoint,
-                    simulator.RegionHandle, seed)
+                var next = new LoginData(previous.Agent, previous.Session, previous.CircuitCode, simulator.EndPoint, simulator.RegionHandle, seed)
                 {
                     Inventory = previous.Inventory,
                     Library = previous.Library,
@@ -103,8 +102,7 @@ namespace LibFopSLop.Client
                 _ = ReceiveAsync(transport, _stopToken);
                 stale?.Dispose();
 
-                _useCircuit = _circuit.Send(MessageId.UseCircuitCode,
-                    SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now);
+                _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now);
                 DrainOutput();
 
                 // The seed is independent of the circuit handshake, matching the viewer's setSeedCapability call.

@@ -157,8 +157,10 @@ namespace LibFopSLop.Tests
             await using var client = grid.CreateClient(enableDisplayNames: false);
             Assert.ThrowsAny<ArgumentException>(() =>
             {
-                _ = client.Objects.SetShapeParametersAsync(invalid == "empty-id" ? Guid.Empty : s_objectId,
-                    invalid == "null" ? null! : new ObjectShapeParameters(), TestContext.Current.CancellationToken);
+                _ = client.Objects.SetShapeParametersAsync(
+                    invalid == "empty-id" ? Guid.Empty : s_objectId,
+                    invalid == "null" ? null! : new ObjectShapeParameters(),
+                    TestContext.Current.CancellationToken);
             });
         }
 

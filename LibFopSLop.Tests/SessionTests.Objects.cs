@@ -83,8 +83,7 @@ namespace LibFopSLop.Tests
 
                 grid.Simulator.Ack(105, add.Sequence);
                 var createdId = Guid.Parse("abcdefab-cdef-abcd-efab-cdefabcdefac");
-                grid.Simulator.Send(MessageId.ObjectUpdate, 106,
-                    ObjectFull(45, createdId, new Vector3(120, 130, 25), ObjectFlags.CreateSelected, kind: PrimitiveKind.Sphere));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(45, createdId, new Vector3(120, 130, 25), ObjectFlags.CreateSelected, kind: PrimitiveKind.Sphere));
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(createdId, GridFixture.Agent, "Object"));
                 await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
@@ -242,11 +241,8 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
                 grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
-                    ObjectFull(60, activeId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
-                    ObjectFull(61, neighbourId, new Vector3(10, 20, 25), ObjectFlags.CanModify, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, activeId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(61, neighbourId, new Vector3(10, 20, 25), ObjectFlags.CanModify, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == neighbourId);
 
@@ -258,8 +254,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1, neighbourSelect.Body[32]);
                 Assert.Equal(61u, BinaryPrimitives.ReadUInt32LittleEndian(neighbourSelect.Body.AsSpan(33)));
                 grid.Simulator.Send(MessageId.ObjectProperties, 124, ObjectPropertiesBody(activeId, GridFixture.Agent, "Active"));
-                grid.Neighbor.Send(MessageId.ObjectProperties, 125,
-                    ObjectPropertiesBody(neighbourId, GridFixture.Agent, "Neighbour"), PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectProperties, 125, ObjectPropertiesBody(neighbourId, GridFixture.Agent, "Neighbour"), PacketFlags.Reliable);
                 var selected = await selecting;
                 Assert.Equal(2, selected.Count);
                 Assert.Equal("Active", selected[0].Name);
@@ -369,9 +364,7 @@ namespace LibFopSLop.Tests
 
                 var flags = ObjectFlags.CanModify | ObjectFlags.OwnedByYou;
                 grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, activeId, new Vector3(10, 20, 25), flags));
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
-                    ObjectFull(61, neighbourId, new Vector3(10, 20, 25), flags, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(61, neighbourId, new Vector3(10, 20, 25), flags, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == neighbourId);
 
@@ -390,9 +383,7 @@ namespace LibFopSLop.Tests
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 124, ObjectFull(60, activeId, new Vector3(12, 20, 25), flags));
                 await grid.Neighbor.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 125,
-                    ObjectFull(61, neighbourId, new Vector3(13, 20, 25), flags, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 125, ObjectFull(61, neighbourId, new Vector3(13, 20, 25), flags, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 Assert.Equal(2, (await moving).Count);
             }
             finally
@@ -437,19 +428,15 @@ namespace LibFopSLop.Tests
                 Assert.Equal(25f, BinaryPrimitives.ReadSingleLittleEndian(add.Body.AsSpan(98)));
 
                 // A same-position CreateSelected object on the active circuit must not satisfy the neighbour create.
-                grid.Simulator.Send(MessageId.ObjectUpdate, 122,
-                    ObjectFull(50, activeDecoy, new Vector3(10, 20, 25), ObjectFlags.CreateSelected));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(50, activeDecoy, new Vector3(10, 20, 25), ObjectFlags.CreateSelected));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeDecoy);
                 Assert.False(create.IsCompleted);
 
-                grid.Neighbor.Send(MessageId.ObjectUpdate, 123,
-                    ObjectFull(51, createdId, new Vector3(10, 20, 25), ObjectFlags.CreateSelected, regionHandle: NeighborHandle),
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(51, createdId, new Vector3(10, 20, 25), ObjectFlags.CreateSelected, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 var select = await grid.Neighbor.ExpectAsync(MessageId.ObjectSelect, token);
                 Assert.Equal(51u, BinaryPrimitives.ReadUInt32LittleEndian(select.Body.AsSpan(33)));
                 Assert.False(create.IsCompleted);
-                grid.Neighbor.Send(MessageId.ObjectProperties, 124, ObjectPropertiesBody(createdId, GridFixture.Agent, "Neighbor cube"),
-                    PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.ObjectProperties, 124, ObjectPropertiesBody(createdId, GridFixture.Agent, "Neighbor cube"), PacketFlags.Reliable);
                 Assert.Equal(createdId, (await create).Id);
                 await grid.Neighbor.ExpectAsync(MessageId.ObjectDeselect, token);
             }
@@ -595,15 +582,13 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 120,
-                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou,
-                        text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0x00]));
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou, text: "LibFopSLop hover", textColor: [0x11, 0x22, 0x33, 0x00]));
                 var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
                 Assert.Equal("LibFopSLop hover", first.Object.Text);
                 Assert.Equal(new byte[] { 0x11, 0x22, 0x33, 0xFF }, first.Object.TextColor);
 
                 // An update always carries the object's current text, so an empty field clears the hover text.
-                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
-                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou, textColor: [0x11, 0x22, 0x33, 0x00]));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou, textColor: [0x11, 0x22, 0x33, 0x00]));
                 var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Text is null && update.Object.Id == s_objectId);
                 Assert.Null(cleared.Object.Text);
             }
@@ -634,9 +619,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal((byte)9, first.Object.Pcode);
                 Assert.Equal([3], first.Object.GenericData.ToArray());
                 Assert.Equal(3, first.Object.LinksetPrimCount);
-                Assert.Equal((soundId, soundOwner, 0.5f, (byte)1, 20f),
-                    (first.Object.AttachedSoundId, first.Object.AttachedSoundOwnerId, first.Object.AttachedSoundGain,
-                        first.Object.AttachedSoundFlags, first.Object.AttachedSoundRadius));
+                Assert.Equal(
+                    (soundId, soundOwner, 0.5f, (byte)1, 20f),
+                    (first.Object.AttachedSoundId, first.Object.AttachedSoundOwnerId, first.Object.AttachedSoundGain, first.Object.AttachedSoundFlags, first.Object.AttachedSoundRadius));
 
                 // Trees keep their genome data and do not report a linkset prim count.
                 grid.Simulator.Send(MessageId.ObjectUpdate, 121,
@@ -653,13 +638,14 @@ namespace LibFopSLop.Tests
                 Assert.Equal(soundId, kept.Object.AttachedSoundId);
 
                 var nextSound = Guid.NewGuid();
-                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 123,
-                    CompressedObject(62, 0, s_objectId, 0x20 | 0x10, x: 122f, soundId: nextSound,
-                        soundGain: 0.25f, soundFlags: 3, soundRadius: 5f));
+                grid.Simulator.Send(
+                    MessageId.ObjectUpdateCompressed,
+                    123,
+                    CompressedObject(62, 0, s_objectId, 0x20 | 0x10, x: 122f, soundId: nextSound, soundGain: 0.25f, soundFlags: 3, soundRadius: 5f));
                 var replaced = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Position?.X is 122f);
-                Assert.Equal((nextSound, 0.25f, (byte)3, 5f),
-                    (replaced.Object.AttachedSoundId, replaced.Object.AttachedSoundGain,
-                        replaced.Object.AttachedSoundFlags, replaced.Object.AttachedSoundRadius));
+                Assert.Equal(
+                    (nextSound, 0.25f, (byte)3, 5f),
+                    (replaced.Object.AttachedSoundId, replaced.Object.AttachedSoundGain, replaced.Object.AttachedSoundFlags, replaced.Object.AttachedSoundRadius));
             }
             finally
             {
@@ -687,10 +673,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal("https://example.invalid/media", first.Object.MediaUrl);
 
                 // FLAGS_TEXT is not set, so the compressed update clears the text exactly as the viewer does.
-                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121,
-                    CompressedObject(60, 0, s_objectId, 0x20, x: 125f));
-                var moved = await ExpectEventAsync<ObjectChangedEvent>(reader,
-                    update => update.Object.Id == s_objectId && update.Object.Position?.X is 125f);
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121, CompressedObject(60, 0, s_objectId, 0x20, x: 125f));
+                var moved = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId && update.Object.Position?.X is 125f);
                 Assert.Null(moved.Object.Text);
                 Assert.Null(moved.Object.TextColor);
                 Assert.Null(moved.Object.MediaUrl);
@@ -698,18 +682,14 @@ namespace LibFopSLop.Tests
                 // With FLAGS_TEXT and the media flag the compressed payload replaces both; a later packet without
                 // either flag clears them again.
                 grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 122,
-                    CompressedObject(60, 0, s_objectId, 0x20 | 0x04 | 0x200, x: 126f,
-                        text: "compressed hover", textColor: [0x44, 0x55, 0x66, 0x00], mediaUrl: "https://example.invalid/next"));
-                var replaced = await ExpectEventAsync<ObjectChangedEvent>(reader,
-                    update => update.Object.Id == s_objectId && update.Object.Position?.X is 126f);
+                    CompressedObject(60, 0, s_objectId, 0x20 | 0x04 | 0x200, x: 126f, text: "compressed hover", textColor: [0x44, 0x55, 0x66, 0x00], mediaUrl: "https://example.invalid/next"));
+                var replaced = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId && update.Object.Position?.X is 126f);
                 Assert.Equal("compressed hover", replaced.Object.Text);
                 Assert.Equal(new byte[] { 0x44, 0x55, 0x66, 0xFF }, replaced.Object.TextColor);
                 Assert.Equal("https://example.invalid/next", replaced.Object.MediaUrl);
 
-                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 123,
-                    CompressedObject(60, 0, s_objectId, 0x20, x: 127f));
-                var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader,
-                    update => update.Object.Id == s_objectId && update.Object.Position?.X is 127f);
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 123, CompressedObject(60, 0, s_objectId, 0x20, x: 127f));
+                var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId && update.Object.Position?.X is 127f);
                 Assert.Null(cleared.Object.Text);
                 Assert.Null(cleared.Object.MediaUrl);
                 Assert.Null(cleared.Object.TextColor);
@@ -746,8 +726,7 @@ namespace LibFopSLop.Tests
                 BinaryPrimitives.WriteUInt32LittleEndian(extra.AsSpan(3), (uint)light.Length);
                 light.CopyTo(extra, 7);
 
-                var compressedBody = CompressedObjectWithDetails(60, s_objectId, 0x20, 7, extra, packedShape, faces,
-                    omega: new Vector3(0, 0, 1.5f));
+                var compressedBody = CompressedObjectWithDetails(60, s_objectId, 0x20, 7, extra, packedShape, faces, omega: new Vector3(0, 0, 1.5f));
                 var compressedData = compressedBody[17..];
                 Assert.Equal(0xA0u, BinaryPrimitives.ReadUInt32LittleEndian(compressedData.AsSpan(64)));
                 Assert.Equal((byte)0x10, compressedData[100 + extra.Length]);
@@ -784,15 +763,13 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var avatarId = Guid.Parse("aaaa3333-4444-5555-6666-777777777777");
-                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 120,
-                    CompressedNonPrimitive(70, avatarId, pcode: 47, new Vector3(11, 12, 13)));
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 120, CompressedNonPrimitive(70, avatarId, pcode: 47, new Vector3(11, 12, 13)));
                 var avatar = await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId);
                 Assert.Equal(70u, avatar.Entity.LocalId);
                 Assert.Equal(new Vector3(11, 12, 13), avatar.Entity.Position);
 
                 var treeId = Guid.Parse("aaaa4444-5555-6666-7777-888888888888");
-                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121,
-                    CompressedNonPrimitive(71, treeId, pcode: 1, new Vector3(21, 22, 23)));
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121, CompressedNonPrimitive(71, treeId, pcode: 1, new Vector3(21, 22, 23)));
                 var tree = await ExpectEventAsync<WorldObjectChangedEvent>(objectReader, item => item.Entity.Id == treeId);
                 Assert.Equal(new Vector3(21, 22, 23), tree.Entity.Position);
             }
@@ -802,8 +779,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] CompressedNonPrimitive(byte localId, Guid id, byte pcode, Vector3 position,
-            ulong regionHandle = GridFixture.RegionHandle)
+        private static byte[] CompressedNonPrimitive(byte localId, Guid id, byte pcode, Vector3 position, ulong regionHandle = GridFixture.RegionHandle)
         {
             const int DataLength = 88;
             var data = new byte[DataLength];
@@ -825,8 +801,7 @@ namespace LibFopSLop.Tests
             return body;
         }
 
-        private static byte[] CompressedObjectWithDetails(byte localId, Guid id, uint flags, byte state, byte[] extraParams,
-            byte[] volumeParams, byte[] textureEntry, Vector3? omega = null)
+        private static byte[] CompressedObjectWithDetails(byte localId, Guid id, uint flags, byte state, byte[] extraParams, byte[] volumeParams, byte[] textureEntry, Vector3? omega = null)
         {
             var hasOmega = omega is not null;
             var prefix = hasOmega ? 100 : 88;
@@ -881,8 +856,7 @@ namespace LibFopSLop.Tests
             var body = new byte[17 + 88 + genericPayload + textPayload + mediaPayload + ExtraParamsByte + soundPayload];
             BinaryPrimitives.WriteUInt64LittleEndian(body, GridFixture.RegionHandle);
             body[10] = 1;
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15),
-                (ushort)(88 + genericPayload + textPayload + mediaPayload + ExtraParamsByte + soundPayload));
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(15), (ushort)(88 + genericPayload + textPayload + mediaPayload + ExtraParamsByte + soundPayload));
             var entry = body.AsSpan(17);
             id.TryWriteBytes(entry, bigEndian: true, out _);
             BinaryPrimitives.WriteUInt32LittleEndian(entry[16..], localId);

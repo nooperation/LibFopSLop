@@ -4,19 +4,35 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Client
 {
     /// <summary>Group money summary rows; interval 0 is this period and 1 the previous one.</summary>
-    public sealed record GroupAccountSummary(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval,
-        string StartDate, int Balance, int TotalCredits, int TotalDebits, int ObjectTaxCurrent, int LightTaxCurrent,
-        int LandTaxCurrent, int GroupTaxCurrent, int ParcelDirectoryFeeCurrent, int ObjectTaxEstimate,
-        int LightTaxEstimate, int LandTaxEstimate, int GroupTaxEstimate, int ParcelDirectoryFeeEstimate,
-        int NonExemptMembers, string LastTaxDate, string TaxDate)
+    public sealed record GroupAccountSummary(
+        Guid GroupId,
+        Guid RequestId,
+        int IntervalDays,
+        int CurrentInterval,
+        string StartDate,
+        int Balance,
+        int TotalCredits,
+        int TotalDebits,
+        int ObjectTaxCurrent,
+        int LightTaxCurrent,
+        int LandTaxCurrent,
+        int GroupTaxCurrent,
+        int ParcelDirectoryFeeCurrent,
+        int ObjectTaxEstimate,
+        int LightTaxEstimate,
+        int LandTaxEstimate,
+        int GroupTaxEstimate,
+        int ParcelDirectoryFeeEstimate,
+        int NonExemptMembers,
+        string LastTaxDate,
+        string TaxDate)
     {
         public Guid AgentId { get; init; }
     }
 
     public sealed record GroupAccountDetail(string Description, int Amount);
 
-    public sealed record GroupAccountDetails(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval,
-        string StartDate, IReadOnlyList<GroupAccountDetail> Rows, int Total)
+    public sealed record GroupAccountDetails(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval, string StartDate, IReadOnlyList<GroupAccountDetail> Rows, int Total)
     {
         public Guid AgentId { get; init; }
     }
@@ -24,8 +40,7 @@ namespace LibFopSLop.Client
     /// <summary>One money transaction row; Type keeps the grid's numeric code.</summary>
     public sealed record GroupAccountTransaction(string Time, string User, int Type, string Item, int Amount);
 
-    public sealed record GroupAccountTransactions(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval,
-        string StartDate, IReadOnlyList<GroupAccountTransaction> Rows)
+    public sealed record GroupAccountTransactions(Guid GroupId, Guid RequestId, int IntervalDays, int CurrentInterval, string StartDate, IReadOnlyList<GroupAccountTransaction> Rows)
     {
         public Guid AgentId { get; init; }
     }
@@ -50,22 +65,19 @@ namespace LibFopSLop.Client
         public Task<GroupAccountSummary> GetGroupAccountSummaryAsync(Guid groupId, int intervalDays, int currentInterval, CancellationToken token)
         {
             ValidateGroupAccountRequest(groupId, intervalDays, currentInterval);
-            return SendGroupAccountMessageAsync<GroupAccountSummary>(MessageId.GroupAccountSummaryRequest, groupId,
-                intervalDays, currentInterval, "GroupAccountSummaryTimeout", token);
+            return SendGroupAccountMessageAsync<GroupAccountSummary>(MessageId.GroupAccountSummaryRequest, groupId, intervalDays, currentInterval, "GroupAccountSummaryTimeout", token);
         }
 
         public Task<GroupAccountDetails> GetGroupAccountDetailsAsync(Guid groupId, int intervalDays, int currentInterval, CancellationToken token)
         {
             ValidateGroupAccountRequest(groupId, intervalDays, currentInterval);
-            return SendGroupAccountMessageAsync<GroupAccountDetails>(MessageId.GroupAccountDetailsRequest, groupId,
-                intervalDays, currentInterval, "GroupAccountDetailsTimeout", token);
+            return SendGroupAccountMessageAsync<GroupAccountDetails>(MessageId.GroupAccountDetailsRequest, groupId, intervalDays, currentInterval, "GroupAccountDetailsTimeout", token);
         }
 
         public Task<GroupAccountTransactions> GetGroupAccountTransactionsAsync(Guid groupId, int intervalDays, int currentInterval, CancellationToken token)
         {
             ValidateGroupAccountRequest(groupId, intervalDays, currentInterval);
-            return SendGroupAccountMessageAsync<GroupAccountTransactions>(MessageId.GroupAccountTransactionsRequest, groupId,
-                intervalDays, currentInterval, "GroupAccountTransactionsTimeout", token);
+            return SendGroupAccountMessageAsync<GroupAccountTransactions>(MessageId.GroupAccountTransactionsRequest, groupId, intervalDays, currentInterval, "GroupAccountTransactionsTimeout", token);
         }
 
         private async Task<T> SendGroupAccountMessageAsync<T>(MessageId kind, Guid groupId, int intervalDays, int currentInterval, string timeoutCode, CancellationToken token)
@@ -132,12 +144,28 @@ namespace LibFopSLop.Client
                         return;
                     }
 
-                    var summaryRecord = new GroupAccountSummary(summary.GroupId, summary.RequestId, summary.IntervalDays,
-                        summary.CurrentInterval, summary.StartDate, summary.Balance, summary.TotalCredits,
-                        summary.TotalDebits, summary.ObjectTaxCurrent, summary.LightTaxCurrent, summary.LandTaxCurrent,
-                        summary.GroupTaxCurrent, summary.ParcelDirFeeCurrent, summary.ObjectTaxEstimate,
-                        summary.LightTaxEstimate, summary.LandTaxEstimate, summary.GroupTaxEstimate,
-                        summary.ParcelDirFeeEstimate, summary.NonExemptMembers, summary.LastTaxDate, summary.TaxDate)
+                    var summaryRecord = new GroupAccountSummary(
+                        summary.GroupId,
+                        summary.RequestId,
+                        summary.IntervalDays,
+                        summary.CurrentInterval,
+                        summary.StartDate,
+                        summary.Balance,
+                        summary.TotalCredits,
+                        summary.TotalDebits,
+                        summary.ObjectTaxCurrent,
+                        summary.LightTaxCurrent,
+                        summary.LandTaxCurrent,
+                        summary.GroupTaxCurrent,
+                        summary.ParcelDirFeeCurrent,
+                        summary.ObjectTaxEstimate,
+                        summary.LightTaxEstimate,
+                        summary.LandTaxEstimate,
+                        summary.GroupTaxEstimate,
+                        summary.ParcelDirFeeEstimate,
+                        summary.NonExemptMembers,
+                        summary.LastTaxDate,
+                        summary.TaxDate)
                     {
                         AgentId = summary.AgentId,
                     };
@@ -188,8 +216,12 @@ namespace LibFopSLop.Client
                     var transactionRows = transactions.Rows
                         .Select(row => new GroupAccountTransaction(row.Time, row.User, row.Type, row.Item, row.Amount))
                         .ToArray();
-                    var transactionRecord = new GroupAccountTransactions(transactions.GroupId, transactions.RequestId,
-                        transactions.IntervalDays, transactions.CurrentInterval, transactions.StartDate,
+                    var transactionRecord = new GroupAccountTransactions(
+                        transactions.GroupId,
+                        transactions.RequestId,
+                        transactions.IntervalDays,
+                        transactions.CurrentInterval,
+                        transactions.StartDate,
                         Array.AsReadOnly(transactionRows))
                     {
                         AgentId = transactions.AgentId,
@@ -261,8 +293,7 @@ namespace LibFopSLop.Client
             return pending.Completion.TrySetResult(reply);
         }
 
-        private sealed class GroupAccountPending(Guid groupId, int intervalDays, int currentInterval,
-            TaskCompletionSource<object> completion)
+        private sealed class GroupAccountPending(Guid groupId, int intervalDays, int currentInterval, TaskCompletionSource<object> completion)
         {
             public Guid GroupId { get; } = groupId;
             public int IntervalDays { get; } = intervalDays;

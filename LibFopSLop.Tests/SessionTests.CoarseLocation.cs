@@ -20,8 +20,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var events = client.Subscribe<CoarseLocationsUpdatedEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
-                var body = CoarseLocationsBody([(10, 20, 5), (30, 40, 6), (50, 60, 7), (70, 80, 8)],
-                    [GridFixture.Agent, first, prey, second], you: 0, preyIndex: 2);
+                var body = CoarseLocationsBody([(10, 20, 5), (30, 40, 6), (50, 60, 7), (70, 80, 8)], [GridFixture.Agent, first, prey, second], you: 0, preyIndex: 2);
                 grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105, body, PacketFlags.None);
                 var update = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 3);
                 Assert.Equal(0, update.Locations.YouIndex);
@@ -51,21 +50,17 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var events = client.Subscribe<CoarseLocationsUpdatedEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105,
-                    CoarseLocationsBody([(1, 2, 3), (4, 5, 6)], [GridFixture.Agent, other], you: 0, preyIndex: -1), PacketFlags.None);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105, CoarseLocationsBody([(1, 2, 3), (4, 5, 6)], [GridFixture.Agent, other], you: 0, preyIndex: -1), PacketFlags.None);
                 await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1);
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 106,
-                    CoarseLocationsBody([(9, 9, 9)], [other], you: -1, preyIndex: -1), PacketFlags.None);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 106, CoarseLocationsBody([(9, 9, 9)], [other], you: -1, preyIndex: -1), PacketFlags.None);
                 var replaced = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1 && item.Locations.Avatars[0].X == 9);
                 Assert.Equal(-1, replaced.Locations.YouIndex);
 
                 // A count/agent mismatch never replaces the last good picture.
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 107,
-                    CoarseLocationsBody([(1, 1, 1), (2, 2, 2)], [other], you: -1, preyIndex: -1), PacketFlags.None);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 107, CoarseLocationsBody([(1, 1, 1), (2, 2, 2)], [other], you: -1, preyIndex: -1), PacketFlags.None);
 
                 // The legacy AgentData-less form is accepted and has no ids.
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 108,
-                    CoarseLocationsBody([(3, 3, 3)], [], you: -1, preyIndex: 0), PacketFlags.None);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 108, CoarseLocationsBody([(3, 3, 3)], [], you: -1, preyIndex: 0), PacketFlags.None);
                 var legacy = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1 && item.Locations.Avatars[0].X == 3);
                 Assert.Equal(Guid.Empty, legacy.Locations.Avatars[0].AgentId);
                 Assert.Equal(new CoarseAvatarLocation(Guid.Empty, 3, 3, 3), legacy.Locations.Prey);
@@ -102,14 +97,11 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var events = client.Subscribe<CoarseLocationsUpdatedEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105,
-                    CoarseLocationsBody([(4, 5, 6)], [other], you: -1, preyIndex: -1), PacketFlags.None);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105, CoarseLocationsBody([(4, 5, 6)], [other], you: -1, preyIndex: -1), PacketFlags.None);
                 await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1);
 
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 106,
-                    CoarseLocationsBody([], [], you: -1, preyIndex: -1), PacketFlags.None);
-                var cleared = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader,
-                    item => item.Locations.Avatars.Count == 0 && item.Locations.RegionHandle == GridFixture.RegionHandle);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 106, CoarseLocationsBody([], [], you: -1, preyIndex: -1), PacketFlags.None);
+                var cleared = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 0 && item.Locations.RegionHandle == GridFixture.RegionHandle);
                 Assert.True(cleared.Locations.IsEmpty);
                 Assert.True(client.Map.CoarseLocations.IsEmpty);
             }
@@ -133,8 +125,7 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var events = client.Subscribe<CoarseLocationsUpdatedEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105,
-                    CoarseLocationsBody([(1, 2, 3)], [activeAvatar], you: -1, preyIndex: -1), PacketFlags.None);
+                grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105, CoarseLocationsBody([(1, 2, 3)], [activeAvatar], you: -1, preyIndex: -1), PacketFlags.None);
                 await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1
                     && item.Locations.RegionHandle == GridFixture.RegionHandle);
 
@@ -144,10 +135,8 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
 
-                grid.Neighbor.Send(MessageId.CoarseLocationUpdate, 102,
-                    CoarseLocationsBody([(7, 8, 9)], [neighbourAvatar], you: -1, preyIndex: -1), PacketFlags.None);
-                var neighbour = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader,
-                    item => item.Locations.RegionHandle == NeighborHandle);
+                grid.Neighbor.Send(MessageId.CoarseLocationUpdate, 102, CoarseLocationsBody([(7, 8, 9)], [neighbourAvatar], you: -1, preyIndex: -1), PacketFlags.None);
+                var neighbour = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.RegionHandle == NeighborHandle);
                 Assert.Equal(new CoarseAvatarLocation(neighbourAvatar, 7, 8, 9), Assert.Single(neighbour.Locations.Avatars));
                 Assert.Equal(activeAvatar, Assert.Single(client.Map.CoarseLocations.Avatars).AgentId);
             }

@@ -67,8 +67,7 @@ namespace LibFopSLop.Client
                 entry.Rows.AddRange(rows);
                 if (entry.Timer is null)
                 {
-                    entry.Timer = _time.CreateTimer(_ => Complete(key, entry), null, s_quietPeriod,
-                        Timeout.InfiniteTimeSpan);
+                    entry.Timer = _time.CreateTimer(_ => Complete(key, entry), null, s_quietPeriod, Timeout.InfiniteTimeSpan);
                 }
                 else
                 {

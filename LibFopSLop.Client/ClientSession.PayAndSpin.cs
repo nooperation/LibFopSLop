@@ -72,8 +72,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
-            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStart,
-                SimMessages.ObjectSpinStart(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStart, SimMessages.ObjectSpinStart(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
             var baseline = Objects.TryGetRoot(objectId, out var root) == true && root.Rotation is { } rotation
                 ? rotation
                 : Quaternion.Identity;
@@ -90,8 +89,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
             var normalized = Quaternion.Normalize(rotation);
-            return QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinUpdate,
-                SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, normalized), token, reliable: false);
+            return QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinUpdate, SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, normalized), token, reliable: false);
         }
 
         /// <summary>
@@ -99,8 +97,7 @@ namespace LibFopSLop.Client
         /// then pitch around the supplied camera-left axis, both multiplied onto the current root rotation. Returns the
         /// absolute rotation sent in ObjectSpinUpdate.
         /// </summary>
-        public Task<Quaternion> SpinByAsync(Guid objectId, float yawRadians, float pitchRadians, Vector3 pitchAxis,
-            CancellationToken token)
+        public Task<Quaternion> SpinByAsync(Guid objectId, float yawRadians, float pitchRadians, Vector3 pitchAxis, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             if (float.IsFinite(yawRadians) == false || float.IsFinite(pitchRadians) == false)
@@ -127,11 +124,9 @@ namespace LibFopSLop.Client
             return SendSpinAndReturnAsync(login, objectId, next, token);
         }
 
-        private async Task<Quaternion> SendSpinAndReturnAsync(LoginData login, Guid objectId, Quaternion rotation,
-            CancellationToken token)
+        private async Task<Quaternion> SendSpinAndReturnAsync(LoginData login, Guid objectId, Quaternion rotation, CancellationToken token)
         {
-            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinUpdate,
-                SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, rotation), token, reliable: false)
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinUpdate, SimMessages.ObjectSpinUpdate(login.Agent, login.Session, objectId, rotation), token, reliable: false)
                 .ConfigureAwait(false);
             return rotation;
         }
@@ -140,8 +135,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             var login = _login!;
-            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStop,
-                SimMessages.ObjectSpinStop(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
+            await QueueObjectPacketToRegionAsync(objectId, MessageId.ObjectSpinStop, SimMessages.ObjectSpinStop(login.Agent, login.Session, objectId), token, reliable: false).ConfigureAwait(false);
             _spinRotations.TryRemove(objectId, out _);
             _events.TryWrite(new ObjectSpinStoppedEvent(objectId));
         }

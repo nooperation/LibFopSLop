@@ -74,8 +74,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 104,
-                    NearbyObjectChat(source, source, "barely", audible: (byte)ChatAudibility.Barely));
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 104, NearbyObjectChat(source, source, "barely", audible: (byte)ChatAudibility.Barely));
                 grid.Simulator.Send(MessageId.ChatFromSimulator, 105, NearbyObjectChat(source, source, "fully", audible: (byte)ChatAudibility.Fully));
                 Assert.Equal("fully", (await ExpectEventAsync<NearbyChatEvent>(nearbyReader, _ => true)).Text);
 
@@ -246,13 +245,11 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 104,
-                    NearbyObjectChat(linden, linden, "Linden greeting", senderName: "Governor Linden", sourceType: (byte)ChatSource.Agent));
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 104, NearbyObjectChat(linden, linden, "Linden greeting", senderName: "Governor Linden", sourceType: (byte)ChatSource.Agent));
                 var lindenChat = await ExpectEventAsync<NearbyChatEvent>(reader, item => item.Text == "Linden greeting");
                 Assert.Equal(ChatSource.Agent, lindenChat.Source);
 
-                grid.Simulator.Send(MessageId.ChatFromSimulator, 105,
-                    NearbyObjectChat(resident, resident, "Resident greeting", senderName: "Muted Resident", sourceType: (byte)ChatSource.Agent));
+                grid.Simulator.Send(MessageId.ChatFromSimulator, 105, NearbyObjectChat(resident, resident, "Resident greeting", senderName: "Muted Resident", sourceType: (byte)ChatSource.Agent));
                 grid.Simulator.Send(MessageId.StartPingCheck, 106, [2, 0, 0, 0, 0], PacketFlags.None);
                 await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
                 using var noChat = new CancellationTokenSource();
@@ -269,8 +266,14 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] NearbyObjectChat(Guid owner, Guid objectId, string text, byte chatType = (byte)NearbyChatKind.Normal,
-            byte audible = (byte)ChatAudibility.Fully, string senderName = "Fixture object", byte sourceType = (byte)ChatSource.Object)
+        private static byte[] NearbyObjectChat(
+            Guid owner,
+            Guid objectId,
+            string text,
+            byte chatType = (byte)NearbyChatKind.Normal,
+            byte audible = (byte)ChatAudibility.Fully,
+            string senderName = "Fixture object",
+            byte sourceType = (byte)ChatSource.Object)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);

@@ -3,8 +3,7 @@ namespace LibFopSLop.Protocol.Wire
     public static partial class SimMessages
     {
         /// <summary>GenericMessage request used by the viewer for avatarclassifiedsrequest and pickinforequest.</summary>
-        internal static byte[] GenericMessage(Guid agent, Guid session, string method, IReadOnlyList<string> parameters,
-            Guid invoice = default)
+        internal static byte[] GenericMessage(Guid agent, Guid session, string method, IReadOnlyList<string> parameters, Guid invoice = default)
         {
             ArgumentNullException.ThrowIfNull(method);
             ArgumentNullException.ThrowIfNull(parameters);
@@ -56,9 +55,20 @@ namespace LibFopSLop.Protocol.Wire
         /// null and the dataserver charges the L$50 listing fee for a new classified (message_template.msg;
         /// llavatarpropertiesprocessor.cpp:620-669).
         /// </summary>
-        internal static byte[] ClassifiedInfoUpdate(Guid agent, Guid session, Guid classifiedId, uint category, string name,
-            string description, Guid parcelId, Guid snapshotId, double positionX, double positionY, double positionZ,
-            byte flags, int priceForListing)
+        internal static byte[] ClassifiedInfoUpdate(
+            Guid agent,
+            Guid session,
+            Guid classifiedId,
+            uint category,
+            string name,
+            string description,
+            Guid parcelId,
+            Guid snapshotId,
+            double positionX,
+            double positionY,
+            double positionZ,
+            byte flags,
+            int priceForListing)
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(description);
@@ -94,13 +104,27 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] PickInfoUpdate(Guid agent, Guid session, Guid pickId, Guid creatorId, Guid parcelId,
-            string name, string description, Guid snapshotId, double positionX, double positionY, double positionZ,
-            int sortOrder, bool enabled)
+        internal static byte[] PickInfoUpdate(
+            Guid agent,
+            Guid session,
+            Guid pickId,
+            Guid creatorId,
+            Guid parcelId,
+            string name,
+            string description,
+            Guid snapshotId,
+            double positionX,
+            double positionY,
+            double positionZ,
+            int sortOrder,
+            bool enabled)
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(description);
-            var body = AgentBody(agent, session, 3 * GuidSize + sizeof(byte) + GuidSize + StringPayloadSize(name)
+            var body = AgentBody(
+                agent,
+                session,
+                3 * GuidSize + sizeof(byte) + GuidSize + StringPayloadSize(name)
                 + sizeof(ushort) + StringPayloadSize(description) + GuidSize + Vector3dSize + sizeof(int) + sizeof(byte));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(pickId);
@@ -125,8 +149,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static bool TryReadAvatarClassifiedReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid targetId,
-            out IReadOnlyList<SimAvatarClassified> classifieds)
+        internal static bool TryReadAvatarClassifiedReply(ReadOnlySpan<byte> body, out Guid agentId, out Guid targetId, out IReadOnlyList<SimAvatarClassified> classifieds)
         {
             agentId = default;
             targetId = default;
@@ -188,8 +211,23 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            pick = new SimAvatarPickInfo(agentId, pickId, creatorId, topPick, parcelId, name, description, snapshotId,
-                user, originalName, simName, positionX, positionY, positionZ, sortOrder, enabled);
+            pick = new SimAvatarPickInfo(
+                agentId,
+                pickId,
+                creatorId,
+                topPick,
+                parcelId,
+                name,
+                description,
+                snapshotId,
+                user,
+                originalName,
+                simName,
+                positionX,
+                positionY,
+                positionZ,
+                sortOrder,
+                enabled);
             return true;
         }
 
@@ -222,21 +260,66 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            classified = new SimAvatarClassifiedInfo(agentId, classifiedId, creatorId, creationDate, expirationDate,
-                category, name, description, parcelId, parentEstate, snapshotId, simName, positionX, positionY,
-                positionZ, parcelName, flags, priceForListing);
+            classified = new SimAvatarClassifiedInfo(
+                agentId,
+                classifiedId,
+                creatorId,
+                creationDate,
+                expirationDate,
+                category,
+                name,
+                description,
+                parcelId,
+                parentEstate,
+                snapshotId,
+                simName,
+                positionX,
+                positionY,
+                positionZ,
+                parcelName,
+                flags,
+                priceForListing);
             return true;
         }
     }
 
     internal readonly record struct SimAvatarClassified(Guid ClassifiedId, string Name);
 
-    internal readonly record struct SimAvatarPickInfo(Guid AgentId, Guid PickId, Guid CreatorId, bool TopPick,
-        Guid ParcelId, string Name, string Description, Guid SnapshotId, string User, string OriginalName,
-        string SimName, double PositionX, double PositionY, double PositionZ, int SortOrder, bool Enabled);
+    internal readonly record struct SimAvatarPickInfo(
+        Guid AgentId,
+        Guid PickId,
+        Guid CreatorId,
+        bool TopPick,
+        Guid ParcelId,
+        string Name,
+        string Description,
+        Guid SnapshotId,
+        string User,
+        string OriginalName,
+        string SimName,
+        double PositionX,
+        double PositionY,
+        double PositionZ,
+        int SortOrder,
+        bool Enabled);
 
-    internal readonly record struct SimAvatarClassifiedInfo(Guid AgentId, Guid ClassifiedId, Guid CreatorId,
-        uint CreationDate, uint ExpirationDate, uint Category, string Name, string Description, Guid ParcelId,
-        uint ParentEstate, Guid SnapshotId, string SimName, double PositionX, double PositionY, double PositionZ,
-        string ParcelName, byte Flags, int PriceForListing);
+    internal readonly record struct SimAvatarClassifiedInfo(
+        Guid AgentId,
+        Guid ClassifiedId,
+        Guid CreatorId,
+        uint CreationDate,
+        uint ExpirationDate,
+        uint Category,
+        string Name,
+        string Description,
+        Guid ParcelId,
+        uint ParentEstate,
+        Guid SnapshotId,
+        string SimName,
+        double PositionX,
+        double PositionY,
+        double PositionZ,
+        string ParcelName,
+        byte Flags,
+        int PriceForListing);
 }

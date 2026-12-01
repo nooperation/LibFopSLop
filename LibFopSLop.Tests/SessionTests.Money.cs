@@ -166,9 +166,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("LibFopSLop test gift", System.Text.Encoding.UTF8.GetString(request.Body, 76, descriptionSize - 1));
 
                 var transactionId = Guid.NewGuid();
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106,
-                    MoneyReplyBody(GridFixture.Agent, transactionId, 17, success: true, extended: true, transactionType: 5001),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106, MoneyReplyBody(GridFixture.Agent, transactionId, 17, success: true, extended: true, transactionType: 5001), PacketFlags.Reliable);
                 var balance = await giving;
                 Assert.True(balance.Success);
                 Assert.Equal(17, balance.Transaction?.Amount);
@@ -196,29 +194,24 @@ namespace LibFopSLop.Tests
                 Assert.Equal(group, new Guid(groupRequest.Body.AsSpan(48, 16), bigEndian: true));
                 Assert.Equal(2, groupRequest.Body[64]);
                 Assert.Equal(5001, BitConverter.ToInt32(groupRequest.Body, 71));
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 105,
-                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 17, transactionType: 5001));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 105, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 17, transactionType: 5001));
                 Assert.True((await giving).Success);
 
                 using var changes = client.Subscribe<ObjectChangedEvent>();
                 await using var changeReader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 106,
-                    ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(changeReader, _ => true);
                 var paying = client.Money.PayObjectAsync(s_objectId, 7, "object pay", token);
                 var objectRequest = await grid.Simulator.ExpectAsync(MessageId.MoneyTransferRequest, token);
                 Assert.Equal(s_objectId, new Guid(objectRequest.Body.AsSpan(48, 16), bigEndian: true));
                 Assert.Equal(0, objectRequest.Body[64]);
                 Assert.Equal(5008, BitConverter.ToInt32(objectRequest.Body, 71));
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 107,
-                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, transactionType: 5008, transactionAmount: 7));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 107, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, transactionType: 5008, transactionAmount: 7));
                 Assert.True((await paying).Success);
 
                 var failing = client.Money.GiveAsync(recipient, 7, "rejected gift", token);
                 await grid.Simulator.ExpectAsync(MessageId.MoneyTransferRequest, token);
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 108,
-                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: false, transactionType: 5001,
-                        transactionAmount: 7));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 108, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: false, transactionType: 5001, transactionAmount: 7));
                 var failure = await Assert.ThrowsAsync<MoneyException>(() => failing);
                 Assert.Equal("MoneyTransferFailed", failure.Code);
             }
@@ -284,9 +277,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal((byte)ObjectSaleType.Original, request.Body[69]);
                 Assert.Equal(7, BitConverter.ToInt32(request.Body, 70));
 
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106,
-                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: true, extended: true, transactionType: 5000),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: true, extended: true, transactionType: 5000), PacketFlags.Reliable);
                 var reply = await buying;
                 Assert.True(reply.Success);
             }
@@ -303,11 +294,9 @@ namespace LibFopSLop.Tests
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             var rootFolder = Guid.NewGuid();
             var objectsFolder = Guid.NewGuid();
-            var login = new LibFopSLop.Protocol.Http.LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
-                GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            var login = new LibFopSLop.Protocol.Http.LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
-                Inventory = new LibFopSLop.Protocol.Http.LoginInventory(rootFolder,
-                    [new LibFopSLop.Protocol.Http.LoginInventoryFolder(objectsFolder, rootFolder, "Objects", 6, 1)]),
+                Inventory = new LibFopSLop.Protocol.Http.LoginInventory(rootFolder, [new LibFopSLop.Protocol.Http.LoginInventoryFolder(objectsFolder, rootFolder, "Objects", 6, 1)]),
             };
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
             using var changes = client.Subscribe<ObjectChangedEvent>();
@@ -316,20 +305,16 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new System.Numerics.Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                    ObjectFull(44, childId, new System.Numerics.Vector3(121, 130, 25), ObjectFlags.None, parentLocalId: 43));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, new System.Numerics.Vector3(121, 130, 25), ObjectFlags.None, parentLocalId: 43));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == childId);
 
                 var buying = client.Objects.BuyAsync(childId, ObjectSaleType.Original, 7, cancellationToken: token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.ObjectBuy, token);
                 Assert.Equal(objectsFolder, new Guid(request.Body.AsSpan(48, 16), bigEndian: true));
                 Assert.Equal(43u, BitConverter.ToUInt32(request.Body, 65));
-                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106,
-                    MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: true, extended: true, transactionType: 5000),
-                    PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 106, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: true, extended: true, transactionType: 5000), PacketFlags.Reliable);
                 Assert.True((await buying).Success);
             }
             finally
@@ -338,8 +323,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] MoneyReplyBody(Guid agentId, Guid transactionId, int amount, bool success = true, bool extended = true,
-            int transactionType = 0, int transactionAmount = 17)
+        private static byte[] MoneyReplyBody(Guid agentId, Guid transactionId, int amount, bool success = true, bool extended = true, int transactionType = 0, int transactionAmount = 17)
         {
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);

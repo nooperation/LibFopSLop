@@ -58,12 +58,10 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 104,
-                    ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None, crc: 0xABCD));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None, crc: 0xABCD));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
 
-                grid.Simulator.Send(MessageId.ObjectUpdateCached, 105, CachedUpdateWith(43, 0xABCD, (uint)ObjectFlags.OwnedByYou),
-                    PacketFlags.None);
+                grid.Simulator.Send(MessageId.ObjectUpdateCached, 105, CachedUpdateWith(43, 0xABCD, (uint)ObjectFlags.OwnedByYou), PacketFlags.None);
                 var hit = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId
                     && item.Object.Flags == ObjectFlags.OwnedByYou);
 

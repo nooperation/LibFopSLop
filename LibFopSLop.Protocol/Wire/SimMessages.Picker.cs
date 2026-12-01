@@ -22,8 +22,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         /// <summary>AvatarPickerReply: AgentData(AgentID, QueryID) plus Data rows of id/first/last.</summary>
-        internal static bool TryReadAvatarPickerReply(ReadOnlySpan<byte> body, Guid agent, out Guid queryId,
-            out IReadOnlyList<SimAvatarPickerName> names)
+        internal static bool TryReadAvatarPickerReply(ReadOnlySpan<byte> body, Guid agent, out Guid queryId, out IReadOnlyList<SimAvatarPickerName> names)
         {
             queryId = Guid.Empty;
             names = Array.Empty<SimAvatarPickerName>();

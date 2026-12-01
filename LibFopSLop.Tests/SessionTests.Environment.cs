@@ -200,8 +200,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(HttpMethod.Put, method);
                 Assert.NotNull(body);
                 var environment = Assert.Single(body!.Descendants("key").Where(key => key.Value == "environment")).ElementsAfterSelf().First();
-                Assert.Equal(new[] { "day_length", "day_offset", "day_asset", "day_name", "flags" },
-                    environment.Descendants("key").Select(key => key.Value));
+                Assert.Equal(new[] { "day_length", "day_offset", "day_asset", "day_name", "flags" }, environment.Descendants("key").Select(key => key.Value));
                 Assert.Equal(77, result.Settings?.DayHash);
                 Assert.Equal(new[] { "a", "b" }, result.Settings?.DayNames);
             }
@@ -244,8 +243,7 @@ namespace LibFopSLop.Tests
         [Fact]
         public void EnvironmentParserAppliesTheViewerDefaults()
         {
-            var value = LlsdXml.Read(System.Xml.Linq.XDocument.Parse(
-                "<llsd><map><key>day_hash</key><integer>5</integer><key>day_names</key><string>Only</string></map></llsd>"));
+            var value = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("<llsd><map><key>day_hash</key><integer>5</integer><key>day_names</key><string>Only</string></map></llsd>"));
             var settings = EnvironmentSettings.Read(value, currentDayLength: 123, currentDayOffset: 456);
             Assert.True(settings.IsDefault);
             Assert.Equal(-1, settings.EnvironmentVersion);
@@ -254,8 +252,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(5, settings.DayHash);
             Assert.Equal(new[] { "Only" }, settings.DayNames);
 
-            var cycle = LlsdXml.Read(System.Xml.Linq.XDocument.Parse(
-                "<llsd><map><key>day_cycle</key><map><key>tracks</key><array /></map></map></llsd>"));
+            var cycle = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("<llsd><map><key>day_cycle</key><map><key>tracks</key><array /></map></map></llsd>"));
             var withCycle = EnvironmentSettings.Read(cycle);
             Assert.Equal(-1, withCycle.DayLength);
             Assert.Equal(-1, withCycle.DayOffset);
@@ -297,8 +294,7 @@ namespace LibFopSLop.Tests
                 returnedRegion = Guid.Parse("99999999-1111-2222-3333-444444444444");
                 Assert.Null(await client.Environment.GetLegacyAsync(token));
                 await using var fallbackReader = fallbacks.ReadAllAsync(token).GetAsyncEnumerator(token);
-                var wrong = await ExpectEventAsync<LegacyEnvironmentFallbackEvent>(fallbackReader,
-                    item => item.Code == "EnvironmentSettingsWrongRegion");
+                var wrong = await ExpectEventAsync<LegacyEnvironmentFallbackEvent>(fallbackReader, item => item.Code == "EnvironmentSettingsWrongRegion");
                 Assert.Equal("EnvironmentSettingsWrongRegion", wrong.Code);
             }
             finally

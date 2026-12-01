@@ -8,8 +8,7 @@ namespace LibFopSLop.Protocol.Wire
     /// RegionHandshake (Low 148) entry snapshot. Trailing blocks are optional: a legacy simulator may stop after
     /// RegionInfo, so RegionId, the CPU/colo/product strings and the extended flags stay null when absent.
     /// </summary>
-    public sealed record SimRegionHandshake(uint RegionFlags, byte SimAccess, string SimName, Guid SimOwner,
-        bool IsEstateManager, float WaterHeight, float BillableFactor, Guid CacheId)
+    public sealed record SimRegionHandshake(uint RegionFlags, byte SimAccess, string SimName, Guid SimOwner, bool IsEstateManager, float WaterHeight, float BillableFactor, Guid CacheId)
     {
         public Guid RegionId { get; init; }
         public int? CpuClassId { get; init; }
@@ -30,15 +29,7 @@ namespace LibFopSLop.Protocol.Wire
     }
     public readonly record struct Movement(Guid Agent, Guid Session, ulong RegionHandle, Vector3 Position, Vector3 LookAt);
 
-    public readonly record struct SimChat(
-        string SenderName,
-        Guid SourceId,
-        Guid OwnerId,
-        byte SourceType,
-        byte ChatType,
-        byte Audible,
-        Vector3 Position,
-        string Text);
+    public readonly record struct SimChat(string SenderName, Guid SourceId, Guid OwnerId, byte SourceType, byte ChatType, byte Audible, Vector3 Position, string Text);
 
     public static partial class SimMessages
     {
@@ -134,8 +125,7 @@ namespace LibFopSLop.Protocol.Wire
             return Update(agent, session, position, lookAt, 0);
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0,
-            float far = 256f)
+        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0, float far = 256f)
         {
             if (float.IsFinite(far) == false || far <= 0)
             {
@@ -183,8 +173,7 @@ namespace LibFopSLop.Protocol.Wire
             return ok;
         }
 
-        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName,
-            out ulong regionFlags)
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName, out ulong regionFlags)
         {
             var ok = TryReadHandshake(body, out SimRegionHandshake handshake);
             supportsServerBake = ok && handshake.SupportsServerBake;
@@ -197,8 +186,7 @@ namespace LibFopSLop.Protocol.Wire
         /// Reads the handshake and the RegionInfo2 region UUID, which RegionHandleRequest needs. Older simulators may stop
         /// before the block, in which case the id stays empty.
         /// </summary>
-        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName,
-            out ulong regionFlags, out Guid regionId)
+        public static bool TryReadHandshake(ReadOnlySpan<byte> body, out bool supportsServerBake, out string regionName, out ulong regionFlags, out Guid regionId)
         {
             var ok = TryReadHandshake(body, out SimRegionHandshake handshake);
             supportsServerBake = ok && handshake.SupportsServerBake;
@@ -247,8 +235,7 @@ namespace LibFopSLop.Protocol.Wire
                 }
             }
 
-            var snapshot = new SimRegionHandshake(regionFlags, simAccess, simName, simOwner, isEstateManager, waterHeight,
-                billableFactor, cacheId);
+            var snapshot = new SimRegionHandshake(regionFlags, simAccess, simName, simOwner, isEstateManager, waterHeight, billableFactor, cacheId);
             // The template reader permits missing trailing blocks for older simulators.
             if (reader.AtEnd == false)
             {
@@ -318,12 +305,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            movement = new Movement(
-                ReadGuid(body),
-                ReadGuid(body[16..]),
-                BinaryPrimitives.ReadUInt64LittleEndian(body[56..]),
-                ReadVector(body[32..]),
-                ReadVector(body[44..]));
+            movement = new Movement(ReadGuid(body), ReadGuid(body[16..]), BinaryPrimitives.ReadUInt64LittleEndian(body[56..]), ReadVector(body[32..]), ReadVector(body[44..]));
             return IsFinitePosition(movement.Position) && IsFinitePosition(movement.LookAt);
         }
 
@@ -341,15 +323,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            chat = new SimChat(
-                ReadString(name),
-                ReadGuid(fields),
-                ReadGuid(fields[16..]),
-                fields[32],
-                fields[33],
-                fields[34],
-                ReadVector(fields[35..]),
-                ReadString(text));
+            chat = new SimChat(ReadString(name), ReadGuid(fields), ReadGuid(fields[16..]), fields[32], fields[33], fields[34], ReadVector(fields[35..]), ReadString(text));
             return true;
         }
 
@@ -360,8 +334,7 @@ namespace LibFopSLop.Protocol.Wire
                 && replySession == session;
         }
 
-        internal static bool TryReadLogoutReply(ReadOnlySpan<byte> body, out Guid agent, out Guid session,
-            out Guid[] itemIds)
+        internal static bool TryReadLogoutReply(ReadOnlySpan<byte> body, out Guid agent, out Guid session, out Guid[] itemIds)
         {
             agent = Guid.Empty;
             session = Guid.Empty;
@@ -437,10 +410,7 @@ namespace LibFopSLop.Protocol.Wire
 
         private static Vector3 ReadVector(ReadOnlySpan<byte> source)
         {
-            return new Vector3(
-                BinaryPrimitives.ReadSingleLittleEndian(source),
-                BinaryPrimitives.ReadSingleLittleEndian(source[4..]),
-                BinaryPrimitives.ReadSingleLittleEndian(source[8..]));
+            return new Vector3(BinaryPrimitives.ReadSingleLittleEndian(source), BinaryPrimitives.ReadSingleLittleEndian(source[4..]), BinaryPrimitives.ReadSingleLittleEndian(source[8..]));
         }
 
         private static Vector3 NormalizeOrDefault(Vector3 value, Vector3 fallback)

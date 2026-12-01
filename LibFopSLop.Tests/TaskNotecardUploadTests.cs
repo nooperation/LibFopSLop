@@ -55,8 +55,7 @@ namespace LibFopSLop.Tests
                     Encoding.UTF8, LlsdXml.MediaType),
             })));
 
-            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadTaskNotecardAsync(
-                grants, Guid.NewGuid(), Guid.NewGuid(), "note"u8.ToArray(), token));
+            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadTaskNotecardAsync(grants, Guid.NewGuid(), Guid.NewGuid(), "note"u8.ToArray(), token));
             Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
             Assert.Equal(400, error.HttpStatus);
             Assert.Equal("Notecard is too big", error.ServerMessage);
@@ -73,8 +72,7 @@ namespace LibFopSLop.Tests
             {
                 if (request.RequestUri!.AbsolutePath == "/task-note")
                 {
-                    return Task.FromResult(GridFixture.Ok(
-                        "<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/task-note-upload</uri></map></llsd>"));
+                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/task-note-upload</uri></map></llsd>"));
                 }
 
                 Interlocked.Increment(ref uploads);
@@ -89,8 +87,7 @@ namespace LibFopSLop.Tests
                 DelayAsync = (_, _) => Task.CompletedTask,
             };
 
-            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadTaskNotecardAsync(
-                grants, Guid.NewGuid(), Guid.NewGuid(), "note"u8.ToArray(), token));
+            var error = await Assert.ThrowsAsync<GridException>(() => http.UploadTaskNotecardAsync(grants, Guid.NewGuid(), Guid.NewGuid(), "note"u8.ToArray(), token));
             Assert.Equal(3, uploads);
             Assert.Equal(503, error.HttpStatus);
             Assert.Equal("Upload service unavailable", error.ServerMessage);

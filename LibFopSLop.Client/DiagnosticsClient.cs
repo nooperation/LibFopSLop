@@ -21,8 +21,7 @@ namespace LibFopSLop.Client
 
         /// <summary>Requests the region/estate information document; anyone may ask, and the reply is matched to the request.</summary>
         /// <summary>Reads the abuse-report categories the simulator offers (AbuseCategories capability).</summary>
-        public Task<IReadOnlyList<AbuseCategory>> GetAbuseCategoriesAsync(string? language = null,
-            CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<AbuseCategory>> GetAbuseCategoriesAsync(string? language = null, CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetAbuseCategoriesAsync(language, cancellationToken);
         }

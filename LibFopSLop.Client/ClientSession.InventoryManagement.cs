@@ -79,8 +79,7 @@ namespace LibFopSLop.Client
                     ["asset_id"] = new LlsdXml.Scalar<string>(id.ToString("D")),
                 })
                 : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
-            return await UpdateInventoryObjectMetadataAsync(objectId, "thumbnail", value,
-                metadata => metadata.ThumbnailId == thumbnailAssetId, token).ConfigureAwait(false);
+            return await UpdateInventoryObjectMetadataAsync(objectId, "thumbnail", value, metadata => metadata.ThumbnailId == thumbnailAssetId, token).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -95,8 +94,7 @@ namespace LibFopSLop.Client
                     ["toggled"] = new LlsdXml.Scalar<bool>(true),
                 })
                 : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
-            return await UpdateInventoryObjectMetadataAsync(objectId, "favorite", value,
-                metadata => metadata.Favorite == favorite, token).ConfigureAwait(false);
+            return await UpdateInventoryObjectMetadataAsync(objectId, "favorite", value, metadata => metadata.Favorite == favorite, token).ConfigureAwait(false);
         }
 
         private async Task<InventoryObjectMetadata> UpdateInventoryObjectMetadataAsync(Guid objectId, string key,
@@ -112,8 +110,7 @@ namespace LibFopSLop.Client
             {
                 [key] = value,
             })));
-            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType,
-                $"item/{objectId:D}").ConfigureAwait(false);
+            await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType, $"item/{objectId:D}").ConfigureAwait(false);
 
             var after = await ReadInventoryObjectMetadataAsync(objectId, token).ConfigureAwait(false);
             if (after.Id != before.Id || after.ParentId != before.ParentId || after.IsLink != before.IsLink || matches(after) == false)
@@ -127,8 +124,7 @@ namespace LibFopSLop.Client
         /// <summary>Reads the metadata shared by base items and link rows without rejecting links.</summary>
         private async Task<InventoryObjectMetadata> ReadInventoryObjectMetadataAsync(Guid objectId, CancellationToken token)
         {
-            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Get, token, null, null,
-                $"item/{objectId:D}").ConfigureAwait(false);
+            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Get, token, null, null, $"item/{objectId:D}").ConfigureAwait(false);
             var map = InventoryAis.Map(reply.ReadLlsdXml());
             if (InventoryAis.Id(map, "item_id") != objectId)
             {
@@ -138,15 +134,13 @@ namespace LibFopSLop.Client
             var isLink = InventoryAis.Field(map, "linked_id") is not null
                 || InventoryAis.Field(map, "type") is LlsdXml.Scalar<int> { Data: InventoryItemLinkType or 25 }
                     or LlsdXml.Scalar<string> { Data: "link" or "link_f" };
-            return new InventoryObjectMetadata(objectId, InventoryAis.Id(map, "parent_id"), isLink,
-                InventoryAis.ReadThumbnail(map), InventoryAis.ReadFavorite(map));
+            return new InventoryObjectMetadata(objectId, InventoryAis.Id(map, "parent_id"), isLink, InventoryAis.ReadThumbnail(map), InventoryAis.ReadFavorite(map));
         }
 
         private Task PatchInventoryItemAsync(Guid itemId, IReadOnlyDictionary<string, LlsdXml.Value> updates, CancellationToken token)
         {
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(updates)));
-            return SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType,
-                $"item/{itemId:D}");
+            return SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Patch, token, body, LlsdXml.MediaType, $"item/{itemId:D}");
         }
 
         public async Task<InventoryLink> CreateInventoryItemLinkAsync(Guid destinationFolderId, Guid targetItemId, CancellationToken token)
@@ -238,8 +232,7 @@ namespace LibFopSLop.Client
         /// LibraryAPIv3 is unavailable. The viewer posts {agent_id, items:[{owner_id, item_id}]} and reads the
         /// matching row from the reply's items array (llviewerinventory.cpp:469-508; llinventorymodel.cpp:5565-5605).
         /// </summary>
-        private async Task<(InventoryItem Item, LlsdXml.Map Map)> FetchLegacyInventoryItemAsync(Guid itemId, InventorySource source,
-            CancellationToken token)
+        private async Task<(InventoryItem Item, LlsdXml.Map Map)> FetchLegacyInventoryItemAsync(Guid itemId, InventorySource source, CancellationToken token)
         {
             var login = _login ?? throw new GridException(GridErrorCode.InvalidCapabilityResponse);
             Guid ownerId;
@@ -270,8 +263,7 @@ namespace LibFopSLop.Client
                     }),
                 ]),
             });
-            var reply = await SendCapabilityAsync(capability, HttpMethod.Post, token,
-                Encoding.UTF8.GetBytes(LlsdXml.Write(request)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync(capability, HttpMethod.Post, token, Encoding.UTF8.GetBytes(LlsdXml.Write(request)), LlsdXml.MediaType, null).ConfigureAwait(false);
             var response = InventoryAis.Map(reply.ReadLlsdXml());
             if (InventoryAis.Field(response, "error") is not null
                 || InventoryAis.Field(response, "items") is not LlsdXml.Array rows)

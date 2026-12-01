@@ -7,8 +7,7 @@ namespace LibFopSLop.Protocol.Wire
     public readonly record struct SimAvatarAttachment(Guid ItemId, byte AttachmentPoint);
 
     /// <summary>The agent's own appearance message: the simulator's record of the outfit and hover state.</summary>
-    public readonly record struct SimSelfAppearance(int AppearanceVersion, int CofVersion, uint Flags,
-        Vector3? HoverHeight, IReadOnlyList<SimAvatarAttachment> Attachments);
+    public readonly record struct SimSelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<SimAvatarAttachment> Attachments);
 
     public static partial class SimMessages
     {

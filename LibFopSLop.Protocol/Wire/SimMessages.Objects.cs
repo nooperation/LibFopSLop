@@ -59,8 +59,18 @@ namespace LibFopSLop.Protocol.Wire
 
     public static partial class SimMessages
     {
-        internal static byte[] AddObject(Guid agent, Guid session, Guid group, Vector3 rayStart, Vector3 rayEnd, bool bypassRaycast,
-            Vector3 scale, Quaternion rotation, byte material, SimPrimitiveShape shape, Guid rayTargetId)
+        internal static byte[] AddObject(
+            Guid agent,
+            Guid session,
+            Guid group,
+            Vector3 rayStart,
+            Vector3 rayEnd,
+            bool bypassRaycast,
+            Vector3 scale,
+            Quaternion rotation,
+            byte material,
+            SimPrimitiveShape shape,
+            Guid rayTargetId)
         {
             const byte VolumePCode = 9;
             const uint CreateSelected = 1u << 1;
@@ -85,8 +95,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] ObjectIds(Guid agent, Guid session, IReadOnlyList<uint> localIds, bool delete = false,
-            bool force = false)
+        internal static byte[] ObjectIds(Guid agent, Guid session, IReadOnlyList<uint> localIds, bool delete = false, bool force = false)
         {
             var forceFieldSize = delete ? sizeof(byte) : 0;
             var body = AgentBody(agent, session, forceFieldSize + BlockCountSize + sizeof(uint) * localIds.Count);
@@ -115,8 +124,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] ObjectPermissions(Guid agent, Guid session, uint localId, byte field, bool set, uint mask,
-            bool overridePermissions = false)
+        internal static byte[] ObjectPermissions(Guid agent, Guid session, uint localId, byte field, bool set, uint mask, bool overridePermissions = false)
         {
             return ObjectPermissions(agent, session, [(localId, field, set, mask)], overridePermissions);
         }
@@ -125,8 +133,7 @@ namespace LibFopSLop.Protocol.Wire
         /// ObjectPermissions packs one row per selected root. HeaderData.Override is the viewer's god bit and its
         /// PERM_BASE/PERM_OWNER paths use it (llviewermenu.cpp:4889-4916).
         /// </summary>
-        internal static byte[] ObjectPermissions(Guid agent, Guid session, IReadOnlyList<(uint LocalId, byte Field, bool Set, uint Mask)> rows,
-            bool overridePermissions = false)
+        internal static byte[] ObjectPermissions(Guid agent, Guid session, IReadOnlyList<(uint LocalId, byte Field, bool Set, uint Mask)> rows, bool overridePermissions = false)
         {
             ArgumentNullException.ThrowIfNull(rows);
             if (rows.Count is 0 or > byte.MaxValue)
@@ -263,8 +270,18 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        internal static byte[] ObjectPhysics(Guid agent, Guid session, uint localId, bool physics, bool temporary, bool phantom,
-            byte shapeType, float density, float friction, float restitution, float gravityMultiplier)
+        internal static byte[] ObjectPhysics(
+            Guid agent,
+            Guid session,
+            uint localId,
+            bool physics,
+            bool temporary,
+            bool phantom,
+            byte shapeType,
+            float density,
+            float friction,
+            float restitution,
+            float gravityMultiplier)
         {
             const byte ExtraPhysicsBlockCount = 1;
             const bool ObsoleteCastsShadows = false;
@@ -437,8 +454,7 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
-        internal sealed record SimObjectTransformRow(uint LocalId, Vector3? Position, Quaternion? Rotation, Vector3? Scale,
-            bool LinkedSet, bool UniformScale);
+        internal sealed record SimObjectTransformRow(uint LocalId, Vector3? Position, Quaternion? Rotation, Vector3? Scale, bool LinkedSet, bool UniformScale);
 
         internal static byte[] ObjectTransforms(Guid agent, Guid session, IReadOnlyList<SimObjectTransformRow> rows)
         {
@@ -618,8 +634,29 @@ namespace LibFopSLop.Protocol.Wire
                     textures[textureIndex] = ReadGuid(textureData[(textureIndex * GuidSize)..]);
                 }
 
-                rows.Add(new SimObjectProperties(id, creator, owner, group, createdAt, baseMask, ownerMask, groupMask, everyoneMask, nextOwnerMask,
-                    saleType, salePrice, category, inventorySerial, item, folder, fromTask, lastOwner, name, description, touchName, sitName)
+                rows.Add(new SimObjectProperties(
+                    id,
+                    creator,
+                    owner,
+                    group,
+                    createdAt,
+                    baseMask,
+                    ownerMask,
+                    groupMask,
+                    everyoneMask,
+                    nextOwnerMask,
+                    saleType,
+                    salePrice,
+                    category,
+                    inventorySerial,
+                    item,
+                    folder,
+                    fromTask,
+                    lastOwner,
+                    name,
+                    description,
+                    touchName,
+                    sitName)
                 {
                     OwnershipCost = ownershipCost,
                     AggregatePermissions = aggregatePermissions,

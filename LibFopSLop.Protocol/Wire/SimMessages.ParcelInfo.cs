@@ -6,8 +6,20 @@ namespace LibFopSLop.Protocol.Wire
     /// Read-only parcel details from ParcelInfoReply (Low 55), the current parcel lookup the viewer uses for the world map,
     /// script limits and place info. ParcelProperties (High 23) is UDPDeprecated, so this pair is the supported path.
     /// </summary>
-    public sealed record ParcelInfo(Guid ParcelId, Guid OwnerId, string Name, string Description, int ActualArea, int BillableArea,
-        byte Flags, Vector3 GlobalPosition, string SimName, Guid SnapshotId, float Dwell, int SalePrice, int AuctionId)
+    public sealed record ParcelInfo(
+        Guid ParcelId,
+        Guid OwnerId,
+        string Name,
+        string Description,
+        int ActualArea,
+        int BillableArea,
+        byte Flags,
+        Vector3 GlobalPosition,
+        string SimName,
+        Guid SnapshotId,
+        float Dwell,
+        int SalePrice,
+        int AuctionId)
     {
         public override string ToString()
         {
@@ -68,8 +80,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            parcel = new ParcelInfo(parcelId, ownerId, name, description, actualArea, billableArea, flags,
-                new Vector3(globalX, globalY, globalZ), simName, snapshotId, dwell, salePrice, auctionId);
+            parcel = new ParcelInfo(parcelId, ownerId, name, description, actualArea, billableArea, flags, new Vector3(globalX, globalY, globalZ), simName, snapshotId, dwell, salePrice, auctionId);
             return true;
         }
     }

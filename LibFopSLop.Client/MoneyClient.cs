@@ -55,31 +55,26 @@ namespace LibFopSLop.Client
         /// Gives L$ to another resident with the viewer's MoneyTransferRequest gift body and returns the sender's
         /// MoneyBalanceReply. Verify the peer's balance separately; a send alone is not a completed transfer.
         /// </summary>
-        public Task<MoneyBalance> GiveAsync(Guid resident, int amount, string description = "",
-            CancellationToken cancellationToken = default)
+        public Task<MoneyBalance> GiveAsync(Guid resident, int amount, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(resident, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
             return _client.GetConnectedSession().GiveMoneyAsync(resident, amount, description ?? string.Empty, cancellationToken);
         }
         /// <summary>Gives L$ to a group with the viewer's destination-group transaction flag.</summary>
-        public Task<MoneyBalance> GiveToGroupAsync(Guid group, int amount, string description = "",
-            CancellationToken cancellationToken = default)
+        public Task<MoneyBalance> GiveToGroupAsync(Guid group, int amount, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(group, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
-            return _client.GetConnectedSession().GiveMoneyAsync(group, amount, description ?? string.Empty, true,
-                cancellationToken);
+            return _client.GetConnectedSession().GiveMoneyAsync(group, amount, description ?? string.Empty, true, cancellationToken);
         }
 
         /// <summary>Pays an object with TRANS_PAY_OBJECT and returns the sender's matching balance reply.</summary>
-        public Task<MoneyBalance> PayObjectAsync(Guid objectId, int amount, string description = "",
-            CancellationToken cancellationToken = default)
+        public Task<MoneyBalance> PayObjectAsync(Guid objectId, int amount, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
-            return _client.GetConnectedSession().PayObjectAsync(objectId, amount, description ?? string.Empty,
-                cancellationToken);
+            return _client.GetConnectedSession().PayObjectAsync(objectId, amount, description ?? string.Empty, cancellationToken);
         }
 
         /// <summary>Sends the viewer's TRANS_UPLOAD_CHARGE with a null destination.</summary>

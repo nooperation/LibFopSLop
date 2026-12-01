@@ -10,8 +10,7 @@ namespace LibFopSLop.Client
         private const uint MapReturnNullSims = 0x00010000;
 
         /// <summary>Requests a world-map rectangle in region-width units with MapBlockRequest.</summary>
-        public async Task<IReadOnlyList<MapRegion>> GetMapBlockAsync(ushort minX, ushort minY, ushort maxX, ushort maxY,
-            Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
+        public async Task<IReadOnlyList<MapRegion>> GetMapBlockAsync(ushort minX, ushort minY, ushort maxX, ushort maxY, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
         {
             if (minX > maxX || minY > maxY)
             {
@@ -25,8 +24,7 @@ namespace LibFopSLop.Client
         /// Checks one region handle through MapBlockRequest's null-sim mode. Returns null when the range has no valid
         /// region row for the handle.
         /// </summary>
-        public async Task<MapRegion?> GetMapRegionByHandleAsync(ulong regionHandle,
-            Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
+        public async Task<MapRegion?> GetMapRegionByHandleAsync(ulong regionHandle, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfZero(regionHandle);
             var x = (uint)(regionHandle >> 32) / 256u;
@@ -55,8 +53,7 @@ namespace LibFopSLop.Client
                 {
                     var login = _login!;
                     var flags = returnNonexistent ? MapReturnNullSims : MapLayerFlag;
-                    await QueueObjectPacketAsync(MessageId.MapBlockRequest,
-                        SimMessages.MapBlockRequest(login.Agent, login.Session, flags, minX, minY, maxX, maxY), stop.Token)
+                    await QueueObjectPacketAsync(MessageId.MapBlockRequest, SimMessages.MapBlockRequest(login.Agent, login.Session, flags, minX, minY, maxX, maxY), stop.Token)
                         .ConfigureAwait(false);
                     await foreach (var reply in regions.ReadAllAsync(stop.Token).ConfigureAwait(false))
                     {
@@ -71,8 +68,7 @@ namespace LibFopSLop.Client
                         }
 
                         var entries = reply.Regions
-                            .Select(region => new MapRegion(region.X, region.Y, region.Name, region.Access, region.Flags,
-                                region.WaterHeight, region.Agents, region.ImageId))
+                            .Select(region => new MapRegion(region.X, region.Y, region.Name, region.Access, region.Flags, region.WaterHeight, region.Agents, region.ImageId))
                             .ToArray();
                         return Array.AsReadOnly(entries);
                     }

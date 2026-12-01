@@ -22,8 +22,7 @@ namespace LibFopSLop.Client
     /// <summary>Delta form of one glTF texture transform; empty components keep the material default.</summary>
     public sealed record ObjectTextureTransformOverride(IReadOnlyList<double> Offset, IReadOnlyList<double> Scale, double? Rotation);
 
-    public sealed record ObjectMaterialOverrideEvent(ulong RegionHandle, uint LocalId, Guid? ObjectId,
-        IReadOnlyList<ObjectMaterialFaceOverride> Faces) : ClientEvent;
+    public sealed record ObjectMaterialOverrideEvent(ulong RegionHandle, uint LocalId, Guid? ObjectId, IReadOnlyList<ObjectMaterialFaceOverride> Faces) : ClientEvent;
 
     public sealed class ObjectMaterialException : Exception
     {
@@ -143,14 +142,12 @@ namespace LibFopSLop.Client
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
-            var body = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(
-                new LlsdXml.Array(updates.Cast<LlsdXml.Value>().ToArray())));
+            var body = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Array(updates.Cast<LlsdXml.Value>().ToArray())));
             try
             {
                 await WithCapabilityRefreshAsync(context, async (grants, ct) =>
                 {
-                    var response = await http.PostCapabilityWithRedirectsAsync(grants, "ModifyMaterialParams", body,
-                        LlsdXml.MediaType, 5, ct).ConfigureAwait(false);
+                    var response = await http.PostCapabilityWithRedirectsAsync(grants, "ModifyMaterialParams", body, LlsdXml.MediaType, 5, ct).ConfigureAwait(false);
                     if (response.Status is < 200 or > 299)
                     {
                         throw new GridException(GridErrorCode.ObjectMediaRejected, response.Status);
@@ -204,8 +201,7 @@ namespace LibFopSLop.Client
 
             var state = _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState());
             var merged = state.Apply(faces);
-            _events.TryWrite(new ObjectMaterialOverrideEvent(regionHandle, localId,
-                FindObjectIdForLocalId(localId, regionHandle), merged));
+            _events.TryWrite(new ObjectMaterialOverrideEvent(regionHandle, localId, FindObjectIdForLocalId(localId, regionHandle), merged));
         }
 
         public ObjectMaterialOverrideEvent? GetMaterialOverride(ulong regionHandle, uint localId)
@@ -296,9 +292,13 @@ namespace LibFopSLop.Client
                 // The viewer applies the override LLSD as a delta on a default material; an undefined ("!") entry
                 // therefore means "reset this face to the material default".
                 var overrideData = overrides.Items[index] as LlsdXml.Map;
-                records.Add(new ObjectMaterialFaceOverride(face.Data, ReadUuids(overrideData, "tex"),
-                    ReadReals(overrideData, "bc"), ReadReals(overrideData, "ec"),
-                    ReadReal(overrideData, "mf"), ReadReal(overrideData, "rf"))
+                records.Add(new ObjectMaterialFaceOverride(
+                    face.Data,
+                    ReadUuids(overrideData, "tex"),
+                    ReadReals(overrideData, "bc"),
+                    ReadReals(overrideData, "ec"),
+                    ReadReal(overrideData, "mf"),
+                    ReadReal(overrideData, "rf"))
                 {
                     AlphaMode = overrideData?.Entries.GetValueOrDefault("am") is LlsdXml.Scalar<int> alphaMode
                         ? alphaMode.Data
@@ -336,8 +336,7 @@ namespace LibFopSLop.Client
             for (var index = 0; index < count; index++)
             {
                 var transform = array.Items[index] as LlsdXml.Map;
-                transforms[index] = new ObjectTextureTransformOverride(ReadReals(transform, "o"), ReadReals(transform, "s"),
-                    ReadReal(transform, "r"));
+                transforms[index] = new ObjectTextureTransformOverride(ReadReals(transform, "o"), ReadReals(transform, "s"), ReadReal(transform, "r"));
             }
 
             return Array.AsReadOnly(transforms);

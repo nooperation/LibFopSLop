@@ -25,8 +25,7 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, flags));
                 var root = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == s_objectId);
                 Assert.True((root.Object.Flags & ObjectFlags.CanModify) != 0);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 105,
-                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
                 var child = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == childId);
                 Assert.Equal((43u, ObjectFlags.CanModify), (child.Object.ParentLocalId, child.Object.Flags & ObjectFlags.CanModify));
 
@@ -35,8 +34,7 @@ namespace LibFopSLop.Tests
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, position, flags));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 107,
-                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43));
 
                 var packet = await grid.Simulator.ExpectAsync(MessageId.ObjectClickAction, token);
                 Assert.Equal(2, packet.Body[32]);
@@ -52,8 +50,7 @@ namespace LibFopSLop.Tests
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(43, s_objectId, position, flags, clickAction: ObjectClickAction.Sit));
                 await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
-                grid.Simulator.Send(MessageId.ObjectUpdate, 110,
-                    ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43, clickAction: ObjectClickAction.Sit));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110, ObjectFull(44, childId, position + Vector3.UnitX, flags, parentLocalId: 43, clickAction: ObjectClickAction.Sit));
                 var updated = await editing;
                 Assert.Equal(2, updated.Count);
                 Assert.All(updated, snapshot => Assert.Equal(ObjectClickAction.Sit, snapshot.ClickAction));

@@ -18,10 +18,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Polls the direct items in these personal folders. The first snapshot reports existing items as Added.</summary>
-        public IAsyncEnumerable<InventoryItemChangedEvent> WatchItemsAsync(
-            IEnumerable<Guid> folderIds,
-            TimeSpan? interval = null,
-            CancellationToken cancellationToken = default)
+        public IAsyncEnumerable<InventoryItemChangedEvent> WatchItemsAsync(IEnumerable<Guid> folderIds, TimeSpan? interval = null, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(folderIds);
             var folders = folderIds.Distinct().ToArray();
@@ -85,8 +82,7 @@ namespace LibFopSLop.Client
         /// Copies a Library folder into personal inventory through the LibraryAPIv3 AIS COPY route. Pass
         /// <paramref name="copySubfolders"/> false for the viewer's depth=0 outfit copy. Returns the new category id.
         /// </summary>
-        public Task<Guid> CopyLibraryFolderAsync(Guid sourceId, Guid destinationId, bool copySubfolders = true,
-            CancellationToken cancellationToken = default)
+        public Task<Guid> CopyLibraryFolderAsync(Guid sourceId, Guid destinationId, bool copySubfolders = true, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(sourceId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationId, Guid.Empty);
@@ -94,8 +90,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Reads a folder's links without requesting its ordinary children.</summary>
-        public Task<InventoryContents> FetchLinksAsync(Guid folderId, InventorySource source = InventorySource.Personal,
-            CancellationToken cancellationToken = default)
+        public Task<InventoryContents> FetchLinksAsync(Guid folderId, InventorySource source = InventorySource.Personal, CancellationToken cancellationToken = default)
         {
             if (folderId == Guid.Empty)
             {
@@ -122,13 +117,17 @@ namespace LibFopSLop.Client
         /// (llviewerinventory.cpp:1716-1765). A null object id falls back to the agent's region and a null destination
         /// folder lets the simulator choose it; callbackId is echoed by the resulting inventory notification.
         /// </summary>
-        public Task CopyFromNotecardAsync(Guid notecardItemId, Guid embeddedItemId, Guid objectId = default,
-            Guid destinationFolderId = default, int callbackId = 0, CancellationToken cancellationToken = default)
+        public Task CopyFromNotecardAsync(
+            Guid notecardItemId,
+            Guid embeddedItemId,
+            Guid objectId = default,
+            Guid destinationFolderId = default,
+            int callbackId = 0,
+            CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(notecardItemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(embeddedItemId, Guid.Empty);
-            return GetConnectedSession().CopyInventoryFromNotecardAsync(notecardItemId, embeddedItemId, objectId,
-                destinationFolderId, callbackId, cancellationToken);
+            return GetConnectedSession().CopyInventoryFromNotecardAsync(notecardItemId, embeddedItemId, objectId, destinationFolderId, callbackId, cancellationToken);
         }
 
         /// <summary>
@@ -136,12 +135,10 @@ namespace LibFopSLop.Client
         /// (llfloatersimplesnapshot.cpp:49-230). Pass taskId for a task-inventory item or isCategory for a folder;
         /// otherwise ordinary item_id semantics apply.
         /// </summary>
-        public Task<Guid> UploadThumbnailAsync(Guid inventoryId, ReadOnlyMemory<byte> jpeg2000, Guid? taskId = null,
-            bool isCategory = false, CancellationToken cancellationToken = default)
+        public Task<Guid> UploadThumbnailAsync(Guid inventoryId, ReadOnlyMemory<byte> jpeg2000, Guid? taskId = null, bool isCategory = false, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryId, Guid.Empty);
-            return GetConnectedSession().UploadThumbnailAsync(inventoryId, jpeg2000, taskId, isCategory,
-                cancellationToken);
+            return GetConnectedSession().UploadThumbnailAsync(inventoryId, jpeg2000, taskId, isCategory, cancellationToken);
         }
 
         /// <summary>Renames an ordinary personal folder and returns its refreshed metadata. System and outfit folders are protected.</summary>
@@ -390,14 +387,21 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Creates an arbitrary asset/inventory type pair, optionally with a transaction id, next-owner mask and inventory subtype.</summary>
-        public Task<InventoryItem> CreateItemAsync(Guid folderId, string name, string description, byte assetType, byte inventoryType,
-            Guid? transactionId = null, uint nextOwnerMask = 0x7FFFFFFF, byte inventorySubtype = 0, CancellationToken cancellationToken = default)
+        public Task<InventoryItem> CreateItemAsync(
+            Guid folderId,
+            string name,
+            string description,
+            byte assetType,
+            byte inventoryType,
+            Guid? transactionId = null,
+            uint nextOwnerMask = 0x7FFFFFFF,
+            byte inventorySubtype = 0,
+            CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(description);
-            return GetConnectedSession().CreateGenericInventoryItemAsync(folderId, name, description, assetType, inventoryType,
-                transactionId, nextOwnerMask, inventorySubtype, cancellationToken);
+            return GetConnectedSession().CreateGenericInventoryItemAsync(folderId, name, description, assetType, inventoryType, transactionId, nextOwnerMask, inventorySubtype, cancellationToken);
         }
 
         /// <summary>Copies a base item into ordinary personal inventory and returns the new item after simulator and AIS confirmation.</summary>
@@ -473,8 +477,7 @@ namespace LibFopSLop.Client
         /// Sets an item or link thumbnail through the AIS item PATCH and returns the read-back metadata. Pass null to
         /// clear it, matching the viewer's empty thumbnail map (llfloaterchangeitemthumbnail.cpp:1088-1106).
         /// </summary>
-        public Task<InventoryObjectMetadata> UpdateObjectThumbnailAsync(Guid objectId, Guid? thumbnailAssetId,
-            CancellationToken cancellationToken = default)
+        public Task<InventoryObjectMetadata> UpdateObjectThumbnailAsync(Guid objectId, Guid? thumbnailAssetId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             if (thumbnailAssetId == Guid.Empty)
@@ -489,16 +492,14 @@ namespace LibFopSLop.Client
         /// Toggles an item or link favorite through the AIS item PATCH and returns the read-back metadata
         /// (llinventoryfunctions.cpp:2505-2526).
         /// </summary>
-        public Task<InventoryObjectMetadata> UpdateObjectFavoriteAsync(Guid objectId, bool favorite,
-            CancellationToken cancellationToken = default)
+        public Task<InventoryObjectMetadata> UpdateObjectFavoriteAsync(Guid objectId, bool favorite, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return GetConnectedSession().UpdateInventoryObjectFavoriteAsync(objectId, favorite, cancellationToken);
         }
 
         /// <summary>Sets a personal folder thumbnail through the AIS category PATCH; null clears it.</summary>
-        public Task<InventoryFolder> UpdateFolderThumbnailAsync(Guid folderId, Guid? thumbnailAssetId,
-            CancellationToken cancellationToken = default)
+        public Task<InventoryFolder> UpdateFolderThumbnailAsync(Guid folderId, Guid? thumbnailAssetId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             if (thumbnailAssetId == Guid.Empty)
@@ -510,8 +511,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Toggles a personal folder favorite through the AIS category PATCH (llinventoryfunctions.cpp:2505-2526).</summary>
-        public Task<InventoryFolder> UpdateFolderFavoriteAsync(Guid folderId, bool favorite,
-            CancellationToken cancellationToken = default)
+        public Task<InventoryFolder> UpdateFolderFavoriteAsync(Guid folderId, bool favorite, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             return GetConnectedSession().UpdateInventoryFolderFavoriteAsync(folderId, favorite, cancellationToken);

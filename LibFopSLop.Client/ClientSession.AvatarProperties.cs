@@ -8,23 +8,58 @@ namespace LibFopSLop.Client
     public sealed record AvatarClassifiedSummary(Guid ClassifiedId, string Name);
 
     /// <summary>Classified detail from ClassifiedInfoReply.</summary>
-    public sealed record AvatarClassified(Guid ClassifiedId, Guid CreatorId, uint CreationDate, uint ExpirationDate,
-        uint Category, string Name, string Description, Guid ParcelId, uint ParentEstate, Guid SnapshotId,
-        string SimName, double PositionX, double PositionY, double PositionZ, string ParcelName, byte Flags,
+    public sealed record AvatarClassified(
+        Guid ClassifiedId,
+        Guid CreatorId,
+        uint CreationDate,
+        uint ExpirationDate,
+        uint Category,
+        string Name,
+        string Description,
+        Guid ParcelId,
+        uint ParentEstate,
+        Guid SnapshotId,
+        string SimName,
+        double PositionX,
+        double PositionY,
+        double PositionZ,
+        string ParcelName,
+        byte Flags,
         int PriceForListing);
 
     /// <summary>Pick detail from PickInfoReply, read through the pickinforequest generic method.</summary>
-    public sealed record AvatarPick(Guid PickId, Guid CreatorId, Guid ParcelId, string Name, string Description,
-        Guid SnapshotId, string User, string OriginalName, string SimName, double PositionX, double PositionY,
-        double PositionZ, int SortOrder, bool Enabled, bool TopPick);
+    public sealed record AvatarPick(
+        Guid PickId,
+        Guid CreatorId,
+        Guid ParcelId,
+        string Name,
+        string Description,
+        Guid SnapshotId,
+        string User,
+        string OriginalName,
+        string SimName,
+        double PositionX,
+        double PositionY,
+        double PositionZ,
+        int SortOrder,
+        bool Enabled,
+        bool TopPick);
 
     /// <summary>Editable pick fields accepted by PickInfoUpdate, matching the viewer pick save path.</summary>
-    public sealed record AvatarPickDraft(string Name, string Description, Guid SnapshotId, double PositionX,
-        double PositionY, double PositionZ, bool Enabled = true, Guid ParcelId = default);
+    public sealed record AvatarPickDraft(string Name, string Description, Guid SnapshotId, double PositionX, double PositionY, double PositionZ, bool Enabled = true, Guid ParcelId = default);
 
     /// <summary>The ClassifiedInfoUpdate fields the viewer sends; the simulator fills ParcelID and ParentEstate when null.</summary>
-    public sealed record ClassifiedDraft(uint Category, string Name, string Description, Guid ParcelId, Guid SnapshotId,
-        double PositionX, double PositionY, double PositionZ, byte Flags, int PriceForListing);
+    public sealed record ClassifiedDraft(
+        uint Category,
+        string Name,
+        string Description,
+        Guid ParcelId,
+        Guid SnapshotId,
+        double PositionX,
+        double PositionY,
+        double PositionZ,
+        byte Flags,
+        int PriceForListing);
 
     public sealed record AvatarClassifiedsReceivedEvent(Guid TargetId, IReadOnlyList<AvatarClassifiedSummary> Classifieds) : ClientEvent;
 
@@ -89,11 +124,23 @@ namespace LibFopSLop.Client
                 ArgumentOutOfRangeException.ThrowIfEqual(pickId.Value, Guid.Empty);
             }
 
-            await Objects.SendAsync(MessageId.PickInfoUpdate,
-                SimMessages.PickInfoUpdate(login.Agent, login.Session, targetPickId, login.Agent,
+            await Objects.SendAsync(
+                MessageId.PickInfoUpdate,
+                SimMessages.PickInfoUpdate(
+                    login.Agent,
+                    login.Session,
+                    targetPickId,
+                    login.Agent,
                     await ResolvePickParcelIdAsync(pickId, draft, token).ConfigureAwait(false),
-                    draft.Name, draft.Description, draft.SnapshotId, draft.PositionX, draft.PositionY, draft.PositionZ,
-                    0, draft.Enabled), token).ConfigureAwait(false);
+                    draft.Name,
+                    draft.Description,
+                    draft.SnapshotId,
+                    draft.PositionX,
+                    draft.PositionY,
+                    draft.PositionZ,
+                    0,
+                    draft.Enabled),
+                token).ConfigureAwait(false);
 
             // The dataserver stores the row after the update leaves the simulator, so retry the readback until the new name appears.
             var deadline = TimeSpan.FromSeconds(6);
@@ -151,10 +198,23 @@ namespace LibFopSLop.Client
             var login = _login ?? throw new InvalidOperationException("Saving a classified requires a ready session.");
             var id = classifiedId ?? Guid.NewGuid();
             ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
-            await Objects.SendAsync(MessageId.ClassifiedInfoUpdate,
-                SimMessages.ClassifiedInfoUpdate(login.Agent, login.Session, id, draft.Category, draft.Name, draft.Description,
-                    draft.ParcelId, draft.SnapshotId, draft.PositionX, draft.PositionY, draft.PositionZ, draft.Flags,
-                    draft.PriceForListing), token).ConfigureAwait(false);
+            await Objects.SendAsync(
+                MessageId.ClassifiedInfoUpdate,
+                SimMessages.ClassifiedInfoUpdate(
+                    login.Agent,
+                    login.Session,
+                    id,
+                    draft.Category,
+                    draft.Name,
+                    draft.Description,
+                    draft.ParcelId,
+                    draft.SnapshotId,
+                    draft.PositionX,
+                    draft.PositionY,
+                    draft.PositionZ,
+                    draft.Flags,
+                    draft.PriceForListing),
+                token).ConfigureAwait(false);
             return await GetAvatarClassifiedAsync(id, token).ConfigureAwait(false);
         }
 
@@ -163,8 +223,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(classifiedId, Guid.Empty);
             var login = _login ?? throw new InvalidOperationException("Deleting a classified requires a ready session.");
-            return Objects.SendAsync(MessageId.ClassifiedDelete,
-                SimMessages.ClassifiedDelete(login.Agent, login.Session, classifiedId), token);
+            return Objects.SendAsync(MessageId.ClassifiedDelete, SimMessages.ClassifiedDelete(login.Agent, login.Session, classifiedId), token);
         }
 
         /// <summary>Reads a classified's click counters through SearchStatRequest.</summary>
@@ -179,8 +238,14 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Reports a classified click through SearchStatTracking.</summary>
-        public async Task TrackClassifiedClickAsync(string type, bool fromSearch, Guid classifiedId, Guid parcelId,
-            (double X, double Y, double Z) destination, string regionName, CancellationToken token)
+        public async Task TrackClassifiedClickAsync(
+            string type,
+            bool fromSearch,
+            Guid classifiedId,
+            Guid parcelId,
+            (double X, double Y, double Z) destination,
+            string regionName,
+            CancellationToken token)
         {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -266,8 +331,7 @@ namespace LibFopSLop.Client
             try
             {
                 var login = _login!;
-                await Objects.SendAsync(MessageId.ClassifiedInfoRequest,
-                    SimMessages.ClassifiedInfoRequest(login.Agent, login.Session, classifiedId), token).ConfigureAwait(false);
+                await Objects.SendAsync(MessageId.ClassifiedInfoRequest, SimMessages.ClassifiedInfoRequest(login.Agent, login.Session, classifiedId), token).ConfigureAwait(false);
                 return await AwaitAvatarPropertiesReplyAsync(received.Task, "AvatarClassifiedInfoTimeout", token).ConfigureAwait(false);
             }
             finally
@@ -287,8 +351,7 @@ namespace LibFopSLop.Client
             var parameters = secondParameter is { } second
                 ? new[] { firstParameter.ToString("D"), second.ToString("D") }
                 : new[] { firstParameter.ToString("D") };
-            return Objects.SendAsync(MessageId.GenericMessage,
-                SimMessages.GenericMessage(login.Agent, login.Session, method, parameters), token);
+            return Objects.SendAsync(MessageId.GenericMessage, SimMessages.GenericMessage(login.Agent, login.Session, method, parameters), token);
         }
 
         private async Task<T> AwaitAvatarPropertiesReplyAsync<T>(Task<T> reply, string timeoutCode, CancellationToken token)
@@ -323,9 +386,22 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new AvatarClassifiedsReceivedEvent(targetId, Array.AsReadOnly(summaries)));
                     break;
                 case MessageId.PickInfoReply when SimMessages.TryReadPickInfoReply(packet.Body, out var pick) == true:
-                    var readPick = new AvatarPick(pick.PickId, pick.CreatorId, pick.ParcelId, pick.Name, pick.Description,
-                        pick.SnapshotId, pick.User, pick.OriginalName, pick.SimName, pick.PositionX, pick.PositionY,
-                        pick.PositionZ, pick.SortOrder, pick.Enabled, pick.TopPick);
+                    var readPick = new AvatarPick(
+                        pick.PickId,
+                        pick.CreatorId,
+                        pick.ParcelId,
+                        pick.Name,
+                        pick.Description,
+                        pick.SnapshotId,
+                        pick.User,
+                        pick.OriginalName,
+                        pick.SimName,
+                        pick.PositionX,
+                        pick.PositionY,
+                        pick.PositionZ,
+                        pick.SortOrder,
+                        pick.Enabled,
+                        pick.TopPick);
                     if (_pickRequests.TryGetValue(readPick.PickId, out var pickWaiter) == true)
                     {
                         pickWaiter.TrySetResult(readPick);
@@ -335,12 +411,24 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new AvatarPickReceivedEvent(readPick));
                     break;
                 case MessageId.ClassifiedInfoReply when SimMessages.TryReadClassifiedInfoReply(packet.Body, out var classifiedInfo) == true:
-                    var readClassified = new AvatarClassified(classifiedInfo.ClassifiedId, classifiedInfo.CreatorId,
-                        classifiedInfo.CreationDate, classifiedInfo.ExpirationDate, classifiedInfo.Category,
-                        classifiedInfo.Name, classifiedInfo.Description, classifiedInfo.ParcelId,
-                        classifiedInfo.ParentEstate, classifiedInfo.SnapshotId, classifiedInfo.SimName,
-                        classifiedInfo.PositionX, classifiedInfo.PositionY, classifiedInfo.PositionZ,
-                        classifiedInfo.ParcelName, classifiedInfo.Flags, classifiedInfo.PriceForListing);
+                    var readClassified = new AvatarClassified(
+                        classifiedInfo.ClassifiedId,
+                        classifiedInfo.CreatorId,
+                        classifiedInfo.CreationDate,
+                        classifiedInfo.ExpirationDate,
+                        classifiedInfo.Category,
+                        classifiedInfo.Name,
+                        classifiedInfo.Description,
+                        classifiedInfo.ParcelId,
+                        classifiedInfo.ParentEstate,
+                        classifiedInfo.SnapshotId,
+                        classifiedInfo.SimName,
+                        classifiedInfo.PositionX,
+                        classifiedInfo.PositionY,
+                        classifiedInfo.PositionZ,
+                        classifiedInfo.ParcelName,
+                        classifiedInfo.Flags,
+                        classifiedInfo.PriceForListing);
                     if (_classifiedRequests.TryGetValue(readClassified.ClassifiedId, out var classifiedWaiter) == true)
                     {
                         classifiedWaiter.TrySetResult(readClassified);

@@ -8,15 +8,7 @@ namespace LibFopSLop.Protocol.Wire
         }
     }
 
-    public sealed record SimMoneyBalance(
-        Guid AgentId,
-        Guid TransactionId,
-        bool Success,
-        int Balance,
-        int LandCredit,
-        int LandCommitted,
-        string Description,
-        SimMoneyTransaction? Transaction)
+    public sealed record SimMoneyBalance(Guid AgentId, Guid TransactionId, bool Success, int Balance, int LandCredit, int LandCommitted, string Description, SimMoneyTransaction? Transaction)
     {
         public override string ToString()
         {

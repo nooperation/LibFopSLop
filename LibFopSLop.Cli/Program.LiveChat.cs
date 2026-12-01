@@ -69,8 +69,7 @@ namespace LibFopSLop.Cli
             }
             finally
             {
-                logout = await Task.WhenAll(CloseChatCheckClientAsync(firstClient, firstEvents, 1, timer),
-                    CloseChatCheckClientAsync(secondClient, secondEvents, 2, timer));
+                logout = await Task.WhenAll(CloseChatCheckClientAsync(firstClient, firstEvents, 1, timer), CloseChatCheckClientAsync(secondClient, secondEvents, 2, timer));
             }
 
             token.ThrowIfCancellationRequested();
@@ -78,8 +77,7 @@ namespace LibFopSLop.Cli
             return succeeded ? 0 : 1;
         }
 
-        private static async Task<bool> VerifyDirectionAsync(SecondLifeClient sender, ChatProbe recipient, int client,
-            Stopwatch timer, CancellationToken token)
+        private static async Task<bool> VerifyDirectionAsync(SecondLifeClient sender, ChatProbe recipient, int client, Stopwatch timer, CancellationToken token)
         {
             try
             {

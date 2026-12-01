@@ -203,8 +203,7 @@ namespace LibFopSLop.Tests
         [InlineData("<map><key>metadata</key><array><integer>1</integer></array></map>")]
         public async Task OptionalSeedCapabilityAllowsLlsdValuesWithoutConsumingThem(string capability)
         {
-            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
-                $"<llsd><map><key>ServerReleaseNotes</key>{capability}</map></llsd>"))));
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok($"<llsd><map><key>ServerReleaseNotes</key>{capability}</map></llsd>"))));
 
             await grid.GrantSeedAsync(GridFixture.Login(), TestContext.Current.CancellationToken);
         }
@@ -231,8 +230,7 @@ namespace LibFopSLop.Tests
         public async Task EndedResponsePreservesClassificationWithoutTheExceptionMessage()
         {
             const string RemoteText = "private HTTP exception details";
-            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromException<HttpResponseMessage>(
-                new HttpRequestException(HttpRequestError.ResponseEnded, RemoteText))));
+            using var grid = new GridHttp(new StubHttpHandler((_, _) => Task.FromException<HttpResponseMessage>(new HttpRequestException(HttpRequestError.ResponseEnded, RemoteText))));
 
             var failure = await Assert.ThrowsAsync<GridException>(() =>
                 grid.LoginAsync("Example", "abc", "last", TestContext.Current.CancellationToken));

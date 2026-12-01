@@ -7,13 +7,7 @@ namespace LibFopSLop.Client
     public sealed record ObjectMediaNavigatedEvent(Guid ObjectId, int Face, string Url) : ClientEvent;
 
     /// <summary>Reports a navigate request the region denied or that failed in transport, where the viewer bounces the face.</summary>
-    public sealed record ObjectMediaNavigateFailedEvent(
-        Guid ObjectId,
-        int Face,
-        string Url,
-        ObjectMediaNavigateOutcome Outcome,
-        int? ErrorCode,
-        string? ErrorMessage) : ClientEvent;
+    public sealed record ObjectMediaNavigateFailedEvent(Guid ObjectId, int Face, string Url, ObjectMediaNavigateOutcome Outcome, int? ErrorCode, string? ErrorMessage) : ClientEvent;
 
     public sealed class ObjectMediaException : Exception
     {
