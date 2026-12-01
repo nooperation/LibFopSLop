@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Numerics;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;

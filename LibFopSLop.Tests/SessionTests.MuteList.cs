@@ -548,5 +548,6 @@ namespace LibFopSLop.Tests
             nameBytes.CopyTo(body, 17);
             body[^1] = 0;
             return body;
-        }    }
+        }
+    }
 }

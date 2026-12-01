@@ -1,4 +1,3 @@
-using System.Text;
 using System.Net;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;

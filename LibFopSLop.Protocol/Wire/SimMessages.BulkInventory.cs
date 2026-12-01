@@ -1,5 +1,3 @@
-using LibFopSLop.Protocol;
-
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One inventory item row from the GenericMessage BulkUpdateInventory payload.</summary>

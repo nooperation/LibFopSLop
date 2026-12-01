@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-
 namespace LibFopSLop.Protocol.Wire
 {
     public static partial class SimMessages

@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Text;
 
 namespace LibFopSLop.Protocol.Wire
 {
@@ -140,7 +139,8 @@ namespace LibFopSLop.Protocol.Wire
             return writer.WrittenSpan.ToArray();
         }
 
-        private static void ReadField<T>(ref ReadOnlySpan<byte> source, T[] target, int fieldSize, Func<ReadOnlySpan<byte>, T> read, bool terminated)        {
+        private static void ReadField<T>(ref ReadOnlySpan<byte> source, T[] target, int fieldSize, Func<ReadOnlySpan<byte>, T> read, bool terminated)
+        {
             if (source.Length < fieldSize)
             {
                 throw Malformed();

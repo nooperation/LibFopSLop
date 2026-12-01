@@ -1,4 +1,3 @@
-using System.Net.Http;
 using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;

@@ -100,7 +100,8 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task InitializeHoverHeightAsync(GridHttp http, RegionContext context)        {
+        private async Task InitializeHoverHeightAsync(GridHttp http, RegionContext context)
+        {
             SimulatorFeatures? features = null;
             try
             {

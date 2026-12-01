@@ -177,7 +177,7 @@ namespace LibFopSLop.Tests
                 return () => callback(state);
             }
 
-        public void Dispose()
+            public void Dispose()
             {
                 lock (clock._gate)
                 {

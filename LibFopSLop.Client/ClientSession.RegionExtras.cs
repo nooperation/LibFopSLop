@@ -45,7 +45,7 @@ namespace LibFopSLop.Client
     /// <summary>Published when the region announces a telehub; a region without one reports a null object id.</summary>
     public sealed record RegionTelehubEvent(RegionTelehub Telehub) : ClientEvent;
 
-/// <summary>A feature the simulator refused, with the error text and the transaction it belonged to.</summary>
+    /// <summary>A feature the simulator refused, with the error text and the transaction it belonged to.</summary>
     public sealed record FeatureDisabledEvent(string ErrorMessage, Guid AgentId, Guid TransactionId) : ClientEvent;
 
     /// <summary>Published whenever the simulator reports the agent's health percentage (HealthMessage).</summary>
@@ -207,7 +207,8 @@ namespace LibFopSLop.Client
                         }
                     }
 
-                    break;                case MessageId.MapItemReply:
+                    break;
+                case MessageId.MapItemReply:
                     if (SimMessages.TryReadMapItemReply(packet.Body, out var mapAgent, out _, out var mapType, out var mapRows) == true
                         && mapAgent == login.Agent)
                     {
@@ -221,7 +222,8 @@ namespace LibFopSLop.Client
                         }
                     }
 
-                    break;                case MessageId.EconomyData:
+                    break;
+                case MessageId.EconomyData:
                     if (SimMessages.TryReadEconomyData(packet.Body, out var economy) == true)
                     {
                         var converted = Convert(economy);

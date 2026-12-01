@@ -110,11 +110,11 @@ namespace LibFopSLop.Protocol.Http
                         foreach (var item in bad.Items)
                         {
                             if (item switch
-                                {
-                                    LlsdXml.Scalar<Guid> uuid => uuid.Data,
-                                    LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) => parsed,
-                                    _ => Guid.Empty,
-                                } is var id && id != Guid.Empty)
+                            {
+                                LlsdXml.Scalar<Guid> uuid => uuid.Data,
+                                LlsdXml.Scalar<string> text when Guid.TryParseExact(text.Data, "D", out var parsed) => parsed,
+                                _ => Guid.Empty,
+                            } is var id && id != Guid.Empty)
                             {
                                 badIds.Add(id);
                             }

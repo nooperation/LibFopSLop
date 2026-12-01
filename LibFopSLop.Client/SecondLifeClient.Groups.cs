@@ -1,6 +1,3 @@
-using System.Text;
-using LibFopSLop.Protocol.Wire;
-
 namespace LibFopSLop.Client
 {
     public sealed record GroupInvitationEvent(Guid GroupId, Guid InvitationId, Guid RoleId, string SenderName, string Text, int Fee) : ClientEvent

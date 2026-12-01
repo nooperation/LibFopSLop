@@ -1,6 +1,5 @@
 using System.Text;
 using LibFopSLop.Protocol;
-using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
 {

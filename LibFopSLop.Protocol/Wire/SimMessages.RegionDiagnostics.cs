@@ -85,7 +85,9 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var reader = new FieldReader(body[AgentDataSize..]);            if (reader.TryString8(out var simName) == false
+            var reader = new FieldReader(body[AgentDataSize..]);
+
+            if (reader.TryString8(out var simName) == false
                 || reader.TryUInt32(out var estateId) == false
                 || reader.TryUInt32(out var parentEstateId) == false
                 || reader.TryUInt32(out var regionFlags) == false

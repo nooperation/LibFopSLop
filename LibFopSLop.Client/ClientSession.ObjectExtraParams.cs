@@ -1,5 +1,4 @@
 using System.Numerics;
-using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client

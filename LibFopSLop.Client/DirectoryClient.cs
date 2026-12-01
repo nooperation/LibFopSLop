@@ -20,7 +20,7 @@ namespace LibFopSLop.Client
     /// <summary>One legacy directory event row; <see cref="Status"/> is the paired DirEventsReply status flags.</summary>
     public sealed record DirectoryEvent(Guid OwnerId, string Name, uint EventId, string Date, uint UnixTime, uint EventFlags, uint Status);
 
-/// <summary>One classifieds search row; <see cref="ClassifiedFlags"/> uses the viewer's U8 classified flags.</summary>
+    /// <summary>One classifieds search row; <see cref="ClassifiedFlags"/> uses the viewer's U8 classified flags.</summary>
     public sealed record DirectoryClassified(Guid ClassifiedId, string Name, byte ClassifiedFlags, DateTimeOffset CreationDate, DateTimeOffset ExpirationDate, int PriceForListing, uint Status)
     {
         public bool IsMature => (ClassifiedFlags & Protocol.Wire.ClassifiedFlags.Mature) != 0;

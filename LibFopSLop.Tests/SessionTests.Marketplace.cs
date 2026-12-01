@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Tests

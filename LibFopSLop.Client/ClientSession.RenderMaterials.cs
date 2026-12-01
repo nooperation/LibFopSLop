@@ -1,4 +1,3 @@
-using System.Numerics;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 

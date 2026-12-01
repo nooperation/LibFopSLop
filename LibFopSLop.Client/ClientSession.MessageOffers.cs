@@ -204,7 +204,8 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void PublishFriendshipOffer(SimInstantMessage message, ulong regionHandle)        {
+        private void PublishFriendshipOffer(SimInstantMessage message, ulong regionHandle)
+        {
             if (message.Conversation == Guid.Empty || _friendshipOffers.Count >= 128)
             {
                 return;

@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Numerics;
-using System.Net;
 using System.Text;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;

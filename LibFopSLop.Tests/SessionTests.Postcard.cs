@@ -1,5 +1,4 @@
 using System.Xml.Linq;
-using LibFopSLop.Client;
 
 namespace LibFopSLop.Tests
 {

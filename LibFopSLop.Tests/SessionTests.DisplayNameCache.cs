@@ -1,5 +1,4 @@
 using System.Net.Http.Headers;
-using LibFopSLop.Client;
 
 namespace LibFopSLop.Tests
 {

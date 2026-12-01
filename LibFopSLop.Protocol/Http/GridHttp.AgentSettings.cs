@@ -1,5 +1,5 @@
-    /// <summary>The HomeLocation response: success plus the simulator-justified position, when echoed.</summary>
-    public sealed record HomeLocationReply(bool Success, System.Numerics.Vector3? Position);
+/// <summary>The HomeLocation response: success plus the simulator-justified position, when echoed.</summary>
+public sealed record HomeLocationReply(bool Success, System.Numerics.Vector3? Position);
 
 namespace LibFopSLop.Protocol.Http
 {

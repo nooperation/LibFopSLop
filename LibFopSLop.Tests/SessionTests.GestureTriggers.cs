@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Text;
 using System.Xml.Linq;
 using LibFopSLop.Client;

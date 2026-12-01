@@ -738,12 +738,24 @@ namespace LibFopSLop.Tests
                 IAgentPreferencesStore? agentPreferencesStore = null)
             {
                 return new(new SessionServices(
-                    (_, _, _, _) => Task.FromResult(login ?? new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode,
-                        GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed) { Benefits = Benefits }), _http.GrantSeedAsync, OpenTransport, Clock, _http,
-                    enableDisplayNames, receiveSimulatorEvents, ["FutureCapability"], MuteCacheDirectory: MuteCacheDirectory,
+                    (_, _, _, _) => Task.FromResult(
+                        login ?? new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+                        {
+                            Benefits = Benefits
+                        }
+                    ),
+                    _http.GrantSeedAsync,
+                    OpenTransport,
+                    Clock,
+                    _http,
+                    enableDisplayNames,
+                    receiveSimulatorEvents,
+                    ["FutureCapability"],
+                    MuteCacheDirectory: MuteCacheDirectory,
                     AutoAcceptConferenceInvitations: autoAcceptConferenceInvitations,
                     AutoFetchConferenceHistory: autoFetchConferenceHistory,
-                    AgentPreferencesStore: agentPreferencesStore));
+                    AgentPreferencesStore: agentPreferencesStore
+                ));
             }
 
             /// <summary>Removes the viewer's five-second media retry wait from offline tests.</summary>

@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests

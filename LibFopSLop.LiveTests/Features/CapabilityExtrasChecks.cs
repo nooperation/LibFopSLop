@@ -37,8 +37,14 @@ namespace LibFopSLop.LiveTests.Features
             try
             {
                 var notes = await owner.Diagnostics.GetServerReleaseNotesAsync(token);
-                results.Add(new { capability = "ServerReleaseNotes", ok = notes.Status is >= 200 and < 400, status = notes.Status, length = notes.Body.Length,
-                    location = notes.Location?.Host });
+                results.Add(new
+                {
+                    capability = "ServerReleaseNotes",
+                    ok = notes.Status is >= 200 and < 400,
+                    status = notes.Status,
+                    length = notes.Body.Length,
+                    location = notes.Location?.Host
+                });
             }
             catch (Exception error) when (error is RegionException or GridException)
             {

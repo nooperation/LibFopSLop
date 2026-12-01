@@ -1,5 +1,3 @@
-using LibFopSLop.Protocol.Wire;
-
 namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession

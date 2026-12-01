@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -111,7 +110,8 @@ namespace LibFopSLop.Client
                     family.Category,
                     family.LastOwnerId,
                     family.Name,
-                    family.Description) { RequestFlags = family.RequestFlags });
+                    family.Description)
+                { RequestFlags = family.RequestFlags });
                 return;
             }
 
@@ -130,7 +130,8 @@ namespace LibFopSLop.Client
                 family.Category,
                 family.LastOwnerId,
                 family.Name,
-                family.Description) { RequestFlags = family.RequestFlags }));
+                family.Description)
+            { RequestFlags = family.RequestFlags }));
         }
     }
 }

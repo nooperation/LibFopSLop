@@ -1,9 +1,9 @@
-using System.Text.Json;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using LibFopSLop.Cli;
 using LibFopSLop.Client;
-using LibFopSLop.Protocol.Http;
 using LibFopSLop.LiveTests.Features;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.LiveTests
 {

@@ -353,8 +353,18 @@ namespace LibFopSLop.Tests
                 await using var reader = invitations.ReadAllAsync(ct).GetAsyncEnumerator(ct);
                 var bucket = new byte[20];
                 role.TryWriteBytes(bucket.AsSpan(4), bigEndian: true, out _);
-                var message = new SimInstantMessage(group, GridFixture.Agent, Guid.Empty, InstantDialog.GroupInvitation,
-                    "Inviter", "Join our group", true) { IsOffline = true };
+                var message = new SimInstantMessage(
+                    group,
+                    GridFixture.Agent,
+                    Guid.Empty,
+                    InstantDialog.GroupInvitation,
+                    "Inviter",
+                    "Join our group",
+                    true)
+                {
+                    IsOffline = true
+                };
+
                 var body = SimMessages.OfflineInstantMessageBody(message, bucket, 1, Guid.Empty, System.Numerics.Vector3.Zero, 0);
                 Assert.True(SimMessages.TryReadInstantMessage(body, out var parsed, out var parsedBucket));
                 Assert.Equal((InstantDialog.GroupInvitation, true, GridFixture.Agent), (parsed.Dialog, parsed.FromGroup, parsed.Recipient));

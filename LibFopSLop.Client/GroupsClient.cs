@@ -1,5 +1,5 @@
-using LibFopSLop.Protocol.Wire;
 using System.Text;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {

@@ -1,4 +1,3 @@
-using System.Text;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client

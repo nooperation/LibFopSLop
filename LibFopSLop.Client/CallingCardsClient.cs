@@ -7,13 +7,13 @@ namespace LibFopSLop.Client
     /// DeclineCallingCard; the transaction id is the only way to answer that exact offer.
     /// </summary>
     public sealed record CallingCardOfferedEvent(Guid SourceId, Guid TransactionId) : ClientEvent
-{
-    /// <summary>The simulator that relayed the offer; answer on this region's circuit.</summary>
-    public ulong SourceRegionHandle { get; init; }
+    {
+        /// <summary>The simulator that relayed the offer; answer on this region's circuit.</summary>
+        public ulong SourceRegionHandle { get; init; }
 
-    /// <summary>First and last name from the source avatar's name-value pairs; the viewer drops offers without one.</summary>
-    public string SourceName { get; init; } = string.Empty;
-}
+        /// <summary>First and last name from the source avatar's name-value pairs; the viewer drops offers without one.</summary>
+        public string SourceName { get; init; } = string.Empty;
+    }
 
     /// <summary>The other resident accepted or declined our calling-card offer, relayed by the simulator.</summary>
     public sealed record CallingCardResponseEvent(Guid TransactionId, bool Accepted) : ClientEvent;

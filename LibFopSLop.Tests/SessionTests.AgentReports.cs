@@ -1,4 +1,3 @@
-using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests

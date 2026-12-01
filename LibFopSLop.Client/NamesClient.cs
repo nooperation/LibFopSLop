@@ -1,4 +1,3 @@
-using System.Text;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
@@ -44,7 +43,7 @@ namespace LibFopSLop.Client
             return GetConnectedSession().GetResidentNamesAsync(agentIds, cancellationToken);
         }
 
-/// <summary>
+        /// <summary>
         /// Resolves an agent id to its legacy first/last name through UUIDNameRequest, the cache the viewer uses for
         /// every name it does not already have. Cached results return without a round trip.
         /// </summary>
@@ -70,7 +69,7 @@ namespace LibFopSLop.Client
             return names[0];
         }
 
-/// <summary>Resolves several group names in one or more viewer-sized UUIDGroupNameRequest batches.</summary>
+        /// <summary>Resolves several group names in one or more viewer-sized UUIDGroupNameRequest batches.</summary>
         public Task<IReadOnlyList<CachedGroupName>> ResolveGroupNamesAsync(IReadOnlyList<Guid> groupIds, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(groupIds);

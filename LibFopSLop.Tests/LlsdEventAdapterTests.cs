@@ -1,7 +1,6 @@
-using LibFopSLop.Client;
+using System.Numerics;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
-using System.Numerics;
 
 namespace LibFopSLop.Tests
 {

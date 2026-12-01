@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
 using LibFopSLop.Protocol;
-using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
