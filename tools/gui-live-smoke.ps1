@@ -316,6 +316,17 @@ try {
 
     Start-Sleep -Milliseconds 800
     $root = Get-UiaRoot $viewer
+    Invoke-Menu $root 'View' 'My profile'
+    $profileWindow = Wait-WindowTitle $viewer 'Profile' 15
+    if ($profileWindow -eq [IntPtr]::Zero) { throw "The self profile window did not open." }
+    $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
+    if ($null -eq (Wait-UiaByName $profileRoot 'About tab' 15)) { throw "The profile About tab was not found." }
+    if ($null -eq (Wait-UiaByName $profileRoot 'Profile description' 15)) { throw "The profile editor field was not found." }
+    Write-Output 'GUI_PROFILE_OK'
+    Close-NativeWindow $profileWindow
+
+    Start-Sleep -Milliseconds 800
+    $root = Get-UiaRoot $viewer
     Invoke-Menu $root 'View' 'Map'
     $map = Wait-WindowTitle $viewer 'Map' 15
     if ($map -eq [IntPtr]::Zero) { throw "The map window did not open." }

@@ -14,6 +14,8 @@ namespace LibFopSLop.Avalonia.Services
             new("Ctrl+Shift+C", "Copy the selected conversation transcript to the clipboard."),
             new("Ctrl+,", "Open preferences."),
             new("Ctrl+I", "Open the inventory browser."),
+            new("Ctrl+M", "Open the world map."),
+            new("Ctrl+Shift+P", "Open your own profile."),
             new("Enter", "Send the message in the message box."),
             new("Tab / Shift+Tab", "Move between controls and panels."),
             new("Arrow keys", "Move through lists and read messages in the transcript."),

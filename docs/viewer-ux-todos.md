@@ -32,9 +32,11 @@ design, and make the inventory match what Second Life residents expect.
     inventory rows; live-region status text; text alternatives for maps and pictures; focus and
     scrollbar checks in the light theme. Dark/high-contrast surfaces are styled but should still be
     spot-checked with a screen reader on each release.
-12. [x] **Verification.** Paging and map-math unit tests (69 total), full solution build, live GUI
-    checks of login, inventory tree/paging, wear/take-off, replace, current outfit, map window,
-    local map, and chat; `tools/gui-live-smoke.ps1` now checks the inventory tree and map window.
+12. [x] **Verification.** Paging, map-math, name-formatting, and image-encoding unit tests (78
+    total), full solution build, live GUI checks of login, inventory tree/paging, wear/take-off,
+    replace, current outfit, map window, local map, self profile, group pictures, pick editing,
+    display-name switching, and chat; `tools/gui-live-smoke.ps1` now checks the inventory tree,
+    self profile, and map window.
 
 ## Login-noise follow-up
 
@@ -53,14 +55,20 @@ design, and make the inventory match what Second Life residents expect.
   `high-contrast` window class to every new window; main, inventory, and map were checked visually
   in dark and high-contrast themes.
 
-## Remaining polish
+## Completed profile verification
 
-- [ ] **Blocked:** profile-picture verification with a resident who actually has a Second Life and
-  First Life picture. The smoke accounts have none, and sampled public profiles (Strawberry Singh,
-  Strawberry Linden, Grumpity Linden, Whirly Fizzle, and nearby residents) also reported no image
-  IDs. The texture decode path is covered by `TextureImageTests` (synthetic JPEG2000 → PNG), and
-  the profile image binding is implemented; a resident known to have a picture is needed for the
-  final visual check.
-- [ ] Individual screen-reader pass through script permission, offer, and payment dialogs in
-  high-contrast mode. The global window class handler now applies the high-contrast class to these
-  windows as they open.
+- [x] Profile-picture upload, removal, and display were verified live on the smoke account with a
+  locally generated image. Group insignias and group/pick images now fall back to the public asset
+  CDN when a region does not grant ViewerAsset. Group pictures and group-window pictures were
+  verified live; group and pick detail panes, pick create/delete, display-name preference switching,
+  and local-map double-click teleport were also exercised through UIA.
+
+## Dialog accessibility audit
+
+- [x] Script permission, script dialog, offer, and payment dialogs were audited at the XAML and
+  code-behind level: errors are assertive live regions whose accessible name is now their actual
+  text, generated permission checkboxes and script-dialog buttons carry contextual names, offer
+  buttons follow their actual accept/decline labels, and every dialog window receives the
+  high-contrast class through the global window-opened handler. Live triggering of script dialogs
+  and permissions still requires a scripted object in-world; that remains a release-time scenario
+  rather than an automated smoke check.

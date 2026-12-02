@@ -9,6 +9,8 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private readonly MainViewModel _owner;
         private string _name;
+        private string _username = string.Empty;
+        private string _displayName = string.Empty;
         private bool _online;
         private uint _rightsTo;
         private uint _rightsFrom;
@@ -23,7 +25,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _online = online;
             _rightsTo = rightsTo;
             _rightsFrom = rightsFrom;
-            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, Name));
+            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, FormattedName));
             ProfileCommand = new RelayCommand(() => _owner.RequestResidentProfile(AgentId, Name));
             TrackCommand = new AsyncRelayCommand(() => _owner.TrackFriendAsync(this));
             TerminateCommand = new AsyncRelayCommand(() => _owner.TerminateFriendshipAsync(this));
@@ -39,6 +41,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _name, value))
                 {
+                    OnPropertyChanged(nameof(FormattedName));
                     OnPropertyChanged(nameof(DisplayName));
                     OnPropertyChanged(nameof(AccessibleName));
                 }
@@ -59,7 +62,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public string DisplayName => Online ? Name : $"{Name} (offline)";
+        public string FormattedName => _owner.FormatResidentName(Name, _username, _displayName);
+        public string DisplayName => Online ? FormattedName : $"{FormattedName} (offline)";
         public string StatusText => Online ? "Online" : "Offline";
 
         public uint RightsTo
@@ -115,7 +119,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _isTracked, value);
         }
 
-        public string AccessibleName => $"{Name}, {StatusText}{(LocationText.Length > 0 ? $", {LocationText}" : string.Empty)}";
+        public string AccessibleName => $"{FormattedName}, {StatusText}{(LocationText.Length > 0 ? $", {LocationText}" : string.Empty)}";
 
         public RelayCommand InstantMessageCommand { get; }
         public RelayCommand ProfileCommand { get; }
@@ -129,6 +133,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 Name = name;
             }
+        }
+
+        public void UpdateDisplayName(string? username, string? displayName)
+        {
+            _username = username ?? string.Empty;
+            _displayName = displayName ?? string.Empty;
+            OnPropertyChanged(nameof(FormattedName));
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+
+        public void RefreshNameFormat()
+        {
+            OnPropertyChanged(nameof(FormattedName));
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(AccessibleName));
         }
 
         public void UpdatePresence(bool online)
@@ -263,6 +283,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private readonly MainViewModel _owner;
         private string _name;
+        private string _username = string.Empty;
+        private string _displayName = string.Empty;
         private string _positionText = string.Empty;
         private System.Numerics.Vector3? _position;
         private double? _distance;
@@ -273,7 +295,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner = owner;
             AgentId = agentId;
             _name = name;
-            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, Name));
+            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, FormattedName));
             ProfileCommand = new RelayCommand(() => _owner.RequestResidentProfile(AgentId, Name));
             OfferTeleportCommand = new AsyncRelayCommand(() => _owner.OfferTeleportToAsync(AgentId, Name));
             PayCommand = new RelayCommand(() => _owner.RequestPayAsync(AgentId, Name));
@@ -288,13 +310,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _name, value))
                 {
+                    OnPropertyChanged(nameof(FormattedName));
                     OnPropertyChanged(nameof(DisplayName));
                     OnPropertyChanged(nameof(AccessibleName));
                 }
             }
         }
 
-        public string DisplayName => Name.Length == 0 ? "Resolving name…" : Name;
+        public string FormattedName => Name.Length == 0
+            ? "Resolving name…"
+            : _owner.FormatResidentName(Name, _username, _displayName);
+        public string DisplayName => FormattedName;
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : Name.Trim()[..1].ToUpperInvariant();
         public IBrush InitialBrush => InitialBrushes[(AgentId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
 
@@ -349,7 +375,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get
             {
-                var name = Name.Length == 0 ? "unknown avatar" : Name;
+                var name = Name.Length == 0 ? "unknown avatar" : FormattedName;
                 var friend = IsFriend ? ", friend" : string.Empty;
                 var distance = Distance is { } d ? $", {d:0} meters away" : string.Empty;
                 return $"{name}{friend}{distance}";
@@ -360,6 +386,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand ProfileCommand { get; }
         public AsyncRelayCommand OfferTeleportCommand { get; }
         public RelayCommand PayCommand { get; }
+
+        public void UpdateDisplayName(string? username, string? displayName)
+        {
+            _username = username ?? string.Empty;
+            _displayName = displayName ?? string.Empty;
+            OnPropertyChanged(nameof(FormattedName));
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+
+        public void RefreshNameFormat()
+        {
+            OnPropertyChanged(nameof(FormattedName));
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
 
         public void Update(string name, string positionText, double? distance, bool isFriend, System.Numerics.Vector3? position = null)
         {

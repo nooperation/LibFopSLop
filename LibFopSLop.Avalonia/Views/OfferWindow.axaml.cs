@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 
@@ -29,6 +30,8 @@ namespace LibFopSLop.Avalonia.Views
             MessageText.Text = message;
             AcceptButton.Content = acceptLabel;
             DeclineButton.Content = declineLabel;
+            AutomationProperties.SetName(AcceptButton, acceptLabel);
+            AutomationProperties.SetName(DeclineButton, declineLabel);
             AcceptButton.IsVisible = showAccept;
             DeclineButton.IsVisible = showDecline;
             if (!showAccept && showDecline)

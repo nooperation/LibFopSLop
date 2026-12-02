@@ -7,6 +7,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private readonly MainViewModel _owner;
         private int _themeIndex;
+        private int _nameFormatIndex;
         private int _scaleIndex;
         private bool _announceChat;
         private bool _announceInstantMessages;
@@ -34,6 +35,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner = owner;
             var settings = owner.Settings;
             _themeIndex = (int)settings.Theme;
+            _nameFormatIndex = (int)settings.NameFormat;
             _scaleIndex = IndexOfScale(settings.UiScale);
             _announceChat = settings.AnnounceChat;
             _announceInstantMessages = settings.AnnounceInstantMessages;
@@ -61,11 +63,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             _voiceIndex = remembered <= 0 ? 0 : remembered;
 
             ThemeOptions = ["Follow system", "Light", "Dark", "High contrast"];
+            NameFormatOptions = ["Legacy name (First Last)", "Display name (firstname.lastname)", "Display name only"];
             ScaleOptions = ["100%", "125%", "150%", "175%", "200%"];
             TestAnnouncementCommand = new RelayCommand(TestAnnouncement);
         }
 
         public IReadOnlyList<string> ThemeOptions { get; }
+        public IReadOnlyList<string> NameFormatOptions { get; }
         public IReadOnlyList<string> ScaleOptions { get; }
         public IReadOnlyList<string> Voices { get; }
         public RelayCommand TestAnnouncementCommand { get; }
@@ -74,6 +78,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _themeIndex;
             set => SetProperty(ref _themeIndex, value);
+        }
+
+        public int NameFormatIndex
+        {
+            get => _nameFormatIndex;
+            set => SetProperty(ref _nameFormatIndex, value);
         }
 
         public int ScaleIndex
@@ -194,6 +204,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var settings = _owner.Settings;
             settings.Theme = (ViewerTheme)Math.Clamp(ThemeIndex, 0, 3);
+            settings.NameFormat = (ViewerNameFormat)Math.Clamp(NameFormatIndex, 0, 2);
             settings.UiScale = ScaleValues[Math.Clamp(ScaleIndex, 0, ScaleValues.Length - 1)];
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;

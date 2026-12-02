@@ -20,7 +20,7 @@
 
     <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,14,0,0">
       <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
-                 AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Permission error" />
+                 AutomationProperties.LiveSetting="Assertive" />
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
         <Button Content="Mute object" Click="OnMuteClick"
                 AutomationProperties.Name="Mute this object" />

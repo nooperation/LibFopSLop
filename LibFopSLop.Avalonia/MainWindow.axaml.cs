@@ -422,6 +422,14 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnLocalMapDoubleTapped(object? sender, LibFopSLop.Avalonia.Models.MapRegionClickedEventArgs e)
+    {
+        if (_viewModel is not null)
+        {
+            await _viewModel.TeleportToLocalMapPointAsync(e.RegionX, e.RegionY);
+        }
+    }
+
     private void OnResidentProfileRequested(object? sender, MainViewModel.ProfileRequest request)
     {
         if (_viewModel is null)

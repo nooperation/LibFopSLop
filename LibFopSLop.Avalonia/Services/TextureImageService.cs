@@ -72,9 +72,7 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                var texture = await client.Inventory
-                    .GetAssetAsync(assetId, ViewerAssetType.Texture, timeout.Token)
-                    .ConfigureAwait(false);
+                var texture = await client.Inventory.GetTextureAsync(assetId, timeout.Token).ConfigureAwait(false);
                 if (texture.Length == 0)
                 {
                     return null;

@@ -12,25 +12,35 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Group information">
   <DockPanel Margin="18">
-    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
-      <TextBlock Text="{Binding GroupName}" FontSize="23" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <StackPanel Orientation="Horizontal" Spacing="14">
-        <TextBlock Text="{Binding MemberCount}" Classes="muted" />
-        <TextBlock Text="{Binding RoleCount}" Classes="muted" />
-        <TextBlock Text="{Binding Balance}" Classes="muted" />
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,10">
+      <Border Classes="panel" Padding="4" IsVisible="{Binding HasGroupImage}" Margin="0,0,14,0"
+              VerticalAlignment="Top">
+        <Image Source="{Binding GroupImage}"
+               Width="112"
+               Height="112"
+               Stretch="Uniform"
+               AutomationProperties.Name="{Binding GroupImageAlt}" />
+      </Border>
+      <StackPanel Grid.Column="1" Spacing="4">
+        <TextBlock Text="{Binding GroupName}" FontSize="23" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+        <StackPanel Orientation="Horizontal" Spacing="14">
+          <TextBlock Text="{Binding MemberCount}" Classes="muted" />
+          <TextBlock Text="{Binding RoleCount}" Classes="muted" />
+          <TextBlock Text="{Binding Balance}" Classes="muted" />
+        </StackPanel>
+        <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
+        <TextBlock Text="{Binding Status}" Classes="muted"
+                   AutomationProperties.LiveSetting="Polite" />
+        <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                   TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Assertive" />
       </StackPanel>
-      <TextBlock Text="{Binding Status}" Classes="muted"
-                 AutomationProperties.LiveSetting="Polite"
-                 AutomationProperties.Name="Group status" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
-                 TextWrapping="Wrap"
-                 AutomationProperties.LiveSetting="Assertive"
-                 AutomationProperties.Name="Group error" />
-    </StackPanel>
+    </Grid>
 
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
       <Button Content="Group chat" Command="{Binding OpenChatCommand}" />
       <Button Content="Make active group" Command="{Binding ActivateCommand}" />
+      <Button Content="Join group" Command="{Binding JoinCommand}" />
       <Button Content="Leave group" Command="{Binding LeaveCommand}" />
       <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
     </StackPanel>

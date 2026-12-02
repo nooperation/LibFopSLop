@@ -31,6 +31,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private ConversationViewModel? _selectedConversation;
         private string _inputText = string.Empty;
         private string _selfName = "Not signed in";
+        private string _selfLegacyName = string.Empty;
+        private string _selfDisplayName = string.Empty;
         private string _selfUsername = string.Empty;
         private string _regionName = "No region";
         private string _positionText = string.Empty;
@@ -76,6 +78,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CloseConversationCommand = new RelayCommand(CloseSelectedConversation, () => SelectedConversation is { Kind: not ConversationKind.Nearby });
             ShowInventoryCommand = new RelayCommand(() => InventoryRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowMapCommand = new RelayCommand(() => MapRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowSelfProfileCommand = new RelayCommand(() => RequestResidentProfile(SelfId, SelfLegacyName), () => State == SessionState.Connected);
             ShowSearchCommand = new RelayCommand(() => SearchRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowUploadCommand = new RelayCommand(() => UploadRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             AddFriendCommand = new RelayCommand(() => AddFriendRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
@@ -104,6 +107,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public CancellationToken SessionToken => _sessionLifetime.Token;
 
         public Guid SelfId => _selfId;
+        public string SelfLegacyName => _selfLegacyName;
 
         public LoginViewModel Login { get; }
 
@@ -122,6 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand CloseConversationCommand { get; }
         public RelayCommand ShowInventoryCommand { get; }
         public RelayCommand ShowMapCommand { get; }
+        public RelayCommand ShowSelfProfileCommand { get; }
         public RelayCommand ShowSearchCommand { get; }
         public RelayCommand ShowUploadCommand { get; }
         public RelayCommand AddFriendCommand { get; }
@@ -412,15 +417,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _selfId = _session.SelfId;
                 SelfUsername = accountName;
-                SelfName = accountName;
+                _selfLegacyName = accountName.Contains(' ', StringComparison.Ordinal)
+                    ? accountName
+                    : $"{accountName} Resident";
+                _selfDisplayName = string.Empty;
+                UpdateSelfName();
                 State = SessionState.Connected;
                 ConnectionStatus = "Connected";
                 StatusDetail = "Signed in.";
                 BeginGroupRosterSync();
-                if (!accountName.Contains(' ', StringComparison.Ordinal))
-                {
-                    SelfName = $"{accountName} Resident";
-                }
 
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
                 _worldTimer.Start();
@@ -516,6 +521,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             ConnectionStatus = "Disconnected";
             StatusDetail = detail;
             SelfName = "Not signed in";
+            _selfLegacyName = string.Empty;
+            _selfDisplayName = string.Empty;
             SelfUsername = string.Empty;
             _selfId = Guid.Empty;
             RegionName = "No region";
@@ -559,7 +566,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var name = await client.Names.GetAsync(_selfId, timeout.Token).ConfigureAwait(true);
                 if (!string.IsNullOrWhiteSpace(name.DisplayName) && name.DisplayName != "??")
                 {
-                    SelfName = name.DisplayName;
+                    _selfDisplayName = name.DisplayName;
+                    if (string.IsNullOrWhiteSpace(name.Username) == false)
+                    {
+                        SelfUsername = name.Username;
+                        var legacy = ViewerNameFormatter.LegacyFromUsername(name.Username);
+                        if (legacy.Length > 0)
+                        {
+                            _selfLegacyName = legacy;
+                        }
+                    }
+
+                    UpdateSelfName();
                 }
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
@@ -792,6 +810,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CloseConversationCommand.RaiseCanExecuteChanged();
             ShowInventoryCommand.RaiseCanExecuteChanged();
             ShowMapCommand.RaiseCanExecuteChanged();
+            ShowSelfProfileCommand.RaiseCanExecuteChanged();
             ShowSearchCommand.RaiseCanExecuteChanged();
             ShowUploadCommand.RaiseCanExecuteChanged();
             AddFriendCommand.RaiseCanExecuteChanged();
@@ -843,11 +862,66 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        public ViewerNameFormat NameFormat => _settings.NameFormat;
+
+        public event EventHandler? NameFormatChanged;
+
+        public string FormatResidentName(string legacyName, string? username, string? displayName)
+        {
+            return ViewerNameFormatter.Format(legacyName, username, displayName, _settings.NameFormat);
+        }
+
+        public async Task<IReadOnlyDictionary<Guid, AvatarDisplayName>> GetDisplayNamesAsync(
+            IReadOnlyList<Guid> agentIds,
+            CancellationToken token)
+        {
+            var client = _session.Client;
+            var result = new Dictionary<Guid, AvatarDisplayName>();
+            if (client is null || agentIds.Count == 0)
+            {
+                return result;
+            }
+
+            foreach (var batch in agentIds.Distinct().Chunk(100))
+            {
+                var names = await client.Names.GetManyAsync(batch, token).ConfigureAwait(true);
+                foreach (var name in names)
+                {
+                    result[name.AgentId] = name;
+                }
+            }
+
+            return result;
+        }
+
+        public void RefreshNameFormatting()
+        {
+            foreach (var friend in Friends)
+            {
+                friend.RefreshNameFormat();
+            }
+
+            foreach (var avatar in NearbyAvatars)
+            {
+                avatar.RefreshNameFormat();
+            }
+
+            UpdateSelfName();
+            SortFriends();
+            NameFormatChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void UpdateSelfName()
+        {
+            SelfName = ViewerNameFormatter.Format(_selfLegacyName, SelfUsername, _selfDisplayName, _settings.NameFormat);
+        }
+
         public void ApplyPreferences()
         {
             _settings.Save();
             Announcer.ApplySettings(_settings);
             OnPropertyChanged(nameof(UiFontSize));
+            RefreshNameFormatting();
             PreferencesApplied?.Invoke(this, EventArgs.Empty);
             Announcer.Announce("Preferences saved.", AnnouncementPriority.Polite);
         }

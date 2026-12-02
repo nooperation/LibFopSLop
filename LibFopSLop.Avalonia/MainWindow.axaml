@@ -26,6 +26,7 @@
     <KeyBinding Gesture="Ctrl+," Command="{Binding ShowPreferencesCommand}" />
     <KeyBinding Gesture="Ctrl+I" Command="{Binding ShowInventoryCommand}" />
     <KeyBinding Gesture="Ctrl+M" Command="{Binding ShowMapCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+P" Command="{Binding ShowSelfProfileCommand}" />
     <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowSearchCommand}" />
     <KeyBinding Gesture="F1" Command="{Binding ShowShortcutsCommand}" />
   </Window.KeyBindings>
@@ -45,6 +46,7 @@
         <MenuItem Header="Copy _transcript" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
         <MenuItem Header="_Inventory browser" Command="{Binding ShowInventoryCommand}" InputGesture="Ctrl+I" />
         <MenuItem Header="_Map" Command="{Binding ShowMapCommand}" InputGesture="Ctrl+M" />
+        <MenuItem Header="My _profile" Command="{Binding ShowSelfProfileCommand}" InputGesture="Ctrl+Shift+P" />
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+F" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
         <Separator />
@@ -82,6 +84,9 @@
                   AutomationProperties.HelpText="Selects the next conversation with unread messages." />
           <Button Classes="compact" Content="Copy transcript" Command="{Binding CopyTranscriptCommand}"
                   AutomationProperties.HelpText="Copies every message in the selected conversation to the clipboard." />
+          <Button Classes="compact" Content="My profile" Command="{Binding ShowSelfProfileCommand}"
+                  AutomationProperties.Name="Open my profile"
+                  AutomationProperties.HelpText="Opens your own profile for editing." />
           <Button Classes="compact" Content="Preferences" Command="{Binding ShowPreferencesCommand}" />
           <Button Classes="compact" Content="Disconnect" Command="{Binding DisconnectCommand}"
                   IsVisible="{Binding IsConnected}" />
@@ -442,7 +447,9 @@
                                         ShowDots="True"
                                         ShowLabels="False"
                                         IsInteractive="False"
-                                        AutomationProperties.Name="Local map showing you and nearby avatars" />
+                                        RegionDoubleTapped="OnLocalMapDoubleTapped"
+                                        AutomationProperties.Name="Local map showing you and nearby avatars"
+                                        AutomationProperties.HelpText="Double-click a point to teleport there within the region." />
                 </Border>
                 <TextBlock Text="{Binding LocalMapSummary}"
                            Classes="muted"

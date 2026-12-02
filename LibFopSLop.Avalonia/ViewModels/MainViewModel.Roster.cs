@@ -215,6 +215,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
+                await FetchDisplayNamesAsync(client, ids, token).ConfigureAwait(true);
+                SortFriends();
+
                 SortFriends();
             }
             catch (Exception)
@@ -534,6 +537,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatar.Update(name.FullName, avatar.PositionText, avatar.Distance, _friendMap.ContainsKey(name.AgentId), avatar.Position);
                     }
                 }
+
+                await FetchDisplayNamesAsync(client, ids, _sessionLifetime.Token).ConfigureAwait(true);
             }
             catch (Exception)
             {
@@ -1151,20 +1156,47 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ApplyDisplayName(AvatarDisplayName name)
         {
-            if (_friendMap.TryGetValue(name.AgentId, out var friend) && !string.IsNullOrWhiteSpace(name.DisplayName))
+            if (_friendMap.TryGetValue(name.AgentId, out var friend))
             {
-                friend.UpdateName(name.DisplayName);
+                friend.UpdateDisplayName(name.Username, name.DisplayName);
                 SortFriends();
             }
 
-            if (_avatarMap.TryGetValue(name.AgentId, out var avatar) && !string.IsNullOrWhiteSpace(name.DisplayName))
+            if (_avatarMap.TryGetValue(name.AgentId, out var avatar))
             {
-                avatar.Update(name.DisplayName, avatar.PositionText, avatar.Distance, _friendMap.ContainsKey(name.AgentId), avatar.Position);
+                avatar.UpdateDisplayName(name.Username, name.DisplayName);
             }
 
             if (name.AgentId == _selfId && !string.IsNullOrWhiteSpace(name.DisplayName))
             {
-                SelfName = name.DisplayName;
+                _selfDisplayName = name.DisplayName;
+                if (string.IsNullOrWhiteSpace(name.Username) == false)
+                {
+                    SelfUsername = name.Username;
+                    var legacy = ViewerNameFormatter.LegacyFromUsername(name.Username);
+                    if (legacy.Length > 0)
+                    {
+                        _selfLegacyName = legacy;
+                    }
+                }
+
+                UpdateSelfName();
+            }
+        }
+
+        private async Task FetchDisplayNamesAsync(SecondLifeClient client, IReadOnlyList<Guid> ids, CancellationToken token)
+        {
+            try
+            {
+                var names = await client.Names.GetManyAsync(ids, token).ConfigureAwait(true);
+                foreach (var name in names)
+                {
+                    ApplyDisplayName(name);
+                }
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                // Legacy names remain visible when the display-name service is unavailable.
             }
         }
     }

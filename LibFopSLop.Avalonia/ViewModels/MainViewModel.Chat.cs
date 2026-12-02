@@ -115,6 +115,26 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public event EventHandler<ConversationViewModel>? ScrollToLatest;
 
+        public string DisplayNameFor(Guid agentId, string fallback)
+        {
+            if (agentId == _selfId && SelfName.Length > 0)
+            {
+                return SelfName;
+            }
+
+            if (_friendMap.TryGetValue(agentId, out var friend))
+            {
+                return friend.FormattedName;
+            }
+
+            if (_avatarMap.TryGetValue(agentId, out var avatar))
+            {
+                return avatar.FormattedName;
+            }
+
+            return fallback;
+        }
+
         private ConversationViewModel GetOrCreateDirectConversation(Guid senderId, string senderName, bool select)
         {
             var existing = Conversations.FirstOrDefault(conversation =>
@@ -243,6 +263,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var sender = isSystem
                 ? string.IsNullOrWhiteSpace(chat.SenderName) ? "System" : chat.SenderName
                 : string.IsNullOrWhiteSpace(chat.SenderName) ? "Object" : chat.SenderName;
+            if (isSystem == false)
+            {
+                sender = DisplayNameFor(chat.SourceId, sender);
+            }
 
             AddMessageTo(
                 _nearbyConversation,
@@ -307,8 +331,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var conversation = GetOrCreateDirectConversation(message.SenderId, message.SenderName, select: false);
-            var sender = message.IsOffline ? $"{message.SenderName} (offline)" : message.SenderName;
+            var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var conversation = GetOrCreateDirectConversation(message.SenderId, senderName, select: false);
+            var sender = message.IsOffline ? $"{senderName} (offline)" : senderName;
             AddMessageTo(
                 conversation,
                 sender,
@@ -346,16 +371,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var senderName = DisplayNameFor(message.SenderId, message.SenderName);
             var conversation = GetOrCreateGroupConversation(message.GroupId, select: false);
             AddMessageTo(
                 conversation,
-                message.SenderName,
+                senderName,
                 message.SenderId,
                 message.Text,
                 ChatMessageKind.Group,
                 markUnread: true,
                 isOwn: false);
-            AnnounceChatMessage(conversation, message.SenderName, message.SenderId, message.Text, ChatMessageKind.Group);
+            AnnounceChatMessage(conversation, senderName, message.SenderId, message.Text, ChatMessageKind.Group);
         }
 
         private void HandleConferenceMessage(ConferenceMessageReceivedEvent message)
@@ -365,16 +391,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var senderName = DisplayNameFor(message.SenderId, message.SenderName);
             var conversation = GetOrCreateConferenceConversation(message.ConferenceId, null, select: false);
             AddMessageTo(
                 conversation,
-                message.SenderName,
+                senderName,
                 message.SenderId,
                 message.Text,
                 ChatMessageKind.Conference,
                 markUnread: true,
                 isOwn: false);
-            AnnounceChatMessage(conversation, message.SenderName, message.SenderId, message.Text, ChatMessageKind.Conference);
+            AnnounceChatMessage(conversation, senderName, message.SenderId, message.Text, ChatMessageKind.Conference);
         }
 
         private void HandleInstantMessageTyping(InstantMessageTypingEvent typing)
@@ -391,10 +418,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            conversation.SetTyping(typing.SenderName, typing.IsTyping);
+            var senderName = DisplayNameFor(typing.SenderId, typing.SenderName);
+            conversation.SetTyping(senderName, typing.IsTyping);
             if (typing.IsTyping && _settings.AnnounceTypingIndicators)
             {
-                Announcer.Announce($"{typing.SenderName} is typing.", AnnouncementPriority.Polite);
+                Announcer.Announce($"{senderName} is typing.", AnnouncementPriority.Polite);
             }
         }
 
@@ -837,7 +865,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (argument.Length == 0)
             {
-                RequestResidentProfile(SelfId, SelfName);
+                RequestResidentProfile(SelfId, SelfLegacyName);
                 return;
             }
 

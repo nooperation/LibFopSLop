@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
+using Avalonia.Media.Imaging;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -55,6 +57,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _noticeSubject = string.Empty;
         private string _noticeBody = string.Empty;
         private bool _isMember;
+        private bool _openEnrollment;
+        private int _enrollmentFee;
+        private Bitmap? _groupImage;
+        private string _groupImageStatus = string.Empty;
 
         public GroupWindowViewModel(MainViewModel owner, Guid groupId, string groupName)
         {
@@ -67,6 +73,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OpenChatCommand = new AsyncRelayCommand(() => _owner.OpenGroupChatByIdAsync(GroupId, GroupName));
             ActivateCommand = new AsyncRelayCommand(() => _owner.ActivateGroupByIdAsync(GroupId, GroupName), () => IsMember);
             LeaveCommand = new AsyncRelayCommand(() => _owner.LeaveGroupByIdAsync(GroupId, GroupName), () => IsMember);
+            JoinCommand = new AsyncRelayCommand(JoinAsync, () => IsMember == false && _openEnrollment, ReportError);
             SendNoticeCommand = new AsyncRelayCommand(SendNoticeAsync, () => IsMember && NoticeSubject.Trim().Length > 0, ReportError);
             _owner.GroupNoticesUpdated += OnGroupNoticesUpdated;
             _owner.GroupNoticeDetailReceived += OnGroupNoticeDetailReceived;
@@ -158,6 +165,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     ActivateCommand.RaiseCanExecuteChanged();
                     LeaveCommand.RaiseCanExecuteChanged();
+                    JoinCommand.RaiseCanExecuteChanged();
                     SendNoticeCommand.RaiseCanExecuteChanged();
                 }
             }
@@ -205,12 +213,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _noticeBody, value);
         }
 
+        public Bitmap? GroupImage
+        {
+            get => _groupImage;
+            private set
+            {
+                if (SetProperty(ref _groupImage, value))
+                {
+                    OnPropertyChanged(nameof(HasGroupImage));
+                }
+            }
+        }
+
+        public bool HasGroupImage => GroupImage is not null;
+        public string GroupImageAlt => $"Group picture of {GroupName}";
+
+        public string GroupImageStatus
+        {
+            get => _groupImageStatus;
+            private set => SetProperty(ref _groupImageStatus, value);
+        }
+
         public AsyncRelayCommand RefreshCommand { get; }
         public AsyncRelayCommand LoadMembersCommand { get; }
         public AsyncRelayCommand RequestNoticesCommand { get; }
         public AsyncRelayCommand OpenChatCommand { get; }
         public AsyncRelayCommand ActivateCommand { get; }
         public AsyncRelayCommand LeaveCommand { get; }
+        public AsyncRelayCommand JoinCommand { get; }
         public AsyncRelayCommand SendNoticeCommand { get; }
 
         public async Task LoadInfoAsync()
@@ -234,6 +264,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RoleCount = $"{profile.RoleCount:N0} roles";
                 Balance = $"Group balance L${profile.Balance:N0}";
                 IsMember = profile.Powers != 0 || client.Groups.Memberships.Any(membership => membership.GroupId == GroupId);
+                _openEnrollment = profile.Settings.OpenEnrollment;
+                _enrollmentFee = profile.Settings.EnrollmentFee;
+                JoinCommand.RaiseCanExecuteChanged();
+                GroupImage = null;
+                GroupImageStatus = string.Empty;
+                if (profile.Settings.InsigniaId != Guid.Empty)
+                {
+                    try
+                    {
+                        GroupImage = await _owner.Textures.GetTextureAsync(client, profile.Settings.InsigniaId, timeout.Token).ConfigureAwait(true);
+                    }
+                    catch (Exception)
+                    {
+                        GroupImageStatus = "The group picture could not be loaded.";
+                    }
+                }
+
+                if (GroupImage is null && GroupImageStatus.Length == 0)
+                {
+                    GroupImageStatus = profile.Settings.InsigniaId == Guid.Empty
+                        ? "No group picture is available."
+                        : "The group picture could not be loaded.";
+                }
+
                 var memberTitle = string.IsNullOrWhiteSpace(profile.MemberTitle) ? "none" : profile.MemberTitle;
                 Membership = IsMember == true
                     ? $"Your title: {memberTitle}. Powers {profile.Powers:X}."
@@ -253,6 +307,35 @@ namespace LibFopSLop.Avalonia.ViewModels
             finally
             {
                 IsBusy = false;
+            }
+        }
+
+        private async Task JoinAsync()
+        {
+            var client = _owner.Client;
+            if (client is null || _owner.ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var fee = _enrollmentFee;
+            var confirmed = await _owner.ConfirmAsync(
+                $"Join {GroupName}?",
+                fee > 0 ? $"Joining costs L${fee:N0}." : "Join this group?").ConfigureAwait(true);
+            if (confirmed == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Groups.JoinAsync(GroupId, fee, _owner.SessionToken).ConfigureAwait(true);
+                Status = $"Joined {GroupName}.";
+                await LoadInfoAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
             }
         }
 
@@ -285,11 +368,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
-                Members.Clear();
-                foreach (var member in subset.OrderBy(member => names.GetValueOrDefault(member.AgentId, member.AgentId.ToString()), StringComparer.CurrentCultureIgnoreCase))
+                IReadOnlyDictionary<Guid, AvatarDisplayName> displayNames = new Dictionary<Guid, AvatarDisplayName>();
+                try
                 {
-                    var name = names.GetValueOrDefault(member.AgentId, member.AgentId.ToString());
-                    Members.Add(new GroupMemberRow(name, member.Title, member.IsOwner));
+                    displayNames = await _owner.GetDisplayNamesAsync(ids, timeout.Token).ConfigureAwait(true);
+                }
+                catch (Exception)
+                {
+                    // Legacy member names remain available when display names are unavailable.
+                }
+
+                Members.Clear();
+                var rows = subset
+                    .Select(member =>
+                    {
+                        var legacy = names.GetValueOrDefault(member.AgentId, member.AgentId.ToString());
+                        var display = displayNames.GetValueOrDefault(member.AgentId);
+                        var shown = _owner.FormatResidentName(legacy, display?.Username, display?.DisplayName);
+                        return new GroupMemberRow(shown, member.Title, member.IsOwner);
+                    })
+                    .OrderBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase);
+                foreach (var row in rows)
+                {
+                    Members.Add(row);
                 }
 
                 Status = $"Loaded {Members.Count} members{(members.Count > 500 ? " (showing the first 500)" : string.Empty)}.";

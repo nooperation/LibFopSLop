@@ -27,7 +27,7 @@
         </Grid>
       </StackPanel>
       <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
-                 AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Dialog error" />
+                 AutomationProperties.LiveSetting="Assertive" />
       <WrapPanel x:Name="ButtonsPanel" Orientation="Horizontal" />
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
         <Button Content="Mute object" Click="OnMuteClick"

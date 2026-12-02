@@ -42,6 +42,7 @@ The two primary elements are deliberately large and central:
 | Ctrl+, | Open Preferences. |
 | Ctrl+I | Open the inventory browser. |
 | Ctrl+M | Open the map. |
+| Ctrl+Shift+P | Open your own profile editor. |
 | Ctrl+F | Open directory search. |
 | Enter | Send the message (when the composer or Send button is focused). |
 | Escape | Close a dialog without the destructive action, or clear the transcript find field. |
@@ -91,8 +92,35 @@ up; every other person is still listed below with a name, distance, Chat, and Pr
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
 and teleport coordinates. The region list is the complete accessible alternative: move through it
 with the arrow keys and read the name, grid coordinates, maturity, and agent count for each region.
-Selecting a region updates the teleport target. The map picture itself is not required to use any
-map action.
+Selecting a region updates the teleport target. Double-clicking a point in the compact local map
+teleports within the current region; clicks outside the region are refused. The map picture itself
+is not required to use any map action.
+
+## Profiles, groups, and picks
+
+Open your own profile from **My profile** in the toolbar, **View → My profile**, or Ctrl+Shift+P.
+The profile window has About, First Life, Groups, Picks, and Notes tabs. On your own profile the
+About and First Life descriptions are editable; the picture buttons open a file picker and upload a
+resized JPEG 2000 image. Privacy checkboxes control hiding your age and allowing search results.
+Private notes are editable only by you.
+
+The Groups tab is a selectable list with a detail pane rather than a text dump. Selecting a group
+loads its picture, statistics, membership, enrollment, and charter, with actions for group info,
+chat, active group, join, leave, and refresh. The Picks tab works the same way: select a pick to load
+its snapshot, description, location, and Teleport action; on your own profile you can create, edit,
+and delete picks.
+
+Profile and group pictures are images with accessible names. Group lists, pick lists, and their
+actions are ordinary focusable list rows and buttons, so they work with the keyboard and a screen
+reader. Picture loading failures leave the textual profile available.
+
+## Display names
+
+Preferences → Appearance → **Resident names** chooses legacy names, display names with the legacy
+username in parentheses, or display names only. Display-name lookup is asynchronous: the viewer
+shows the legacy name immediately and switches when the name cache responds. The preference applies
+to friends, nearby people, group members, chat senders that are already in the roster, profile
+headers, direct-message titles, and your own name.
 
 ## Inventory and Current Outfit
 
@@ -144,9 +172,9 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 
 - Password fields are ordinary UIA edit controls; some screen readers may echo typed characters.
   Type carefully if this matters to you.
-- Profile pictures are decoded and displayed; the image elements have accessible names such as
-  "Profile picture of" and "First life picture of". Object images, animations, and sounds are not
-  displayed.
+- Profile pictures, group insignias, and pick snapshots are decoded and displayed; the image
+  elements have accessible names such as "Profile picture of", "Group picture of", and "Pick picture
+  of". Object images, animations, and sounds are not displayed.
 - The graphical maps are visual companions. Every map action is available from the region list,
   nearby list, summaries, and coordinate fields, but the map picture itself has no per-dot UIA
   children.
@@ -154,6 +182,10 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 - Group membership rows that arrive during the initial login sync update the Groups list without
   producing "You are now a member…" transcript notices or announcements. Genuine joins and leaves
   later in the session are still announced.
+- When a region does not grant ViewerAsset, pictures are fetched from the public Second Life asset
+  CDN by UUID. A texture that is deleted or inaccessible remains a textual "no picture" state.
+- Directory search results show the directory's name until a profile is opened; display-name
+  metadata is not part of the directory response.
 - The viewer cannot narrate another application or the desktop; use one screen reader for the whole
   system.
 - If the grid requires multi-factor authentication or new terms, sign-in stops with an explanation

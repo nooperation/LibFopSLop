@@ -12,6 +12,13 @@ namespace LibFopSLop.Avalonia.Services
         HighContrast,
     }
 
+    public enum ViewerNameFormat
+    {
+        Legacy,
+        DisplayNameWithUsername,
+        DisplayNameOnly,
+    }
+
     /// <summary>Everything the viewer remembers between runs.</summary>
     public sealed class ViewerSettings
     {
@@ -31,6 +38,7 @@ namespace LibFopSLop.Avalonia.Services
 
         // Appearance
         public ViewerTheme Theme { get; set; } = ViewerTheme.System;
+        public ViewerNameFormat NameFormat { get; set; } = ViewerNameFormat.DisplayNameWithUsername;
         public double UiScale { get; set; } = 1.0;
         public bool ShowTimestamps { get; set; } = true;
         public bool Use24HourClock { get; set; }

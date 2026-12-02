@@ -138,6 +138,7 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         public event EventHandler<MapRegionClickedEventArgs>? RegionClicked;
+        public event EventHandler<MapRegionClickedEventArgs>? RegionDoubleTapped;
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
@@ -430,6 +431,24 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
+            e.Handled = true;
+        }
+
+        protected override void OnDoubleTapped(TappedEventArgs e)
+        {
+            base.OnDoubleTapped(e);
+            var point = e.GetPosition(this);
+            var scale = MapTileMath.PixelsPerRegion(Zoom);
+            var viewLeft = CenterRegionX - Bounds.Width / (2 * scale);
+            var viewTop = CenterRegionY + Bounds.Height / (2 * scale);
+            var regionX = viewLeft + point.X / scale;
+            var regionY = viewTop - point.Y / scale;
+            if (regionX < 0 || regionY < 0)
+            {
+                return;
+            }
+
+            RegionDoubleTapped?.Invoke(this, new MapRegionClickedEventArgs(regionX, regionY));
             e.Handled = true;
         }
 

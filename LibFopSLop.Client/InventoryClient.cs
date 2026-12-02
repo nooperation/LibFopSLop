@@ -1,9 +1,13 @@
+using System.Net;
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
 {
     public sealed class InventoryClient
     {
+        private const string TextureCdnBaseUrl = "http://asset-cdn.glb.agni.lindenlab.com/";
+        private static readonly HttpClient s_textureCdn = CreateTextureCdnClient();
         private readonly SecondLifeClient _client;
 
         internal InventoryClient(SecondLifeClient client)
@@ -561,6 +565,41 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
             return GetConnectedSession().GetViewerAssetAsync(type, assetId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads a texture through ViewerAsset and falls back to the public Second Life asset CDN by
+        /// UUID when the region does not grant ViewerAsset. The CDN path is read-only public asset data.
+        /// </summary>
+        public async Task<byte[]> GetTextureAsync(Guid textureId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(textureId, Guid.Empty);
+            try
+            {
+                return await GetAssetAsync(textureId, ViewerAssetType.Texture, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                var url = $"{TextureCdnBaseUrl}?texture_id={textureId:D}";
+                return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
+            }
+        }
+
+        private static HttpClient CreateTextureCdnClient()
+        {
+            var handler = new HttpClientHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+            };
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("LibFopSLop/1.0");
+            return client;
         }
         public Task<InventoryItem> FetchItemAsync(Guid itemId, CancellationToken cancellationToken = default)
         {

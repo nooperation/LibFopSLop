@@ -1,0 +1,31 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.PickEditorWindow"
+        Title="Edit pick"
+        Width="560"
+        Height="420"
+        MinWidth="440"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Pick editor">
+  <DockPanel Margin="20">
+    <TextBlock DockPanel.Dock="Top" Text="Pick" FontSize="22" FontWeight="SemiBold"
+               Margin="0,0,0,12" AutomationProperties.HeadingLevel="1" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Save pick" IsDefault="True" Click="OnSaveClick" MinWidth="110" />
+    </StackPanel>
+    <StackPanel Spacing="8">
+      <TextBlock Text="Name" FontWeight="SemiBold" />
+      <TextBox x:Name="NameBox" AutomationProperties.Name="Pick name" />
+      <TextBlock Text="Description" FontWeight="SemiBold" />
+      <TextBox x:Name="DescriptionBox"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               MinHeight="180"
+               AutomationProperties.Name="Pick description" />
+    </StackPanel>
+  </DockPanel>
+</Window>

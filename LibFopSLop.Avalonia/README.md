@@ -26,7 +26,16 @@ The main window puts the two things that matter most in the centre of the experi
 - Groups with activation, chat, information, members, notices, notice sending, invitations, and
   leaving.
 - Resident profiles with profile and first-life pictures decoded from SL textures, about text, first
-  life, groups, picks, private notes, and editing of your own profile.
+  life, groups, picks, private notes, and a standard editor for your own profile. **My profile** is
+  in the toolbar, the View menu, and Ctrl+Shift+P.
+- Profile Groups and Picks tabs with selectable lists and detail panes: group pictures, charters,
+  membership, join/leave/chat/active actions, and pick snapshots, descriptions, locations, and
+  teleport. You can create, edit, and delete picks on your own profile.
+- Configurable resident names: legacy names, display names with the legacy username, or display
+  names only. Display-name lookups resolve in the background without hiding the legacy fallback.
+- Profile pictures and first-life pictures can be uploaded from local images; the viewer resizes and
+  encodes them as JPEG 2000. Raw JPEG 2000 codestreams are accepted without recompression; JP2
+  containers are recompressed to the codestream form the uploader accepts.
 - Inventory browser with one Second Life style tree containing folders and items, lazy folder
   loading, 200-row paging, worn badges, type colours, loaded-item filtering, notecards and scripts
   read/write, new folders and items, rename, trash, empty trash, wear/add, wear/replace, attach,
@@ -34,7 +43,8 @@ The main window puts the two things that matter most in the centre of the experi
 - Current Outfit tab with take-off, replace-with-selected, gesture activate/deactivate, saved-outfit
   wear/add, and automatic refresh after every outfit change.
 - Pannable and zoomable world map using the Second Life map tile service, with region labels,
-  current-region inclusion, avatar dots, search, click-to-target, and teleport.
+  current-region inclusion, avatar dots, search, click-to-target, and teleport. Double-click the
+  compact local map to teleport within the current region.
 - Nearby radar for people and objects, with profiles, IM, touch, sit, take, pay, and object details.
 - Movement (step, turn, jump, fly, run, sit, stand), local teleport, region/SLURL teleport, home,
   teleport offers and lures, and script teleport requests.
@@ -89,7 +99,8 @@ protected with DPAPI for the current Windows user. Optional chat logs are writte
 digest auto-login hook, and drives the real UI through Windows UI Automation. It verifies:
 
 1. Real grid login and the connected main window (including the region summary).
-2. Inventory tree with accessible folder names, the world map window, and Preferences.
+2. Inventory tree with accessible folder names, the self-profile editor, the world map window, and
+   Preferences.
 3. Outgoing nearby chat typed through the real composer, received by the second account.
 4. Copy transcript.
 5. Incoming nearby chat and a direct IM from the second account, including the unread IM tab.
@@ -109,8 +120,10 @@ design.
 
 ## Deliberate limits
 
-- No 3D rendering, voice, or media playback. Profile pictures and map tiles are decoded and shown;
-  object images, animations, and sounds are not. Objects are described as text and IDs.
+- No 3D rendering, voice, or media playback. Profile pictures, group insignias, pick snapshots, and
+  map tiles are decoded and shown; object images, animations, and sounds are not. Objects are
+  described as text and IDs. Some regions do not grant ViewerAsset, so textures fall back to the
+  public Second Life asset CDN by UUID.
 - No MFA or terms-acceptance flow. Those logins are reported with an explanation.
 - Uploads accept caller-encoded assets only: JPEG2000 for textures and snapshots, Ogg Vorbis for
   sounds, and Second Life `.anim` for animations. The viewer does not convert images or capture

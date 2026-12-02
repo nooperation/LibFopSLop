@@ -41,6 +41,11 @@
                       SelectedIndex="{Binding ThemeIndex}"
                       AutomationProperties.Name="Theme"
                       AutomationProperties.HelpText="Choose follow system, light, dark, or high contrast." />
+            <TextBlock Text="Resident names" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding NameFormatOptions}"
+                      SelectedIndex="{Binding NameFormatIndex}"
+                      AutomationProperties.Name="Resident name format"
+                      AutomationProperties.HelpText="Choose legacy names, display names with the legacy username, or display names only. Display names resolve in the background." />
             <TextBlock Text="Text size" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding ScaleOptions}"
                       SelectedIndex="{Binding ScaleIndex}"

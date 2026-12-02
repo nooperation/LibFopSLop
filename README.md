@@ -324,6 +324,11 @@ if (library is not null)
 
 The client uses AIS v3 where the grid grants it and falls back to the legacy inventory endpoints when necessary.
 
+`client.Inventory.GetTextureAsync(assetId, token)` reads raw texture bytes by asset UUID through the
+ViewerAsset capability. Some Second Life regions do not grant ViewerAsset; in that case the method
+falls back to the public Second Life asset CDN by UUID. The bytes remain an undecoded JPEG 2000
+texture; decoding and display belong to the application.
+
 ## Objects
 
 ```csharp

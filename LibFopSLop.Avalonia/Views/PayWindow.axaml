@@ -21,7 +21,7 @@
                Classes="warning"
                TextWrapping="Wrap" />
     <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
-               AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Payment error" />
+               AutomationProperties.LiveSetting="Assertive" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
       <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
       <Button Content="Pay" IsDefault="True" Click="OnPayClick" MinWidth="90"

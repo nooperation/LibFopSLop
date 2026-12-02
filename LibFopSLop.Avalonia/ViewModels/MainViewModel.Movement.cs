@@ -277,6 +277,70 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        public async Task TeleportToRegionPointAsync(string regionName, double x, double y, double z)
+        {
+            var client = _session.Client;
+            if (client is null || string.IsNullOrWhiteSpace(regionName))
+            {
+                return;
+            }
+
+            try
+            {
+                MovementStatus = $"Resolving {regionName}…";
+                var region = await client.Map.GetRegionAsync(regionName, _sessionLifetime.Token).ConfigureAwait(true);
+                var handle = RegionsClient.HandleFromGlobal(region.X * 256.0, region.Y * 256.0);
+                var position = new Vector3(
+                    (float)Math.Clamp(x, 0, 255.999),
+                    (float)Math.Clamp(y, 0, 255.999),
+                    (float)Math.Max(0, z));
+                MovementStatus = $"Teleporting to {region.Name}…";
+                var entered = await client.Teleport.ToRegionAsync(handle, position, Vector3.UnitX, _sessionLifetime.Token).ConfigureAwait(true);
+                MovementStatus = $"Arrived in {entered.Name}.";
+                Announcer.Announce($"Arrived in {entered.Name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task TeleportToLocalMapPointAsync(double regionX, double regionY)
+        {
+            var client = _session.Client;
+            var location = client?.Avatar.Location;
+            var region = client?.Regions.Current;
+            if (client is null || location is null || region is null)
+            {
+                return;
+            }
+
+            var regionGridX = (region.Handle >> 32) / 256.0;
+            var regionGridY = (region.Handle & 0xFFFF_FFFF) / 256.0;
+            if (Math.Floor(regionX) != Math.Floor(regionGridX)
+                || Math.Floor(regionY) != Math.Floor(regionGridY))
+            {
+                MovementStatus = "Choose a point inside your current region.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+                return;
+            }
+
+            var localX = (float)Math.Clamp((regionX - Math.Floor(regionX)) * 256.0, 1, 255);
+            var localY = (float)Math.Clamp((regionY - Math.Floor(regionY)) * 256.0, 1, 255);
+            var target = new Vector3(localX, localY, location.Position.Z);
+            try
+            {
+                MovementStatus = $"Teleporting to {localX:0}, {localY:0}…";
+                var result = await client.Movement.TeleportWithinRegionAsync(target, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                MovementStatus = $"Teleported to {result.Position.X:0}, {result.Position.Y:0}, {result.Position.Z:0}.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
         private async Task LocalTeleportAsync()
         {
             var client = _session.Client;
