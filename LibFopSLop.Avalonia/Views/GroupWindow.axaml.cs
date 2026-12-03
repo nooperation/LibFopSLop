@@ -42,6 +42,21 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnGroupImageClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel?.GroupImage is not { } image)
+            {
+                return;
+            }
+
+            new ImageViewerWindow(
+                $"Group picture — {_viewModel.GroupName}",
+                _viewModel.GroupImageAlt,
+                image,
+                _viewModel.GroupImageAssetId,
+                $"Group picture for {_viewModel.GroupName}. Uploader and upload date are not reported by the group service.").Show(this);
+        }
+
         private void OnCloseClick(object? sender, RoutedEventArgs e)
         {
             Close();

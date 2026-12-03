@@ -41,6 +41,9 @@ public static class GuiSmokeNative {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
   public static IntPtr Find(uint processId, string titlePart) {
@@ -201,6 +204,64 @@ function Find-TranscriptText($process, [string]$listName, [string]$text) {
     return $null
 }
 
+function Find-UiaButtonStartingWith($root, [string]$prefix) {
+    $all = $root.FindAll(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($element in $all) {
+        if ($element.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+            $element.Current.Name.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $element
+        }
+    }
+    return $null
+}
+
+function Select-TranscriptText($viewer, [string]$listName, [string]$text) {
+    $root = Get-UiaRoot $viewer
+    $transcript = Find-UiaByName $root $listName
+    if ($null -eq $transcript) { return $null }
+    $all = $transcript.FindAll(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    $textElement = $null
+    foreach ($element in $all) {
+        if ($element.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' -and
+            $element.Current.Name -like ('*' + $text + '*')) {
+            $textElement = $element
+            break
+        }
+    }
+    if ($null -eq $textElement) { return $null }
+
+    $rect = $textElement.Current.BoundingRectangle
+    if ($rect.Width -lt 40 -or $rect.Height -lt 10) { return $null }
+    $startX = [int]($rect.X + 8)
+    $endX = [int][Math]::Min($rect.Right - 8, $startX + 180)
+    $y = [int]($rect.Y + ($rect.Height / 2))
+    if ($endX -le $startX) { return $null }
+
+    [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+    $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        [GuiSmokeNative]::SetCursorPos($startX, $y) | Out-Null
+        Start-Sleep -Milliseconds 250
+        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        for ($x = $startX + 10; $x -le $endX; $x += 10) {
+            [GuiSmokeNative]::SetCursorPos($x, $y) | Out-Null
+            Start-Sleep -Milliseconds 20
+        }
+        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 350
+        [System.Windows.Forms.SendKeys]::SendWait('^c')
+        Start-Sleep -Milliseconds 500
+        return Get-Clipboard -Raw
+    }
+    finally {
+        [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+    }
+}
+
 function Find-UiaListStartingWith($root, [string]$prefix) {
     $all = $root.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
@@ -316,6 +377,34 @@ try {
 
     Start-Sleep -Milliseconds 800
     $root = Get-UiaRoot $viewer
+    Invoke-Menu $root 'View' 'Nearby objects'
+    $objectsWindow = Wait-WindowTitle $viewer 'Nearby objects' 15
+    if ($objectsWindow -eq [IntPtr]::Zero) { throw "The nearby objects window did not open." }
+    $objectsRoot = [System.Windows.Automation.AutomationElement]::FromHandle($objectsWindow)
+    $objectsFilter = $null
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and $null -eq $objectsFilter) {
+        $objectsFilter = Find-UiaEditByName $objectsRoot 'Filter nearby objects'
+        if ($null -eq $objectsFilter) { Start-Sleep -Milliseconds 400 }
+    }
+    if ($null -eq $objectsFilter) { throw "The nearby objects filter was not found." }
+    if ($null -eq (Find-UiaByName $objectsRoot 'Maximum object distance')) { throw "The object distance filter was not found." }
+    $objectListCondition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::List)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            'Nearby objects')))
+    if ($null -eq $objectsRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $objectListCondition)) {
+        throw "The nearby objects list was not found."
+    }
+    Write-Output 'GUI_OBJECTS_OK'
+    Save-Screenshot $objectsWindow ('fopslop-live-objects-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+    Close-NativeWindow $objectsWindow
+
+    Start-Sleep -Milliseconds 800
+    $root = Get-UiaRoot $viewer
     Invoke-Menu $root 'View' 'My profile'
     $profileWindow = Wait-WindowTitle $viewer 'Profile' 15
     if ($profileWindow -eq [IntPtr]::Zero) { throw "The self profile window did not open." }
@@ -402,6 +491,36 @@ try {
         }
         Write-Output 'GUI_COPY_TRANSCRIPT_OK'
 
+        # Message bodies must be mouse-selectable and copyable, not just whole-transcript copies.
+        Set-Clipboard -Value ' ' -ErrorAction SilentlyContinue
+        $selectedText = Select-TranscriptText $viewer 'Nearby chat transcript' $outboundLine
+        if ([string]::IsNullOrWhiteSpace($selectedText) -or
+            $outboundLine -notlike ('*' + $selectedText.Trim() + '*')) {
+            throw "Transcript text could not be selected and copied with the mouse."
+        }
+        Write-Output 'GUI_TEXT_SELECTION_OK'
+
+        # The find box is hidden until requested; filtering and Escape must both work.
+        $root = Get-UiaRoot $viewer
+        $findButton = Wait-UiaByName $root 'Find in transcript' 6
+        if ($null -eq $findButton) { throw "The transcript find button was not found." }
+        $findButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 600
+        $findEdit = Find-UiaEditByName $root 'Find in transcript'
+        if ($null -eq $findEdit) { throw "The transcript find box did not appear on demand." }
+        $findText = 'zzz-no-transcript-match'
+        $findEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($findText)
+        $emptyState = Wait-UiaByName $root ('No messages match ' + $findText + '.') 6
+        if ($null -eq $emptyState) { throw "The transcript filter did not hide non-matching messages." }
+        try { $findEdit.SetFocus() } catch { }
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+        Start-Sleep -Milliseconds 800
+        if ($null -eq (Find-TranscriptText $viewer 'Nearby chat transcript' $outboundLine)) {
+            throw "Escape did not restore the transcript after filtering."
+        }
+        Write-Output 'GUI_FIND_OK'
+
         $peerArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-chat', '--location', $profile.Location)
         $peer = Start-Process -FilePath 'dotnet' -ArgumentList $peerArgs -PassThru -NoNewWindow `
             -RedirectStandardOutput $peerLog -RedirectStandardError $peerErr
@@ -461,6 +580,51 @@ try {
             throw "The viewer did not display the peer instant message. The peer may be muted; check the Mute list. Screenshot: $shot"
         }
         Write-Output 'GUI_IM_OK'
+
+        # Clicking a transcript sender name must open that resident's profile.
+        $root = Get-UiaRoot $viewer
+        $senderButton = Find-UiaButtonStartingWith $root 'Open profile of'
+        if ($null -eq $senderButton) { throw "No clickable sender name was found in the transcript." }
+        $senderButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $senderProfile = Wait-WindowTitle $viewer 'Profile' 15
+        if ($senderProfile -eq [IntPtr]::Zero) { throw "Clicking a sender name did not open a profile window." }
+        $senderProfileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($senderProfile)
+        if ($null -eq (Wait-UiaByName $senderProfileRoot 'About tab' 15)) { throw "The sender profile window did not expose the About tab." }
+        Write-Output 'GUI_SENDER_PROFILE_OK'
+        Close-NativeWindow $senderProfile
+
+        Start-Sleep -Milliseconds 700
+        $root = Get-UiaRoot $viewer
+        $senderButton = Find-UiaButtonStartingWith $root 'Open profile of'
+        if ($null -eq $senderButton) { throw "No sender button was found for the context menu." }
+        [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+        try { $senderButton.SetFocus() } catch { }
+        Start-Sleep -Milliseconds 500
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $menuItem = $null
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $menuCondition = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::MenuItem)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty,
+                'Copy mention URI')))
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $menuItem) {
+            $menuItem = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $menuCondition)
+            if ($null -eq $menuItem) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $menuItem) { throw "The sender context menu did not open." }
+        $menuItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 700
+        $clipboardText = Get-Clipboard -Raw
+        if ($clipboardText -notlike 'secondlife:///app/agent/*/mention*') {
+            throw "Copy mention URI did not place an SL mention URI on the clipboard."
+        }
+        Write-Output 'GUI_SENDER_MENU_OK'
+
+        Start-Sleep -Milliseconds 500
         $chatShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-chat-' + $AccountIndex + '.png')
         Write-Output ("SCREENSHOT " + $chatShot)
     }

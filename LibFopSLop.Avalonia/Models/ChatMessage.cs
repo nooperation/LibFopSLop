@@ -18,28 +18,47 @@ namespace LibFopSLop.Avalonia.Models
         Error,
     }
 
+    public enum ChatSenderKind
+    {
+        Agent,
+        Object,
+        System,
+    }
+
     /// <summary>One immutable transcript row with precomputed visual and spoken representations.</summary>
     public sealed class ChatMessage
     {
         private ChatMessage(
             DateTimeOffset timestamp,
             Guid senderId,
+            Guid ownerId,
+            ChatSenderKind senderKind,
             string senderName,
+            string senderLabel,
             string text,
             ChatMessageKind kind,
             bool isOwn,
             string? contextName,
+            string timestampText,
+            string contextPrefix,
+            string senderSuffix,
             string displayText,
             string accessibleText,
             string copyText)
         {
             Timestamp = timestamp;
             SenderId = senderId;
+            OwnerId = ownerId;
+            SenderKind = senderKind;
             SenderName = senderName;
+            SenderLabel = senderLabel;
             Text = text;
             Kind = kind;
             IsOwn = isOwn;
             ContextName = contextName;
+            TimestampText = timestampText;
+            ContextPrefix = contextPrefix;
+            SenderSuffix = senderSuffix;
             DisplayText = displayText;
             AccessibleText = accessibleText;
             CopyText = copyText;
@@ -47,11 +66,38 @@ namespace LibFopSLop.Avalonia.Models
 
         public DateTimeOffset Timestamp { get; }
         public Guid SenderId { get; }
+
+        /// <summary>Owner of a scripted object; empty for agents and system messages.</summary>
+        public Guid OwnerId { get; }
+        public ChatSenderKind SenderKind { get; }
         public string SenderName { get; }
+        public string SenderLabel { get; }
         public string Text { get; }
         public ChatMessageKind Kind { get; }
         public bool IsOwn { get; }
         public string? ContextName { get; }
+
+        /// <summary>The timestamp fragment shown before the sender, or empty when timestamps are off.</summary>
+        public string TimestampText { get; }
+
+        /// <summary>The group or conference label shown before the sender.</summary>
+        public string ContextPrefix { get; }
+
+        /// <summary>The verb and punctuation after the sender label, for example " whispers:".</summary>
+        public string SenderSuffix { get; }
+
+        /// <summary>The message body without sender metadata; selectable in the transcript.</summary>
+        public string MessageText => Text;
+
+        /// <summary>The resident whose profile should open for this row, or empty for system messages.</summary>
+        public Guid ProfileAgentId => SenderKind == ChatSenderKind.Object ? OwnerId : SenderId;
+
+        public bool IsSenderInteractive => ProfileAgentId != Guid.Empty
+            && SenderKind is ChatSenderKind.Agent or ChatSenderKind.Object;
+
+        public string SenderActionName => SenderKind == ChatSenderKind.Object
+            ? $"Open owner's profile for {SenderLabel}"
+            : $"Open profile of {SenderLabel}";
 
         /// <summary>The single line shown in the transcript.</summary>
         public string DisplayText { get; }
@@ -116,32 +162,129 @@ namespace LibFopSLop.Avalonia.Models
             ChatMessageKind kind,
             bool isOwn,
             ViewerSettings settings,
-            string? contextName = null)
+            string? contextName = null,
+            ChatSenderKind senderKind = ChatSenderKind.Agent,
+            Guid ownerId = default)
         {
             var cleanText = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd();
-            var displaySender = isOwn ? "You" : string.IsNullOrWhiteSpace(senderName) ? "Unknown" : senderName;
-            var time = FormatTimestamp(timestamp, settings);
+            if (senderKind == ChatSenderKind.Agent
+                && kind is ChatMessageKind.System or ChatMessageKind.Notice or ChatMessageKind.Error
+                && senderId == Guid.Empty)
+            {
+                senderKind = ChatSenderKind.System;
+            }
 
-            var (visualPrefix, spokenPrefix) = Prefixes(kind, displaySender, isOwn, contextName);
-            var display = settings.ShowTimestamps
-                ? $"[{time}] {visualPrefix}{cleanText}"
-                : $"{visualPrefix}{cleanText}";
+            var cleanName = (senderName ?? string.Empty).Trim();
+            var displaySender = string.IsNullOrWhiteSpace(cleanName)
+                ? senderKind == ChatSenderKind.Object ? "Unnamed object" : "System"
+                : cleanName;
+            var senderLabel = kind switch
+            {
+                ChatMessageKind.System => "System",
+                ChatMessageKind.Error when senderKind == ChatSenderKind.Object => displaySender,
+                ChatMessageKind.Error => "Error",
+                ChatMessageKind.Notice when senderKind == ChatSenderKind.System => "Notice",
+                _ => displaySender,
+            };
+            var senderSuffix = BuildSenderSuffix(kind, senderKind);
+            var contextPrefix = BuildContextPrefix(kind, contextName);
+            var timestampText = settings.ShowTimestamps ? $"[{FormatTimestamp(timestamp, settings)}] " : "";
+            var messagePrefix = $"{timestampText}{contextPrefix}{senderLabel}{senderSuffix} ";
+            var display = $"{messagePrefix}{cleanText}";
             var accessible = settings.ShowTimestamps
-                ? $"At {FormatSpokenTime(timestamp, settings)}, {spokenPrefix}{cleanText}"
-                : $"{spokenPrefix}{cleanText}";
-            var copy = settings.ShowTimestamps ? $"[{time}] {visualPrefix}{cleanText}" : $"{visualPrefix}{cleanText}";
+                ? $"At {FormatSpokenTime(timestamp, settings)}, {SpokenPrefix(kind, senderLabel, senderKind, contextName)}{cleanText}"
+                : $"{SpokenPrefix(kind, senderLabel, senderKind, contextName)}{cleanText}";
 
             return new ChatMessage(
                 timestamp,
                 senderId,
+                ownerId,
+                senderKind,
                 displaySender,
+                senderLabel,
                 cleanText,
                 kind,
                 isOwn,
                 contextName,
+                timestampText,
+                contextPrefix,
+                senderSuffix,
                 display,
                 accessible,
-                copy);
+                display);
+        }
+
+        private static string BuildContextPrefix(ChatMessageKind kind, string? contextName)
+        {
+            return kind switch
+            {
+                ChatMessageKind.Group => $"[{Fallback(contextName, "Group")}] ",
+                ChatMessageKind.Conference => $"[{Fallback(contextName, "Conference")}] ",
+                _ => string.Empty,
+            };
+        }
+
+        private static string BuildSenderSuffix(ChatMessageKind kind, ChatSenderKind senderKind)
+        {
+            if (senderKind == ChatSenderKind.Object)
+            {
+                return kind switch
+                {
+                    ChatMessageKind.Error => " (object alert):",
+                    ChatMessageKind.Whisper => " (object) whispers:",
+                    ChatMessageKind.Shout => " (object) shouts:",
+                    _ => " (object):",
+                };
+            }
+
+            return kind switch
+            {
+                ChatMessageKind.System => ":",
+                ChatMessageKind.Error => ":",
+                ChatMessageKind.Notice => senderKind == ChatSenderKind.System ? ":" : " sent a notice:",
+                ChatMessageKind.Whisper => " whispers:",
+                ChatMessageKind.Shout => " shouts:",
+                _ => ":",
+            };
+        }
+
+        private static string SpokenPrefix(
+            ChatMessageKind kind,
+            string senderLabel,
+            ChatSenderKind senderKind,
+            string? contextName)
+        {
+            if (senderKind == ChatSenderKind.Object)
+            {
+                return kind switch
+                {
+                    ChatMessageKind.Notice => $"object {senderLabel} sent a notice: ",
+                    ChatMessageKind.Error => $"object {senderLabel} sent an alert: ",
+                    ChatMessageKind.Whisper => $"object {senderLabel} whispered: ",
+                    ChatMessageKind.Shout => $"object {senderLabel} shouted: ",
+                    _ => $"object {senderLabel} said: ",
+                };
+            }
+
+            return kind switch
+            {
+                ChatMessageKind.System => "system message: ",
+                ChatMessageKind.Error => "error: ",
+                ChatMessageKind.Notice => senderKind == ChatSenderKind.System
+                    ? "notice: "
+                    : $"{senderLabel} sent a notice: ",
+                ChatMessageKind.Whisper => $"{senderLabel} whispered: ",
+                ChatMessageKind.Shout => $"{senderLabel} shouted: ",
+                ChatMessageKind.Direct => $"{senderLabel} sent an instant message: ",
+                ChatMessageKind.Group => $"{senderLabel} said in group {Fallback(contextName, "Group")}: ",
+                ChatMessageKind.Conference => $"{senderLabel} said in conference {Fallback(contextName, "Conference")}: ",
+                _ => $"{senderLabel} said: ",
+            };
+        }
+
+        private static string Fallback(string? value, string fallback)
+        {
+            return string.IsNullOrWhiteSpace(value) ? fallback : value;
         }
 
         public static string FormatTimestamp(DateTimeOffset timestamp, ViewerSettings settings)
@@ -176,24 +319,5 @@ namespace LibFopSLop.Avalonia.Models
             return local.ToString(format, CultureInfo.CurrentCulture);
         }
 
-        private static (string Visual, string Spoken) Prefixes(
-            ChatMessageKind kind,
-            string displaySender,
-            bool isOwn,
-            string? contextName)
-        {
-            return kind switch
-            {
-                ChatMessageKind.Whisper => (isOwn ? "You whisper: " : $"{displaySender} whispers: ", isOwn ? "you whispered: " : $"{displaySender} whispered: "),
-                ChatMessageKind.Shout => (isOwn ? "You shout: " : $"{displaySender} shouts: ", isOwn ? "you shouted: " : $"{displaySender} shouted: "),
-                ChatMessageKind.Direct => (isOwn ? "You: " : $"IM from {displaySender}: ", isOwn ? "you sent an instant message: " : $"instant message from {displaySender}: "),
-                ChatMessageKind.Group => ($"[{contextName ?? "Group"}] {displaySender}: ", isOwn ? $"you said in group {contextName}: " : $"{displaySender} said in group {contextName}: "),
-                ChatMessageKind.Conference => ($"[Conference] {displaySender}: ", isOwn ? "you said in the conference: " : $"{displaySender} said in the conference: "),
-                ChatMessageKind.System => ("System: ", "system message: "),
-                ChatMessageKind.Notice => ("Notice: ", "notice: "),
-                ChatMessageKind.Error => ("Error: ", "error: "),
-                _ => ($"{displaySender}: ", isOwn ? "you said: " : $"{displaySender} said: "),
-            };
-        }
     }
 }

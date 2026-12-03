@@ -155,7 +155,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Chat.AcceptConferenceAsync(invitation.ConferenceId, _sessionLifetime.Token).ConfigureAwait(true);
-                GetOrCreateConferenceConversation(invitation.ConferenceId, null, select: true);
+                GetOrCreateConferenceConversation(invitation.ConferenceId, ConferenceTitleFor(invitation), select: true);
                 FocusComposerRequested?.Invoke(this, EventArgs.Empty);
                 Announcer.Announce("Conference joined.", AnnouncementPriority.Polite);
             }
@@ -177,6 +177,37 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await client.Chat.DeclineConferenceAsync(invitation.ConferenceId, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage("Conference invitation declined.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task ReportAbuseAsync(Guid abuserId, string name, byte category, string summary, string details)
+        {
+            var client = _session.Client;
+            if (client is null || abuserId == Guid.Empty)
+            {
+                return;
+            }
+
+            var location = client.Avatar.Location;
+            var report = new AbuseReport(
+                AbuseReportType.Complaint,
+                category,
+                location?.Position ?? System.Numerics.Vector3.Zero,
+                Guid.Empty,
+                Guid.Empty,
+                abuserId,
+                summary,
+                details,
+                "FopSLop Viewer");
+            try
+            {
+                await client.Agent.ReportAbuseAsync(report, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Abuse report about {name} submitted.", ChatMessageKind.Notice);
+                Announcer.Announce($"Abuse report about {name} submitted.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
@@ -494,11 +525,26 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleConferenceInvitation(ConferenceInvitationEvent invitation)
         {
-            var text = $"{invitation.SenderName} invites you to a conference."
+            var title = ConferenceTitleFor(invitation);
+            _conferenceTitles[invitation.ConferenceId] = title;
+            var text = $"{invitation.SenderName} invites you to the conference \"{title}\"."
                 + (string.IsNullOrWhiteSpace(invitation.InitialText) ? string.Empty : $" {invitation.InitialText}");
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce(text, AnnouncementPriority.Polite);
             ConferenceInvitationReceived?.Invoke(this, invitation);
+        }
+
+        private string ConferenceTitleFor(ConferenceInvitationEvent invitation)
+        {
+            if (!string.IsNullOrWhiteSpace(invitation.SessionName))
+            {
+                return invitation.SessionName.Trim();
+            }
+
+            var sender = DisplayNameFor(invitation.SenderId, invitation.SenderName);
+            return string.IsNullOrWhiteSpace(sender)
+                ? "Conference"
+                : $"Conference with {sender}";
         }
 
         private static string DescribePermissions(ScriptPermissions permissions)

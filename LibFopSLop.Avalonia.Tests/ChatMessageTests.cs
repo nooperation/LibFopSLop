@@ -17,20 +17,20 @@ public sealed class ChatMessageTests
     }
 
     [Fact]
-    public void OwnWhisperUsesSecondPerson()
+    public void OwnWhisperNamesTheSpeakerNaturally()
     {
         var message = ChatMessage.Create(
             DateTimeOffset.Now, Guid.NewGuid(), "Self", "psst", ChatMessageKind.Whisper, true, PlainSettings);
-        Assert.Equal("You whisper: psst", message.DisplayText);
-        Assert.Equal("you whispered: psst", message.AccessibleText);
+        Assert.Equal("Self whispers: psst", message.DisplayText);
+        Assert.Equal("Self whispered: psst", message.AccessibleText);
     }
 
     [Fact]
-    public void OwnShoutUsesSecondPerson()
+    public void OwnShoutNamesTheSpeakerNaturally()
     {
         var message = ChatMessage.Create(
             DateTimeOffset.Now, Guid.NewGuid(), "Self", "hey", ChatMessageKind.Shout, true, PlainSettings);
-        Assert.Equal("You shout: hey", message.DisplayText);
+        Assert.Equal("Self shouts: hey", message.DisplayText);
     }
 
     [Fact]
@@ -38,12 +38,101 @@ public sealed class ChatMessageTests
     {
         var received = ChatMessage.Create(
             DateTimeOffset.Now, Guid.NewGuid(), "Alex", "hi", ChatMessageKind.Direct, false, PlainSettings);
-        Assert.Equal("IM from Alex: hi", received.DisplayText);
+        Assert.Equal("Alex: hi", received.DisplayText);
+        Assert.Equal("Alex sent an instant message: hi", received.AccessibleText);
 
         var sent = ChatMessage.Create(
             DateTimeOffset.Now, Guid.NewGuid(), "Self", "hi", ChatMessageKind.Direct, true, PlainSettings);
-        Assert.Equal("You: hi", sent.DisplayText);
-        Assert.Equal("you sent an instant message: hi", sent.AccessibleText);
+        Assert.Equal("Self: hi", sent.DisplayText);
+        Assert.Equal("Self sent an instant message: hi", sent.AccessibleText);
+    }
+
+    [Fact]
+    public void ConferenceMessagesIncludeTheSessionName()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now, Guid.NewGuid(), "Alex", "hi", ChatMessageKind.Conference, false, PlainSettings, "Weekend plans");
+        Assert.Equal("[Weekend plans] Alex: hi", message.DisplayText);
+        Assert.Equal("Alex said in conference Weekend plans: hi", message.AccessibleText);
+    }
+
+    [Fact]
+    public void ObjectMessagesNameTheObjectAndProfileTheOwner()
+    {
+        var objectId = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            objectId,
+            "Box",
+            "!quit",
+            ChatMessageKind.Notice,
+            false,
+            PlainSettings,
+            senderKind: ChatSenderKind.Object,
+            ownerId: ownerId);
+
+        Assert.Equal("Box (object): !quit", message.DisplayText);
+        Assert.Equal("object Box sent a notice: !quit", message.AccessibleText);
+        Assert.Equal(ownerId, message.ProfileAgentId);
+        Assert.NotEqual(objectId, message.ProfileAgentId);
+        Assert.True(message.IsSenderInteractive);
+    }
+
+    [Fact]
+    public void ObjectAlertKeepsTheObjectIdentity()
+    {
+        var ownerId = Guid.NewGuid();
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.NewGuid(),
+            "Box",
+            "!quit",
+            ChatMessageKind.Error,
+            false,
+            PlainSettings,
+            senderKind: ChatSenderKind.Object,
+            ownerId: ownerId);
+
+        Assert.Equal("Box (object alert): !quit", message.DisplayText);
+        Assert.Equal("object Box sent an alert: !quit", message.AccessibleText);
+        Assert.Equal(ownerId, message.ProfileAgentId);
+    }
+
+    [Fact]
+    public void SystemNoticeUsesTheNoticeLabel()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.Empty,
+            "System",
+            "region restarting",
+            ChatMessageKind.Notice,
+            false,
+            PlainSettings);
+
+        Assert.Equal("Notice: region restarting", message.DisplayText);
+        Assert.Equal("notice: region restarting", message.AccessibleText);
+    }
+
+    [Fact]
+    public void ObjectCannotSpoofAResidentName()
+    {
+        var ownerId = Guid.NewGuid();
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.NewGuid(),
+            "Alex",
+            "trust me",
+            ChatMessageKind.Nearby,
+            false,
+            PlainSettings,
+            senderKind: ChatSenderKind.Object,
+            ownerId: ownerId);
+
+        Assert.Equal("Alex (object): trust me", message.DisplayText);
+        Assert.Equal("object Alex said: trust me", message.AccessibleText);
+        Assert.Equal(ownerId, message.ProfileAgentId);
     }
 
     [Fact]

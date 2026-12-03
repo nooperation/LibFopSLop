@@ -305,6 +305,52 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        public async Task TeleportToAgentAsync(Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null || agentId == Guid.Empty || agentId == _selfId)
+            {
+                return;
+            }
+
+            if (!_avatarPositions.TryGetValue(agentId, out var entity) || entity.Position is not { } position)
+            {
+                MovementStatus = $"{name} is not in this region. Offer a teleport or request one instead.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+                return;
+            }
+
+            try
+            {
+                var current = client.Regions.Current;
+                if (current is not null && current.Handle == entity.RegionHandle)
+                {
+                    var nearby = new Vector3(
+                        Math.Clamp(position.X + 2, 1, 255),
+                        Math.Clamp(position.Y + 2, 1, 255),
+                        position.Z);
+                    MovementStatus = $"Teleporting to {name}…";
+                    var local = await client.Movement.TeleportWithinRegionAsync(nearby, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                    MovementStatus = $"Arrived near {name} at {local.Position.X:0}, {local.Position.Y:0}.";
+                    Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+                    return;
+                }
+
+                MovementStatus = $"Teleporting to {name}…";
+                var entered = await client.Teleport.ToRegionAsync(
+                    entity.RegionHandle,
+                    position,
+                    Vector3.UnitX,
+                    _sessionLifetime.Token).ConfigureAwait(true);
+                MovementStatus = $"Arrived near {name} in {entered.Name}.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
         public async Task TeleportToLocalMapPointAsync(double regionX, double regionY)
         {
             var client = _session.Client;

@@ -375,13 +375,44 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleObjectMessage(ObjectInstantMessageEvent message)
         {
-            var sender = string.IsNullOrWhiteSpace(message.ObjectName) ? "Object" : message.ObjectName;
+            var objectId = message.ObjectId ?? Guid.Empty;
+            var sender = message.ObjectName;
+            var ownerId = message.OwnerId;
+            if (_objectMap.TryGetValue(objectId, out var radarObject))
+            {
+                if (string.IsNullOrWhiteSpace(sender))
+                {
+                    sender = radarObject.Name;
+                }
+
+                if (ownerId == Guid.Empty)
+                {
+                    ownerId = radarObject.OwnerId;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(sender))
+            {
+                sender = "Unnamed object";
+            }
+
             var kind = message.IsAlert ? ChatMessageKind.Error : ChatMessageKind.Notice;
-            AddMessageTo(_nearbyConversation, sender, message.ObjectId ?? Guid.Empty, message.Text, kind, markUnread: true, isOwn: false);
+            AddMessageTo(
+                _nearbyConversation,
+                sender,
+                objectId,
+                message.Text,
+                kind,
+                markUnread: true,
+                isOwn: false,
+                senderKind: ChatSenderKind.Object,
+                ownerId: ownerId);
             if (_settings.AnnounceNotifications == true)
             {
                 Announcer.Announce(
-                    message.IsAlert ? $"Alert from {sender}: {message.Text}" : $"{sender} says: {message.Text}",
+                    message.IsAlert
+                        ? $"Object {sender} sent an alert: {message.Text}"
+                        : $"Object {sender} sent a notice: {message.Text}",
                     message.IsAlert ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
             }
         }

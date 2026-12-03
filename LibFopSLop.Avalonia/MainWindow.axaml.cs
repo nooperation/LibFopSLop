@@ -4,8 +4,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.Views;
@@ -24,6 +26,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<Guid, ScriptPermissionWindow> _scriptPermissionWindows = [];
     private InventoryWindow? _inventoryWindow;
     private MapWindow? _mapWindow;
+    private ObjectsWindow? _objectsWindow;
     private SearchWindow? _searchWindow;
     private UploadWindow? _uploadWindow;
     private MutesWindow? _mutesWindow;
@@ -47,6 +50,7 @@ public partial class MainWindow : Window
     {
         _viewModel = viewModel;
         viewModel.FocusComposerRequested += OnFocusComposerRequested;
+        viewModel.TranscriptFindRequested += OnTranscriptFindRequested;
         viewModel.CopyTranscriptRequested += OnCopyTranscriptRequested;
         viewModel.TranscriptCopied += OnTranscriptCopied;
         viewModel.ShortcutsRequested += OnShortcutsRequested;
@@ -59,6 +63,7 @@ public partial class MainWindow : Window
         viewModel.FriendRightsRequested += OnFriendRightsRequested;
         viewModel.InventoryRequested += OnInventoryRequested;
         viewModel.MapRequested += OnMapRequested;
+        viewModel.ObjectsRequested += OnObjectsRequested;
         viewModel.SearchRequested += OnSearchRequested;
         viewModel.MutesRequested += OnMutesRequested;
         viewModel.UploadRequested += OnUploadRequested;
@@ -207,6 +212,155 @@ public partial class MainWindow : Window
         Composer.CaretIndex = Composer.Text?.Length ?? 0;
     }
 
+    private void OnTranscriptFindRequested(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            TranscriptFindBox.Focus();
+            TranscriptFindBox.SelectAll();
+        }, DispatcherPriority.Background);
+    }
+
+    private void OnChatSenderClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not null
+            && sender is Button { DataContext: ChatMessage message }
+            && message.IsSenderInteractive)
+        {
+            _viewModel.RequestResidentProfile(message.ProfileAgentId, message.SenderLabel);
+            e.Handled = true;
+        }
+    }
+
+    private void OnChatSenderContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (_viewModel is null
+            || sender is not Control { DataContext: ChatMessage message } control
+            || !message.IsSenderInteractive)
+        {
+            return;
+        }
+
+        var menu = BuildChatSenderMenu(message);
+        menu.Open(control);
+        e.Handled = true;
+    }
+
+    private ContextMenu BuildChatSenderMenu(ChatMessage message)
+    {
+        var menu = new ContextMenu();
+        var agentId = message.ProfileAgentId;
+        var name = message.SenderLabel;
+        var isObject = message.SenderKind == ChatSenderKind.Object;
+        menu.Items.Add(CreateMenuItem(
+            isObject ? "View owner's profile" : "View profile",
+            () => Dispatcher.UIThread.Post(
+                () => _viewModel?.RequestResidentProfile(agentId, name),
+                DispatcherPriority.Background)));
+        menu.Items.Add(CreateMenuItem(
+            isObject ? "Send IM to owner…" : "Send IM…",
+            () => _viewModel?.OpenDirectMessage(agentId, name)));
+        menu.Items.Add(CreateMenuItem(
+            isObject ? "Add owner as friend…" : "Add friend…",
+            () => RunInBackground(() => _viewModel!.OfferFriendshipAsync(agentId, name))));
+        menu.Items.Add(CreateMenuItem(
+            "Teleport to…",
+            () => RunInBackground(() => _viewModel!.TeleportToAgentAsync(agentId, name))));
+        menu.Items.Add(CreateMenuItem(
+            "Offer teleport",
+            () => RunInBackground(() => _viewModel!.OfferTeleportToAsync(agentId, name))));
+        menu.Items.Add(CreateMenuItem(
+            "Request teleport",
+            () => RunInBackground(() => _viewModel!.RequestTeleportFromAsync(agentId, name))));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(CreateMenuItem(
+            "Report abuse…",
+            () => Dispatcher.UIThread.Post(
+                () => _ = ShowAbuseReportAsync(agentId, name),
+                DispatcherPriority.Background)));
+        menu.Items.Add(CreateMenuItem(
+            "Block",
+            () => RunInBackground(() => _viewModel!.BlockResidentAsync(agentId, name))));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(CreateMenuItem(
+            isObject ? "Copy object name" : "Copy name",
+            () => CopyToClipboard(message.SenderLabel, "Name copied to the clipboard.")));
+        menu.Items.Add(CreateMenuItem(
+            "Copy URL",
+            () => CopyToClipboard(
+                $"secondlife:///app/agent/{agentId}/about",
+                "Profile URL copied to the clipboard.")));
+        menu.Items.Add(CreateMenuItem(
+            "Copy mention URI",
+            () => CopyToClipboard(
+                $"secondlife:///app/agent/{agentId}/mention",
+                "Mention URI copied to the clipboard.")));
+        return menu;
+    }
+
+    private static MenuItem CreateMenuItem(string header, Action action)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private void RunInBackground(Func<Task> action)
+    {
+        _ = RunInBackgroundAsync(action);
+    }
+
+    private async Task RunInBackgroundAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception exception)
+        {
+            _viewModel?.Announcer.Announce($"The action failed: {exception.Message}", AnnouncementPriority.Assertive);
+        }
+    }
+
+    private void CopyToClipboard(string text, string successMessage)
+    {
+        _ = CopyToClipboardAsync(text, successMessage);
+    }
+
+    private async Task CopyToClipboardAsync(string text, string successMessage)
+    {
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null)
+        {
+            _viewModel?.Announcer.Announce("The clipboard is not available.", AnnouncementPriority.Assertive);
+            return;
+        }
+
+        try
+        {
+            await clipboard.SetTextAsync(text);
+            _viewModel?.Announcer.Announce(successMessage, AnnouncementPriority.Polite);
+        }
+        catch (Exception exception)
+        {
+            _viewModel?.Announcer.Announce($"Could not copy the text: {exception.Message}", AnnouncementPriority.Assertive);
+        }
+    }
+
+    private async Task ShowAbuseReportAsync(Guid agentId, string name)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var request = await new AbuseReportWindow(name).ShowDialog<AbuseReportRequest?>(this);
+        if (request is not null)
+        {
+            await _viewModel.ReportAbuseAsync(agentId, name, request.Category, request.Summary, request.Details);
+        }
+    }
+
     private async void OnCopyTranscriptRequested(object? sender, string text)
     {
         var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
@@ -276,6 +430,8 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape && _viewModel?.SelectedConversation is { } conversation)
         {
             conversation.FilterText = string.Empty;
+            _viewModel.HideTranscriptFind();
+            Composer.Focus();
             e.Handled = true;
         }
     }
@@ -489,6 +645,24 @@ public partial class MainWindow : Window
         _mapWindow = new MapWindow(_viewModel);
         _mapWindow.Closed += (_, _) => _mapWindow = null;
         _mapWindow.Show(this);
+    }
+
+    private void OnObjectsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_objectsWindow is not null)
+        {
+            _objectsWindow.Activate();
+            return;
+        }
+
+        _objectsWindow = new ObjectsWindow(_viewModel);
+        _objectsWindow.Closed += (_, _) => _objectsWindow = null;
+        _objectsWindow.Show(this);
     }
 
     private void OnSearchRequested(object? sender, EventArgs e)

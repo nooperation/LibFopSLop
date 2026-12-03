@@ -350,6 +350,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
+                // The main list keeps only the nearest objects so a region with thousands of prims
+                // cannot flood the UI. The dedicated objects browser reads the full snapshot.
+                var objectCandidates = new List<(WorldObjectSnapshot Entity, double Distance)>();
                 foreach (var entity in observed)
                 {
                     if (currentRegion != 0 && entity.RegionHandle != currentRegion)
@@ -362,6 +365,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
+                    var candidateDistance = DistanceBetween(self, entity.Position);
+                    if (candidateDistance is > 128)
+                    {
+                        continue;
+                    }
+
+                    objectCandidates.Add((entity, candidateDistance ?? double.MaxValue));
+                }
+
+                foreach (var (entity, _) in objectCandidates
+                    .OrderBy(candidate => candidate.Distance)
+                    .Take(300))
+                {
                     seenObjects.Add(entity.Id);
                     var objectName = entity.Properties?.Name ?? entity.Text ?? string.Empty;
                     var description = entity.Properties?.Description ?? string.Empty;
@@ -378,6 +394,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                         _objectMap.Add(entity.Id, radarObject);
                         NearbyObjects.Add(radarObject);
                     }
+
+                    var isGroupOwned = entity.Flags.HasFlag(ObjectFlags.GroupOwned);
+                    var ownerId = isGroupOwned ? Guid.Empty : entity.Properties?.OwnerId ?? Guid.Empty;
+                    var isWorn = entity.AttachmentState is > 0;
+                    var isWornByMe = isWorn && ownerId != Guid.Empty && ownerId == _selfId;
+                    var isClickable = entity.Flags.HasFlag(ObjectFlags.HandlesTouch)
+                        || entity.ClickAction is ObjectClickAction.Touch or ObjectClickAction.Sit
+                            or ObjectClickAction.Buy or ObjectClickAction.Pay or ObjectClickAction.Open
+                            or ObjectClickAction.Play or ObjectClickAction.OpenMedia or ObjectClickAction.Zoom;
+                    var isSittable = entity.ClickAction == ObjectClickAction.Sit
+                        || !string.IsNullOrWhiteSpace(entity.Properties?.SitName);
+                    radarObject.UpdateMetadata(
+                        ownerId,
+                        radarObject.OwnerName,
+                        isGroupOwned,
+                        entity.Flags.HasFlag(ObjectFlags.Scripted),
+                        isClickable,
+                        isSittable,
+                        isWornByMe,
+                        isWorn && !isWornByMe,
+                        entity.Flags.HasFlag(ObjectFlags.OwnedByYou),
+                        entity.Flags.HasFlag(ObjectFlags.TakesMoney));
                 }
 
                 RemoveStale(NearbyAvatars, _avatarMap, seenAvatars);

@@ -60,6 +60,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _openEnrollment;
         private int _enrollmentFee;
         private Bitmap? _groupImage;
+        private Guid _groupImageId;
         private string _groupImageStatus = string.Empty;
 
         public GroupWindowViewModel(MainViewModel owner, Guid groupId, string groupName)
@@ -227,6 +228,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasGroupImage => GroupImage is not null;
         public string GroupImageAlt => $"Group picture of {GroupName}";
+        public Guid GroupImageAssetId => _groupImageId;
 
         public string GroupImageStatus
         {
@@ -268,6 +270,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _enrollmentFee = profile.Settings.EnrollmentFee;
                 JoinCommand.RaiseCanExecuteChanged();
                 GroupImage = null;
+                _groupImageId = profile.Settings.InsigniaId;
                 GroupImageStatus = string.Empty;
                 if (profile.Settings.InsigniaId != Guid.Empty)
                 {

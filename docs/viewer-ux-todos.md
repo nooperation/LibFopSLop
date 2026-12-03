@@ -32,8 +32,8 @@ design, and make the inventory match what Second Life residents expect.
     inventory rows; live-region status text; text alternatives for maps and pictures; focus and
     scrollbar checks in the light theme. Dark/high-contrast surfaces are styled but should still be
     spot-checked with a screen reader on each release.
-12. [x] **Verification.** Paging, map-math, name-formatting, and image-encoding unit tests (78
-    total), full solution build, live GUI checks of login, inventory tree/paging, wear/take-off,
+12. [x] **Verification.** Paging, map-math, name-formatting, image-encoding, and chat-identity unit
+    tests (83 total), full solution build, live GUI checks of login, inventory tree/paging, wear/take-off,
     replace, current outfit, map window, local map, self profile, group pictures, pick editing,
     display-name switching, and chat; `tools/gui-live-smoke.ps1` now checks the inventory tree,
     self profile, and map window.

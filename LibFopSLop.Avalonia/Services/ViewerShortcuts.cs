@@ -12,6 +12,8 @@ namespace LibFopSLop.Avalonia.Services
             new("Ctrl+U", "Select the next conversation with unread messages."),
             new("Ctrl+D", "Disconnect from Second Life."),
             new("Ctrl+Shift+C", "Copy the selected conversation transcript to the clipboard."),
+            new("Ctrl+F", "Show or focus the transcript find box for the selected conversation."),
+            new("Ctrl+Shift+F", "Open the directory search window."),
             new("Ctrl+,", "Open preferences."),
             new("Ctrl+I", "Open the inventory browser."),
             new("Ctrl+M", "Open the world map."),

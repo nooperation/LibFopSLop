@@ -43,11 +43,17 @@
             <Grid ColumnDefinitions="196,*">
               <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasAvatarImage}">
-                  <Image Source="{Binding AvatarImage}"
-                         Width="176"
-                         Height="176"
-                         Stretch="Uniform"
-                         AutomationProperties.Name="{Binding AvatarImageAlt}" />
+                  <Button Classes="imageButton"
+                          Click="OnAvatarImageClick"
+                          ToolTip.Tip="Click to enlarge"
+                          AutomationProperties.Name="{Binding AvatarImageAlt}"
+                          AutomationProperties.HelpText="Opens a larger view of the profile picture.">
+                    <Image Source="{Binding AvatarImage}"
+                           Width="176"
+                           Height="176"
+                           Stretch="Uniform"
+                           AutomationProperties.AccessibilityView="Raw" />
+                  </Button>
                 </Border>
                 <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoAvatarImage}">
                   <TextBlock Text="No profile picture available."
@@ -100,11 +106,17 @@
             <Grid ColumnDefinitions="196,*">
               <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasFirstLifeImage}">
-                  <Image Source="{Binding FirstLifeImage}"
-                         Width="176"
-                         Height="176"
-                         Stretch="Uniform"
-                         AutomationProperties.Name="{Binding FirstLifeImageAlt}" />
+                  <Button Classes="imageButton"
+                          Click="OnFirstLifeImageClick"
+                          ToolTip.Tip="Click to enlarge"
+                          AutomationProperties.Name="{Binding FirstLifeImageAlt}"
+                          AutomationProperties.HelpText="Opens a larger view of the first life picture.">
+                    <Image Source="{Binding FirstLifeImage}"
+                           Width="176"
+                           Height="176"
+                           Stretch="Uniform"
+                           AutomationProperties.AccessibilityView="Raw" />
+                  </Button>
                 </Border>
                 <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoFirstLifeImage}">
                   <TextBlock Text="No first life picture available."
@@ -156,11 +168,17 @@
                            AutomationProperties.HeadingLevel="2" />
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasSelectedGroupImage}"
                         HorizontalAlignment="Left">
-                  <Image Source="{Binding SelectedGroupImage}"
-                         Width="176"
-                         Height="176"
-                         Stretch="Uniform"
-                         AutomationProperties.Name="{Binding SelectedGroupImageAlt}" />
+                  <Button Classes="imageButton"
+                          Click="OnGroupImageClick"
+                          ToolTip.Tip="Click to enlarge"
+                          AutomationProperties.Name="{Binding SelectedGroupImageAlt}"
+                          AutomationProperties.HelpText="Opens a larger view of the group picture.">
+                    <Image Source="{Binding SelectedGroupImage}"
+                           Width="176"
+                           Height="176"
+                           Stretch="Uniform"
+                           AutomationProperties.AccessibilityView="Raw" />
+                  </Button>
                 </Border>
                 <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
                 <TextBlock Text="{Binding GroupStats}" TextWrapping="Wrap" />
@@ -215,11 +233,17 @@
                            AutomationProperties.HeadingLevel="2" />
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasPickSnapshot}"
                         HorizontalAlignment="Left">
-                  <Image Source="{Binding PickSnapshot}"
-                         Width="176"
-                         Height="176"
-                         Stretch="Uniform"
-                         AutomationProperties.Name="{Binding PickSnapshotAlt}" />
+                  <Button Classes="imageButton"
+                          Click="OnPickImageClick"
+                          ToolTip.Tip="Click to enlarge"
+                          AutomationProperties.Name="{Binding PickSnapshotAlt}"
+                          AutomationProperties.HelpText="Opens a larger view of the pick picture.">
+                    <Image Source="{Binding PickSnapshot}"
+                           Width="176"
+                           Height="176"
+                           Stretch="Uniform"
+                           AutomationProperties.AccessibilityView="Raw" />
+                  </Button>
                 </Border>
                 <TextBlock Text="{Binding PickLocation}" TextWrapping="Wrap" />
                 <TextBox Text="{Binding PickDescription}"

@@ -31,6 +31,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     }
 
     public sealed record InventoryEditorRequest(Guid ItemId, string Name, EditorKind Kind, InventorySource Source);
+    public sealed record InventoryPropertiesRequest(string Name, string Details);
 
     /// <summary>
     /// Second Life style inventory: one tree containing folders and their items, lazy folder loading with
@@ -47,10 +48,27 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _status = "Loading inventory…";
         private string _outfitStatus = "Current outfit has not loaded yet.";
         private string _filterText = string.Empty;
+        private int _typeFilterIndex;
         private string _errorMessage = string.Empty;
         private string _itemDetails = string.Empty;
         private bool _isBusy;
         private bool _isOutfitBusy;
+
+        public IReadOnlyList<string> TypeFilters { get; } =
+        [
+            "All types",
+            "Folders",
+            "Objects",
+            "Clothing and body parts",
+            "Notecards",
+            "Scripts",
+            "Gestures",
+            "Animations",
+            "Sounds",
+            "Textures",
+            "Landmarks",
+            "Other items",
+        ];
 
         public InventoryViewModel(MainViewModel owner)
         {
@@ -73,6 +91,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             CopySelectedCommand = new AsyncRelayCommand(CopySelectedAsync, CanMoveSelected, ReportError);
             OfferSelectedCommand = new AsyncRelayCommand(OfferSelectedAsync, () => SelectedNode is { IsItem: true, Source: InventorySource.Personal }, ReportError);
             LoadMoreSelectedCommand = new AsyncRelayCommand(LoadMoreSelectedAsync, () => SelectedNode is { IsLoadMore: true }, ReportError);
+            PropertiesSelectedCommand = new AsyncRelayCommand(PropertiesSelectedAsync, () => SelectedNode is { IsItem: true }, ReportError);
+            ExpandLoadedCommand = new RelayCommand(ExpandLoaded);
+            CollapseAllCommand = new RelayCommand(CollapseAll);
             WearFolderReplaceCommand = new AsyncRelayCommand(WearFolderReplaceAsync, () => IsSelectedSavedOutfit, ReportError);
             WearFolderAddCommand = new AsyncRelayCommand(WearFolderAddAsync, () => IsSelectedSavedOutfit, ReportError);
             RefreshOutfitCommand = new AsyncRelayCommand(RefreshOutfitAsync, () => _owner.IsConnected && !IsOutfitBusy, ReportError);
@@ -176,11 +197,42 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public bool HasFilter => FilterText.Trim().Length > 0;
+        public int TypeFilterIndex
+        {
+            get => _typeFilterIndex;
+            set
+            {
+                if (SetProperty(ref _typeFilterIndex, Math.Clamp(value, 0, TypeFilters.Count - 1)))
+                {
+                    ApplyFilter();
+                    OnPropertyChanged(nameof(HasFilter));
+                    OnPropertyChanged(nameof(FilterStatus));
+                }
+            }
+        }
 
-        public string FilterStatus => HasFilter
-            ? "Filtering loaded folders and items. Expand folders to load more items."
-            : string.Empty;
+        public bool HasFilter => FilterText.Trim().Length > 0 || TypeFilterIndex > 0;
+
+        public string FilterStatus
+        {
+            get
+            {
+                var text = FilterText.Trim();
+                if (text.Length > 0 && TypeFilterIndex > 0)
+                {
+                    return $"Filtering loaded items by \"{text}\" and {TypeFilters[TypeFilterIndex]}. Empty loaded folders are hidden.";
+                }
+
+                if (text.Length > 0)
+                {
+                    return $"Filtering loaded items by \"{text}\". Empty loaded folders are hidden.";
+                }
+
+                return TypeFilterIndex > 0
+                    ? $"Showing {TypeFilters[TypeFilterIndex]}. Empty loaded folders are hidden. Expand folders to load more items."
+                    : string.Empty;
+            }
+        }
 
         public string ErrorMessage
         {
@@ -256,6 +308,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand CopySelectedCommand { get; }
         public AsyncRelayCommand OfferSelectedCommand { get; }
         public AsyncRelayCommand LoadMoreSelectedCommand { get; }
+        public AsyncRelayCommand PropertiesSelectedCommand { get; }
+        public RelayCommand ExpandLoadedCommand { get; }
+        public RelayCommand CollapseAllCommand { get; }
         public AsyncRelayCommand WearFolderReplaceCommand { get; }
         public AsyncRelayCommand WearFolderAddCommand { get; }
         public AsyncRelayCommand RefreshOutfitCommand { get; }
@@ -267,6 +322,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Func<string, Task<AttachmentPoint?>>? PromptAttachmentAsync { get; set; }
         public Func<IReadOnlyList<InventoryTreeNodeViewModel>, Task<InventoryTreeNodeViewModel?>>? PickFolderAsync { get; set; }
         public event EventHandler<InventoryEditorRequest>? OpenEditorRequested;
+        public event EventHandler<InventoryPropertiesRequest>? ItemPropertiesRequested;
 
         public async Task InitializeAsync()
         {
@@ -884,7 +940,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task ShowItemDetailsAsync(InventoryTreeNodeViewModel node)
+        private async Task PropertiesSelectedAsync()
+        {
+            if (SelectedNode is { IsItem: true } node)
+            {
+                await ShowItemDetailsAsync(node, showDialog: true).ConfigureAwait(true);
+            }
+        }
+
+        private async Task ShowItemDetailsAsync(InventoryTreeNodeViewModel node, bool showDialog = false)
         {
             if (_owner.Client is not { } client)
             {
@@ -896,7 +960,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var details = await client.Inventory.FetchItemDetailsAsync(node.TargetId, node.Source, _owner.SessionToken).ConfigureAwait(true);
                 ItemDetails = FormatDetails(details);
                 Status = $"Details for {node.Name}.";
-                _owner.Announcer.Announce(ItemDetails, AnnouncementPriority.Polite);
+                if (showDialog == true)
+                {
+                    ItemPropertiesRequested?.Invoke(this, new InventoryPropertiesRequest(node.Name, ItemDetails));
+                }
+                else
+                {
+                    _owner.Announcer.Announce(ItemDetails, AnnouncementPriority.Polite);
+                }
             }
             catch (Exception exception)
             {
@@ -1286,48 +1357,121 @@ namespace LibFopSLop.Avalonia.ViewModels
             var filter = FilterText.Trim();
             foreach (var root in Roots)
             {
-                FilterNode(root, filter, showAll: false);
+                FilterNode(root, filter);
             }
         }
 
-        private static bool FilterNode(InventoryTreeNodeViewModel node, string filter, bool showAll)
+        private bool FilterNode(InventoryTreeNodeViewModel node, string filter)
         {
-            if (filter.Length == 0)
-            {
-                node.IsVisible = true;
-                foreach (var child in node.Children)
-                {
-                    FilterNode(child, filter, showAll: false);
-                }
-
-                return true;
-            }
-
+            var unfiltered = filter.Length == 0 && TypeFilterIndex == 0;
             if (node.IsLoadMore == true)
             {
-                node.IsVisible = false;
-                return false;
+                node.IsVisible = unfiltered;
+                return node.IsVisible;
             }
 
-            var selfMatch = node.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
-                || node.Description.Contains(filter, StringComparison.CurrentCultureIgnoreCase);
+            var selfTextMatch = filter.Length > 0
+                && (node.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                    || node.Description.Contains(filter, StringComparison.CurrentCultureIgnoreCase));
             if (node.IsItem == true)
             {
-                node.IsVisible = showAll || selfMatch;
+                node.IsVisible = (filter.Length == 0 || selfTextMatch) && MatchesTypeFilter(node);
                 return node.IsVisible;
             }
 
             var anyChildVisible = false;
             foreach (var child in node.Children.ToArray())
             {
-                if (FilterNode(child, filter, showAll || selfMatch) == true)
+                if (FilterNode(child, filter))
                 {
                     anyChildVisible = true;
                 }
             }
 
-            node.IsVisible = showAll || selfMatch || anyChildVisible;
+            var matchingEmptyFolder = selfTextMatch && TypeFilterIndex == 0;
+            var folderTypeSelected = TypeFilterIndex == 1 && (filter.Length == 0 || selfTextMatch);
+            // A folder whose contents have not loaded cannot be proven empty. Keep it reachable so the
+            // user can expand it and let the type filter inspect the items.
+            var unloadedForTypeFilter = TypeFilterIndex > 0 && node.IsLoaded == false;
+            node.IsVisible = unfiltered || anyChildVisible || matchingEmptyFolder || folderTypeSelected || unloadedForTypeFilter;
             return node.IsVisible;
+        }
+
+        private bool MatchesTypeFilter(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsItem == false)
+            {
+                return TypeFilterIndex == 1;
+            }
+
+            var asset = node.Item?.AssetType;
+            var inventory = node.Item?.InventoryType;
+            return TypeFilterIndex switch
+            {
+                0 => true,
+                1 => false,
+                2 => node.IsObject,
+                3 => asset is 5 or 13 or 18 || inventory is 5 or 13 or 18,
+                4 => node.IsNotecard,
+                5 => node.IsScript,
+                6 => node.IsGesture,
+                7 => node.IsAnimation,
+                8 => node.IsSound,
+                9 => node.IsTexture,
+                10 => node.IsLandmark,
+                11 => !node.IsObject
+                    && !node.IsNotecard
+                    && !node.IsScript
+                    && !node.IsGesture
+                    && !node.IsAnimation
+                    && !node.IsSound
+                    && !node.IsTexture
+                    && !node.IsLandmark
+                    && !(asset is 5 or 13 or 18 || inventory is 5 or 13 or 18),
+                _ => true,
+            };
+        }
+
+        private void ExpandLoaded()
+        {
+            foreach (var root in Roots)
+            {
+                ExpandLoaded(root);
+            }
+        }
+
+        private static void ExpandLoaded(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsFolder && node.IsLoaded)
+            {
+                node.IsExpanded = true;
+            }
+
+            foreach (var child in node.Children.ToArray())
+            {
+                ExpandLoaded(child);
+            }
+        }
+
+        private void CollapseAll()
+        {
+            foreach (var root in Roots)
+            {
+                CollapseAll(root);
+            }
+        }
+
+        private static void CollapseAll(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsFolder)
+            {
+                node.IsExpanded = false;
+            }
+
+            foreach (var child in node.Children.ToArray())
+            {
+                CollapseAll(child);
+            }
         }
 
         private async Task TakeOffOutfitAsync()
@@ -1410,6 +1554,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CopySelectedCommand.RaiseCanExecuteChanged();
             OfferSelectedCommand.RaiseCanExecuteChanged();
             LoadMoreSelectedCommand.RaiseCanExecuteChanged();
+            PropertiesSelectedCommand.RaiseCanExecuteChanged();
             WearFolderReplaceCommand.RaiseCanExecuteChanged();
             WearFolderAddCommand.RaiseCanExecuteChanged();
             ReplaceOutfitCommand.RaiseCanExecuteChanged();

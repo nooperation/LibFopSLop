@@ -42,6 +42,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _statusDetail = "Ready to sign in.";
         private int? _balance;
         private bool _isWindowActive = true;
+        private bool _isTranscriptFindVisible;
         private bool _disposed;
         private LastLocation? _lastLocation;
         private DateTimeOffset _lastParcelRefresh = DateTimeOffset.MinValue;
@@ -71,6 +72,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             DisconnectCommand = new AsyncRelayCommand(DisconnectAsync, () => State == SessionState.Connected, ReportError);
             NextUnreadCommand = new RelayCommand(SelectNextUnread, () => Conversations.Any(conversation => conversation.HasUnread));
             FocusComposerCommand = new RelayCommand(() => FocusComposerRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowTranscriptFindCommand = new RelayCommand(ShowTranscriptFind);
             ShowShortcutsCommand = new RelayCommand(() => ShortcutsRequested?.Invoke(this, EventArgs.Empty));
             ShowPreferencesCommand = new RelayCommand(() => PreferencesRequested?.Invoke(this, EventArgs.Empty));
             ShowAboutCommand = new RelayCommand(() => AboutRequested?.Invoke(this, EventArgs.Empty));
@@ -78,6 +80,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CloseConversationCommand = new RelayCommand(CloseSelectedConversation, () => SelectedConversation is { Kind: not ConversationKind.Nearby });
             ShowInventoryCommand = new RelayCommand(() => InventoryRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowMapCommand = new RelayCommand(() => MapRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowObjectsCommand = new RelayCommand(() => ObjectsRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowSelfProfileCommand = new RelayCommand(() => RequestResidentProfile(SelfId, SelfLegacyName), () => State == SessionState.Connected);
             ShowSearchCommand = new RelayCommand(() => SearchRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowUploadCommand = new RelayCommand(() => UploadRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
@@ -119,6 +122,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand DisconnectCommand { get; }
         public RelayCommand NextUnreadCommand { get; }
         public RelayCommand FocusComposerCommand { get; }
+        public RelayCommand ShowTranscriptFindCommand { get; }
         public RelayCommand ShowShortcutsCommand { get; }
         public RelayCommand ShowPreferencesCommand { get; }
         public RelayCommand ShowAboutCommand { get; }
@@ -126,6 +130,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand CloseConversationCommand { get; }
         public RelayCommand ShowInventoryCommand { get; }
         public RelayCommand ShowMapCommand { get; }
+        public RelayCommand ShowObjectsCommand { get; }
         public RelayCommand ShowSelfProfileCommand { get; }
         public RelayCommand ShowSearchCommand { get; }
         public RelayCommand ShowUploadCommand { get; }
@@ -134,8 +139,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand ExitCommand { get; }
 
         public event EventHandler? FocusComposerRequested;
+        public event EventHandler? TranscriptFindRequested;
         public event EventHandler? InventoryRequested;
         public event EventHandler? MapRequested;
+        public event EventHandler? ObjectsRequested;
         public event EventHandler? SearchRequested;
         public event EventHandler? UploadRequested;
         public event EventHandler? AddFriendRequested;
@@ -175,6 +182,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsDisconnecting => State == SessionState.Disconnecting;
         public bool ShowLogin => State == SessionState.Disconnected;
         public bool ShowMain => State != SessionState.Disconnected;
+
+        public bool IsTranscriptFindVisible
+        {
+            get => _isTranscriptFindVisible;
+            private set => SetProperty(ref _isTranscriptFindVisible, value);
+        }
+
+        private void ShowTranscriptFind()
+        {
+            IsTranscriptFindVisible = true;
+            TranscriptFindRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        public void HideTranscriptFind()
+        {
+            IsTranscriptFindVisible = false;
+        }
 
         public bool IsWindowActive
         {
@@ -810,6 +834,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CloseConversationCommand.RaiseCanExecuteChanged();
             ShowInventoryCommand.RaiseCanExecuteChanged();
             ShowMapCommand.RaiseCanExecuteChanged();
+            ShowObjectsCommand.RaiseCanExecuteChanged();
             ShowSelfProfileCommand.RaiseCanExecuteChanged();
             ShowSearchCommand.RaiseCanExecuteChanged();
             ShowUploadCommand.RaiseCanExecuteChanged();

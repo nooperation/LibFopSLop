@@ -27,7 +27,8 @@
     <KeyBinding Gesture="Ctrl+I" Command="{Binding ShowInventoryCommand}" />
     <KeyBinding Gesture="Ctrl+M" Command="{Binding ShowMapCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+P" Command="{Binding ShowSelfProfileCommand}" />
-    <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowSearchCommand}" />
+    <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowTranscriptFindCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+F" Command="{Binding ShowSearchCommand}" />
     <KeyBinding Gesture="F1" Command="{Binding ShowShortcutsCommand}" />
   </Window.KeyBindings>
 
@@ -45,9 +46,11 @@
         <MenuItem Header="_Next unread conversation" Command="{Binding NextUnreadCommand}" InputGesture="Ctrl+U" />
         <MenuItem Header="Copy _transcript" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
         <MenuItem Header="_Inventory browser" Command="{Binding ShowInventoryCommand}" InputGesture="Ctrl+I" />
+        <MenuItem Header="Nearby _objects" Command="{Binding ShowObjectsCommand}" />
         <MenuItem Header="_Map" Command="{Binding ShowMapCommand}" InputGesture="Ctrl+M" />
         <MenuItem Header="My _profile" Command="{Binding ShowSelfProfileCommand}" InputGesture="Ctrl+Shift+P" />
-        <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+F" />
+        <MenuItem Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
+        <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
         <Separator />
         <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
@@ -229,27 +232,7 @@
                     </WrapPanel>
                   </StackPanel>
                   <Separator />
-                  <TextBlock Text="Movement" Classes="subheading" />
-                  <TextBlock Text="{Binding MovementModeText}" Classes="muted" />
-                  <WrapPanel Orientation="Horizontal">
-                    <Button Classes="compact" Content="Forward" Command="{Binding MoveForwardCommand}" Margin="0,0,6,6"
-                            AutomationProperties.Name="Step forward" />
-                    <Button Classes="compact" Content="Back" Command="{Binding MoveBackwardCommand}" Margin="0,0,6,6"
-                            AutomationProperties.Name="Step backward" />
-                    <Button Classes="compact" Content="Left" Command="{Binding MoveLeftCommand}" Margin="0,0,6,6"
-                            AutomationProperties.Name="Step left" />
-                    <Button Classes="compact" Content="Right" Command="{Binding MoveRightCommand}" Margin="0,0,6,6"
-                            AutomationProperties.Name="Step right" />
-                    <Button Classes="compact" Content="Turn left" Command="{Binding TurnLeftCommand}" Margin="0,0,6,6" />
-                    <Button Classes="compact" Content="Turn right" Command="{Binding TurnRightCommand}" Margin="0,0,6,6" />
-                    <Button Classes="compact" Content="Jump" Command="{Binding JumpCommand}" Margin="0,0,6,6" />
-                    <Button Classes="compact" Content="Fly / stop flying" Command="{Binding FlyCommand}" Margin="0,0,6,6" />
-                    <Button Classes="compact" Content="Run / walk" Command="{Binding RunCommand}" Margin="0,0,6,6" />
-                    <Button Classes="compact" Content="Stand" Command="{Binding StandCommand}" Margin="0,0,6,6" />
-                    <Button Classes="compact" Content="Sit on ground" Command="{Binding SitGroundCommand}" Margin="0,0,6,6" />
-                  </WrapPanel>
-                  <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
-                             AutomationProperties.LiveSetting="Polite" />
+                  <TextBlock Text="Movement controls are in the nearby panel." Classes="muted" TextWrapping="Wrap" />
 
                   <TextBlock Text="Local teleport (current region)" Classes="subheading" />
                   <WrapPanel Orientation="Horizontal">
@@ -311,15 +294,20 @@
               <StackPanel Spacing="4">
                 <TextBlock Text="{Binding ConversationHeader}" Classes="heading" AutomationProperties.HeadingLevel="2" />
                 <TextBlock Text="{Binding UnreadSummary}" Classes="muted" FontSize="12" />
-                <TextBox Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
+                <TextBox x:Name="TranscriptFindBox"
+                         Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
+                         IsVisible="{Binding IsTranscriptFindVisible}"
                          PlaceholderText="Find in transcript (Escape clears)"
                          FontSize="12"
                          Margin="0,2,0,0"
                          AutomationProperties.Name="Find in transcript"
-                         AutomationProperties.HelpText="Filters the visible messages in the selected conversation. Escape clears the filter."
+                         AutomationProperties.HelpText="Filters the visible messages in the selected conversation. Escape clears the filter and closes the find box."
                          KeyDown="OnTranscriptFilterKeyDown" />
               </StackPanel>
               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button Classes="compact" Content="Find" Command="{Binding ShowTranscriptFindCommand}"
+                        AutomationProperties.Name="Find in transcript"
+                        AutomationProperties.HelpText="Shows the transcript find box. Press Control F." />
                 <Button Classes="compact" Content="Next unread" Command="{Binding NextUnreadCommand}" />
                 <Button Classes="compact" Content="Close tab" Command="{Binding CloseConversationCommand}" />
               </StackPanel>
@@ -366,9 +354,43 @@
                                 CornerRadius="4"
                                 Padding="8,4"
                                 Margin="4,1,4,1">
-                          <TextBlock Text="{Binding DisplayText}"
-                                     Classes="chatText"
-                                     AutomationProperties.Name="{Binding AccessibleText}" />
+                          <StackPanel Spacing="2">
+                            <StackPanel Orientation="Horizontal">
+                              <TextBlock Text="{Binding TimestampText}"
+                                         Classes="muted"
+                                         FontSize="12"
+                                         Margin="0,0,4,0"
+                                         VerticalAlignment="Center"
+                                         AutomationProperties.AccessibilityView="Raw" />
+                              <TextBlock Text="{Binding ContextPrefix}"
+                                         Classes="muted"
+                                         FontSize="12"
+                                         Margin="0,0,4,0"
+                                         VerticalAlignment="Center"
+                                         AutomationProperties.AccessibilityView="Raw" />
+                              <Button Classes="chatSender"
+                                      Content="{Binding SenderLabel}"
+                                      IsVisible="{Binding IsSenderInteractive}"
+                                      Click="OnChatSenderClick"
+                                      ContextRequested="OnChatSenderContextRequested"
+                                      ToolTip.Tip="Open profile. Right-click for more actions."
+                                      AutomationProperties.Name="{Binding SenderActionName}"
+                                      AutomationProperties.HelpText="Activates the profile. Right-click or press Shift F10 for sender actions." />
+                              <TextBlock Text="{Binding SenderLabel}"
+                                         FontWeight="SemiBold"
+                                         VerticalAlignment="Center"
+                                         IsVisible="{Binding !IsSenderInteractive}"
+                                         AutomationProperties.AccessibilityView="Raw" />
+                              <TextBlock Text="{Binding SenderSuffix}"
+                                         FontWeight="SemiBold"
+                                         VerticalAlignment="Center"
+                                         AutomationProperties.AccessibilityView="Raw" />
+                            </StackPanel>
+                            <SelectableTextBlock Text="{Binding MessageText}"
+                                                 Classes="chatText"
+                                                 TextWrapping="Wrap"
+                                                 AutomationProperties.Name="{Binding AccessibleText}" />
+                          </StackPanel>
                         </Border>
                       </DataTemplate>
                     </ListBox.ItemTemplate>
@@ -425,9 +447,9 @@
               <TextBlock Text="Nearby people" Classes="heading" AutomationProperties.HeadingLevel="2" />
               <TextBlock Text="{Binding NearbySummary}" Classes="muted" TextWrapping="Wrap" />
               <TextBox Text="{Binding NearbyFilter, Mode=TwoWay}"
-                       PlaceholderText="Filter nearby people and objects"
+                       PlaceholderText="Filter nearby people"
                        AutomationProperties.Name="Filter nearby people"
-                       AutomationProperties.HelpText="Shows only people and objects whose names or descriptions contain this text." />
+                       AutomationProperties.HelpText="Shows only people whose names contain this text." />
             </StackPanel>
 
             <Expander DockPanel.Dock="Top"
@@ -463,32 +485,38 @@
             </Expander>
 
             <Expander DockPanel.Dock="Bottom"
-                      Header="Nearby objects"
+                      Header="Movement"
                       IsExpanded="False"
                       Margin="0,8,0,0"
-                      AutomationProperties.Name="Nearby objects">
-              <ListBox ItemsSource="{Binding FilteredNearbyObjects}"
-                       Classes="roster"
-                       Height="220"
-                       AutomationProperties.Name="Nearby objects"
-                       AutomationProperties.HelpText="Objects observed in this region. Select one and use Details or Sit.">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:RadarObjectViewModel">
-                    <Grid ColumnDefinitions="*,Auto">
-                      <StackPanel Spacing="1" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" />
-                      </StackPanel>
-                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                        <Button Classes="compact" Content="Details" Command="{Binding DetailsCommand}"
-                                AutomationProperties.Name="{Binding DisplayName, StringFormat='Details for {0}'}" />
-                        <Button Classes="compact" Content="Sit" Command="{Binding SitCommand}"
-                                AutomationProperties.Name="{Binding DisplayName, StringFormat='Sit on {0}'}" />
-                      </StackPanel>
-                    </Grid>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+                      AutomationProperties.Name="Movement controls">
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding MovementModeText}" Classes="muted" TextWrapping="Wrap" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="compact" Content="Forward" Command="{Binding MoveForwardCommand}" Margin="0,0,4,4"
+                          AutomationProperties.Name="Step forward" />
+                  <Button Classes="compact" Content="Back" Command="{Binding MoveBackwardCommand}" Margin="0,0,4,4"
+                          AutomationProperties.Name="Step backward" />
+                  <Button Classes="compact" Content="Left" Command="{Binding MoveLeftCommand}" Margin="0,0,4,4"
+                          AutomationProperties.Name="Step left" />
+                  <Button Classes="compact" Content="Right" Command="{Binding MoveRightCommand}" Margin="0,0,4,4"
+                          AutomationProperties.Name="Step right" />
+                  <Button Classes="compact" Content="Turn left" Command="{Binding TurnLeftCommand}" Margin="0,0,4,4" />
+                  <Button Classes="compact" Content="Turn right" Command="{Binding TurnRightCommand}" Margin="0,0,4,4" />
+                  <Button Classes="compact" Content="Jump" Command="{Binding JumpCommand}" Margin="0,0,4,4" />
+                  <Button Classes="compact" Content="Fly" Command="{Binding FlyCommand}" Margin="0,0,4,4" />
+                  <Button Classes="compact" Content="Run" Command="{Binding RunCommand}" Margin="0,0,4,4" />
+                  <Button Classes="compact" Content="Stand" Command="{Binding StandCommand}" Margin="0,0,4,4" />
+                  <Button Classes="compact" Content="Sit" Command="{Binding SitGroundCommand}" Margin="0,0,4,4"
+                          AutomationProperties.Name="Sit on the ground" />
+                </WrapPanel>
+                <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" />
+                <Button Classes="compact" Content="Browse nearby objects…"
+                        Command="{Binding ShowObjectsCommand}"
+                        HorizontalAlignment="Stretch"
+                        AutomationProperties.Name="Browse nearby objects"
+                        AutomationProperties.HelpText="Opens a filterable browser for every object in the region." />
+              </StackPanel>
             </Expander>
 
             <ListBox ItemsSource="{Binding FilteredNearbyAvatars}"

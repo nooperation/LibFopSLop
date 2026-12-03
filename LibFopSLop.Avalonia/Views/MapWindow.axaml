@@ -73,7 +73,9 @@
                               ShowLabels="True"
                               IsInteractive="True"
                               RegionClicked="OnRegionClicked"
-                              AutomationProperties.Name="Interactive world map. Drag to pan, use the wheel to zoom, and click to choose a destination." />
+                              RegionDoubleTapped="OnRegionDoubleTapped"
+                              AutomationProperties.Name="Interactive world map. Drag to pan, use the wheel to zoom, and click to choose a destination."
+                              AutomationProperties.HelpText="Click to choose a destination, or double-click to teleport there." />
       </Border>
 
       <Border Grid.Column="1" Classes="panel" Margin="10,0,0,0">

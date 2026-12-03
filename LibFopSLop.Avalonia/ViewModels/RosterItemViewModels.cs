@@ -425,7 +425,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _description;
         private string _positionText = string.Empty;
         private double? _distance;
-        private string _ownerText = string.Empty;
+        private Guid _ownerId;
+        private string _ownerName = string.Empty;
+        private bool _isGroupOwned;
+        private bool _isScripted;
+        private bool _isClickable;
+        private bool _isSittable;
+        private bool _isWornByMe;
+        private bool _isWornByOther;
+        private bool _isOwnedByMe;
+        private bool _takesMoney;
 
         public RadarObjectViewModel(MainViewModel owner, Guid objectId, uint localId, string name, string description)
         {
@@ -439,6 +448,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             PayCommand = new RelayCommand(() => _owner.RequestPayAsync(ObjectId, Name, isObject: true));
             TakeCommand = new AsyncRelayCommand(() => _owner.TakeObjectAsync(this));
             DetailsCommand = new RelayCommand(() => _owner.ShowObjectDetails(this));
+            OwnerProfileCommand = new RelayCommand(
+                () =>
+                {
+                    if (OwnerId != Guid.Empty)
+                    {
+                        _owner.RequestResidentProfile(OwnerId, OwnerName);
+                    }
+                },
+                () => OwnerId != Guid.Empty);
         }
 
         public Guid ObjectId { get; }
@@ -460,10 +478,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Description
         {
             get => _description;
-            private set => SetProperty(ref _description, value);
+            private set
+            {
+                if (SetProperty(ref _description, value))
+                {
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
         }
 
-        public string DisplayName => Name.Length == 0 ? "Unnamed object" : Name;
+        public string DisplayName => Name.Length == 0 ? $"Unnamed object #{LocalId}" : Name;
 
         public string PositionText
         {
@@ -485,11 +509,178 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string DistanceText => Distance is { } distance ? $"{distance:0} m" : string.Empty;
+        public string DistanceDetail => Distance is { } distance ? $"{distance:0} meters away" : "distance unknown";
+
+        public Guid OwnerId
+        {
+            get => _ownerId;
+            private set
+            {
+                if (SetProperty(ref _ownerId, value))
+                {
+                    OnPropertyChanged(nameof(HasOwner));
+                    OnPropertyChanged(nameof(OwnerText));
+                    OwnerProfileCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string OwnerName
+        {
+            get => _ownerName;
+            private set
+            {
+                if (SetProperty(ref _ownerName, value))
+                {
+                    OnPropertyChanged(nameof(OwnerText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool HasOwner => OwnerId != Guid.Empty;
 
         public string OwnerText
         {
-            get => _ownerText;
-            private set => SetProperty(ref _ownerText, value);
+            get
+            {
+                if (_isGroupOwned)
+                {
+                    return "Owner: group-owned";
+                }
+
+                if (OwnerId == Guid.Empty)
+                {
+                    return "Owner unknown";
+                }
+
+                return OwnerName.Length == 0 ? "Owner: resolving…" : $"Owner: {OwnerName}";
+            }
+        }
+
+        public bool IsScripted
+        {
+            get => _isScripted;
+            private set
+            {
+                if (SetProperty(ref _isScripted, value))
+                {
+                    OnPropertyChanged(nameof(TagsText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool IsClickable
+        {
+            get => _isClickable;
+            private set
+            {
+                if (SetProperty(ref _isClickable, value))
+                {
+                    OnPropertyChanged(nameof(TagsText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool IsSittable
+        {
+            get => _isSittable;
+            private set
+            {
+                if (SetProperty(ref _isSittable, value))
+                {
+                    OnPropertyChanged(nameof(TagsText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool IsWornByMe
+        {
+            get => _isWornByMe;
+            private set
+            {
+                if (SetProperty(ref _isWornByMe, value))
+                {
+                    OnPropertyChanged(nameof(TagsText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool IsWornByOther
+        {
+            get => _isWornByOther;
+            private set
+            {
+                if (SetProperty(ref _isWornByOther, value))
+                {
+                    OnPropertyChanged(nameof(TagsText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool IsOwnedByMe
+        {
+            get => _isOwnedByMe;
+            private set => SetProperty(ref _isOwnedByMe, value);
+        }
+
+        public bool TakesMoney
+        {
+            get => _takesMoney;
+            private set => SetProperty(ref _takesMoney, value);
+        }
+
+        public string TagsText
+        {
+            get
+            {
+                var tags = new List<string>();
+                if (IsScripted)
+                {
+                    tags.Add("scripted");
+                }
+
+                if (IsClickable)
+                {
+                    tags.Add("clickable");
+                }
+
+                if (IsSittable)
+                {
+                    tags.Add("sittable");
+                }
+
+                if (IsWornByMe)
+                {
+                    tags.Add("worn by you");
+                }
+                else if (IsWornByOther)
+                {
+                    tags.Add("worn by another resident");
+                }
+
+                if (IsOwnedByMe)
+                {
+                    tags.Add("owned by you");
+                }
+
+                if (_isGroupOwned)
+                {
+                    tags.Add("group-owned");
+                }
+
+                if (TakesMoney)
+                {
+                    tags.Add("takes money");
+                }
+
+                return tags.Count == 0 ? "No interaction tags" : string.Join(" · ", tags);
+            }
         }
 
         public string AccessibleName
@@ -498,7 +689,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var description = Description.Length == 0 ? string.Empty : $", {Description}";
                 var distance = Distance is { } d ? $", {d:0} meters away" : string.Empty;
-                return $"{DisplayName}{description}{distance}";
+                return $"{DisplayName}{description}{distance}, {OwnerText}, {TagsText}";
             }
         }
 
@@ -507,6 +698,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand PayCommand { get; }
         public AsyncRelayCommand TakeCommand { get; }
         public RelayCommand DetailsCommand { get; }
+        public RelayCommand OwnerProfileCommand { get; }
 
         public void Update(string name, string description, string positionText, double? distance, string ownerText)
         {
@@ -514,7 +706,38 @@ namespace LibFopSLop.Avalonia.ViewModels
             Description = description;
             PositionText = positionText;
             Distance = distance;
-            OwnerText = ownerText;
+        }
+
+        public void UpdateMetadata(
+            Guid ownerId,
+            string ownerName,
+            bool isGroupOwned,
+            bool isScripted,
+            bool isClickable,
+            bool isSittable,
+            bool isWornByMe,
+            bool isWornByOther,
+            bool isOwnedByMe,
+            bool takesMoney)
+        {
+            _isGroupOwned = isGroupOwned;
+            OwnerId = ownerId;
+            OwnerName = ownerName;
+            IsScripted = isScripted;
+            IsClickable = isClickable;
+            IsSittable = isSittable;
+            IsWornByMe = isWornByMe;
+            IsWornByOther = isWornByOther;
+            IsOwnedByMe = isOwnedByMe;
+            TakesMoney = takesMoney;
+            OnPropertyChanged(nameof(OwnerText));
+            OnPropertyChanged(nameof(TagsText));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+
+        public void UpdateOwnerName(string ownerName)
+        {
+            OwnerName = ownerName;
         }
     }
 }

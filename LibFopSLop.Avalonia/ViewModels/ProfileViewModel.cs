@@ -74,6 +74,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private ProfileGroupItemViewModel? _selectedGroup;
         private Bitmap? _selectedGroupImage;
+        private Guid _selectedGroupImageId;
         private string _groupCharter = string.Empty;
         private string _groupStats = string.Empty;
         private string _groupMembership = string.Empty;
@@ -282,6 +283,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool HasNoFirstLifeImage => FirstLifeImage is null;
         public string AvatarImageAlt => $"Profile picture of {DisplayName}";
         public string FirstLifeImageAlt => $"First life picture of {DisplayName}";
+        public Guid AvatarImageAssetId => _avatarImageId;
+        public Guid FirstLifeImageAssetId => _firstLifeImageId;
+        public Guid SelectedGroupImageAssetId => _selectedGroupImageId;
+        public Guid PickSnapshotAssetId => _selectedPickData?.SnapshotId ?? Guid.Empty;
 
         public string ImageStatus
         {
@@ -640,6 +645,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             SelectedGroupImage = null;
+            _selectedGroupImageId = Guid.Empty;
             GroupImageStatus = string.Empty;
             GroupCharter = "Loading group information…";
             GroupStats = string.Empty;
@@ -660,6 +666,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var profile = await client.Groups.GetProfileAsync(group.GroupId, token).ConfigureAwait(true);
                 var insigniaId = group.InsigniaId != Guid.Empty ? group.InsigniaId : profile.Settings.InsigniaId;
+                _selectedGroupImageId = insigniaId;
                 if (insigniaId != Guid.Empty)
                 {
                     SelectedGroupImage = await _owner.Textures.GetTextureAsync(client, insigniaId, token).ConfigureAwait(true);

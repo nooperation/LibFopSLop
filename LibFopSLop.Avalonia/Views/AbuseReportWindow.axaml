@@ -1,0 +1,41 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.AbuseReportWindow"
+        Title="Report abuse"
+        Width="560"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Report abuse">
+  <StackPanel Margin="24" Spacing="12">
+    <TextBlock Text="Report abuse" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="TargetText" TextWrapping="Wrap" FontWeight="SemiBold" />
+    <TextBlock Text="Category" FontWeight="SemiBold" />
+    <ComboBox x:Name="CategoryBox" HorizontalAlignment="Stretch"
+              AutomationProperties.Name="Abuse category"
+              AutomationProperties.HelpText="Choose the category that best describes the problem." />
+    <TextBlock Text="Summary" FontWeight="SemiBold" />
+    <TextBox x:Name="SummaryBox"
+             MaxLength="500"
+             AutomationProperties.Name="Report summary"
+             AutomationProperties.HelpText="A short description of the problem. This field is required." />
+    <TextBlock Text="Details" FontWeight="SemiBold" />
+    <TextBox x:Name="DetailsBox"
+             AcceptsReturn="True"
+             TextWrapping="Wrap"
+             MinHeight="90"
+             MaxHeight="180"
+             AutomationProperties.Name="Report details"
+             AutomationProperties.HelpText="What happened, when it happened, and anything else that would help." />
+    <TextBlock Text="Reports are sent to Linden Lab. Only file a report for behaviour that breaks the Terms of Service or Community Standards."
+               Classes="warning"
+               TextWrapping="Wrap" />
+    <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Assertive" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button Content="Submit report" IsDefault="True" Click="OnSubmitClick" MinWidth="120" />
+    </StackPanel>
+  </StackPanel>
+</Window>

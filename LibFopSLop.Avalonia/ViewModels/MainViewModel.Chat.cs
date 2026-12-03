@@ -10,6 +10,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private DateTimeOffset _typingStopAt = DateTimeOffset.MinValue;
         private bool _typingSent;
         private ConversationViewModel? _typingConversation;
+        private readonly Dictionary<Guid, string> _conferenceTitles = new();
 
         private async Task SendCurrentAsync()
         {
@@ -88,7 +89,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void AddMessageTo(
+        private ChatMessage AddMessageTo(
             ConversationViewModel conversation,
             string senderName,
             Guid senderId,
@@ -96,7 +97,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             ChatMessageKind kind,
             bool markUnread,
             bool isOwn,
-            bool updateTitleFromSender = false)
+            bool updateTitleFromSender = false,
+            ChatSenderKind senderKind = ChatSenderKind.Agent,
+            Guid ownerId = default)
         {
             var message = ChatMessage.Create(
                 DateTimeOffset.Now,
@@ -106,11 +109,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 kind,
                 isOwn,
                 _settings,
-                conversation.Title);
+                conversation.Title,
+                senderKind,
+                ownerId);
             var isActive = ReferenceEquals(conversation, SelectedConversation);
             conversation.AddMessage(message, markUnread && !isActive, isActive, updateTitleFromSender);
             ChatLogService.Append(_settings, conversation.Title, message);
             ScrollToLatest?.Invoke(this, conversation);
+            return message;
         }
 
         public event EventHandler<ConversationViewModel>? ScrollToLatest;
@@ -201,6 +207,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return existing;
             }
 
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                _conferenceTitles.TryGetValue(conferenceId, out title);
+            }
+
             var conversation = new ConversationViewModel(
                 ConversationKind.Conference,
                 conferenceId,
@@ -251,6 +262,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var isSystem = chat.Source is ChatSource.System or ChatSource.Region or ChatSource.Teleport;
+            var senderKind = isSystem
+                ? ChatSenderKind.System
+                : chat.Source == ChatSource.Object ? ChatSenderKind.Object : ChatSenderKind.Agent;
+            var ownerId = chat.Source == ChatSource.Object ? chat.OwnerId : Guid.Empty;
             var kind = isSystem
                 ? ChatMessageKind.System
                 : chat.Kind switch
@@ -262,29 +277,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                 };
             var sender = isSystem
                 ? string.IsNullOrWhiteSpace(chat.SenderName) ? "System" : chat.SenderName
-                : string.IsNullOrWhiteSpace(chat.SenderName) ? "Object" : chat.SenderName;
+                : string.IsNullOrWhiteSpace(chat.SenderName) ? "Unnamed object" : chat.SenderName;
             if (isSystem == false)
             {
                 sender = DisplayNameFor(chat.SourceId, sender);
             }
 
-            AddMessageTo(
+            var message = AddMessageTo(
                 _nearbyConversation,
                 sender,
                 chat.SourceId,
                 chat.Text,
                 kind,
                 markUnread: true,
-                isOwn: false);
+                isOwn: false,
+                senderKind: senderKind,
+                ownerId: ownerId);
 
             if (isSystem == true)
             {
-                AnnounceSystemMessage(ChatMessage.Create(
-                    DateTimeOffset.Now, chat.SourceId, sender, chat.Text, kind, false, _settings));
+                AnnounceSystemMessage(message);
             }
             else
             {
-                AnnounceChatMessage(_nearbyConversation, sender, chat.SourceId, chat.Text, kind);
+                AnnounceChatMessage(_nearbyConversation, sender, chat.SourceId, chat.Text, kind, senderKind, ownerId);
             }
         }
 
@@ -293,7 +309,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             string sender,
             Guid senderId,
             string text,
-            ChatMessageKind kind)
+            ChatMessageKind kind,
+            ChatSenderKind senderKind = ChatSenderKind.Agent,
+            Guid ownerId = default)
         {
             if (_settings.AnnounceChat == false)
             {
@@ -305,7 +323,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var message = ChatMessage.Create(DateTimeOffset.Now, senderId, sender, text, kind, false, _settings, conversation.Title);
+            var message = ChatMessage.Create(
+                DateTimeOffset.Now,
+                senderId,
+                sender,
+                text,
+                kind,
+                false,
+                _settings,
+                conversation.Title,
+                senderKind,
+                ownerId);
             Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
         }
 
@@ -996,6 +1024,75 @@ namespace LibFopSLop.Avalonia.ViewModels
                 await client.Inventory.OfferItemAsync(target.Id, itemId, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Inventory offer sent to {target.Name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Inventory offer sent to {target.Name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task OfferFriendshipAsync(Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null || agentId == Guid.Empty || agentId == _selfId)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Friends.OfferAsync(agentId, "Would you like to be friends?", _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Friendship offer sent to {name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Friendship offer sent to {name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task RequestTeleportFromAsync(Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null || agentId == Guid.Empty || agentId == _selfId)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Teleport.RequestFromAsync(
+                    agentId,
+                    "Could you please offer me a teleport?",
+                    _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Teleport request sent to {name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Teleport request sent to {name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task BlockResidentAsync(Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null || agentId == Guid.Empty || agentId == _selfId)
+            {
+                return;
+            }
+
+            if (ConfirmAsync is not null
+                && !await ConfirmAsync("Block resident", $"Block {name}? You will no longer see their chat or instant messages.").ConfigureAwait(true))
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.AddServerMuteAsync(agentId, name, ObjectMuteType.Agent, 0, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Blocked {name}.", ChatMessageKind.Notice);
+                Announcer.Announce($"Blocked {name}.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {

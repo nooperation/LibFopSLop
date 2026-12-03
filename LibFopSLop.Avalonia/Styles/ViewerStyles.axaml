@@ -57,6 +57,32 @@
   <Style Selector="TextBlock.sender">
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+  <Style Selector="Button.chatSender">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.chatSender:pointerover">
+    <Setter Property="Background" Value="#1A0F6CBD" />
+  </Style>
+  <Style Selector="Button.chatSender:pressed">
+    <Setter Property="Background" Value="#330F6CBD" />
+  </Style>
+  <Style Selector="Button.imageButton">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="VerticalContentAlignment" Value="Stretch" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.imageButton:pointerover">
+    <Setter Property="Background" Value="#180F6CBD" />
+  </Style>
 
   <!-- High-contrast surface overrides. Fluent2 supplies the dark control chrome; these
        rules keep the text client's own surfaces and text at maximum contrast. -->

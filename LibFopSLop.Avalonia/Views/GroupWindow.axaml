@@ -15,11 +15,17 @@
     <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,10">
       <Border Classes="panel" Padding="4" IsVisible="{Binding HasGroupImage}" Margin="0,0,14,0"
               VerticalAlignment="Top">
-        <Image Source="{Binding GroupImage}"
-               Width="112"
-               Height="112"
-               Stretch="Uniform"
-               AutomationProperties.Name="{Binding GroupImageAlt}" />
+        <Button Classes="imageButton"
+                Click="OnGroupImageClick"
+                ToolTip.Tip="Click to enlarge"
+                AutomationProperties.Name="{Binding GroupImageAlt}"
+                AutomationProperties.HelpText="Opens a larger view of the group picture.">
+          <Image Source="{Binding GroupImage}"
+                 Width="112"
+                 Height="112"
+                 Stretch="Uniform"
+                 AutomationProperties.AccessibilityView="Raw" />
+        </Button>
       </Border>
       <StackPanel Grid.Column="1" Spacing="4">
         <TextBlock Text="{Binding GroupName}" FontSize="23" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
