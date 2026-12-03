@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private readonly List<ChatTranscriptSpan> _transcriptSpans = [];
     private ConversationViewModel? _renderedConversation;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
+    private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
 
     private sealed record ChatTranscriptSpan(
         int Start,
@@ -75,6 +76,7 @@ public partial class MainWindow : Window
         viewModel.ConfirmAsync = ShowConfirmAsync;
         viewModel.ExitRequested += (_, _) => Close();
         viewModel.ResidentProfileRequested += OnResidentProfileRequested;
+        viewModel.ObjectPropertiesRequested += OnObjectPropertiesRequested;
         viewModel.FriendRightsRequested += OnFriendRightsRequested;
         viewModel.InventoryRequested += OnInventoryRequested;
         viewModel.MapRequested += OnMapRequested;
@@ -863,6 +865,25 @@ public partial class MainWindow : Window
         }
 
         var window = new ProfileWindow(_viewModel, request.AgentId, request.Name);
+        window.Show(this);
+    }
+
+    private void OnObjectPropertiesRequested(object? sender, MainViewModel.ObjectPropertiesRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_objectPropertiesWindows.TryGetValue(request.ObjectId, out var existing))
+        {
+            existing.Activate();
+            return;
+        }
+
+        var window = new ObjectPropertiesWindow(_viewModel, request.ObjectId, request.Name);
+        _objectPropertiesWindows[request.ObjectId] = window;
+        window.Closed += (_, _) => _objectPropertiesWindows.Remove(request.ObjectId);
         window.Show(this);
     }
 

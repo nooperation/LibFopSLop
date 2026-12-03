@@ -44,6 +44,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _targetZ = "25";
         private IReadOnlyList<MapLabel> _mapLabels = Array.Empty<MapLabel>();
         private IReadOnlyList<MapDot> _mapDots;
+        private IReadOnlyList<MapDot> _agentLocationDots = Array.Empty<MapDot>();
+        private int _agentLocationLoadVersion;
         private double _centerRegionX;
         private double _centerRegionY;
         private int _zoomLevel = 2;
@@ -235,12 +237,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (e.PropertyName == nameof(MainViewModel.MapDots))
             {
-                MapDots = _landmarkTarget is { } target
-                    ? [new MapDot(target.MapRegionX, target.MapRegionY, target.MapMarkerLabel, IsLandmark: true)]
-                    : _owner.MapDots;
+                RefreshMapDots();
                 OnPropertyChanged(nameof(MapSummary));
                 CenterOnMeCommand.RaiseCanExecuteChanged();
             }
+        }
+
+        private void RefreshMapDots()
+        {
+            MapDots = _landmarkTarget is { } target
+                ? [new MapDot(target.MapRegionX, target.MapRegionY, target.MapMarkerLabel, IsLandmark: true)]
+                : [.. _owner.MapDots, .. _agentLocationDots];
+            OnPropertyChanged(nameof(MapSummary));
         }
 
         /// <summary>Centres the map on a landmark and draws its marker. Loads the current map first when needed.</summary>
@@ -373,6 +381,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SelectedRegion = Regions.FirstOrDefault(row =>
                     string.Equals(row.Name, current.Name, StringComparison.CurrentCultureIgnoreCase))
                     ?? Regions.FirstOrDefault();
+                _agentLocationDots = Array.Empty<MapDot>();
+                RefreshMapDots();
+                var nearbyForAgents = Regions
+                    .Select(row => row.Region)
+                    .Where(region => region.Exists
+                        && (region.X != gridX || region.Y != gridY)
+                        && Math.Abs(region.X - gridX) <= 2
+                        && Math.Abs(region.Y - gridY) <= 2)
+                    .ToArray();
+                _ = LoadAgentLocationsAsync(nearbyForAgents, _owner.SessionToken);
                 Status = $"{Regions.Count} regions loaded around {current.Name}.";
                 _owner.Announcer.Announce($"{Regions.Count} map regions loaded.", AnnouncementPriority.Polite);
             }
@@ -386,6 +404,58 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 IsBusy = false;
             }
+        }
+
+        /// <summary>
+        /// Requests agent-location layers for the nearest regions so the world map can draw the
+        /// official viewer's green resident dots beyond the current region. Requests are sequential
+        /// because the map-item reply carries no region handle, and each one is bounded.
+        /// </summary>
+        private async Task LoadAgentLocationsAsync(IReadOnlyList<MapRegion> regions, CancellationToken token)
+        {
+            var client = _owner.Client;
+            if (client is null || regions.Count == 0)
+            {
+                return;
+            }
+
+            var version = Interlocked.Increment(ref _agentLocationLoadVersion);
+            var dots = new List<MapDot>();
+            foreach (var region in regions)
+            {
+                if (token.IsCancellationRequested || version != Volatile.Read(ref _agentLocationLoadVersion))
+                {
+                    return;
+                }
+
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(6));
+                try
+                {
+                    var items = await client.Map
+                        .GetItemsAsync(region.RegionHandle, MapItemType.AgentLocations, deadline.Token)
+                        .ConfigureAwait(true);
+                    foreach (var item in items)
+                    {
+                        if (item.Extra > 0)
+                        {
+                            dots.Add(new MapDot(item.X / 256.0, item.Y / 256.0, string.Empty));
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // Some regions do not answer agent-location requests; their other map data still loads.
+                }
+            }
+
+            if (token.IsCancellationRequested || version != Volatile.Read(ref _agentLocationLoadVersion))
+            {
+                return;
+            }
+
+            _agentLocationDots = dots;
+            RefreshMapDots();
         }
 
         private async Task FindRegionAsync()

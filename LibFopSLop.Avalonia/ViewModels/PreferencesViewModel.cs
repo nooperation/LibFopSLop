@@ -223,7 +223,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.AutoScrollTranscript = AutoScroll;
             settings.SendTypingIndicators = SendTypingIndicators;
             settings.LogChat = LogChat;
-            settings.ChatLogDirectory = ChatLogDirectory;
+            var accountDefault = ViewerPaths.LogsDirectory(settings.PathAccountName);
+            settings.ChatLogDirectory = string.Equals(ChatLogDirectory.Trim(), accountDefault, StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : ChatLogDirectory;
             _owner.ApplyPreferences();
         }
 

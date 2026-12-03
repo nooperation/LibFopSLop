@@ -12,6 +12,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         public override string ToString() => Label;
     }
 
+    public sealed record ObjectOwnerOption(Guid? OwnerId, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     /// <summary>Filters and actions for every object the simulator currently streams.</summary>
     public sealed class ObjectsViewModel : ObservableObject, IDisposable
     {
@@ -19,10 +24,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly MainViewModel _owner;
         private readonly DispatcherTimer _timer;
         private readonly Dictionary<Guid, RadarObjectViewModel> _map = [];
+        private readonly Dictionary<Guid, string> _ownerNames = [];
+        private readonly Dictionary<Guid, ObjectPropertiesFamily> _familyCache = [];
+        private readonly HashSet<Guid> _familyAttempted = [];
         private DateTimeOffset _lastOwnerResolution = DateTimeOffset.MinValue;
         private bool _resolvingOwners;
+        private bool _resolvingFamilies;
         private string _filterText = string.Empty;
         private ObjectDistanceOption _selectedDistance;
+        private ObjectOwnerOption _selectedOwner;
         private bool _clickableOnly;
         private bool _scriptedOnly;
         private bool _sittableOnly;
@@ -43,6 +53,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 new("Any distance", null),
             ];
             _selectedDistance = DistanceOptions[3];
+            OwnerOptions.Add(new ObjectOwnerOption(null, "All owners"));
+            _selectedOwner = OwnerOptions[0];
             RefreshCommand = new RelayCommand(Refresh);
             _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
             _timer.Tick += (_, _) => Refresh();
@@ -51,6 +63,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public ObservableCollection<RadarObjectViewModel> Objects { get; } = [];
+        public ObservableCollection<ObjectOwnerOption> OwnerOptions { get; } = [];
         public IReadOnlyList<ObjectDistanceOption> DistanceOptions { get; }
 
         public string FilterText
@@ -71,6 +84,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             set
             {
                 if (value is not null && SetProperty(ref _selectedDistance, value))
+                {
+                    Refresh();
+                }
+            }
+        }
+
+        public ObjectOwnerOption SelectedOwner
+        {
+            get => _selectedOwner;
+            set
+            {
+                if (value is not null && SetProperty(ref _selectedOwner, value))
                 {
                     Refresh();
                 }
@@ -141,10 +166,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var self = client.Avatar.Location;
                 var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
-                var candidates = new List<Candidate>();
-                foreach (var snapshot in client.Objects.GetObserved())
+                var observed = client.Objects.GetObserved();
+                var ownerIds = new HashSet<Guid>();
+                foreach (var snapshot in observed)
                 {
-                    if (snapshot.Pcode is 47 or 95 or 111 or 255)
+                    if (snapshot.Pcode is 47 or 95 or 111 or 255
+                        || snapshot.ParentLocalId != 0
+                        || (currentRegion != 0 && snapshot.RegionHandle != currentRegion))
+                    {
+                        continue;
+                    }
+
+                    var candidateOwner = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned)
+                        ? Guid.Empty
+                        : snapshot.OwnerId != Guid.Empty
+                            ? snapshot.OwnerId
+                            : snapshot.Properties?.OwnerId is { } observedOwner && observedOwner != Guid.Empty
+                                ? observedOwner
+                                : _familyCache.TryGetValue(snapshot.Id, out var family) ? family.OwnerId : Guid.Empty;
+                    if (candidateOwner != Guid.Empty)
+                    {
+                        ownerIds.Add(candidateOwner);
+                    }
+                }
+
+                UpdateOwnerOptions(ownerIds);
+                var selectedOwnerId = SelectedOwner?.OwnerId;
+                var candidates = new List<Candidate>();
+                foreach (var snapshot in observed)
+                {
+                    if (snapshot.Pcode is 47 or 95 or 111 or 255 || snapshot.ParentLocalId != 0)
                     {
                         continue;
                     }
@@ -160,10 +211,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
+                    var family = _familyCache.GetValueOrDefault(snapshot.Id);
                     var ownerId = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned)
                         ? Guid.Empty
-                        : snapshot.OwnerId != Guid.Empty ? snapshot.OwnerId : snapshot.Properties?.OwnerId ?? Guid.Empty;
+                        : snapshot.OwnerId != Guid.Empty
+                            ? snapshot.OwnerId
+                            : snapshot.Properties?.OwnerId is { } observedOwner && observedOwner != Guid.Empty
+                                ? observedOwner
+                                : family?.OwnerId ?? Guid.Empty;
                     var isGroupOwned = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned);
+                    if (selectedOwnerId is { } selectedOwner && ownerId != selectedOwner)
+                    {
+                        continue;
+                    }
+
                     var isWorn = snapshot.AttachmentState is > 0;
                     var isWornByMe = isWorn && ownerId != Guid.Empty && ownerId == _owner.SelfId;
                     var isWornByOther = isWorn && !isWornByMe;
@@ -188,8 +249,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
-                    var name = snapshot.Properties?.Name ?? snapshot.Text ?? string.Empty;
-                    var description = snapshot.Properties?.Description ?? string.Empty;
+                    var name = family?.Name is { Length: > 0 } familyName
+                        ? familyName
+                        : snapshot.Properties?.Name is { Length: > 0 } observedName
+                            ? observedName
+                            : snapshot.Text ?? string.Empty;
+                    var description = family?.Description is { Length: > 0 } familyDescription
+                        ? familyDescription
+                        : snapshot.Properties?.Description ?? string.Empty;
                     if (FilterText.Length > 0
                         && !name.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase)
                         && !description.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase))
@@ -262,6 +329,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : "Object list updated.";
                 OnPropertyChanged(nameof(CountSummary));
                 ResolveOwnerNames();
+                ResolveMissingFamilies(ordered);
             }
             catch (InvalidOperationException)
             {
@@ -282,8 +350,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var ids = _map.Values
-                .Where(row => row.HasOwner && row.OwnerName.Length == 0)
+                .Where(row => row.HasOwner)
                 .Select(row => row.OwnerId)
+                .Concat(OwnerOptions.Skip(1).Select(option => option.OwnerId).Where(id => id is not null).Select(id => id!.Value))
+                .Where(id => id != Guid.Empty && _ownerNames.ContainsKey(id) == false)
                 .Distinct()
                 .Take(100)
                 .ToArray();
@@ -294,6 +364,62 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _lastOwnerResolution = now;
             _ = ResolveOwnerNamesAsync(ids);
+        }
+
+        private void UpdateOwnerOptions(IReadOnlySet<Guid> ids)
+        {
+            var selected = SelectedOwner?.OwnerId;
+            var desired = ids
+                .Select(id => (Id: id, Label: GetOwnerLabel(id)))
+                .OrderBy(entry => entry.Label, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+            var existingIds = OwnerOptions.Skip(1).Select(option => option.OwnerId).Where(id => id is not null).Select(id => id!.Value).ToHashSet();
+            var desiredIds = desired.Select(entry => entry.Id).ToHashSet();
+            if (existingIds.SetEquals(desiredIds) == false)
+            {
+                OwnerOptions.Clear();
+                OwnerOptions.Add(new ObjectOwnerOption(null, "All owners"));
+                foreach (var entry in desired)
+                {
+                    OwnerOptions.Add(new ObjectOwnerOption(entry.Id, entry.Label));
+                }
+            }
+            else
+            {
+                for (var index = 1; index < OwnerOptions.Count; index++)
+                {
+                    var option = OwnerOptions[index];
+                    if (option.OwnerId is { } id)
+                    {
+                        var label = GetOwnerLabel(id);
+                        if (option.Label != label)
+                        {
+                            OwnerOptions[index] = new ObjectOwnerOption(id, label);
+                        }
+                    }
+                }
+            }
+
+            var selectedOption = selected is { } selectedId
+                ? OwnerOptions.FirstOrDefault(option => option.OwnerId == selectedId)
+                : null;
+            _selectedOwner = selectedOption ?? OwnerOptions[0];
+            OnPropertyChanged(nameof(SelectedOwner));
+        }
+
+        private string GetOwnerLabel(Guid ownerId)
+        {
+            if (ownerId == _owner.SelfId)
+            {
+                return "You";
+            }
+
+            if (_ownerNames.TryGetValue(ownerId, out var resolved))
+            {
+                return resolved;
+            }
+
+            return ownerId.ToString("D")[..8];
         }
 
         private async Task ResolveOwnerNamesAsync(IReadOnlyList<Guid> ids)
@@ -318,17 +444,27 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var names = await client.Names.ResolveAgentNamesAsync(ids, _owner.SessionToken).ConfigureAwait(true);
                 var legacyNames = names.ToDictionary(name => name.AgentId, name => name.FullName);
-                foreach (var row in _map.Values.Where(row => ids.Contains(row.OwnerId)))
+                foreach (var id in ids)
                 {
-                    var legacy = legacyNames.GetValueOrDefault(row.OwnerId);
+                    var legacy = legacyNames.GetValueOrDefault(id);
                     if (string.IsNullOrWhiteSpace(legacy))
                     {
                         continue;
                     }
 
-                    var display = displayNames.GetValueOrDefault(row.OwnerId);
-                    row.UpdateOwnerName(_owner.FormatResidentName(legacy, display?.Username, display?.DisplayName));
+                    var display = displayNames.GetValueOrDefault(id);
+                    _ownerNames[id] = _owner.FormatResidentName(legacy, display?.Username, display?.DisplayName);
                 }
+
+                foreach (var row in _map.Values.Where(row => ids.Contains(row.OwnerId)))
+                {
+                    if (_ownerNames.TryGetValue(row.OwnerId, out var ownerName))
+                    {
+                        row.UpdateOwnerName(ownerName);
+                    }
+                }
+
+                UpdateOwnerOptions(OwnerOptions.Skip(1).Select(option => option.OwnerId).Where(id => id is not null).Select(id => id!.Value).ToHashSet());
             }
             catch (Exception)
             {
@@ -336,6 +472,85 @@ namespace LibFopSLop.Avalonia.ViewModels
             finally
             {
                 _resolvingOwners = false;
+            }
+        }
+
+        /// <summary>
+        /// ObjectUpdate often omits names and owner ids. ObjectPropertiesFamily fills those in for
+        /// the nearest rows in bounded batches so the list and owner filter become useful without
+        /// requesting every object in a busy region at once.
+        /// </summary>
+        private void ResolveMissingFamilies(IReadOnlyList<Candidate> candidates)
+        {
+            if (_resolvingFamilies)
+            {
+                return;
+            }
+
+            var ids = new List<Guid>(30);
+            foreach (var candidate in candidates)
+            {
+                if (_familyCache.ContainsKey(candidate.Snapshot.Id) == false
+                    && _familyAttempted.Add(candidate.Snapshot.Id))
+                {
+                    ids.Add(candidate.Snapshot.Id);
+                    if (ids.Count == 30)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (ids.Count == 0)
+            {
+                return;
+            }
+
+            _resolvingFamilies = true;
+            _ = ResolveFamiliesAsync(ids);
+        }
+
+        private async Task ResolveFamiliesAsync(IReadOnlyList<Guid> ids)
+        {
+            var client = _owner.Client;
+            if (client is null)
+            {
+                _resolvingFamilies = false;
+                return;
+            }
+
+            var changed = false;
+            try
+            {
+                foreach (var id in ids)
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                    try
+                    {
+                        var family = await client.Objects
+                            .GetPropertiesFamilyAsync(id, deadline.Token)
+                            .ConfigureAwait(true);
+                        _familyCache[id] = family;
+                        if (_map.TryGetValue(id, out var row))
+                        {
+                            row.UpdateFamily(family.Name, family.Description, family.OwnerId);
+                            changed = true;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+            finally
+            {
+                _resolvingFamilies = false;
+            }
+
+            if (changed)
+            {
+                Refresh();
             }
         }
 

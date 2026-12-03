@@ -316,27 +316,26 @@
                          AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
 
-            <Expander DockPanel.Dock="Top"
-                      Header="Local map"
-                      IsExpanded="True"
-                      Margin="0,0,0,8"
-                      AutomationProperties.Name="Local map">
-              <Border CornerRadius="6" ClipToBounds="True" Height="140">
-                <controls:MapTileView Height="140"
-                                      TileService="{Binding MapTiles}"
-                                      CenterRegionX="{Binding SelfMapRegionX}"
-                                      CenterRegionY="{Binding SelfMapRegionY}"
-                                      Zoom="1"
-                                      Dots="{Binding MapDots}"
-                                      Labels="{Binding MapLabels}"
-                                      ShowDots="True"
-                                      ShowLabels="False"
-                                      IsInteractive="False"
-                                      RegionDoubleTapped="OnLocalMapDoubleTapped"
-                                      AutomationProperties.Name="Local map showing you and nearby avatars"
-                                      AutomationProperties.HelpText="Double-click a point to teleport there within the region." />
-              </Border>
-            </Expander>
+            <Border DockPanel.Dock="Top"
+                    CornerRadius="6"
+                    ClipToBounds="True"
+                    Height="220"
+                    Margin="0,0,0,8"
+                    AutomationProperties.Name="Local map">
+              <controls:MapTileView Height="220"
+                                    HorizontalAlignment="Stretch"
+                                    TileService="{Binding MapTiles}"
+                                    CenterRegionX="{Binding SelfMapRegionX}"
+                                    CenterRegionY="{Binding SelfMapRegionY}"
+                                    Zoom="1"
+                                    Dots="{Binding MapDots}"
+                                    ShowDots="True"
+                                    ShowLabels="True"
+                                    IsInteractive="False"
+                                    RegionDoubleTapped="OnLocalMapDoubleTapped"
+                                    AutomationProperties.Name="Local map showing you and nearby avatars"
+                                    AutomationProperties.HelpText="Double-click a point to teleport there within the region." />
+            </Border>
 
             <Border DockPanel.Dock="Bottom"
                     Background="{DynamicResource ViewerChatBackground}"

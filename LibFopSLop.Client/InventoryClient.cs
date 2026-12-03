@@ -636,6 +636,30 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Reads a sound through ViewerAsset and falls back to the public Second Life asset CDN by
+        /// UUID when the region does not grant ViewerAsset. The CDN path is read-only public asset data.
+        /// </summary>
+        public async Task<byte[]> GetSoundAsync(Guid soundId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(soundId, Guid.Empty);
+            try
+            {
+                return await GetAssetAsync(soundId, ViewerAssetType.Sound, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                var url = $"{TextureCdnBaseUrl}?sound_id={soundId:D}";
+                return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
+            }
+        }
+
         private static HttpClient CreateTextureCdnClient()
         {
             var handler = new HttpClientHandler

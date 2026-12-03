@@ -447,7 +447,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             SitCommand = new AsyncRelayCommand(() => _owner.SitOnObjectAsync(this));
             PayCommand = new RelayCommand(() => _owner.RequestPayAsync(ObjectId, Name, isObject: true));
             TakeCommand = new AsyncRelayCommand(() => _owner.TakeObjectAsync(this));
-            DetailsCommand = new RelayCommand(() => _owner.ShowObjectDetails(this));
+            PropertiesCommand = new RelayCommand(() => _owner.RequestObjectProperties(ObjectId, DisplayName));
             OwnerProfileCommand = new RelayCommand(
                 () =>
                 {
@@ -520,6 +520,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     OnPropertyChanged(nameof(HasOwner));
                     OnPropertyChanged(nameof(OwnerText));
+                    OnPropertyChanged(nameof(OwnerLinkText));
                     OwnerProfileCommand.RaiseCanExecuteChanged();
                 }
             }
@@ -533,6 +534,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _ownerName, value))
                 {
                     OnPropertyChanged(nameof(OwnerText));
+                    OnPropertyChanged(nameof(OwnerLinkText));
                     OnPropertyChanged(nameof(AccessibleName));
                 }
             }
@@ -555,6 +557,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 return OwnerName.Length == 0 ? "Owner: resolving…" : $"Owner: {OwnerName}";
+            }
+        }
+
+        /// <summary>The owner name alone, used as a clickable profile link in compact rows.</summary>
+        public string OwnerLinkText
+        {
+            get
+            {
+                if (_isGroupOwned)
+                {
+                    return "group-owned";
+                }
+
+                if (OwnerId == Guid.Empty)
+                {
+                    return "owner unknown";
+                }
+
+                return OwnerName.Length == 0 ? "resolving owner…" : OwnerName;
             }
         }
 
@@ -697,7 +718,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand SitCommand { get; }
         public RelayCommand PayCommand { get; }
         public AsyncRelayCommand TakeCommand { get; }
-        public RelayCommand DetailsCommand { get; }
+        public RelayCommand PropertiesCommand { get; }
         public RelayCommand OwnerProfileCommand { get; }
 
         public void Update(string name, string description, string positionText, double? distance, string ownerText)
@@ -738,6 +759,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void UpdateOwnerName(string ownerName)
         {
             OwnerName = ownerName;
+        }
+
+        public void UpdateFamily(string name, string description, Guid ownerId)
+        {
+            if (string.IsNullOrWhiteSpace(name) == false)
+            {
+                Name = name;
+            }
+
+            if (string.IsNullOrWhiteSpace(description) == false)
+            {
+                Description = description;
+            }
+
+            if (ownerId != Guid.Empty)
+            {
+                OwnerId = ownerId;
+            }
         }
     }
 }

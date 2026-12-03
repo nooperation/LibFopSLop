@@ -24,6 +24,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _pointText;
         private string _distanceText;
         private double? _distance;
+        private bool _isClickable;
+        private bool _isSittable;
+        private bool _isOwnedByMe;
+        private bool _takesMoney;
 
         public AttachmentRowViewModel(
             MainViewModel owner,
@@ -34,7 +38,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             string attachmentName,
             byte attachmentPoint,
             string pointText,
-            double? distance)
+            double? distance,
+            bool isClickable,
+            bool isSittable,
+            bool isOwnedByMe,
+            bool takesMoney)
         {
             ObjectId = objectId;
             OwnerId = ownerId;
@@ -45,7 +53,27 @@ namespace LibFopSLop.Avalonia.ViewModels
             _pointText = pointText;
             _distance = distance;
             _distanceText = FormatDistance(distance);
+            _isClickable = isClickable;
+            _isSittable = isSittable;
+            _isOwnedByMe = isOwnedByMe;
+            _takesMoney = takesMoney;
             ProfileCommand = new RelayCommand(() => owner.RequestResidentProfile(ownerId, _avatarName));
+            PropertiesCommand = new RelayCommand(() => owner.RequestObjectProperties(objectId, DisplayName));
+            TouchCommand = new AsyncRelayCommand(
+                () => owner.TouchObjectAsync(objectId, DisplayName),
+                () => IsClickable,
+                exception => owner.Announcer.Announce(ErrorText.Describe(exception), AnnouncementPriority.Assertive));
+            SitCommand = new AsyncRelayCommand(
+                () => owner.SitOnObjectAsync(objectId, DisplayName),
+                () => IsSittable,
+                exception => owner.Announcer.Announce(ErrorText.Describe(exception), AnnouncementPriority.Assertive));
+            TakeCommand = new AsyncRelayCommand(
+                () => owner.TakeObjectAsync(objectId, DisplayName),
+                () => IsOwnedByMe,
+                exception => owner.Announcer.Announce(ErrorText.Describe(exception), AnnouncementPriority.Assertive));
+            PayCommand = new RelayCommand(
+                () => owner.RequestPayAsync(objectId, DisplayName, isObject: true),
+                () => TakesMoney);
         }
 
         public Guid ObjectId { get; }
@@ -53,7 +81,61 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Guid AttachmentItemId { get; }
         public byte AttachmentPoint { get; }
         public double? Distance => _distance;
+        public string DisplayName => _attachmentName;
         public RelayCommand ProfileCommand { get; }
+        public RelayCommand PropertiesCommand { get; }
+        public AsyncRelayCommand TouchCommand { get; }
+        public AsyncRelayCommand SitCommand { get; }
+        public AsyncRelayCommand TakeCommand { get; }
+        public RelayCommand PayCommand { get; }
+
+        public bool IsClickable
+        {
+            get => _isClickable;
+            private set
+            {
+                if (SetProperty(ref _isClickable, value))
+                {
+                    TouchCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public bool IsSittable
+        {
+            get => _isSittable;
+            private set
+            {
+                if (SetProperty(ref _isSittable, value))
+                {
+                    SitCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public bool IsOwnedByMe
+        {
+            get => _isOwnedByMe;
+            private set
+            {
+                if (SetProperty(ref _isOwnedByMe, value))
+                {
+                    TakeCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public bool TakesMoney
+        {
+            get => _takesMoney;
+            private set
+            {
+                if (SetProperty(ref _takesMoney, value))
+                {
+                    PayCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
 
         public string AvatarName
         {
@@ -99,7 +181,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string AccessibleName => $"{AttachmentName} on {AvatarName}, {PointText}, {DistanceText}";
 
-        public void Update(string avatarName, string attachmentName, string pointText, double? distance)
+        public void Update(
+            string avatarName,
+            string attachmentName,
+            string pointText,
+            double? distance,
+            bool isClickable,
+            bool isSittable,
+            bool isOwnedByMe,
+            bool takesMoney)
         {
             AvatarName = avatarName;
             if (string.IsNullOrWhiteSpace(attachmentName) == false)
@@ -110,6 +200,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             PointText = pointText;
             _distance = distance;
             DistanceText = FormatDistance(distance);
+            IsClickable = isClickable;
+            IsSittable = isSittable;
+            IsOwnedByMe = isOwnedByMe;
+            TakesMoney = takesMoney;
         }
 
         public void UpdateAttachmentName(string attachmentName)
@@ -307,6 +401,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                         : self is not null && _owner.TryGetAvatarPosition(ownerId, out var avatarPosition)
                             ? Vector3.Distance(self.Position, avatarPosition)
                             : (double?)null;
+                    var isClickable = root.Flags.HasFlag(ObjectFlags.HandlesTouch)
+                        || root.ClickAction is ObjectClickAction.Touch or ObjectClickAction.Sit
+                            or ObjectClickAction.Buy or ObjectClickAction.Pay or ObjectClickAction.Open
+                            or ObjectClickAction.Play or ObjectClickAction.OpenMedia or ObjectClickAction.Zoom;
+                    var isSittable = root.ClickAction == ObjectClickAction.Sit
+                        || string.IsNullOrWhiteSpace(root.Properties?.SitName) == false;
                     candidates.Add(new Candidate(
                         root.Id,
                         root.LocalId,
@@ -314,7 +414,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                         root.AttachmentItemId,
                         name ?? string.Empty,
                         AttachmentStateCodec.DecodePoint(root.AttachmentState ?? state),
-                        distance));
+                        distance,
+                        isClickable,
+                        isSittable,
+                        root.Flags.HasFlag(ObjectFlags.OwnedByYou) || ownerId == _owner.SelfId,
+                        root.Flags.HasFlag(ObjectFlags.TakesMoney)));
                 }
 
                 UpdateAvatarOptions(avatarIds);
@@ -395,7 +499,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             var pointText = DescribePoint(candidate.Point);
             if (_rows.TryGetValue(candidate.ObjectId, out var row))
             {
-                row.Update(avatarName, candidate.Name, pointText, candidate.Distance);
+                row.Update(
+                    avatarName,
+                    candidate.Name,
+                    pointText,
+                    candidate.Distance,
+                    candidate.IsClickable,
+                    candidate.IsSittable,
+                    candidate.IsOwnedByMe,
+                    candidate.TakesMoney);
                 return row;
             }
 
@@ -410,7 +522,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : candidate.Name,
                 candidate.Point,
                 pointText,
-                candidate.Distance);
+                candidate.Distance,
+                candidate.IsClickable,
+                candidate.IsSittable,
+                candidate.IsOwnedByMe,
+                candidate.TakesMoney);
             _rows.Add(candidate.ObjectId, row);
             return row;
         }
@@ -716,6 +832,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid AttachmentItemId,
             string Name,
             byte Point,
-            double? Distance);
+            double? Distance,
+            bool IsClickable,
+            bool IsSittable,
+            bool IsOwnedByMe,
+            bool TakesMoney);
     }
 }

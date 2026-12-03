@@ -329,6 +329,10 @@ ViewerAsset capability. Some Second Life regions do not grant ViewerAsset; in th
 falls back to the public Second Life asset CDN by UUID. The bytes remain an undecoded JPEG 2000
 texture; decoding and display belong to the application.
 
+`client.Inventory.GetSoundAsync(assetId, token)` follows the same pattern for sound assets: ViewerAsset
+first, then the public sound CDN. This makes a gesture's shared sound asset previewable even when the
+asset is not in the agent's inventory and the region does not grant ViewerAsset.
+
 ## Objects
 
 ```csharp

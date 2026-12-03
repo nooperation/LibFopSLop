@@ -125,6 +125,21 @@ function Find-UiaByTypeAndName($root, $controlType, [string]$name) {
     return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
+# Menu headers can include an ellipsis. Search by prefix so the script stays ASCII-only and
+# Windows PowerShell 5.1 does not reinterpret a UTF-8 ellipsis as a different character.
+function Find-UiaMenuItemStartingWith($root, [string]$prefix) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::MenuItem)
+    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    foreach ($item in $items) {
+        if ($item.Current.Name.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $item
+        }
+    }
+    return $null
+}
+
 function Wait-UiaByName($root, [string]$name, [int]$seconds = 8) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
@@ -657,6 +672,7 @@ try {
     }
     if ($null -eq $objectsFilter) { throw "The nearby objects filter was not found." }
     if ($null -eq (Find-UiaByName $objectsRoot 'Maximum object distance')) { throw "The object distance filter was not found." }
+    if ($null -eq (Wait-UiaByName $objectsRoot 'Object owner filter' 10)) { throw "The object owner filter was not found." }
     $objectListCondition = New-Object System.Windows.Automation.AndCondition(
         (New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -664,11 +680,55 @@ try {
         (New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty,
             'Nearby objects')))
-    if ($null -eq $objectsRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $objectListCondition)) {
+    $objectsList = $objectsRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $objectListCondition)
+    if ($null -eq $objectsList) {
         throw "The nearby objects list was not found."
     }
     Write-Output 'GUI_OBJECTS_OK'
     Save-Screenshot $objectsWindow ('fopslop-live-objects-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+
+    $objectRows = $objectsList.FindAll(
+        [System.Windows.Automation.TreeScope]::Children,
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)))
+    if ($objectRows.Count -gt 0) {
+        Dismiss-ConferenceInvitation $viewer
+        [GuiSmokeNative]::SetForegroundWindow($objectsWindow) | Out-Null
+        $firstObject = $objectRows[0]
+        $objectRect = $firstObject.Current.BoundingRectangle
+        $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            $clickX = [int]($objectRect.X + [Math]::Min(160, $objectRect.Width / 2))
+            $clickY = [int]($objectRect.Y + $objectRect.Height / 2)
+            [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+            Start-Sleep -Milliseconds 250
+            [GuiSmokeNative]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+            [GuiSmokeNative]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        finally {
+            [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+        }
+        Start-Sleep -Milliseconds 500
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $objectMenu = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $objectMenu) {
+            $objectMenu = Find-UiaMenuItemStartingWith $desktop 'Properties'
+            if ($null -eq $objectMenu) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $objectMenu) { throw "The nearby object context menu did not expose Properties." }
+        $objectMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $objectPropertiesWindow = Wait-WindowTitle $viewer 'Object properties' 15
+        if ($objectPropertiesWindow -eq [IntPtr]::Zero) { throw "The in-world object properties window did not open." }
+        $objectPropertiesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($objectPropertiesWindow)
+        if ($null -eq (Wait-UiaByName $objectPropertiesRoot 'Copy object UUID' 10)) { throw "The object properties UUID action was not found." }
+        if ($null -eq (Wait-UiaByName $objectPropertiesRoot 'Object properties' 10)) { throw "The object properties heading was not found." }
+        Save-Screenshot $objectPropertiesWindow ('fopslop-live-object-properties-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_OBJECT_PROPERTIES_OK'
+        Close-NativeWindow $objectPropertiesWindow
+    }
+
     Close-NativeWindow $objectsWindow
 
     Start-Sleep -Milliseconds 800
@@ -700,6 +760,39 @@ try {
         throw "The attachments window showed no attachment rows for an avatar that reports worn attachments."
     }
     Write-Output ("GUI_ATTACHMENTS_OK rows=" + $attachmentRows.Count)
+
+    Dismiss-ConferenceInvitation $viewer
+    [GuiSmokeNative]::SetForegroundWindow($attachmentsWindow) | Out-Null
+    $firstAttachment = $attachmentRows[0]
+    $attachmentRect = $firstAttachment.Current.BoundingRectangle
+    $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        $clickX = [int]($attachmentRect.X + [Math]::Min(180, $attachmentRect.Width / 2))
+        $clickY = [int]($attachmentRect.Y + $attachmentRect.Height / 2)
+        [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+        Start-Sleep -Milliseconds 250
+        [GuiSmokeNative]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+        [GuiSmokeNative]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    finally {
+        [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+    }
+    Start-Sleep -Milliseconds 500
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $attachmentMenu = $null
+    $deadline = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $deadline -and $null -eq $attachmentMenu) {
+        $attachmentMenu = Find-UiaMenuItemStartingWith $desktop 'Properties'
+        if ($null -eq $attachmentMenu) { Start-Sleep -Milliseconds 300 }
+    }
+    if ($null -eq $attachmentMenu) { throw "The attachments context menu did not expose Properties." }
+    $attachmentMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $attachmentPropertiesWindow = Wait-WindowTitle $viewer 'Object properties' 15
+    if ($attachmentPropertiesWindow -eq [IntPtr]::Zero) { throw "The attachment properties window did not open." }
+    $attachmentPropertiesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($attachmentPropertiesWindow)
+    if ($null -eq (Wait-UiaByName $attachmentPropertiesRoot 'Copy attachment item UUID' 10)) { throw "The attachment properties UUID action was not found." }
+    Write-Output 'GUI_ATTACHMENT_PROPERTIES_OK'
+    Close-NativeWindow $attachmentPropertiesWindow
     Close-NativeWindow $attachmentsWindow
 
     Start-Sleep -Milliseconds 800
@@ -927,12 +1020,13 @@ try {
         Write-Output ("SCREENSHOT " + $chatShot)
     }
 
-    # The login-time inventory cache should have written a folder map during this run.
-    $cacheDirectory = Join-Path $env:LOCALAPPDATA 'LibFopSLop\Viewer'
+    # The login-time inventory cache should have written personal and Library folder maps
+    # under LibFopSLop\viewer\<firstname.lastname>\cache during this run.
+    $cacheDirectory = Join-Path $env:LOCALAPPDATA 'LibFopSLop\viewer'
     $cacheFile = $null
-    $deadline = (Get-Date).AddSeconds(30)
+    $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and $null -eq $cacheFile) {
-        $cacheFile = Get-ChildItem $cacheDirectory -Filter 'inventory-cache-*.json' -ErrorAction SilentlyContinue |
+        $cacheFile = Get-ChildItem $cacheDirectory -Filter 'inventory-cache-*.json' -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -gt $smokeStarted } |
             Select-Object -First 1
         if ($null -eq $cacheFile) { Start-Sleep -Seconds 1 }
@@ -940,8 +1034,10 @@ try {
     if ($null -eq $cacheFile) { throw "The inventory cache was not written during the session." }
     $cacheDocument = Get-Content $cacheFile.FullName -Raw | ConvertFrom-Json
     $cacheFolders = @($cacheDocument.folders.PSObject.Properties).Count
-    if ($cacheFolders -eq 0) { throw "The inventory cache did not contain any folders." }
-    Write-Output ("GUI_INVENTORY_CACHE_OK folders=" + $cacheFolders)
+    $libraryFolders = @($cacheDocument.libraryFolders.PSObject.Properties).Count
+    if ($cacheFolders -eq 0) { throw "The inventory cache did not contain any personal folders." }
+    if ($libraryFolders -eq 0) { throw "The inventory cache did not contain any Library folders." }
+    Write-Output ("GUI_INVENTORY_CACHE_OK folders=" + $cacheFolders + " libraryFolders=" + $libraryFolders)
 
     Write-Output 'GUI_LIVE_SMOKE_PASSED'
     exit 0

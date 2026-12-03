@@ -123,6 +123,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Func<string, string, Task<bool>>? ConfirmAsync { get; set; }
 
         public event EventHandler<ProfileRequest>? ResidentProfileRequested;
+        public event EventHandler<ObjectPropertiesRequest>? ObjectPropertiesRequested;
         public event EventHandler<FriendViewModel>? FriendRightsRequested;
         public event EventHandler<GroupRequest>? GroupInfoRequested;
         public event EventHandler<GroupRequest>? GroupNoticesRequested;
@@ -131,6 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler<GroupNoticeEvent>? GroupNoticeDetailReceived;
 
         public sealed record ProfileRequest(Guid AgentId, string Name);
+        public sealed record ObjectPropertiesRequest(Guid ObjectId, string Name);
         public sealed record GroupRequest(Guid GroupId, string Name);
         public sealed record PayRequest(Guid TargetId, string TargetName, bool IsObject, int SuggestedAmount = 0);
         public sealed record GroupNoticesPayload(Guid GroupId, string GroupName, IReadOnlyList<GroupNoticeSummary> Notices);
@@ -909,7 +911,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task TouchObjectAsync(RadarObjectViewModel radarObject)
+        public Task TouchObjectAsync(RadarObjectViewModel radarObject)
+        {
+            return TouchObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
+        }
+
+        public async Task TouchObjectAsync(Guid objectId, string displayName)
         {
             var client = _session.Client;
             if (client is null)
@@ -919,8 +926,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Objects.RequestTouchAsync(radarObject.ObjectId, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Touched {radarObject.DisplayName}.", ChatMessageKind.System);
+                await client.Objects.RequestTouchAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Touched {displayName}.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -928,7 +935,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task SitOnObjectAsync(RadarObjectViewModel radarObject)
+        public Task SitOnObjectAsync(RadarObjectViewModel radarObject)
+        {
+            return SitOnObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
+        }
+
+        public async Task SitOnObjectAsync(Guid objectId, string displayName)
         {
             var client = _session.Client;
             if (client is null)
@@ -938,8 +950,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Movement.SitOnAsync(radarObject.ObjectId, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested to sit on {radarObject.DisplayName}.", ChatMessageKind.System);
+                await client.Movement.SitOnAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested to sit on {displayName}.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -947,7 +959,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task TakeObjectAsync(RadarObjectViewModel radarObject)
+        public Task TakeObjectAsync(RadarObjectViewModel radarObject)
+        {
+            return TakeObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
+        }
+
+        public async Task TakeObjectAsync(Guid objectId, string displayName)
         {
             var client = _session.Client;
             if (client is null || ConfirmAsync is null)
@@ -956,7 +973,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var confirmed = await ConfirmAsync(
-                $"Take {radarObject.DisplayName}?",
+                $"Take {displayName}?",
                 "Taking transfers the object to your inventory if you have permission. This can remove it from the region.").ConfigureAwait(true);
             if (!confirmed)
             {
@@ -966,10 +983,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Objects.DeRezAsync(
-                    [radarObject.ObjectId],
+                    [objectId],
                     ObjectDeRezDestination.TakeIntoAgentInventory,
                     cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested to take {radarObject.DisplayName}. Check your inventory.", ChatMessageKind.System);
+                AddSystemMessage($"Requested to take {displayName}. Check your inventory.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -977,14 +994,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public void ShowObjectDetails(RadarObjectViewModel radarObject)
+        public void RequestObjectProperties(Guid objectId, string name)
         {
-            SelectedRadarObject = radarObject;
-            var text = string.IsNullOrWhiteSpace(radarObject.Description)
-                ? $"{radarObject.DisplayName}, local id {radarObject.LocalId}, {radarObject.DistanceText}."
-                : $"{radarObject.DisplayName}: {radarObject.Description}. Local id {radarObject.LocalId}, {radarObject.DistanceText}.";
-            AddSystemMessage(text, ChatMessageKind.System);
-            Announcer.Announce(text, AnnouncementPriority.Polite);
+            if (objectId == Guid.Empty)
+            {
+                return;
+            }
+
+            ObjectPropertiesRequested?.Invoke(this, new ObjectPropertiesRequest(objectId, name));
         }
 
         private void SetActiveGroup(Guid groupId)

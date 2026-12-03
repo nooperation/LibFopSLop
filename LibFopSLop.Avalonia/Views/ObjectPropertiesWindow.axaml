@@ -1,0 +1,118 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ObjectPropertiesWindow"
+        x:DataType="vm:ObjectPropertiesViewModel"
+        Title="Object properties"
+        Width="720"
+        Height="780"
+        MinWidth="560"
+        MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="In-world object properties">
+  <DockPanel Margin="18">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+      <TextBlock Text="Object properties" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="{Binding DisplayName}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding Status}" Classes="muted"
+                 AutomationProperties.LiveSetting="Polite"
+                 AutomationProperties.Name="Object properties status" />
+      <ProgressBar IsIndeterminate="True"
+                   IsVisible="{Binding IsBusy}"
+                   Height="6"
+                   Margin="0,2,0,2"
+                   AutomationProperties.Name="Loading object properties" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                 TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" />
+    </StackPanel>
+
+    <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,10,0,0">
+      <Button Content="Touch" Command="{Binding TouchCommand}" IsVisible="{Binding IsClickable}" Margin="0,0,8,4"
+              AutomationProperties.Name="Touch object" />
+      <Button Content="Sit" Command="{Binding SitCommand}" IsVisible="{Binding IsSittable}" Margin="0,0,8,4"
+              AutomationProperties.Name="Sit on object" />
+      <Button Content="Take" Command="{Binding TakeCommand}" IsVisible="{Binding IsOwnedByMe}" Margin="0,0,8,4"
+              AutomationProperties.Name="Take object" />
+      <Button Content="Pay" Command="{Binding PayCommand}" IsVisible="{Binding TakesMoney}" Margin="0,0,8,4"
+              AutomationProperties.Name="Pay object" />
+      <Button Content="Copy object UUID" Click="OnCopyObjectIdClick" Margin="0,0,8,4"
+              AutomationProperties.Name="Copy object UUID" />
+      <Button Content="Copy owner UUID" Click="OnCopyOwnerIdClick" Margin="0,0,8,4"
+              AutomationProperties.Name="Copy owner UUID" />
+      <Button Content="Copy attachment item UUID" Click="OnCopyAttachmentItemIdClick" Margin="0,0,8,4"
+              AutomationProperties.Name="Copy attachment item UUID" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" Margin="0,0,0,4" />
+    </WrapPanel>
+
+    <ScrollViewer>
+      <StackPanel Spacing="10">
+        <StackPanel Spacing="3">
+          <TextBlock Text="Name" FontWeight="SemiBold" />
+          <SelectableTextBlock Text="{Binding NameText}" TextWrapping="Wrap" />
+        </StackPanel>
+        <StackPanel Spacing="3">
+          <TextBlock Text="Description" FontWeight="SemiBold" />
+          <SelectableTextBlock Text="{Binding DescriptionText}" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Border Classes="panel" Padding="10">
+          <Grid ColumnDefinitions="145,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+            <TextBlock Grid.Row="0" Text="Kind" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="1" Text="Object UUID" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ObjectIdText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="2" Text="Local ID" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding LocalIdText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="3" Text="Owner" Classes="muted" Margin="0,0,8,4" />
+            <Button Grid.Row="3" Grid.Column="1"
+                    Classes="chatSender"
+                    Content="{Binding OwnerText}"
+                    Command="{Binding ViewOwnerCommand}"
+                    IsEnabled="{Binding CanViewOwner}"
+                    HorizontalAlignment="Left"
+                    Margin="0,0,0,4"
+                    AutomationProperties.Name="Open owner profile" />
+            <TextBlock Grid.Row="4" Text="Creator" Classes="muted" Margin="0,0,8,4" />
+            <Button Grid.Row="4" Grid.Column="1"
+                    Classes="chatSender"
+                    Content="{Binding CreatorText}"
+                    Command="{Binding ViewCreatorCommand}"
+                    IsEnabled="{Binding CanViewCreator}"
+                    HorizontalAlignment="Left"
+                    Margin="0,0,0,4"
+                    AutomationProperties.Name="Open creator profile" />
+            <TextBlock Grid.Row="5" Text="Group" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding GroupText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="6" Text="Region" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="6" Grid.Column="1" Text="{Binding RegionText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="7" Text="Position" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="7" Grid.Column="1" Text="{Binding PositionText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="8" Text="Click action" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="8" Grid.Column="1" Text="{Binding ClickActionText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="9" Text="Touch text" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="9" Grid.Column="1" Text="{Binding TouchText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="10" Text="Sit text" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="10" Grid.Column="1" Text="{Binding SitText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="11" Text="Sale" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="11" Grid.Column="1" Text="{Binding SaleText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="12" Text="Created" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="12" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="13" Text="Attachment item UUID" Classes="muted" Margin="0,0,8,0" />
+            <SelectableTextBlock Grid.Row="13" Grid.Column="1" Text="{Binding AttachmentItemIdText}" />
+          </Grid>
+        </Border>
+
+        <Border Classes="panel" Padding="10">
+          <StackPanel Spacing="4">
+            <TextBlock Text="Flags" FontWeight="SemiBold" />
+            <SelectableTextBlock Text="{Binding FlagsText}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding AttachmentText}" IsVisible="{Binding HasAttachmentText}" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding PermissionsText}" Classes="muted" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

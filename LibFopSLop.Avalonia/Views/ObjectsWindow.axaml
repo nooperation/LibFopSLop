@@ -14,7 +14,7 @@
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
       <TextBlock Text="Nearby objects" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="Browse every object the simulator streams. Filter by distance, interaction, scripts, or seats. Use the Attachments browser for worn items."
+      <TextBlock Text="Browse root objects in the region. Filter by owner, distance, interaction, scripts, or seats. Right-click an object for properties and actions, or double-click it to open properties."
                  Classes="muted" TextWrapping="Wrap" />
       <Grid ColumnDefinitions="*,Auto">
         <TextBox Text="{Binding FilterText, Mode=TwoWay}"
@@ -45,6 +45,19 @@
                   AutomationProperties.Name="Show only scripted objects" />
         <CheckBox Content="Sittable" IsChecked="{Binding SittableOnly, Mode=TwoWay}" Margin="0,0,12,6"
                   AutomationProperties.Name="Show only sittable objects" />
+        <TextBlock Text="Owner" VerticalAlignment="Center" Margin="0,0,6,6" />
+        <ComboBox ItemsSource="{Binding OwnerOptions}"
+                  SelectedItem="{Binding SelectedOwner, Mode=TwoWay}"
+                  Width="220"
+                  Margin="0,0,0,6"
+                  AutomationProperties.Name="Object owner filter"
+                  AutomationProperties.HelpText="Show only objects owned by the selected resident.">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:ObjectOwnerOption">
+              <TextBlock Text="{Binding Label}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
       </WrapPanel>
       <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" />
       <TextBlock Text="{Binding CountSummary}" Classes="muted" />
@@ -56,48 +69,50 @@
     </StackPanel>
 
     <Border Classes="panel" ClipToBounds="True">
-      <ListBox ItemsSource="{Binding Objects}"
+      <ListBox x:Name="ObjectsList"
+               ItemsSource="{Binding Objects}"
                Classes="roster"
+               ContextRequested="OnObjectsContextRequested"
+               DoubleTapped="OnObjectsDoubleTapped"
                AutomationProperties.Name="Nearby objects"
-               AutomationProperties.HelpText="Each row shows the object name, distance, owner, tags, and available actions.">
+               AutomationProperties.HelpText="Each compact row shows the object name, distance, and owner. Right-click, press Shift+F10, or double-click for properties and actions.">
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="6,1" />
+            <Setter Property="MinHeight" Value="26" />
+          </Style>
+        </ListBox.Styles>
         <ListBox.ItemTemplate>
           <DataTemplate x:DataType="vm:RadarObjectViewModel">
-            <StackPanel Spacing="3" Margin="0,2">
-              <Grid ColumnDefinitions="*,Auto">
-                <StackPanel Spacing="2">
-                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Text="{Binding Description}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
-                  <StackPanel Orientation="Horizontal" Spacing="10">
-                    <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" />
-                    <TextBlock Text="{Binding PositionText}" Classes="muted" FontSize="12" />
-                    <TextBlock Text="{Binding OwnerText}" Classes="muted" FontSize="12" />
-                  </StackPanel>
-                  <TextBlock Text="{Binding TagsText}" Classes="muted" FontSize="12" />
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
-                  <Button Classes="compact" Content="Details" Command="{Binding DetailsCommand}"
-                          AutomationProperties.Name="{Binding DisplayName, StringFormat='Details for {0}'}" />
-                  <Button Classes="compact" Content="Owner profile" Command="{Binding OwnerProfileCommand}"
-                          IsVisible="{Binding HasOwner}"
-                          AutomationProperties.Name="Open owner's profile"
-                          AutomationProperties.HelpText="{Binding OwnerText}" />
-                </StackPanel>
-              </Grid>
-              <WrapPanel Orientation="Horizontal">
-                <Button Classes="compact" Content="Touch" Command="{Binding TouchCommand}"
-                        IsVisible="{Binding IsClickable}" Margin="0,0,4,4"
-                        AutomationProperties.Name="{Binding DisplayName, StringFormat='Touch {0}'}" />
-                <Button Classes="compact" Content="Sit" Command="{Binding SitCommand}"
-                        IsVisible="{Binding IsSittable}" Margin="0,0,4,4"
-                        AutomationProperties.Name="{Binding DisplayName, StringFormat='Sit on {0}'}" />
-                <Button Classes="compact" Content="Take" Command="{Binding TakeCommand}"
-                        IsVisible="{Binding IsOwnedByMe}" Margin="0,0,4,4"
-                        AutomationProperties.Name="{Binding DisplayName, StringFormat='Take {0}'}" />
-                <Button Classes="compact" Content="Pay" Command="{Binding PayCommand}"
-                        IsVisible="{Binding TakesMoney}" Margin="0,0,4,4"
-                        AutomationProperties.Name="{Binding DisplayName, StringFormat='Pay {0}'}" />
-              </WrapPanel>
-            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,0">
+              <TextBlock Text="{Binding DisplayName}"
+                         FontWeight="SemiBold"
+                         TextTrimming="CharacterEllipsis"
+                         VerticalAlignment="Center"
+                         ToolTip.Tip="{Binding Description}"
+                         AutomationProperties.Name="{Binding AccessibleName}" />
+              <TextBlock Grid.Column="1" Text="{Binding DistanceText}" Classes="muted" FontSize="12"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="2"
+                      Classes="compact"
+                      Content="Touch"
+                      Command="{Binding TouchCommand}"
+                      IsVisible="{Binding IsClickable}"
+                      VerticalAlignment="Center"
+                      Padding="8,1"
+                      MinHeight="22"
+                      AutomationProperties.Name="{Binding DisplayName, StringFormat='Touch {0}'}" />
+              <Button Grid.Column="3"
+                      Classes="chatSender"
+                      Command="{Binding OwnerProfileCommand}"
+                      IsEnabled="{Binding HasOwner}"
+                      MaxWidth="190"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="Open owner's profile"
+                      AutomationProperties.HelpText="{Binding OwnerText}">
+                <TextBlock Text="{Binding OwnerLinkText}" TextTrimming="CharacterEllipsis" />
+              </Button>
+            </Grid>
           </DataTemplate>
         </ListBox.ItemTemplate>
       </ListBox>

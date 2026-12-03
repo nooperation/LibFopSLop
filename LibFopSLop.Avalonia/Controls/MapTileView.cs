@@ -47,9 +47,11 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly IBrush OceanBrush = new ImmutableSolidColorBrush(Color.Parse("#0A1824"));
         private static readonly IBrush PlaceholderBrush = new ImmutableSolidColorBrush(Color.Parse("#102433"));
         private static readonly IBrush GridBrush = new ImmutableSolidColorBrush(Color.Parse("#22FFFFFF"));
-        private static readonly IBrush SelfBrush = new ImmutableSolidColorBrush(Color.Parse("#45E07E"));
-        private static readonly IBrush FriendBrush = new ImmutableSolidColorBrush(Color.Parse("#4CC9F0"));
-        private static readonly IBrush OtherBrush = new ImmutableSolidColorBrush(Color.Parse("#FFD166"));
+        // Viewer map colors: MapAvatarSelfColor purple, MapAvatarFriendColor yellow,
+        // MapAvatarColor green (skins/default/colors.xml).
+        private static readonly IBrush SelfBrush = new ImmutableSolidColorBrush(Color.Parse("#B04AD8"));
+        private static readonly IBrush FriendBrush = new ImmutableSolidColorBrush(Color.Parse("#FFD54A"));
+        private static readonly IBrush OtherBrush = new ImmutableSolidColorBrush(Color.Parse("#45E07E"));
         private static readonly IBrush LandmarkBrush = new ImmutableSolidColorBrush(Color.Parse("#F15BB5"));
         private static readonly IBrush LabelBackground = new ImmutableSolidColorBrush(Color.Parse("#B3121A22"));
         private static readonly IBrush LabelForeground = new ImmutableSolidColorBrush(Color.Parse("#FFFFFFFF"));
@@ -312,7 +314,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (entry.Dot.IsSelf == false
                     && entry.Dot.IsLandmark == false
-                    && (ShowLabels == false || IsInteractive == false))
+                    && (ShowLabels == false || string.IsNullOrEmpty(entry.Dot.Name)))
                 {
                     continue;
                 }

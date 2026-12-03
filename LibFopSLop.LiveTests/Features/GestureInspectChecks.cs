@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 
 namespace LibFopSLop.LiveTests.Features
 {
@@ -34,6 +35,30 @@ namespace LibFopSLop.LiveTests.Features
                     var asset = await client.Inventory.GetGestureAssetAsync(item.Id, token);
                     var text = Encoding.UTF8.GetString(asset.Asset);
                     var printable = text.All(ch => ch == '\n' || ch == '\r' || ch >= ' ');
+                    GestureFile? gesture = null;
+                    try
+                    {
+                        gesture = GestureCodec.Decode(asset.Asset);
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    byte[]? soundBytes = null;
+                    var soundStep = gesture?.Steps.OfType<GestureSoundStep>().FirstOrDefault();
+                    if (soundStep is not null && soundStep.SoundAssetId != Guid.Empty)
+                    {
+                        try
+                        {
+                            using var soundDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            soundDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                            soundBytes = await client.Inventory.GetSoundAsync(soundStep.SoundAssetId, soundDeadline.Token);
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
                     Console.WriteLine(JsonSerializer.Serialize(new
                     {
                         kind = "gesture-inspect",
@@ -46,6 +71,17 @@ namespace LibFopSLop.LiveTests.Features
                         printable,
                         text = printable ? text : null,
                         hex = printable ? null : Convert.ToHexString(asset.Asset.AsSpan(0, Math.Min(256, asset.Asset.Length))),
+                        steps = gesture?.Steps.Select(step => step switch
+                        {
+                            GestureAnimationStep animation => $"animation {animation.AnimationName} {animation.AnimationAssetId:D}",
+                            GestureSoundStep sound => $"sound {sound.SoundName} {sound.SoundAssetId:D}",
+                            GestureChatStep chat => $"chat {chat.ChatText}",
+                            GestureWaitStep wait => $"wait {wait.WaitSeconds}",
+                            _ => "unknown",
+                        }).ToArray(),
+                        soundBytes = soundBytes?.Length,
+                        soundIsOgg = soundBytes is { Length: >= 4 } bytes
+                            && bytes[0] == (byte)'O' && bytes[1] == (byte)'g' && bytes[2] == (byte)'g' && bytes[3] == (byte)'S',
                     }));
                 }
             }

@@ -68,23 +68,23 @@
             <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />
-            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
-              <SelectableTextBlock Text="{Binding CreatorText}" VerticalAlignment="Center" />
-              <Button Classes="chatSender"
-                      Content="Open profile"
-                      Command="{Binding ViewCreatorCommand}"
-                      IsVisible="{Binding CanViewCreator}"
-                      AutomationProperties.Name="Open creator profile" />
-            </StackPanel>
+            <Button Grid.Row="3" Grid.Column="1"
+                    Classes="chatSender"
+                    Content="{Binding CreatorText}"
+                    Command="{Binding ViewCreatorCommand}"
+                    IsEnabled="{Binding CanViewCreator}"
+                    HorizontalAlignment="Left"
+                    Margin="0,0,0,4"
+                    AutomationProperties.Name="Open creator profile" />
             <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,4" />
-            <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
-              <SelectableTextBlock Text="{Binding OwnerText}" VerticalAlignment="Center" />
-              <Button Classes="chatSender"
-                      Content="Open profile"
-                      Command="{Binding ViewOwnerCommand}"
-                      IsVisible="{Binding CanViewOwner}"
-                      AutomationProperties.Name="Open owner profile" />
-            </StackPanel>
+            <Button Grid.Row="4" Grid.Column="1"
+                    Classes="chatSender"
+                    Content="{Binding OwnerText}"
+                    Command="{Binding ViewOwnerCommand}"
+                    IsEnabled="{Binding CanViewOwner}"
+                    HorizontalAlignment="Left"
+                    Margin="0,0,0,4"
+                    AutomationProperties.Name="Open owner profile" />
             <TextBlock Grid.Row="5" Text="Created" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="6" Text="Sale" Classes="muted" Margin="0,0,8,4" />

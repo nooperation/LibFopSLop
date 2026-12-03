@@ -13,12 +13,23 @@ public sealed class ViewerSettingsTests
     }
 
     [Fact]
-    public void ChatLogDirectoryFallsBackToTheSettingsFolder()
+    public void ChatLogDirectoryFallsBackToTheAccountFolder()
     {
-        var settings = new ViewerSettings();
-        Assert.EndsWith(Path.Combine("Viewer", "logs"), settings.ResolvedChatLogDirectory, StringComparison.OrdinalIgnoreCase);
+        var settings = new ViewerSettings { PathAccountName = "Test User" };
+        Assert.EndsWith(
+            Path.Combine("viewer", "test.user", "logs"),
+            settings.ResolvedChatLogDirectory,
+            StringComparison.OrdinalIgnoreCase);
         settings.ChatLogDirectory = @"C:\custom\logs";
         Assert.Equal(@"C:\custom\logs", settings.ResolvedChatLogDirectory);
+    }
+
+    [Fact]
+    public void AccountFolderUsesFirstDotLastUnderViewer()
+    {
+        Assert.Equal("first.last", ViewerPaths.AccountFolderName("First Last"));
+        Assert.Equal("first.last", ViewerPaths.AccountFolderName("  FIRST   LAST  "));
+        Assert.EndsWith(Path.Combine("LibFopSLop", "viewer", "first.last"), ViewerPaths.AccountDirectory("First Last"), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

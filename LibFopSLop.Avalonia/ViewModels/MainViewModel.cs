@@ -107,7 +107,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public TextureImageService Textures { get; } = new();
 
-        public InventoryCacheService InventoryCache { get; } = new(ViewerSettings.SettingsDirectory);
+        public InventoryCacheService InventoryCache { get; } = new(ViewerPaths.RootDirectory);
 
         public SecondLifeClient? Client => _session.Client;
 
@@ -470,6 +470,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _radarTimer.Start();
                 UpdateWorldState();
                 Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
+                _settings.PathAccountName = _selfLegacyName;
+                InventoryCache.ConfigureAccount(_selfLegacyName);
                 _ = InitializeSessionAsync(_sessionLifetime.Token);
                 _ = SyncInventoryCacheAsync(_selfId, _sessionLifetime.Token);
 

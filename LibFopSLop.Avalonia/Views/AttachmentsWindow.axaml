@@ -71,26 +71,31 @@
     </StackPanel>
 
     <Border Classes="panel" ClipToBounds="True">
-      <ListBox ItemsSource="{Binding Attachments}"
+      <ListBox x:Name="AttachmentsList"
+               ItemsSource="{Binding Attachments}"
                Classes="roster"
+               ContextRequested="OnAttachmentsContextRequested"
+               DoubleTapped="OnAttachmentsDoubleTapped"
                AutomationProperties.Name="Attachments"
-               AutomationProperties.HelpText="Each row names the attachment, its wearer, attachment point, and distance.">
+               AutomationProperties.HelpText="Each row names the attachment, its wearer, attachment point, and distance. Right-click, press Shift+F10, or double-click for object properties and actions.">
         <ListBox.ItemTemplate>
           <DataTemplate x:DataType="vm:AttachmentRowViewModel">
-            <Grid ColumnDefinitions="*,Auto" Margin="0,1">
-              <StackPanel Spacing="1">
-                <TextBlock Text="{Binding AttachmentName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.Name="{Binding AccessibleName}" />
-                <WrapPanel>
-                  <TextBlock Text="{Binding AvatarName}" FontSize="12" />
-                  <TextBlock Text="{Binding PointText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
-                  <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
-                </WrapPanel>
-              </StackPanel>
-              <Button Grid.Column="1" Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
-                      VerticalAlignment="Center"
-                      AutomationProperties.Name="{Binding AvatarName, StringFormat='Open profile of {0}'}" />
-            </Grid>
+            <StackPanel Spacing="1" Margin="0,1">
+              <TextBlock Text="{Binding AttachmentName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                         AutomationProperties.Name="{Binding AccessibleName}" />
+              <WrapPanel>
+                <Button Classes="chatSender"
+                        Command="{Binding ProfileCommand}"
+                        FontSize="12"
+                        MaxWidth="210"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="{Binding AvatarName, StringFormat='Open profile of {0}'}">
+                  <TextBlock Text="{Binding AvatarName}" TextTrimming="CharacterEllipsis" />
+                </Button>
+                <TextBlock Text="{Binding PointText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
+                <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
+              </WrapPanel>
+            </StackPanel>
           </DataTemplate>
         </ListBox.ItemTemplate>
       </ListBox>

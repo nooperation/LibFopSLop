@@ -410,9 +410,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = "Downloading the sound for local preview…";
             try
             {
-                var bytes = await client.Inventory
-                    .GetAssetAsync(assetId, ViewerAssetType.Sound, _owner.SessionToken)
-                    .ConfigureAwait(true);
+                byte[] bytes;
+                if (_owner.InventoryCache.TryGetItemByAssetId(assetId, out var soundItem, out var source))
+                {
+                    // Use the inventory item path first so an owned sound can use the authorized
+                    // UDP transfer when the region does not grant ViewerAsset.
+                    try
+                    {
+                        bytes = await client.Inventory
+                            .GetInventoryAssetAsync(soundItem.Id, source, ViewerAssetType.Sound, _owner.SessionToken)
+                            .ConfigureAwait(true);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        bytes = await client.Inventory
+                            .GetSoundAsync(assetId, _owner.SessionToken)
+                            .ConfigureAwait(true);
+                    }
+                }
+                else
+                {
+                    // Gesture sounds often reference shared assets that are not in the agent's
+                    // inventory; the public sound CDN makes those previewable.
+                    bytes = await client.Inventory
+                        .GetSoundAsync(assetId, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                }
+
                 _preview.Play(bytes);
                 IsPreviewingSound = true;
                 Status = "Previewing the selected sound locally. Only you can hear it.";

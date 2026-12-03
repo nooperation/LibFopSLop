@@ -7,13 +7,13 @@ namespace LibFopSLop.Avalonia.Services
     public sealed record InventorySyncProgress(int Completed, int Total, int Fetched, int Errors, int Items);
 
     /// <summary>
-    /// Persistent per-account inventory cache. Folder contents are considered current only when the
-    /// cached category version matches the login skeleton version, mirroring the viewer's inventory
-    /// cache merge (llinventorymodel.cpp:2939-2990).
+    /// Persistent per-account inventory cache for personal and Library inventory. Folder contents are
+    /// considered current only when the cached category version matches the login skeleton version,
+    /// mirroring the viewer's inventory cache merge (llinventorymodel.cpp:2939-2990).
     /// </summary>
     public sealed class InventoryCacheService
     {
-        private const int CacheSchemaVersion = 1;
+        private const int CacheSchemaVersion = 2;
         private const int SyncConcurrency = 4;
         private static readonly JsonSerializerOptions s_jsonOptions = new()
         {
@@ -21,11 +21,13 @@ namespace LibFopSLop.Avalonia.Services
             WriteIndented = false,
         };
 
-        private readonly string _directory;
+        private string _directory;
         private readonly object _gate = new();
         private readonly SemaphoreSlim _saveGate = new(1, 1);
-        private readonly Dictionary<Guid, InventoryCachedFolder> _folders = [];
-        private readonly Dictionary<Guid, InventoryItem> _itemsById = [];
+        private readonly Dictionary<Guid, InventoryCachedFolder> _personalFolders = [];
+        private readonly Dictionary<Guid, InventoryCachedFolder> _libraryFolders = [];
+        private readonly Dictionary<Guid, InventoryItem> _personalItemsById = [];
+        private readonly Dictionary<Guid, InventoryItem> _libraryItemsById = [];
         private Guid _agentId;
         private Guid _loadedAgentId;
         private int _storesSinceSave;
@@ -39,6 +41,27 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Raised after a full sync finishes or is cancelled, so open inventory views can apply the cache.</summary>
         public event EventHandler? SyncCompleted;
+
+        /// <summary>Switches this service to the account directory before the first login-time load.</summary>
+        public void ConfigureAccount(string accountName)
+        {
+            var directory = ViewerPaths.CacheDirectory(accountName);
+            lock (_gate)
+            {
+                if (string.Equals(_directory, directory, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                _directory = directory;
+                _agentId = Guid.Empty;
+                _loadedAgentId = Guid.Empty;
+                _personalFolders.Clear();
+                _libraryFolders.Clear();
+                _personalItemsById.Clear();
+                _libraryItemsById.Clear();
+            }
+        }
 
         public async Task EnsureLoadedAsync(Guid agentId, CancellationToken token)
         {
@@ -66,8 +89,10 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     _agentId = agentId;
-                    _folders.Clear();
-                    _itemsById.Clear();
+                    _personalFolders.Clear();
+                    _libraryFolders.Clear();
+                    _personalItemsById.Clear();
+                    _libraryItemsById.Clear();
                 }
 
                 await LoadFileAsync(agentId, token).ConfigureAwait(false);
@@ -84,6 +109,7 @@ namespace LibFopSLop.Avalonia.Services
 
         public bool TryGetCachedFolder(
             Guid folderId,
+            InventorySource source,
             int? expectedVersion,
             out IReadOnlyList<InventoryItem> items,
             out IReadOnlyList<InventoryLink> links)
@@ -97,7 +123,8 @@ namespace LibFopSLop.Avalonia.Services
 
             lock (_gate)
             {
-                if (_folders.TryGetValue(folderId, out var folder) == false
+                var folders = FoldersFor(source);
+                if (folders.TryGetValue(folderId, out var folder) == false
                     || folder.Version != expectedVersion)
                 {
                     return false;
@@ -113,20 +140,60 @@ namespace LibFopSLop.Avalonia.Services
         {
             lock (_gate)
             {
-                return _itemsById.TryGetValue(itemId, out item!);
+                return _personalItemsById.TryGetValue(itemId, out item!)
+                    || _libraryItemsById.TryGetValue(itemId, out item!);
             }
         }
 
-        /// <summary>Adds a resolved link target to the item index without fetching its folder.</summary>
-        public void RememberItem(InventoryItem item)
+        public bool TryGetItem(InventorySource source, Guid itemId, out InventoryItem item)
         {
             lock (_gate)
             {
-                _itemsById[item.Id] = item;
+                return ItemsFor(source).TryGetValue(itemId, out item!);
             }
         }
 
-        public void Store(InventoryContents contents)
+        /// <summary>Finds an inventory item that owns an asset UUID, which enables the UDP sound fallback.</summary>
+        public bool TryGetItemByAssetId(Guid assetId, out InventoryItem item, out InventorySource source)
+        {
+            lock (_gate)
+            {
+                foreach (var entry in _personalItemsById.Values)
+                {
+                    if (entry.AssetId == assetId)
+                    {
+                        item = entry;
+                        source = InventorySource.Personal;
+                        return true;
+                    }
+                }
+
+                foreach (var entry in _libraryItemsById.Values)
+                {
+                    if (entry.AssetId == assetId)
+                    {
+                        item = entry;
+                        source = InventorySource.Library;
+                        return true;
+                    }
+                }
+            }
+
+            item = null!;
+            source = InventorySource.Personal;
+            return false;
+        }
+
+        /// <summary>Adds a resolved link target to the item index without fetching its folder.</summary>
+        public void RememberItem(InventoryItem item, InventorySource source = InventorySource.Personal)
+        {
+            lock (_gate)
+            {
+                ItemsFor(source)[item.Id] = item;
+            }
+        }
+
+        public void Store(InventoryContents contents, InventorySource source)
         {
             ArgumentNullException.ThrowIfNull(contents);
             var updatedFolder = new InventoryCachedFolder
@@ -138,17 +205,18 @@ namespace LibFopSLop.Avalonia.Services
 
             lock (_gate)
             {
-                _folders[contents.Folder.Id] = updatedFolder;
+                FoldersFor(source)[contents.Folder.Id] = updatedFolder;
+                var itemsById = ItemsFor(source);
                 foreach (var item in contents.Items)
                 {
-                    _itemsById[item.Id] = item;
+                    itemsById[item.Id] = item;
                 }
 
                 foreach (var link in contents.Links)
                 {
                     if (link.Item is { } target)
                     {
-                        _itemsById[target.Id] = target;
+                        itemsById[target.Id] = target;
                     }
                 }
             }
@@ -162,8 +230,8 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
-        /// Fetches every personal folder whose skeleton version differs from the cache. Cached
-        /// folders and their children are skipped when current, so repeat logins only fetch deltas.
+        /// Fetches every personal and Library folder whose skeleton version differs from the cache.
+        /// Cached folders are skipped when current, so repeat logins only fetch deltas.
         /// </summary>
         public async Task SyncAllAsync(
             SecondLifeClient client,
@@ -172,16 +240,11 @@ namespace LibFopSLop.Avalonia.Services
             IProgress<InventorySyncProgress>? progress = null)
         {
             await EnsureLoadedAsync(agentId, token).ConfigureAwait(false);
-            var skeleton = client.Inventory.GetSkeleton(InventorySource.Personal);
-            if (skeleton is null)
-            {
-                return;
-            }
+            var folders = new List<(InventoryFolder Folder, InventorySource Source)>();
+            AddSkeletonFolders(client, InventorySource.Personal, folders);
+            AddSkeletonFolders(client, InventorySource.Library, folders);
 
-            var folders = skeleton.Folders
-                .Where(folder => folder.Id != Guid.Empty)
-                .ToArray();
-            var total = folders.Length;
+            var total = folders.Count;
             var completed = 0;
             var fetched = 0;
             var errors = 0;
@@ -197,16 +260,16 @@ namespace LibFopSLop.Avalonia.Services
                         MaxDegreeOfParallelism = SyncConcurrency,
                         CancellationToken = token,
                     },
-                    async (folder, ct) =>
+                    async (entry, ct) =>
                     {
-                        if (IsCurrent(folder) == false)
+                        if (IsCurrent(entry.Folder, entry.Source) == false)
                         {
                             try
                             {
                                 var contents = await client.Inventory
-                                    .FetchFolderAsync(folder.Id, InventorySource.Personal, ct)
+                                    .FetchFolderAsync(entry.Folder.Id, entry.Source, ct)
                                     .ConfigureAwait(false);
-                                Store(contents);
+                                Store(contents, entry.Source);
                                 Interlocked.Increment(ref fetched);
                                 Interlocked.Add(ref itemCount, contents.Items.Count + contents.Links.Count);
                             }
@@ -217,7 +280,7 @@ namespace LibFopSLop.Avalonia.Services
                             catch (Exception exception)
                             {
                                 Interlocked.Increment(ref errors);
-                                Debug.WriteLine($"Inventory cache could not fetch {folder.Name}: {exception}");
+                                Debug.WriteLine($"Inventory cache could not fetch {entry.Source} {entry.Folder.Name}: {exception}");
                             }
                         }
 
@@ -237,7 +300,31 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private bool IsCurrent(InventoryFolder folder)
+        private static void AddSkeletonFolders(
+            SecondLifeClient client,
+            InventorySource source,
+            List<(InventoryFolder Folder, InventorySource Source)> folders)
+        {
+            try
+            {
+                var skeleton = client.Inventory.GetSkeleton(source);
+                if (skeleton is null)
+                {
+                    return;
+                }
+
+                folders.AddRange(skeleton.Folders
+                    .Where(folder => folder.Id != Guid.Empty)
+                    .Select(folder => (folder, source)));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // The Library API is optional on some grids and may not be granted.
+                Debug.WriteLine($"Inventory cache could not read the {source} skeleton: {exception}");
+            }
+        }
+
+        private bool IsCurrent(InventoryFolder folder, InventorySource source)
         {
             if (folder.Version is not { } version)
             {
@@ -246,7 +333,7 @@ namespace LibFopSLop.Avalonia.Services
 
             lock (_gate)
             {
-                return _folders.TryGetValue(folder.Id, out var cached)
+                return FoldersFor(source).TryGetValue(folder.Id, out var cached)
                     && cached.Version == version;
             }
         }
@@ -268,7 +355,8 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         SchemaVersion = CacheSchemaVersion,
                         AgentId = _agentId,
-                        Folders = _folders.ToDictionary(entry => entry.Key, entry => entry.Value),
+                        Folders = _personalFolders.ToDictionary(entry => entry.Key, entry => entry.Value),
+                        LibraryFolders = _libraryFolders.ToDictionary(entry => entry.Key, entry => entry.Value),
                     };
                 }
 
@@ -307,7 +395,7 @@ namespace LibFopSLop.Avalonia.Services
                 var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
                 var document = JsonSerializer.Deserialize<InventoryCacheDocument>(json, s_jsonOptions);
                 if (document is null
-                    || document.SchemaVersion != CacheSchemaVersion
+                    || document.SchemaVersion is not (1 or CacheSchemaVersion)
                     || document.AgentId != agentId)
                 {
                     return;
@@ -315,26 +403,12 @@ namespace LibFopSLop.Avalonia.Services
 
                 lock (_gate)
                 {
-                    _folders.Clear();
-                    _itemsById.Clear();
-                    foreach (var (folderId, folder) in document.Folders)
-                    {
-                        _folders[folderId] = folder;
-                        foreach (var item in folder.Items)
-                        {
-                            var decoded = ToInventoryItem(item);
-                            _itemsById[decoded.Id] = decoded;
-                        }
-
-                        foreach (var link in folder.Links)
-                        {
-                            if (link.Item is { } target)
-                            {
-                                var decoded = ToInventoryItem(target);
-                                _itemsById[decoded.Id] = decoded;
-                            }
-                        }
-                    }
+                    _personalFolders.Clear();
+                    _libraryFolders.Clear();
+                    _personalItemsById.Clear();
+                    _libraryItemsById.Clear();
+                    LoadFolders(document.Folders ?? [], _personalFolders, _personalItemsById);
+                    LoadFolders(document.LibraryFolders ?? [], _libraryFolders, _libraryItemsById);
                 }
             }
             catch (OperationCanceledException)
@@ -345,6 +419,41 @@ namespace LibFopSLop.Avalonia.Services
             {
                 Debug.WriteLine($"Could not read inventory cache: {exception}");
             }
+        }
+
+        private static void LoadFolders(
+            Dictionary<Guid, InventoryCachedFolder> source,
+            Dictionary<Guid, InventoryCachedFolder> destination,
+            Dictionary<Guid, InventoryItem> itemsById)
+        {
+            foreach (var (folderId, folder) in source)
+            {
+                destination[folderId] = folder;
+                foreach (var item in folder.Items)
+                {
+                    var decoded = ToInventoryItem(item);
+                    itemsById[decoded.Id] = decoded;
+                }
+
+                foreach (var link in folder.Links)
+                {
+                    if (link.Item is { } target)
+                    {
+                        var decoded = ToInventoryItem(target);
+                        itemsById[decoded.Id] = decoded;
+                    }
+                }
+            }
+        }
+
+        private Dictionary<Guid, InventoryCachedFolder> FoldersFor(InventorySource source)
+        {
+            return source == InventorySource.Library ? _libraryFolders : _personalFolders;
+        }
+
+        private Dictionary<Guid, InventoryItem> ItemsFor(InventorySource source)
+        {
+            return source == InventorySource.Library ? _libraryItemsById : _personalItemsById;
         }
 
         private string CachePath(Guid agentId)
@@ -436,6 +545,7 @@ namespace LibFopSLop.Avalonia.Services
             public int SchemaVersion { get; set; }
             public Guid AgentId { get; set; }
             public Dictionary<Guid, InventoryCachedFolder> Folders { get; set; } = [];
+            public Dictionary<Guid, InventoryCachedFolder> LibraryFolders { get; set; } = [];
         }
 
         private sealed class InventoryCachedFolder

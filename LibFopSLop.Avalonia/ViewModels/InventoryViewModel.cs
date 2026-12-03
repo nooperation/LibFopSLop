@@ -552,7 +552,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ApplyAllCachedFolders()
         {
-            foreach (var root in Roots.Where(root => root.Source == InventorySource.Personal))
+            foreach (var root in Roots)
             {
                 ApplyCachedFolders(root);
             }
@@ -570,17 +570,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ApplyCachedFolder(InventoryTreeNodeViewModel node)
         {
             if (node.IsFolder == false
-                || node.Source != InventorySource.Personal
-                || _owner.InventoryCache.TryGetCachedFolder(node.Id, node.Version, out var items, out var links) == false)
+                || _owner.InventoryCache.TryGetCachedFolder(node.Id, node.Source, node.Version, out var items, out var links) == false)
             {
                 return;
             }
 
-            node.AddItems(items, ResolveCachedLinks(links), ItemPageSize, reset: true);
+            node.AddItems(items, ResolveCachedLinks(links, node.Source), ItemPageSize, reset: true);
             ApplyWornMarks(node);
         }
 
-        private IReadOnlyList<InventoryLink> ResolveCachedLinks(IReadOnlyList<InventoryLink> links)
+        private IReadOnlyList<InventoryLink> ResolveCachedLinks(IReadOnlyList<InventoryLink> links, InventorySource source)
         {
             if (links.Count == 0)
             {
@@ -592,7 +591,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (link.Item is null
                     && link.IsFolderLink == false
-                    && _owner.InventoryCache.TryGetItem(link.TargetId, out var target))
+                    && _owner.InventoryCache.TryGetItem(source, link.TargetId, out var target))
                 {
                     resolved.Add(link with { Item = target });
                 }
@@ -625,7 +624,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .ToArray();
             foreach (var targetId in missing)
             {
-                if (_owner.InventoryCache.TryGetItem(targetId, out var cached))
+                if (_owner.InventoryCache.TryGetItem(source, targetId, out var cached))
                 {
                     resolved[targetId] = cached;
                     continue;
@@ -642,7 +641,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         .Inventory.FetchItemDetailsAsync(targetId, source, token)
                         .ConfigureAwait(true);
                     resolved[targetId] = details.Item;
-                    _owner.InventoryCache.RememberItem(details.Item);
+                    _owner.InventoryCache.RememberItem(details.Item, source);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -719,10 +718,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = $"Loading {node.Name}…";
             try
             {
-                if (node.Source == InventorySource.Personal
-                    && _owner.InventoryCache.TryGetCachedFolder(node.Id, node.Version, out var cachedItems, out var cachedLinks))
+                if (_owner.InventoryCache.TryGetCachedFolder(node.Id, node.Source, node.Version, out var cachedItems, out var cachedLinks))
                 {
-                    node.AddItems(cachedItems, ResolveCachedLinks(cachedLinks), ItemPageSize, reset: true);
+                    node.AddItems(cachedItems, ResolveCachedLinks(cachedLinks, node.Source), ItemPageSize, reset: true);
                     ApplyWornMarks(node);
                     ApplyFilter();
                     Status = DescribeFolderContents(node);
@@ -732,10 +730,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var contents = await client.Inventory.FetchFolderAsync(node.Id, node.Source, _owner.SessionToken).ConfigureAwait(true);
                 var links = await ResolveMissingLinkItemsAsync(contents.Links, node.Source, _owner.SessionToken).ConfigureAwait(true);
                 node.Version = contents.Folder.Version ?? node.Version;
-                if (node.Source == InventorySource.Personal)
-                {
-                    _owner.InventoryCache.Store(contents with { Links = links });
-                }
+                _owner.InventoryCache.Store(contents with { Links = links }, node.Source);
 
                 AddFetchedChildren(node, contents.Folders);
                 node.AddItems(contents.Items, links, ItemPageSize, reset: true);
@@ -1729,7 +1724,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var resolvedLink = link.Item is null
                     && link.IsFolderLink == false
-                    && _owner.InventoryCache.TryGetItem(link.TargetId, out var cachedTarget)
+                    && _owner.InventoryCache.TryGetItem(InventorySource.Personal, link.TargetId, out var cachedTarget)
                     ? link with { Item = cachedTarget }
                     : link;
                 var item = resolvedLink.Item;

@@ -65,29 +65,35 @@ namespace LibFopSLop.Avalonia.Services
         public bool LogChat { get; set; }
         public string ChatLogDirectory { get; set; } = string.Empty;
 
+        /// <summary>The signed-in avatar's legacy name; set after login so account paths resolve.</summary>
         [JsonIgnore]
-        public static string SettingsDirectory =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "Viewer");
+        public string PathAccountName { get; set; } = string.Empty;
 
         [JsonIgnore]
-        public static string SettingsPath => Path.Combine(SettingsDirectory, "settings.json");
+        public static string SettingsDirectory => ViewerPaths.RootDirectory;
+
+        [JsonIgnore]
+        public static string SettingsPath => ViewerPaths.SettingsPath;
 
         [JsonIgnore]
         public string ResolvedChatLogDirectory =>
             string.IsNullOrWhiteSpace(ChatLogDirectory)
-                ? Path.Combine(SettingsDirectory, "logs")
+                ? ViewerPaths.LogsDirectory(PathAccountName)
                 : ChatLogDirectory;
 
         public static ViewerSettings Load()
         {
             try
             {
-                if (!File.Exists(SettingsPath))
+                var path = File.Exists(SettingsPath)
+                    ? SettingsPath
+                    : File.Exists(ViewerPaths.LegacySettingsPath) ? ViewerPaths.LegacySettingsPath : null;
+                if (path is null)
                 {
                     return new ViewerSettings();
                 }
 
-                var json = File.ReadAllText(SettingsPath);
+                var json = File.ReadAllText(path);
                 var settings = JsonSerializer.Deserialize<ViewerSettings>(json, SerializerOptions);
                 return settings is null ? new ViewerSettings() : Sanitize(settings);
             }
