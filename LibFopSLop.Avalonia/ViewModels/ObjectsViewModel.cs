@@ -162,7 +162,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     var ownerId = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned)
                         ? Guid.Empty
-                        : snapshot.Properties?.OwnerId ?? Guid.Empty;
+                        : snapshot.OwnerId != Guid.Empty ? snapshot.OwnerId : snapshot.Properties?.OwnerId ?? Guid.Empty;
                     var isGroupOwned = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned);
                     var isWorn = snapshot.AttachmentState is > 0;
                     var isWornByMe = isWorn && ownerId != Guid.Empty && ownerId == _owner.SelfId;

@@ -10,10 +10,12 @@ in the generated `coverage-todos.md`.
       is unit-tested, including oversized JPEG 2000 input.
 - [ ] Live-verify Library wear, attach, and rez shortcuts on a peer-visible test item. Library item
       and folder copy is implemented, and copying a single Library item was verified live.
-- [ ] Live-verify attachment rows with a peer avatar wearing an attachment. The attachments window,
-      filters, and list are smoke-checked; the sandbox session had no peer attachments to display.
 - [ ] Live-verify landmark teleport and the stale-region failure path. Opening a Library landmark on
       the map with its marker was verified live.
+- [ ] Live-verify the gesture editor's local Preview sound button on a gesture that has a sound step.
+      The command and local-only playback path are implemented, but no smoke gesture has a sound step.
+- [ ] Verify a second login reuses cached folder versions and fetches no contents. The first-login
+      cache file is smoke-checked, but the delta-skip path has no live assertion.
 - [ ] Verify the exact reported notecard "~Furry~ Sim Info Feb 2019"
       (`3c75a4d6-bdf1-265b-fa88-7b35812f3c75`) once its asset or an account that owns it is accessible.
       The tolerant decoder and a session-level recovery test are in place, but the smoke account does

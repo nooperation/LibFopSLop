@@ -467,7 +467,9 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var next = MapTileMath.ClampZoom(Zoom + (e.Delta.Y > 0 ? 1 : -1));
+            // Windows convention: wheel up zooms in. A lower zoom level shows fewer regions
+            // at a larger scale, so wheel up decreases the level.
+            var next = MapTileMath.ClampZoom(Zoom + (e.Delta.Y > 0 ? -1 : 1));
             if (next != Zoom)
             {
                 Zoom = next;
@@ -501,10 +503,10 @@ namespace LibFopSLop.Avalonia.Controls
                     CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY - step);
                     break;
                 case Key.Add or Key.OemPlus:
-                    Zoom = MapTileMath.ClampZoom(Zoom + 1);
+                    Zoom = MapTileMath.ClampZoom(Zoom - 1);
                     break;
                 case Key.Subtract or Key.OemMinus:
-                    Zoom = MapTileMath.ClampZoom(Zoom - 1);
+                    Zoom = MapTileMath.ClampZoom(Zoom + 1);
                     break;
                 default:
                     return;

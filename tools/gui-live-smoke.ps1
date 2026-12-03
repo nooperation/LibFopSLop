@@ -116,6 +116,15 @@ function Find-UiaEditByName($root, [string]$name) {
     return $null
 }
 
+function Find-UiaByTypeAndName($root, $controlType, [string]$name) {
+    $condition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $controlType)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $name)))
+    return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
 function Wait-UiaByName($root, [string]$name, [int]$seconds = 8) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
@@ -161,6 +170,26 @@ function Close-NativeWindow([IntPtr]$handle) {
         [GuiSmokeNative]::PostMessage($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         Start-Sleep -Milliseconds 600
     }
+}
+
+# A resident or another smoke process can send a conference invitation during the run. It is modal
+# and would steal keyboard focus from the transcript menus, so dismiss it before SendKeys checks.
+function Dismiss-ConferenceInvitation($process) {
+    $handle = Wait-WindowTitle $process 'Conference invitation' 1
+    if ($handle -eq [IntPtr]::Zero) { return }
+    $invitationRoot = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    $decline = Find-UiaByTypeAndName $invitationRoot ([System.Windows.Automation.ControlType]::Button) 'Decline'
+    if ($null -ne $decline) {
+        try {
+            $decline.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 800
+            return
+        }
+        catch {
+        }
+    }
+
+    Close-NativeWindow $handle
 }
 
 function Save-Screenshot([IntPtr]$handle, [string]$name) {
@@ -306,6 +335,7 @@ function Select-UnreadConversation($viewer, $root) {
     return $selection.Current.IsSelected
 }
 
+$smokeStarted = Get-Date
 $viewer = $null
 $viewerLog = Join-Path $env:TEMP 'fopslop-gui-live-stdout.log'
 $viewerErr = Join-Path $env:TEMP 'fopslop-gui-live-stderr.log'
@@ -373,6 +403,58 @@ try {
     }
     Write-Output 'GUI_MOVEMENT_PAD_OK'
 
+    # The nearby list is the primary people surface: no per-row profile/chat buttons, a
+    # clearable filter, and the same right-click actions as a chat sender.
+    $root = Get-UiaRoot $viewer
+    $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+    if ($null -eq $nearbyList) { throw "The nearby people list was not found." }
+    $nearbyItems = $nearbyList.FindAll(
+        [System.Windows.Automation.TreeScope]::Children,
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)))
+    if ($nearbyItems.Count -gt 0) {
+        Dismiss-ConferenceInvitation $viewer
+        [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+        $nearbyPerson = $nearbyItems[0]
+        $nearbyPerson.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $nearbyPerson.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $nearbyMenuCondition = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::MenuItem)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty,
+                'View profile')))
+        $nearbyMenu = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $nearbyMenu) {
+            $nearbyMenu = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nearbyMenuCondition)
+            if ($null -eq $nearbyMenu) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $nearbyMenu) { throw "The nearby person context menu did not open." }
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+        Write-Output 'GUI_NEARBY_MENU_OK'
+    }
+    else {
+        Write-Output 'GUI_NEARBY_MENU_SKIPPED'
+    }
+
+    $nearbyFilter = Find-UiaEditByName $root 'Filter nearby people'
+    if ($null -eq $nearbyFilter) { throw "The nearby people filter was not found." }
+    $filterValue = $nearbyFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $filterValue.SetValue('zzz-no-such-nearby-person')
+    Start-Sleep -Milliseconds 700
+    $clearFilter = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Clear nearby people filter'
+    if ($null -eq $clearFilter) { throw "The clear nearby filter button was not shown while filtering." }
+    $clearFilter.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 700
+    if ($filterValue.Current.Value -ne '') { throw "The nearby filter was not cleared." }
+    Write-Output 'GUI_NEARBY_FILTER_OK'
+
     # The left rail opens the people/world panels.
     $root = Get-UiaRoot $viewer
     $friendsButton = Wait-UiaByName $root 'Open friends' 8
@@ -384,6 +466,16 @@ try {
     if ($null -eq (Wait-UiaByName $peopleRoot 'Friends list' 15)) { throw "The friends list was not found in the People and world window." }
     Write-Output 'GUI_PEOPLE_OK'
     Close-NativeWindow $peopleWindow
+
+    # Attachments is also a quick shortcut in the left rail.
+    $root = Get-UiaRoot $viewer
+    $attachmentsShortcut = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Attachments'
+    if ($null -eq $attachmentsShortcut) { throw "The Attachments left-rail shortcut was not found." }
+    $attachmentsShortcut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $shortcutWindow = Wait-WindowTitle $viewer 'Attachments' 15
+    if ($shortcutWindow -eq [IntPtr]::Zero) { throw "The Attachments shortcut did not open the window." }
+    Write-Output 'GUI_ATTACHMENTS_SHORTCUT_OK'
+    Close-NativeWindow $shortcutWindow
 
     # Exercise two secondary windows in the connected session.
     Invoke-Menu $root 'View' 'Inventory browser'
@@ -542,7 +634,10 @@ try {
     $propertiesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($propertiesWindow)
     if ($null -eq (Wait-UiaByName $propertiesRoot 'Item name' 10)) { throw "The item name field was not found." }
     if ($null -eq (Wait-UiaByName $propertiesRoot 'Next owner can transfer' 10)) { throw "The next-owner permissions were not found." }
+    if ($null -eq (Wait-UiaByName $propertiesRoot 'Open creator profile' 10)) { throw "The creator profile action was not found." }
+    if ($null -eq (Wait-UiaByName $propertiesRoot 'Open owner profile' 10)) { throw "The owner profile action was not found." }
     Write-Output 'GUI_ITEM_PROPERTIES_OK'
+    Save-Screenshot $propertiesWindow ('fopslop-live-properties-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $propertiesWindow
 
     Save-Screenshot $inventory ('fopslop-live-inventory-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
@@ -591,10 +686,20 @@ try {
         (New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::NameProperty,
             'Attachments')))
-    if ($null -eq $attachmentsRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $attachmentsListCondition)) {
+    $attachmentsList = $attachmentsRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $attachmentsListCondition)
+    if ($null -eq $attachmentsList) {
         throw "The attachments list was not found."
     }
-    Write-Output 'GUI_ATTACHMENTS_OK'
+
+    $attachmentRows = $attachmentsList.FindAll(
+        [System.Windows.Automation.TreeScope]::Children,
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)))
+    if ($attachmentRows.Count -eq 0) {
+        throw "The attachments window showed no attachment rows for an avatar that reports worn attachments."
+    }
+    Write-Output ("GUI_ATTACHMENTS_OK rows=" + $attachmentRows.Count)
     Close-NativeWindow $attachmentsWindow
 
     Start-Sleep -Milliseconds 800
@@ -616,6 +721,13 @@ try {
     $mapRoot = [System.Windows.Automation.AutomationElement]::FromHandle($map)
     if ($null -eq (Wait-UiaByName $mapRoot 'World map' 15)) { throw "The world map heading was not found." }
     if ($null -eq (Wait-UiaByName $mapRoot 'Regions in view' 15)) { throw "The world map region list was not found." }
+    $zoomIn = Wait-UiaByName $mapRoot 'Zoom in' 5
+    if ($null -eq $zoomIn) { throw "The map zoom-in button was not found." }
+    $zoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 500
+    if ($null -eq (Wait-UiaByName $mapRoot 'Zoom 1 of 8' 5)) {
+        throw "Zoom in did not move to the most detailed zoom level."
+    }
     Write-Output 'GUI_MAP_OK'
     Save-Screenshot $map ('fopslop-live-map-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $map
@@ -770,6 +882,7 @@ try {
         $root = Get-UiaRoot $viewer
         $imText = Find-VisibleTextContaining $root $imLine
         if ($null -eq $imText) { throw "The instant-message transcript text was not found." }
+        Dismiss-ConferenceInvitation $viewer
         [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
         $imRect = $imText.Current.BoundingRectangle
         $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -813,6 +926,22 @@ try {
         $chatShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-chat-' + $AccountIndex + '.png')
         Write-Output ("SCREENSHOT " + $chatShot)
     }
+
+    # The login-time inventory cache should have written a folder map during this run.
+    $cacheDirectory = Join-Path $env:LOCALAPPDATA 'LibFopSLop\Viewer'
+    $cacheFile = $null
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and $null -eq $cacheFile) {
+        $cacheFile = Get-ChildItem $cacheDirectory -Filter 'inventory-cache-*.json' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -gt $smokeStarted } |
+            Select-Object -First 1
+        if ($null -eq $cacheFile) { Start-Sleep -Seconds 1 }
+    }
+    if ($null -eq $cacheFile) { throw "The inventory cache was not written during the session." }
+    $cacheDocument = Get-Content $cacheFile.FullName -Raw | ConvertFrom-Json
+    $cacheFolders = @($cacheDocument.folders.PSObject.Properties).Count
+    if ($cacheFolders -eq 0) { throw "The inventory cache did not contain any folders." }
+    Write-Output ("GUI_INVENTORY_CACHE_OK folders=" + $cacheFolders)
 
     Write-Output 'GUI_LIVE_SMOKE_PASSED'
     exit 0

@@ -67,10 +67,32 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _nearbyFilter, value))
                 {
+                    OnPropertyChanged(nameof(HasNearbyFilter));
+                    OnPropertyChanged(nameof(NearbyFilterStatus));
                     RebuildNearbyFilteredCollections();
                 }
             }
         }
+
+        public bool HasNearbyFilter => string.IsNullOrWhiteSpace(NearbyFilter) == false;
+
+        /// <summary>A short, plain-language description of the active Nearby filter.</summary>
+        public string NearbyFilterStatus
+        {
+            get
+            {
+                if (HasNearbyFilter == false)
+                {
+                    return string.Empty;
+                }
+
+                var matched = FilteredNearbyAvatars.Count;
+                var total = NearbyAvatars.Count;
+                return $"Filter on: showing {matched} of {total} nearby {(total == 1 ? "person" : "people")}.";
+            }
+        }
+
+        public RelayCommand ClearNearbyFilterCommand { get; private set; } = null!;
 
         /// <summary>The object selected in the Nearby tab; its details are shown in the Object details pane.</summary>
         public RadarObjectViewModel? SelectedRadarObject
@@ -97,21 +119,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string GroupsSummary => Groups.Count == 0 ? "No groups loaded." : $"{Groups.Count} group memberships.";
-
-        public string NearbySummary
-        {
-            get
-            {
-                var avatars = NearbyAvatars.Count;
-                var objects = NearbyObjects.Count;
-                if (avatars == 0 && objects == 0)
-                {
-                    return "No nearby avatars or objects tracked yet.";
-                }
-
-                return $"{avatars} avatar{(avatars == 1 ? string.Empty : "s")}, {objects} object{(objects == 1 ? string.Empty : "s")} nearby.";
-            }
-        }
 
         public Func<string, string, Task<bool>>? ConfirmAsync { get; set; }
 
@@ -435,6 +442,52 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Maps an attachment root's parent local id back to the avatar that wears it. Avatars are
+        /// tracked separately from ordinary objects, and the self avatar is not in the radar map.
+        /// </summary>
+        internal bool TryResolveAvatarLocalId(
+            ulong regionHandle,
+            uint localId,
+            out Guid agentId,
+            out string name)
+        {
+            agentId = Guid.Empty;
+            name = string.Empty;
+            if (localId == 0)
+            {
+                return false;
+            }
+
+            foreach (var pair in _avatarPositions)
+            {
+                var entity = pair.Value;
+                if (entity.LocalId != localId
+                    || (regionHandle != 0 && entity.RegionHandle != regionHandle))
+                {
+                    continue;
+                }
+
+                agentId = pair.Key;
+                name = Client?.Names.FindCachedAgentName(agentId)?.FullName ?? string.Empty;
+                return true;
+            }
+
+            return false;
+        }
+
+        internal bool TryGetAvatarPosition(Guid agentId, out Vector3 position)
+        {
+            if (_avatarPositions.TryGetValue(agentId, out var entity) && entity.Position is { } found)
+            {
+                position = found;
+                return true;
+            }
+
+            position = default;
+            return false;
+        }
+
         private void HandleAvatarChanged(AvatarChangedEvent changed)
         {
             if (changed.Entity.Id == _selfId)
@@ -503,6 +556,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .ToArray();
             SyncCollection(FilteredNearbyAvatars, avatars);
             SyncCollection(FilteredNearbyObjects, objects);
+            OnPropertyChanged(nameof(NearbyFilterStatus));
         }
 
         /// <summary>
@@ -604,7 +658,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             OnPropertyChanged(nameof(FriendsSummary));
             OnPropertyChanged(nameof(GroupsSummary));
-            OnPropertyChanged(nameof(NearbySummary));
         }
 
         private void ResetRoster()

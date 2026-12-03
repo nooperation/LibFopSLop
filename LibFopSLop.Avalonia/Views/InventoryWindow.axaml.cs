@@ -39,6 +39,7 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.ItemPropertiesRequested += OnItemPropertiesRequested;
             _viewModel.ItemOpenRequested += OnItemOpenRequested;
             DataContext = _viewModel;
+            Closed += (_, _) => _viewModel.Dispose();
             Opened += (_, _) =>
             {
                 if (_viewModel.RefreshCommand.CanExecute(null))
@@ -152,33 +153,40 @@ namespace LibFopSLop.Avalonia.Views
 
             try
             {
-                var assetId = request.AssetId;
-                if (assetId is not { } id || id == Guid.Empty)
-                {
-                    var details = await client.Inventory.FetchItemDetailsAsync(request.ItemId, request.Source, _owner.SessionToken);
-                    assetId = details.AssetId;
-                }
-
-                if (assetId is not { } textureId || textureId == Guid.Empty)
-                {
-                    _owner.Announcer.Announce("This texture has no asset yet.", AnnouncementPriority.Polite);
-                    return;
-                }
-
-                var bitmap = await _owner.Textures.GetTextureAsync(client, textureId, _owner.SessionToken);
-                if (bitmap is null)
-                {
-                    _owner.Announcer.Announce("The texture could not be loaded.", AnnouncementPriority.Assertive);
-                    return;
-                }
-
-                new ImageViewerWindow(
+                var viewer = new ImageViewerWindow(
                     $"Texture — {request.Name}",
                     $"Texture {request.Name}",
-                    bitmap,
-                    textureId,
-                    $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}{Environment.NewLine}Asset UUID: {textureId:D}")
-                    .Show(this);
+                    $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}",
+                    itemId: request.ItemId);
+                viewer.Show(this);
+                await viewer.LoadAsync(async () =>
+                {
+                    var assetId = request.AssetId;
+                    if (assetId is not { } id || id == Guid.Empty)
+                    {
+                        var details = await client.Inventory
+                            .FetchItemDetailsAsync(request.ItemId, request.Source, _owner.SessionToken)
+                            .ConfigureAwait(true);
+                        assetId = details.AssetId;
+                    }
+
+                    if (assetId is not { } textureId || textureId == Guid.Empty)
+                    {
+                        return new ImageViewerLoadResult(
+                            null,
+                            Guid.Empty,
+                            Error: "This texture has no asset yet.");
+                    }
+
+                    var bitmap = await _owner.Textures
+                        .GetTextureAsync(client, textureId, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    return new ImageViewerLoadResult(
+                        bitmap,
+                        textureId,
+                        Metadata: $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}{Environment.NewLine}Asset UUID: {textureId:D}",
+                        Error: bitmap is null ? "The texture could not be loaded." : null);
+                });
             }
             catch (Exception exception)
             {

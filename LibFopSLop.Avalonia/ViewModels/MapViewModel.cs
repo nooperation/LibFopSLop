@@ -58,8 +58,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshCommand = new AsyncRelayCommand(LoadAroundCurrentRegionAsync, () => !IsBusy, ReportError);
             FindCommand = new AsyncRelayCommand(FindRegionAsync, () => !IsBusy && SearchText.Trim().Length > 0, ReportError);
             TeleportCommand = new AsyncRelayCommand(TeleportAsync, () => IsBusy == false, ReportError);
-            ZoomInCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel + 1), () => ZoomLevel < MapTileMath.MaximumZoom);
-            ZoomOutCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel - 1), () => ZoomLevel > MapTileMath.MinimumZoom);
+            // A lower tile level shows fewer regions at a larger scale, so zooming in decreases it.
+            ZoomInCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel - 1), () => ZoomLevel > MapTileMath.MinimumZoom);
+            ZoomOutCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel + 1), () => ZoomLevel < MapTileMath.MaximumZoom);
             CenterOnMeCommand = new RelayCommand(CenterOnSelf, () => _owner.SelfMapRegionX > 0 || _owner.SelfMapRegionY > 0);
             PanLeftCommand = new RelayCommand(() => CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX - PanStep));
             PanRightCommand = new RelayCommand(() => CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX + PanStep));

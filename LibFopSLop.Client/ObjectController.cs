@@ -2941,6 +2941,8 @@ namespace LibFopSLop.Client
                             Acceleration = row.Acceleration ?? previous?.Acceleration,
                             AngularVelocity = row.AngularVelocity ?? previous?.AngularVelocity,
                             AttachmentState = row.AttachmentState ?? previous?.AttachmentState,
+                            OwnerId = row.OwnerId != Guid.Empty ? row.OwnerId : previous?.OwnerId ?? Guid.Empty,
+                            AttachmentItemId = row.ItemId != Guid.Empty ? row.ItemId : previous?.AttachmentItemId ?? Guid.Empty,
                             NameValues = row.NameValues ?? previous?.NameValues,
                             ReadOnlyNameValues = row.ReadOnlyNameValues ?? previous?.ReadOnlyNameValues,
                             TextureEntry = row.TextureEntry.IsEmpty == false ? row.TextureEntry.ToArray() : previous?.TextureEntry,

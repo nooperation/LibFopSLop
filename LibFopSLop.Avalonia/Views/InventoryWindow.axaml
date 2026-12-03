@@ -164,6 +164,8 @@
                                    AutomationProperties.Name="{Binding AccessibleName}" />
                         <TextBlock Text="{Binding KindText}" Classes="muted" FontSize="11"
                                    Margin="7,0,0,0" />
+                        <TextBlock Text="{Binding WornDetail}" Classes="muted" FontSize="11"
+                                   Margin="7,0,0,0" IsVisible="{Binding HasWornDetail}" />
                       </WrapPanel>
                     </Grid>
                   </DataTemplate>

@@ -20,6 +20,11 @@
                    AutomationProperties.Name="Editor status" />
         <TextBlock Text="Script" Classes="muted" IsVisible="{Binding IsScript}" />
       </StackPanel>
+      <ProgressBar IsIndeterminate="True"
+                   IsVisible="{Binding IsBusy}"
+                   Height="6"
+                   Margin="0,2,0,2"
+                   AutomationProperties.Name="Loading notecard or script" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive"

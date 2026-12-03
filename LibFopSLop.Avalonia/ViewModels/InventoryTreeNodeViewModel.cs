@@ -33,6 +33,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _isLoaded;
         private bool _isLoading;
         private bool _isWorn;
+        private string? _wornDetail;
         private bool _isVisible = true;
         private int _itemPage;
 
@@ -62,6 +63,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Guid ParentId { get; }
         public InventorySource Source { get; }
         public int PreferredType { get; }
+
+        /// <summary>The category version from the login skeleton or the last AIS folder fetch.</summary>
+        public int? Version { get; internal set; }
 
         public Guid LinkId { get; private init; }
         public Guid TargetId { get; private init; }
@@ -159,7 +163,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _isVisible, value);
         }
 
-        public string WornText => IsWorn == true ? "Worn" : string.Empty;
+        public string WornText => IsWorn == true
+            ? string.IsNullOrWhiteSpace(_wornDetail) ? "Worn" : _wornDetail
+            : string.Empty;
         public string Glyph => Kind switch
         {
             InventoryNodeKind.Folder => "▣",
@@ -269,7 +275,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return "Loading items…";
                 }
 
-                return IsWorn == true ? $"{KindText}, worn" : KindText;
+                return IsWorn == true ? $"{KindText}, {WornText}" : KindText;
             }
         }
 
@@ -286,7 +292,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             InventoryNodeKind.Folder => $"{Name}, folder, {Subfolders.Count} subfolders{(IsLoaded == true ? $", {AllItems.Count + AllLinks.Count} items" : string.Empty)}",
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => Name,
-            _ => $"{Name}, {KindText}{(IsWorn == true ? ", worn" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
+            _ => $"{Name}, {KindText}{(IsWorn == true ? $", {WornText}" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
         };
 
         public bool IsTrash => IsFolder == true && PreferredType == 3;
@@ -360,7 +366,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             string name,
             InventorySource source,
             int preferredType,
-            InventoryTreeNodeViewModel? parentFolder = null)
+            InventoryTreeNodeViewModel? parentFolder = null,
+            int? version = null)
         {
             var node = new InventoryTreeNodeViewModel(
                 owner,
@@ -373,6 +380,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 preferredType)
             {
                 ParentFolder = parentFolder,
+                Version = version,
             };
             node.RebuildChildren();
             return node;
@@ -548,9 +556,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(HasMoreItems));
         }
 
-        public void SetWorn(bool worn)
+        public void SetWorn(bool worn, string? detail = null)
         {
             IsWorn = worn;
+            if (_wornDetail != detail)
+            {
+                _wornDetail = detail;
+                OnPropertyChanged(nameof(WornText));
+                OnPropertyChanged(nameof(SecondaryText));
+                OnPropertyChanged(nameof(AccessibleName));
+            }
         }
 
         public void ApplyRename(string name)
@@ -560,23 +575,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(AccessibleName));
         }
 
-        public void RefreshWornState(IReadOnlySet<Guid> wornIds)
+        public void RefreshWornState(IReadOnlySet<Guid> wornIds, IReadOnlyDictionary<Guid, string>? details = null)
         {
             if (IsItem == true)
             {
-                SetWorn(wornIds.Contains(TargetId));
+                SetWorn(wornIds.Contains(TargetId), details?.GetValueOrDefault(TargetId));
             }
 
             foreach (var child in Subfolders)
             {
-                child.RefreshWornState(wornIds);
+                child.RefreshWornState(wornIds, details);
             }
 
             foreach (var child in ItemNodes)
             {
                 if (child.IsItem == true)
                 {
-                    child.SetWorn(wornIds.Contains(child.TargetId));
+                    child.SetWorn(wornIds.Contains(child.TargetId), details?.GetValueOrDefault(child.TargetId));
                 }
             }
         }
@@ -584,24 +599,35 @@ namespace LibFopSLop.Avalonia.ViewModels
 
     public sealed class OutfitEntryViewModel
     {
-        public OutfitEntryViewModel(Guid linkId, Guid itemId, string name, string kindText, InventoryItem? item)
+        public OutfitEntryViewModel(
+            Guid linkId,
+            Guid itemId,
+            string name,
+            string kindText,
+            InventoryItem? item,
+            string wornDetail = "")
         {
             LinkId = linkId;
             ItemId = itemId;
             Name = name;
             KindText = kindText;
             Item = item;
+            WornDetail = wornDetail;
         }
 
         public Guid LinkId { get; }
         public Guid ItemId { get; }
         public string Name { get; }
         public string KindText { get; }
+        public string WornDetail { get; }
+        public bool HasWornDetail => string.IsNullOrWhiteSpace(WornDetail) == false;
         public InventoryItem? Item { get; }
         public bool IsGesture => Item?.AssetType == 21 || Item?.InventoryType == 21;
         public bool IsAttachment => Item?.InventoryType == 6;
         public string Glyph => InventoryTreeNodeViewModel.GlyphForItem(Item);
         public IBrush GlyphBrush => InventoryTreeNodeViewModel.BrushForItem(Item);
-        public string AccessibleName => $"{Name}, {KindText}";
+        public string AccessibleName => string.IsNullOrWhiteSpace(WornDetail)
+            ? $"{Name}, {KindText}"
+            : $"{Name}, {KindText}, {WornDetail}";
     }
 }

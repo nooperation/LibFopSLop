@@ -293,6 +293,12 @@ namespace LibFopSLop.Client
         /// <summary>The ObjectUpdate State byte the viewer stores as the attachment state.</summary>
         public byte? AttachmentState { get; init; }
 
+        /// <summary>The owner id carried by the last object update; useful before ObjectProperties is fetched.</summary>
+        public Guid OwnerId { get; init; }
+
+        /// <summary>The attachment's inventory item id from the AttachItemID name-value pair, or empty for non-attachments.</summary>
+        public Guid AttachmentItemId { get; init; }
+
         /// <summary>Script-visible name-value pairs last delivered by an object update.</summary>
         public IReadOnlyDictionary<string, string>? NameValues { get; init; }
 

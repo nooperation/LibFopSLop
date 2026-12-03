@@ -143,11 +143,12 @@ namespace LibFopSLop.Avalonia.ViewModels
     }
 
     /// <summary>Reads, edits, and saves a personal gesture. Library gestures are read-only.</summary>
-    public sealed class GestureEditorViewModel : ObservableObject
+    public sealed class GestureEditorViewModel : ObservableObject, IDisposable
     {
         private readonly MainViewModel _owner;
         private readonly Guid _itemId;
         private readonly InventorySource _source;
+        private readonly SoundPreviewService _preview = new();
         private GestureStepViewModel? _selectedStep;
         private string _title = string.Empty;
         private string _trigger = string.Empty;
@@ -155,6 +156,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _status = "Loading gesture…";
         private string _errorMessage = string.Empty;
         private bool _isBusy;
+        private bool _isPreviewingSound;
         private byte _key;
         private uint _mask;
 
@@ -172,6 +174,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             RemoveStepCommand = new RelayCommand(RemoveSelected, () => SelectedStep is not null);
             MoveStepUpCommand = new RelayCommand(() => MoveSelected(-1), () => CanMove(-1));
             MoveStepDownCommand = new RelayCommand(() => MoveSelected(1), () => CanMove(1));
+            PreviewSoundCommand = new AsyncRelayCommand(
+                PreviewSoundAsync,
+                () => SelectedIsSound && IsBusy == false && IsPreviewingSound == false,
+                ReportError);
+            StopSoundPreviewCommand = new RelayCommand(StopSoundPreview, () => IsPreviewingSound);
+            _preview.PlaybackStopped += OnPreviewStopped;
         }
 
         public string Title
@@ -180,6 +188,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _title, value);
         }
 
+        public string ItemIdText => _itemId.ToString("D");
         public bool IsLibrary => _source == InventorySource.Library;
         public bool IsEditable => IsLibrary == false;
         public bool CanSave => IsEditable && IsBusy == false;
@@ -207,6 +216,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool SelectedIsSound => SelectedStep?.IsSound == true;
         public bool SelectedIsChat => SelectedStep?.IsChat == true;
         public bool SelectedIsWait => SelectedStep?.IsWait == true;
+        public bool IsPreviewingSound
+        {
+            get => _isPreviewingSound;
+            private set
+            {
+                if (SetProperty(ref _isPreviewingSound, value))
+                {
+                    RaisePreviewCommands();
+                }
+            }
+        }
 
         public string Trigger
         {
@@ -249,6 +269,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     OnPropertyChanged(nameof(CanSave));
                     SaveCommand.RaiseCanExecuteChanged();
+                    RaisePreviewCommands();
                 }
             }
         }
@@ -261,6 +282,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand RemoveStepCommand { get; }
         public RelayCommand MoveStepUpCommand { get; }
         public RelayCommand MoveStepDownCommand { get; }
+        public AsyncRelayCommand PreviewSoundCommand { get; }
+        public RelayCommand StopSoundPreviewCommand { get; }
 
         public async Task LoadAsync()
         {
@@ -356,6 +379,68 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Plays the selected sound step through the local audio device only. No in-world sound is
+        /// triggered, so other residents never hear the preview.
+        /// </summary>
+        private async Task PreviewSoundAsync()
+        {
+            var step = SelectedStep;
+            if (step is null || step.IsSound == false)
+            {
+                return;
+            }
+
+            if (Guid.TryParse(step.AssetIdText.Trim(), out var assetId) == false || assetId == Guid.Empty)
+            {
+                ErrorMessage = "Enter a valid sound asset UUID before previewing.";
+                Status = "Sound preview unavailable.";
+                return;
+            }
+
+            var client = _owner.Client;
+            if (client is null)
+            {
+                ErrorMessage = "Sign in to Second Life first.";
+                return;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            Status = "Downloading the sound for local preview…";
+            try
+            {
+                var bytes = await client.Inventory
+                    .GetAssetAsync(assetId, ViewerAssetType.Sound, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                _preview.Play(bytes);
+                IsPreviewingSound = true;
+                Status = "Previewing the selected sound locally. Only you can hear it.";
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = $"Local preview is unavailable: {ErrorText.Describe(exception)}";
+                Status = "Could not preview the sound.";
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private void StopSoundPreview()
+        {
+            _preview.Stop();
+            IsPreviewingSound = false;
+            Status = "Local sound preview stopped.";
+        }
+
+        private void OnPreviewStopped(object? sender, EventArgs e)
+        {
+            IsPreviewingSound = false;
+            Status = "Local sound preview finished.";
+        }
+
         private void AddStep(GestureStepViewModel step)
         {
             Steps.Add(step);
@@ -410,6 +495,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             RemoveStepCommand.RaiseCanExecuteChanged();
             MoveStepUpCommand.RaiseCanExecuteChanged();
             MoveStepDownCommand.RaiseCanExecuteChanged();
+            RaisePreviewCommands();
+        }
+
+        private void RaisePreviewCommands()
+        {
+            PreviewSoundCommand.RaiseCanExecuteChanged();
+            StopSoundPreviewCommand.RaiseCanExecuteChanged();
         }
 
         private static GestureStepViewModel FromStep(GestureStep step)
@@ -441,6 +533,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ReportError(Exception exception)
         {
             ErrorMessage = ErrorText.Describe(exception);
+        }
+
+        public void Dispose()
+        {
+            _preview.PlaybackStopped -= OnPreviewStopped;
+            _preview.Dispose();
         }
     }
 }

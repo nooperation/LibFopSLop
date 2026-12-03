@@ -20,10 +20,10 @@ it, or select text with the keyboard or mouse and copy it.
 1. Menu bar: File, View, Help.
 2. Toolbar: status, avatar, region, position, balance, and window actions.
 3. Left rail: the Chats list, then the People and world menu (Friends, Groups, World, Inventory, Map,
-   Objects, My profile, Preferences, Mute list).
+   Objects, My profile, Preferences, Attachments, Mute list).
 4. Centre conversation area: the selected conversation name on the chat list row, one large
    transcript, the find box when requested, the typing indicator, and the message box.
-5. Right panel: the local map (a visual companion with a textual summary), Nearby people and its
+5. Right panel: a small local map (a visual companion with no summary text), the Nearby people
    filter, the people list, and the always-expanded movement controls.
 6. Status bar: current status, unread summary, polite announcement, and urgent announcement.
 
@@ -32,8 +32,11 @@ The primary elements are deliberately large and central:
 - The **transcript** fills the centre and is a single selectable text surface, so a drag or Ctrl+A
   selects across message boundaries.
 - The **message box** sits below the transcript and is focused after sign-in.
-- **Nearby people** is always visible on the right. Each person has a name, distance, Chat, and
-  Profile button. Movement controls stay expanded below the list.
+- **Nearby people** is the primary content on the right. Each person is one row with a name and
+  distance; there are no per-row Chat or Profile buttons. Right-click a person, or focus a row and
+  press Shift+F10, for View profile, Send IM, Add friend, Teleport to, Offer teleport, Request
+  teleport, Report abuse, Block, and Copy name/URL/mention URI. The filter shows a live match count
+  and a Clear filter button while it is active. Movement controls stay expanded below the list.
 
 ## Keyboard shortcuts
 
@@ -54,7 +57,7 @@ The primary elements are deliberately large and central:
 | Escape | Close a dialog without the destructive action, or clear the transcript find field. |
 | Tab / Shift+Tab | Move between controls. |
 | Arrow keys | Move through lists; when the transcript is focused, move the text caret/selection. |
-| Shift+F10 | Open the focused transcript's or inventory item's context menu. |
+| Shift+F10 | Open the focused transcript's, inventory item's, or nearby person's context menu. |
 | Alt+letter | Open menu items by access key. |
 
 ## Announcements and self-voicing
@@ -100,15 +103,15 @@ available in the transcripts.
 ## Local map and world map
 
 The local map at the top of the right panel is a small picture of the current region with dots for
-you and the other avatars. Its accessible name, the nearby list, and the local-map summary below it
-carry the same information as text. The compact map labels only the "You" dot so names do not pile
-up; every other person is still listed below with a name, distance, Chat, and Profile button.
+you and the other avatars. It has no summary or legend text below it; the nearby list carries the
+same information accessibly. The compact map labels only the "You" dot so names do not pile up.
 
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
 and teleport coordinates. The region list is the complete accessible alternative: move through it
 with the arrow keys and read the name, grid coordinates, maturity, and agent count for each region.
 Selecting a region updates the teleport target. Double-clicking a point in the compact local map
-teleports within the current region; clicks outside the region are refused. The map picture itself
+teleports within the current region; clicks outside the region are refused. The mouse wheel zooms in
+when scrolled up and out when scrolled down, matching the Windows convention. The map picture itself
 is not required to use any map action.
 
 ## Profiles, groups, and picks
@@ -147,36 +150,56 @@ folders and items that have already loaded; expand a folder to load more. The co
 **Copy UUID**, **Copy asset UUID**, and a library item's **Copy to My Inventory** action. Item
 properties open an editable form with name, description, IDs, sale information, and permission
 checkboxes for you and the next owner; unsupported permission edits are reported rather than shown
-as raw masks.
+as raw masks. Creator and owner names are resolved and have an Open profile action, and Copy UUID
+buttons appear beside every item and asset UUID, including the image, sound, and animation windows. Long
+loads show an indeterminate progress bar in the notecard/script editor, item properties, sound,
+gesture, animation, and texture windows; the texture viewer opens immediately and fills in when the
+picture arrives.
+
+The viewer keeps a per-account inventory cache under the viewer settings directory. After login it
+compares every folder's version with the cached category version from `llinventorymodel` and fetches
+only folders whose version changed, so later logins rebuild the full tree from cache. Cached item
+metadata also resolves link targets, which is why Current Outfit and inventory links show real names
+and types instead of `Item (unknown)`.
 
 Double-clicking an item opens the window for its kind: the shared image viewer for textures, a
 player with in-world and local preview for sounds, a gesture editor, play/stop for animations, the
-map with a landmark marker for landmarks, and Properties for other items. Library wearables can be
-worn, attached, or rezzed through the same actions; the viewer copies them into My Inventory first
-and says so in the status text.
+map with a landmark marker for landmarks, and Properties for other items. A gesture sound step has
+Preview sound and Stop preview buttons; the preview downloads the sound asset and plays it only on
+this computer, and nothing is triggered in world. Library wearables can be worn, attached, or rezzed
+through the same actions; the viewer copies them into My Inventory first and says so in the status
+text.
 
 The Current Outfit tab lists every worn item and its kind, with a small kind glyph before the name to
-keep the list compact. Select a worn item to take it off, replace it with an item selected in the
-Inventory tab, or deactivate a gesture. Saved-outfit folders can be worn or added from the folder's
-context menu. Every wear, remove, replace, and attach refreshes the outfit and the worn indicators.
+keep the list compact. Each row also says how the item is worn: the attachment point for an
+attachment, the clothing layer for a wearable, or that a gesture is active. An attachment whose
+point has not been reported says so instead of inventing one. Select a worn item to take it off,
+replace it with an item selected in the Inventory tab, or deactivate a gesture. Saved-outfit folders
+can be worn or added from the folder's context menu. Every wear, remove, replace, and attach
+refreshes the outfit and the worn indicators.
 
 ## Nearby people and objects
 
 The right panel lists people currently observed in the region, sorted by the order the scene
-reported them, with distance in metres. Filter by name or ignore the filter. Each row has:
+reported them, with distance in metres. The filter shows a live "showing X of Y" status and a Clear
+filter button while it is active. Rows have no Chat or Profile buttons; right-click a row, or focus
+it and press Shift+F10, for the same resident actions as the chat transcript:
 
-- **Chat** to open or select a direct conversation.
-- **Profile** to open the resident profile window with About, First Life, Groups, Picks, and Notes.
+- View profile, Send IM, Add friend, Teleport to, Offer teleport, and Request teleport.
+- Report abuse, Block, and Copy name, URL, or mention URI.
 
 Nearby objects open in a dedicated **Nearby objects** window (View → Nearby objects) with distance,
 name, owner, and interaction filters. Use Details to write object information to the transcript and
 select it for the World panel, or use the applicable Touch, Sit, Take, and Pay actions. The main
 nearby panel keeps only the nearest objects so busy regions stay responsive.
 
-The **Attachments** window (View → Attachments, or the Attachments button under movement) lists what
-nearby avatars are wearing. It filters by just you, just others, a specific avatar from a dropdown of
-avatars with attachment information, distance, or name, and each row has a Profile button. The
-objects browser no longer duplicates these worn-by filters.
+The **Attachments** window (View → Attachments, the Attachments shortcut under People and world, or
+the Attachments button under movement) lists what nearby avatars are wearing. It resolves each
+attachment root through its parent avatar, so it shows your own attachments and other residents'
+attachments even when full object updates leave the owner field empty. Each row names the attachment,
+its wearer, the decoded attachment point, and distance; it filters by just you, just others, a
+specific avatar, distance, or name, and has a Profile button. The objects browser no longer duplicates
+these worn-by filters.
 
 ## Dialogs and consent
 
@@ -228,9 +251,12 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 
 The accessibility tree was inspected with Windows UI Automation. The live smoke test
 (`tools/gui-live-smoke.ps1`) drives the real window through UIA and verifies the login form, connected
-main window, movement pad, People and world window, inventory tree with permission tags and Copy
-UUID, item properties, nearby objects, attachments, self profile, world map, preferences, outgoing
-and incoming nearby chat, incoming IM, cross-message selection, transcript find and copy, and the
-chat-wide sender menu on the live grid. Live checks also exercised wearing a clothing item, taking it
-off, replacing a worn hairbase with another inventory item, loading the next inventory page, and
-reading the Current Outfit list through UIA.
+main window, movement pad, nearby list with its context menu and clearable filter, People and world
+window, Attachments left-rail shortcut, inventory tree with permission tags and Copy UUID, item
+properties with creator/owner profile actions, nearby objects, attachment rows for self and peers,
+self profile, world map zoom, preferences,
+outgoing and incoming nearby chat, incoming IM, cross-message selection, transcript find and copy,
+the chat-wide sender menu, and the login-time inventory cache on the live grid. Live checks also
+exercised wearing a clothing item, taking it off, replacing a worn hairbase with another inventory
+item, loading the next inventory page, and reading the Current Outfit list through UIA. The Current
+Outfit rows resolved attachment, layer, and gesture details with no `Item (unknown)` entries.

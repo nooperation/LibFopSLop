@@ -33,6 +33,9 @@ namespace LibFopSLop.Client
         /// <summary>Last observed region-local position, or null before the simulator sends this avatar.</summary>
         public AvatarLocation? Location => GetConnectedSession().CurrentLocation;
 
+        /// <summary>The region-local root id of this avatar, 0 until its first ObjectUpdate arrives.</summary>
+        public uint LocalId => GetConnectedSession().SelfAvatarLocalId;
+
         /// <summary>
         /// Reads a resident profile through the AgentProfile capability, which is the viewer's current profile path.
         /// The legacy AvatarPropertiesRequest/Reply pair remains available as <see cref="GetProfileAsync"/>.

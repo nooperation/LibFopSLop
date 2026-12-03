@@ -29,6 +29,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             MainViewModel owner,
             Guid objectId,
             Guid ownerId,
+            Guid attachmentItemId,
             string avatarName,
             string attachmentName,
             byte attachmentPoint,
@@ -37,6 +38,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             ObjectId = objectId;
             OwnerId = ownerId;
+            AttachmentItemId = attachmentItemId;
             _avatarName = avatarName;
             _attachmentName = attachmentName;
             AttachmentPoint = attachmentPoint;
@@ -48,6 +50,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Guid ObjectId { get; }
         public Guid OwnerId { get; }
+        public Guid AttachmentItemId { get; }
         public byte AttachmentPoint { get; }
         public double? Distance => _distance;
         public RelayCommand ProfileCommand { get; }
@@ -99,10 +102,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void Update(string avatarName, string attachmentName, string pointText, double? distance)
         {
             AvatarName = avatarName;
-            AttachmentName = attachmentName;
+            if (string.IsNullOrWhiteSpace(attachmentName) == false)
+            {
+                AttachmentName = attachmentName;
+            }
+
             PointText = pointText;
             _distance = distance;
             DistanceText = FormatDistance(distance);
+        }
+
+        public void UpdateAttachmentName(string attachmentName)
+        {
+            if (string.IsNullOrWhiteSpace(attachmentName) == false)
+            {
+                AttachmentName = attachmentName;
+            }
         }
 
         public void UpdateAvatarName(string avatarName)
@@ -125,6 +140,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, AttachmentRowViewModel> _rows = [];
         private readonly Dictionary<Guid, string> _names = [];
         private readonly HashSet<Guid> _resolving = [];
+        private readonly HashSet<Guid> _resolvingAttachmentNames = [];
         private AttachmentScopeOption _selectedScope;
         private AttachmentAvatarOption _selectedAvatar;
         private ObjectDistanceOption _selectedDistance;
@@ -243,9 +259,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
                 var avatarIds = new SortedSet<Guid>();
                 var candidates = new List<Candidate>();
-                foreach (var snapshot in client.Objects.GetObserved())
+                var observed = client.Objects.GetObserved();
+                var byLocalId = new Dictionary<(ulong Region, uint LocalId), WorldObjectSnapshot>(observed.Count);
+                foreach (var item in observed)
                 {
-                    if (snapshot.AttachmentState is not { } point || point == 0)
+                    byLocalId[(item.RegionHandle, item.LocalId)] = item;
+                }
+
+                var seenItems = new HashSet<(Guid OwnerId, Guid ItemId)>();
+                foreach (var snapshot in observed)
+                {
+                    if (snapshot.AttachmentState is not { } state || AttachmentStateCodec.IsAttachment(state) == false)
                     {
                         continue;
                     }
@@ -255,18 +279,42 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
-                    var ownerId = snapshot.Properties?.OwnerId ?? Guid.Empty;
+                    // Only attachment roots reliably carry the wearer link. The snapshot's OwnerID is
+                    // often null in full object updates (llviewerobject.cpp:1351-1353), so the parent
+                    // avatar local id is the authoritative fallback.
+                    var root = FindAttachmentRoot(snapshot, byLocalId);
+                    var ownerId = ResolveAttachmentOwner(client, root);
                     if (ownerId == Guid.Empty)
                     {
                         continue;
                     }
 
+                    if (root.AttachmentItemId != Guid.Empty
+                        && seenItems.Add((ownerId, root.AttachmentItemId)) == false)
+                    {
+                        continue;
+                    }
+
                     avatarIds.Add(ownerId);
-                    var name = snapshot.Properties?.Name ?? snapshot.Text ?? "Attachment";
-                    var distance = self is null || snapshot.Position is not { } position
-                        ? (double?)null
-                        : Vector3.Distance(self.Position, position);
-                    candidates.Add(new Candidate(snapshot.Id, ownerId, name, point, distance));
+                    var name = root.Properties?.Name;
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        name = root.Text;
+                    }
+
+                    var distance = ownerId == _owner.SelfId
+                        ? 0d
+                        : self is not null && _owner.TryGetAvatarPosition(ownerId, out var avatarPosition)
+                            ? Vector3.Distance(self.Position, avatarPosition)
+                            : (double?)null;
+                    candidates.Add(new Candidate(
+                        root.Id,
+                        root.LocalId,
+                        ownerId,
+                        root.AttachmentItemId,
+                        name ?? string.Empty,
+                        AttachmentStateCodec.DecodePoint(root.AttachmentState ?? state),
+                        distance));
                 }
 
                 UpdateAvatarOptions(avatarIds);
@@ -321,6 +369,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : "Attachment list updated.";
                 OnPropertyChanged(nameof(CountSummary));
                 ResolveNames(avatarIds);
+                var unnamed = ordered
+                    .Where(row => row.AttachmentName.StartsWith("Attachment #", StringComparison.Ordinal))
+                    .Select(row => candidates.First(candidate => candidate.ObjectId == row.ObjectId))
+                    .Where(candidate => _resolvingAttachmentNames.Add(candidate.ObjectId))
+                    .Take(50)
+                    .ToArray();
+                if (unnamed.Length > 0)
+                {
+                    _ = ResolveAttachmentNamesAsync(unnamed);
+                }
             }
             catch (InvalidOperationException)
             {
@@ -345,8 +403,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _owner,
                 candidate.ObjectId,
                 candidate.OwnerId,
+                candidate.AttachmentItemId,
                 avatarName,
-                candidate.Name,
+                string.IsNullOrWhiteSpace(candidate.Name)
+                    ? $"Attachment #{candidate.LocalId}"
+                    : candidate.Name,
                 candidate.Point,
                 pointText,
                 candidate.Distance);
@@ -499,6 +560,121 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private async Task ResolveAttachmentNamesAsync(IReadOnlyList<Candidate> candidates)
+        {
+            var client = _owner.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var candidate in candidates)
+                {
+                    string? name = null;
+                    if (candidate.OwnerId == _owner.SelfId && candidate.AttachmentItemId != Guid.Empty)
+                    {
+                        if (_owner.InventoryCache.TryGetItem(candidate.AttachmentItemId, out var cached))
+                        {
+                            name = cached.Name;
+                        }
+                        else
+                        {
+                            try
+                            {
+                                var details = await client.Inventory
+                                    .FetchItemDetailsAsync(candidate.AttachmentItemId, InventorySource.Personal, _owner.SessionToken)
+                                    .ConfigureAwait(true);
+                                name = details.Item.Name;
+                                _owner.InventoryCache.RememberItem(details.Item);
+                            }
+                            catch (Exception exception) when (exception is not OperationCanceledException)
+                            {
+                            }
+                        }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        try
+                        {
+                            var properties = await client.Objects
+                                .GetPropertiesAsync(candidate.ObjectId, _owner.SessionToken)
+                                .ConfigureAwait(true);
+                            name = properties.Name;
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        {
+                        }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(name) == false
+                        && _rows.TryGetValue(candidate.ObjectId, out var row))
+                    {
+                        row.UpdateAttachmentName(name);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                foreach (var candidate in candidates)
+                {
+                    _resolvingAttachmentNames.Remove(candidate.ObjectId);
+                }
+            }
+        }
+
+        /// <summary>Walks child prims up to the attachment root, whose parent is the avatar.</summary>
+        private static WorldObjectSnapshot FindAttachmentRoot(
+            WorldObjectSnapshot snapshot,
+            IReadOnlyDictionary<(ulong Region, uint LocalId), WorldObjectSnapshot> byLocalId)
+        {
+            var current = snapshot;
+            var visited = new HashSet<(ulong Region, uint LocalId)>();
+            while (current.ParentLocalId != 0
+                && visited.Add((current.RegionHandle, current.LocalId))
+                && byLocalId.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parent))
+            {
+                current = parent;
+            }
+
+            return current;
+        }
+
+        private Guid ResolveAttachmentOwner(SecondLifeClient client, WorldObjectSnapshot root)
+        {
+            if (root.OwnerId != Guid.Empty)
+            {
+                return root.OwnerId;
+            }
+
+            if (root.AttachmentItemId != Guid.Empty
+                && client.Appearance.Self is { } selfAppearance
+                && selfAppearance.Attachments.Any(attachment => attachment.ItemId == root.AttachmentItemId))
+            {
+                return _owner.SelfId;
+            }
+
+            if (root.ParentLocalId == 0)
+            {
+                return Guid.Empty;
+            }
+
+            var selfLocalId = client.Avatar.LocalId;
+            if (selfLocalId != 0 && root.ParentLocalId == selfLocalId)
+            {
+                return _owner.SelfId;
+            }
+
+            return _owner.TryResolveAvatarLocalId(root.RegionHandle, root.ParentLocalId, out var agentId, out _)
+                ? agentId
+                : Guid.Empty;
+        }
+
         private static string DescribePoint(byte point)
         {
             if (Enum.IsDefined(typeof(AttachmentPoint), point))
@@ -533,6 +709,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             _timer.Stop();
         }
 
-        private sealed record Candidate(Guid ObjectId, Guid OwnerId, string Name, byte Point, double? Distance);
+        private sealed record Candidate(
+            Guid ObjectId,
+            uint LocalId,
+            Guid OwnerId,
+            Guid AttachmentItemId,
+            string Name,
+            byte Point,
+            double? Distance);
     }
 }

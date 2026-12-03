@@ -19,10 +19,30 @@ namespace LibFopSLop.LiveTests.Features
                         throw new LiveCheckException("InventoryAttachParentNotObserved");
                     }
 
+                    if (attached.AttachmentState is not > 0
+                        || AttachmentStateCodec.Decode(attached.AttachmentState.Value) != AttachmentPoint.Chest)
+                    {
+                        throw new LiveCheckException("InventoryAttachStateNotObserved");
+                    }
+
+                    // ObjectUpdate full rows leave OwnerID null unless the object has a sound or
+                    // particles, so the attachment item id and parent avatar are the reliable links.
+                    if (attached.AttachmentItemId != item.Id)
+                    {
+                        throw new LiveCheckException("InventoryAttachItemIdNotObserved");
+                    }
+
                     var peer = await WaitForObservedAsync(observer, attached.Id, ct);
                     if (peer.ParentLocalId == 0)
                     {
                         throw new LiveCheckException("InventoryAttachPeerParentNotObserved");
+                    }
+
+                    if (peer.AttachmentState is not > 0
+                        || AttachmentStateCodec.Decode(peer.AttachmentState.Value) != AttachmentPoint.Chest
+                        || peer.AttachmentItemId != item.Id)
+                    {
+                        throw new LiveCheckException("InventoryAttachPeerStateNotObserved");
                     }
 
                     var retained = await owner.Inventory.FetchItemDetailsAsync(item.Id, cancellationToken: ct);

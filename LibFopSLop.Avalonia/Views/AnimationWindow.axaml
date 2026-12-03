@@ -18,6 +18,11 @@
       <TextBlock Text="{Binding Status}" Classes="muted"
                  AutomationProperties.LiveSetting="Polite"
                  AutomationProperties.Name="Animation status" />
+      <ProgressBar IsIndeterminate="True"
+                   IsVisible="{Binding IsBusy}"
+                   Height="6"
+                   Margin="0,2,0,2"
+                   AutomationProperties.Name="Loading animation" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />
@@ -37,13 +42,33 @@
             <TextBlock Text="Kind" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="1" Text="Item UUID" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ItemIdText}" Margin="0,0,0,4" />
+            <WrapPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,4">
+              <SelectableTextBlock Text="{Binding ItemIdText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <Button Classes="compact" Content="Copy" Click="OnCopyItemIdClick"
+                      AutomationProperties.Name="Copy item UUID" />
+            </WrapPanel>
             <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" />
+            <WrapPanel Grid.Row="2" Grid.Column="1" Margin="0,0,0,4">
+              <SelectableTextBlock Text="{Binding AssetIdText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <Button Classes="compact" Content="Copy" Click="OnCopyAssetIdClick"
+                      AutomationProperties.Name="Copy asset UUID" />
+            </WrapPanel>
             <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding CreatorText}" Margin="0,0,0,4" />
+            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
+              <SelectableTextBlock Text="{Binding CreatorText}" VerticalAlignment="Center" />
+              <Button Classes="chatSender" Content="Open profile"
+                      Command="{Binding ViewCreatorCommand}"
+                      IsVisible="{Binding CanViewCreator}"
+                      AutomationProperties.Name="Open creator profile" />
+            </StackPanel>
             <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding OwnerText}" Margin="0,0,0,4" />
+            <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
+              <SelectableTextBlock Text="{Binding OwnerText}" VerticalAlignment="Center" />
+              <Button Classes="chatSender" Content="Open profile"
+                      Command="{Binding ViewOwnerCommand}"
+                      IsVisible="{Binding CanViewOwner}"
+                      AutomationProperties.Name="Open owner profile" />
+            </StackPanel>
             <TextBlock Grid.Row="5" Text="Created" Classes="muted" Margin="0,0,8,0" />
             <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" />
           </Grid>

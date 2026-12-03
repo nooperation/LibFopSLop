@@ -49,6 +49,22 @@ namespace LibFopSLop.Client
         AvatarCenter = 40,
     }
 
+    /// <summary>
+    /// Decodes the ObjectUpdate State byte, which stores the attachment point with its nibbles
+    /// swapped for compatibility with older objects (indra_constants.h:361-366).
+    /// </summary>
+    public static class AttachmentStateCodec
+    {
+        public static bool IsAttachment(byte state) => state != 0;
+
+        public static byte DecodePoint(byte state)
+        {
+            return (byte)(((state & 0xF0) >> 4) | ((state & 0x0F) << 4));
+        }
+
+        public static AttachmentPoint Decode(byte state) => (AttachmentPoint)DecodePoint(state);
+    }
+
     internal sealed partial class ClientSession
     {
         private const byte AttachmentAddFlag = 0x80;

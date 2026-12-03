@@ -163,7 +163,9 @@
                         Command="{Binding ShowSelfProfileCommand}" Margin="0,0,4,4" />
                 <Button Grid.Row="3" Grid.Column="1" Classes="compact" Content="Preferences"
                         Command="{Binding ShowPreferencesCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="4" Grid.ColumnSpan="2" Classes="compact" Content="Mute list"
+                <Button Grid.Row="4" Classes="compact" Content="Attachments"
+                        Command="{Binding ShowAttachmentsCommand}" Margin="0,0,4,4" />
+                <Button Grid.Row="4" Grid.Column="1" Classes="compact" Content="Mute list"
                         Command="{Binding ShowMutesCommand}" Margin="0,0,0,4" />
               </Grid>
             </StackPanel>
@@ -293,11 +295,25 @@
           <DockPanel Margin="8">
             <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
               <TextBlock Text="Nearby people" Classes="heading" AutomationProperties.HeadingLevel="2" />
-              <TextBlock Text="{Binding NearbySummary}" Classes="muted" TextWrapping="Wrap" />
-              <TextBox Text="{Binding NearbyFilter, Mode=TwoWay}"
-                       PlaceholderText="Filter nearby people"
-                       AutomationProperties.Name="Filter nearby people"
-                       AutomationProperties.HelpText="Shows only people whose names contain this text." />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox Text="{Binding NearbyFilter, Mode=TwoWay}"
+                         PlaceholderText="Filter nearby people"
+                         AutomationProperties.Name="Filter nearby people"
+                         AutomationProperties.HelpText="Shows only people whose names contain this text." />
+                <Button Grid.Column="1"
+                        Classes="compact"
+                        Content="Clear filter"
+                        Command="{Binding ClearNearbyFilterCommand}"
+                        IsVisible="{Binding HasNearbyFilter}"
+                        Margin="6,0,0,0"
+                        AutomationProperties.Name="Clear nearby people filter" />
+              </Grid>
+              <TextBlock Text="{Binding NearbyFilterStatus}"
+                         Classes="muted"
+                         FontSize="12"
+                         TextWrapping="Wrap"
+                         IsVisible="{Binding HasNearbyFilter}"
+                         AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
 
             <Expander DockPanel.Dock="Top"
@@ -305,31 +321,21 @@
                       IsExpanded="True"
                       Margin="0,0,0,8"
                       AutomationProperties.Name="Local map">
-              <StackPanel Spacing="4">
-                <Border CornerRadius="6" ClipToBounds="True" Height="200">
-                  <controls:MapTileView Height="200"
-                                        TileService="{Binding MapTiles}"
-                                        CenterRegionX="{Binding SelfMapRegionX}"
-                                        CenterRegionY="{Binding SelfMapRegionY}"
-                                        Zoom="1"
-                                        Dots="{Binding MapDots}"
-                                        Labels="{Binding MapLabels}"
-                                        ShowDots="True"
-                                        ShowLabels="False"
-                                        IsInteractive="False"
-                                        RegionDoubleTapped="OnLocalMapDoubleTapped"
-                                        AutomationProperties.Name="Local map showing you and nearby avatars"
-                                        AutomationProperties.HelpText="Double-click a point to teleport there within the region." />
-                </Border>
-                <TextBlock Text="{Binding LocalMapSummary}"
-                           Classes="muted"
-                           FontSize="11"
-                           TextWrapping="Wrap" />
-                <TextBlock Text="Green: you · Blue: friend · Amber: another resident"
-                           Classes="muted"
-                           FontSize="10"
-                           TextWrapping="Wrap" />
-              </StackPanel>
+              <Border CornerRadius="6" ClipToBounds="True" Height="140">
+                <controls:MapTileView Height="140"
+                                      TileService="{Binding MapTiles}"
+                                      CenterRegionX="{Binding SelfMapRegionX}"
+                                      CenterRegionY="{Binding SelfMapRegionY}"
+                                      Zoom="1"
+                                      Dots="{Binding MapDots}"
+                                      Labels="{Binding MapLabels}"
+                                      ShowDots="True"
+                                      ShowLabels="False"
+                                      IsInteractive="False"
+                                      RegionDoubleTapped="OnLocalMapDoubleTapped"
+                                      AutomationProperties.Name="Local map showing you and nearby avatars"
+                                      AutomationProperties.HelpText="Double-click a point to teleport there within the region." />
+              </Border>
             </Expander>
 
             <Border DockPanel.Dock="Bottom"
@@ -416,10 +422,12 @@
               </StackPanel>
             </Border>
 
-            <ListBox ItemsSource="{Binding FilteredNearbyAvatars}"
+            <ListBox x:Name="NearbyList"
+                     ItemsSource="{Binding FilteredNearbyAvatars}"
                      Classes="roster"
+                     ContextRequested="OnNearbyContextRequested"
                      AutomationProperties.Name="Nearby people"
-                     AutomationProperties.HelpText="People currently tracked in this region. Start an instant message or open a profile.">
+                     AutomationProperties.HelpText="People currently tracked in this region. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:RadarAvatarViewModel">
                   <Grid ColumnDefinitions="Auto,*">
@@ -437,15 +445,9 @@
                                  VerticalAlignment="Center"
                                  AutomationProperties.AccessibilityView="Raw" />
                     </Border>
-                    <StackPanel Grid.Column="1" Spacing="2">
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                       <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                       <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" />
-                      <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
-                        <Button Classes="compact" Content="Chat" Command="{Binding InstantMessageCommand}" Margin="0,0,4,0"
-                                AutomationProperties.Name="{Binding Name, StringFormat='Chat with {0}'}" />
-                        <Button Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
-                                AutomationProperties.Name="{Binding Name, StringFormat='Profile of {0}'}" />
-                      </WrapPanel>
                     </StackPanel>
                   </Grid>
                 </DataTemplate>

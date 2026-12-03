@@ -22,6 +22,11 @@
         <TextBlock Text="{Binding Status}" Classes="muted"
                    AutomationProperties.LiveSetting="Polite" />
       </StackPanel>
+      <ProgressBar IsIndeterminate="True"
+                   IsVisible="{Binding IsLoading}"
+                   Height="6"
+                   Margin="0,2,0,2"
+                   AutomationProperties.Name="Loading profile" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />

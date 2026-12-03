@@ -86,6 +86,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ShowSearchCommand = new RelayCommand(() => SearchRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowUploadCommand = new RelayCommand(() => UploadRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             AddFriendCommand = new RelayCommand(() => AddFriendRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ClearNearbyFilterCommand = new RelayCommand(() => NearbyFilter = string.Empty);
             ShowMutesCommand = new RelayCommand(() => MutesRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ExitCommand = new RelayCommand(() => ExitRequested?.Invoke(this, EventArgs.Empty));
 
@@ -105,6 +106,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AnnouncementService Announcer { get; }
 
         public TextureImageService Textures { get; } = new();
+
+        public InventoryCacheService InventoryCache { get; } = new(ViewerSettings.SettingsDirectory);
 
         public SecondLifeClient? Client => _session.Client;
 
@@ -468,6 +471,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 UpdateWorldState();
                 Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
                 _ = InitializeSessionAsync(_sessionLifetime.Token);
+                _ = SyncInventoryCacheAsync(_selfId, _sessionLifetime.Token);
 
                 if (interactive && !_settings.RememberPassword)
                 {
@@ -572,6 +576,27 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_settings.RememberPassword == false)
             {
                 Login.ClearSecret();
+            }
+        }
+
+        private async Task SyncInventoryCacheAsync(Guid agentId, CancellationToken token)
+        {
+            var client = _session.Client;
+            if (client is null || agentId == Guid.Empty)
+            {
+                return;
+            }
+
+            try
+            {
+                await InventoryCache.SyncAllAsync(client, agentId, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Debug.WriteLine($"Inventory cache sync failed: {exception}");
             }
         }
 
@@ -927,6 +952,53 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     result[name.AgentId] = name;
                 }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Resolves legacy and display names for creators, owners, and other resident IDs shown in
+        /// item windows. IDs that cannot be resolved are omitted so callers can fall back to the UUID.
+        /// </summary>
+        public async Task<IReadOnlyDictionary<Guid, string>> ResolveResidentNamesAsync(
+            IReadOnlyCollection<Guid> agentIds,
+            CancellationToken token)
+        {
+            var result = new Dictionary<Guid, string>();
+            var ids = agentIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+            var client = _session.Client;
+            if (client is null || ids.Length == 0)
+            {
+                return result;
+            }
+
+            IReadOnlyDictionary<Guid, AvatarDisplayName> displayNames = new Dictionary<Guid, AvatarDisplayName>();
+            try
+            {
+                displayNames = await GetDisplayNamesAsync(ids, token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Legacy names are still useful when the display-name service is unavailable.
+            }
+
+            try
+            {
+                var names = await client.Names.ResolveAgentNamesAsync(ids, token).ConfigureAwait(true);
+                foreach (var name in names)
+                {
+                    if (string.IsNullOrWhiteSpace(name.FullName))
+                    {
+                        continue;
+                    }
+
+                    var display = displayNames.GetValueOrDefault(name.AgentId);
+                    result[name.AgentId] = FormatResidentName(name.FullName, display?.Username, display?.DisplayName);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
             }
 
             return result;

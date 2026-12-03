@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
+using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
@@ -8,6 +9,60 @@ namespace LibFopSLop.Avalonia.ViewModels
 {
     public static class InventoryText
     {
+        public static string AttachmentPointName(AttachmentPoint point)
+        {
+            if (point == AttachmentPoint.Default)
+            {
+                return "the default point";
+            }
+
+            var name = point.ToString();
+            return name.StartsWith("Hud", StringComparison.Ordinal)
+                ? "HUD " + SplitPascal(name[3..])
+                : SplitPascal(name);
+        }
+
+        public static string WearableLayerName(int layer)
+        {
+            return layer switch
+            {
+                0 => "shape",
+                1 => "skin",
+                2 => "hair",
+                3 => "eyes",
+                4 => "shirt",
+                5 => "pants",
+                6 => "shoes",
+                7 => "socks",
+                8 => "jacket",
+                9 => "skirt",
+                10 => "undershirt",
+                11 => "underpants",
+                12 => "underskirt",
+                13 => "alpha",
+                14 => "tattoo",
+                15 => "physics",
+                16 => "universal",
+                _ => $"layer {layer}",
+            };
+        }
+
+        private static string SplitPascal(string value)
+        {
+            var builder = new System.Text.StringBuilder(value.Length + 4);
+            foreach (var character in value)
+            {
+                if (char.IsUpper(character) && builder.Length > 0)
+                {
+                    builder.Append(' ');
+                }
+
+                builder.Append(char.ToLowerInvariant(character));
+            }
+
+            return builder.ToString();
+        }
+
         public static string AssetKind(int? assetType, int? inventoryType)
         {
             if (assetType is { } asset)
@@ -77,12 +132,13 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// Second Life style inventory: one tree containing folders and their items, lazy folder loading with
     /// paged item rows for huge inventories, and a Current Outfit tab with wear, replace, attach, and gesture state.
     /// </summary>
-    public sealed class InventoryViewModel : ObservableObject
+    public sealed class InventoryViewModel : ObservableObject, IDisposable
     {
         public const int ItemPageSize = 200;
 
         private readonly MainViewModel _owner;
         private readonly HashSet<Guid> _wornItemIds = [];
+        private readonly Dictionary<Guid, string> _wornDetails = [];
         private InventoryTreeNodeViewModel? _selectedNode;
         private OutfitEntryViewModel? _selectedOutfitEntry;
         private string _status = "Loading inventory…";
@@ -139,6 +195,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             TakeOffOutfitCommand = new AsyncRelayCommand(TakeOffOutfitAsync, () => SelectedOutfitEntry is not null && !IsOutfitBusy, ReportError);
             ReplaceOutfitCommand = new AsyncRelayCommand(ReplaceOutfitAsync, () => SelectedOutfitEntry is not null && CanReplaceWithSelectedItem && !IsOutfitBusy, ReportError);
             DeactivateOutfitGestureCommand = new AsyncRelayCommand(DeactivateOutfitGestureAsync, () => SelectedOutfitEntry?.IsGesture == true && !IsOutfitBusy, ReportError);
+            _owner.InventoryCache.FolderUpdated += OnCacheFolderUpdated;
+            _owner.InventoryCache.SyncCompleted += OnCacheSyncCompleted;
         }
 
         public ObservableCollection<InventoryTreeNodeViewModel> Roots { get; } = [];
@@ -189,7 +247,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string SelectedOutfitSummary => SelectedOutfitEntry is null
             ? "Select a worn item to take it off or replace it."
-            : $"{SelectedOutfitEntry.Name}. {SelectedOutfitEntry.KindText}.";
+            : string.IsNullOrWhiteSpace(SelectedOutfitEntry.WornDetail)
+                ? $"{SelectedOutfitEntry.Name}. {SelectedOutfitEntry.KindText}."
+                : $"{SelectedOutfitEntry.Name}. {SelectedOutfitEntry.KindText}, {SelectedOutfitEntry.WornDetail}.";
 
         public bool CanCreateInSelectedFolder => SelectedFolderForCreate is { Source: InventorySource.Personal };
 
@@ -386,6 +446,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // Library inventory is optional on some grids.
                 }
 
+                await _owner.InventoryCache.EnsureLoadedAsync(_owner.SelfId, _owner.SessionToken).ConfigureAwait(true);
+                ApplyAllCachedFolders();
+
                 var target = Roots.FirstOrDefault();
                 if (target is not null)
                 {
@@ -424,7 +487,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Guid.Empty,
                 string.IsNullOrWhiteSpace(rootFolder?.Name) ? fallbackName : rootFolder.Name,
                 source,
-                rootFolder?.PreferredType ?? 8);
+                rootFolder?.PreferredType ?? 8,
+                version: rootFolder?.Version);
 
             var byParent = skeleton.Folders
                 .Where(folder => folder.Id != skeleton.RootId)
@@ -480,9 +544,159 @@ namespace LibFopSLop.Avalonia.ViewModels
                 string.IsNullOrWhiteSpace(folder.Name) ? "(unnamed folder)" : folder.Name,
                 source,
                 folder.PreferredType,
-                parent);
+                parent,
+                folder.Version);
             AddChildren(node, byParent, visited, source, depth);
             return node;
+        }
+
+        private void ApplyAllCachedFolders()
+        {
+            foreach (var root in Roots.Where(root => root.Source == InventorySource.Personal))
+            {
+                ApplyCachedFolders(root);
+            }
+        }
+
+        private void ApplyCachedFolders(InventoryTreeNodeViewModel node)
+        {
+            ApplyCachedFolder(node);
+            foreach (var child in node.Subfolders.ToArray())
+            {
+                ApplyCachedFolders(child);
+            }
+        }
+
+        private void ApplyCachedFolder(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsFolder == false
+                || node.Source != InventorySource.Personal
+                || _owner.InventoryCache.TryGetCachedFolder(node.Id, node.Version, out var items, out var links) == false)
+            {
+                return;
+            }
+
+            node.AddItems(items, ResolveCachedLinks(links), ItemPageSize, reset: true);
+            ApplyWornMarks(node);
+        }
+
+        private IReadOnlyList<InventoryLink> ResolveCachedLinks(IReadOnlyList<InventoryLink> links)
+        {
+            if (links.Count == 0)
+            {
+                return links;
+            }
+
+            var resolved = new List<InventoryLink>(links.Count);
+            foreach (var link in links)
+            {
+                if (link.Item is null
+                    && link.IsFolderLink == false
+                    && _owner.InventoryCache.TryGetItem(link.TargetId, out var target))
+                {
+                    resolved.Add(link with { Item = target });
+                }
+                else
+                {
+                    resolved.Add(link);
+                }
+            }
+
+            return resolved;
+        }
+
+        private async Task<IReadOnlyList<InventoryLink>> ResolveMissingLinkItemsAsync(
+            IReadOnlyList<InventoryLink> links,
+            InventorySource source,
+            CancellationToken token,
+            int maximumDetails = 50)
+        {
+            if (links.Count == 0)
+            {
+                return links;
+            }
+
+            var resolved = new Dictionary<Guid, InventoryItem>();
+            var missing = links
+                .Where(link => link.Item is null && link.IsFolderLink == false)
+                .Select(link => link.TargetId)
+                .Distinct()
+                .Take(maximumDetails)
+                .ToArray();
+            foreach (var targetId in missing)
+            {
+                if (_owner.InventoryCache.TryGetItem(targetId, out var cached))
+                {
+                    resolved[targetId] = cached;
+                    continue;
+                }
+
+                if (source != InventorySource.Personal)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var details = await _owner.Client!
+                        .Inventory.FetchItemDetailsAsync(targetId, source, token)
+                        .ConfigureAwait(true);
+                    resolved[targetId] = details.Item;
+                    _owner.InventoryCache.RememberItem(details.Item);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                }
+            }
+
+            if (resolved.Count == 0)
+            {
+                return links;
+            }
+
+            var result = new List<InventoryLink>(links.Count);
+            foreach (var link in links)
+            {
+                result.Add(link.Item is null && resolved.TryGetValue(link.TargetId, out var target)
+                    ? link with { Item = target }
+                    : link);
+            }
+
+            return result;
+        }
+
+        private void OnCacheFolderUpdated(object? sender, Guid folderId)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                var node = FindFolder(folderId);
+                if (node is null)
+                {
+                    return;
+                }
+
+                if (node.IsExpanded == true || node.IsLoaded == true || ReferenceEquals(node, SelectedNode))
+                {
+                    ApplyCachedFolder(node);
+                    ApplyFilter();
+                    OnPropertyChanged(nameof(SelectedSummary));
+                }
+            });
+        }
+
+        private void OnCacheSyncCompleted(object? sender, EventArgs e)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                ApplyAllCachedFolders();
+                ApplyFilter();
+                OnPropertyChanged(nameof(SelectedSummary));
+                // The full inventory sync resolves link targets that the outfit endpoint omitted.
+                if (_owner.Client is not null)
+                {
+                    _ = RefreshOutfitAsync();
+                }
+            });
         }
 
         public void EnsureFolderLoaded(InventoryTreeNodeViewModel node)
@@ -505,9 +719,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = $"Loading {node.Name}…";
             try
             {
+                if (node.Source == InventorySource.Personal
+                    && _owner.InventoryCache.TryGetCachedFolder(node.Id, node.Version, out var cachedItems, out var cachedLinks))
+                {
+                    node.AddItems(cachedItems, ResolveCachedLinks(cachedLinks), ItemPageSize, reset: true);
+                    ApplyWornMarks(node);
+                    ApplyFilter();
+                    Status = DescribeFolderContents(node);
+                    return;
+                }
+
                 var contents = await client.Inventory.FetchFolderAsync(node.Id, node.Source, _owner.SessionToken).ConfigureAwait(true);
+                var links = await ResolveMissingLinkItemsAsync(contents.Links, node.Source, _owner.SessionToken).ConfigureAwait(true);
+                node.Version = contents.Folder.Version ?? node.Version;
+                if (node.Source == InventorySource.Personal)
+                {
+                    _owner.InventoryCache.Store(contents with { Links = links });
+                }
+
                 AddFetchedChildren(node, contents.Folders);
-                node.AddItems(contents.Items, contents.Links, ItemPageSize, reset: true);
+                node.AddItems(contents.Items, links, ItemPageSize, reset: true);
                 ApplyWornMarks(node);
                 ApplyFilter();
                 Status = DescribeFolderContents(node);
@@ -555,7 +786,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     string.IsNullOrWhiteSpace(child.Name) ? "(unnamed folder)" : child.Name,
                     parent.Source,
                     child.PreferredType,
-                    parent));
+                    parent,
+                    child.Version));
             }
         }
 
@@ -740,7 +972,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var result = node.IsGesture == true
                     ? await client.Appearance.SetGestureActiveAsync(node.TargetId, true, _owner.SessionToken).ConfigureAwait(true)
                     : await client.Appearance.AddItemAsync(node.TargetId, replace, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = node.IsGesture == true
                     ? $"Activated gesture {node.Name}."
                     : $"{(replace ? "Replaced with" : "Wearing or adding")} {node.Name}.";
@@ -774,7 +1006,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     InventorySource.Library,
                     _owner.SessionToken).ConfigureAwait(true);
                 var result = await client.Appearance.SetGestureActiveAsync(copy.Id, true, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"Copied {copy.Name} into {destination.Name} and activated it.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 if (destination.IsLoaded == true)
@@ -808,7 +1040,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     node.TargetId,
                     destination.Id,
                     _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(outfit.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(outfit.CurrentOutfit).ConfigureAwait(true);
                 Status = $"Copied {item.Name} into {destination.Name} and started wearing it.";
                 _owner.Announcer.Announce($"Wearing {item.Name}.", AnnouncementPriority.Polite);
                 if (destination.IsLoaded == true)
@@ -985,7 +1217,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var active = node.IsWorn == false;
                 var result = await client.Appearance.SetGestureActiveAsync(node.TargetId, active, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"{(active ? "Activated" : "Deactivated")} gesture {node.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
@@ -1431,7 +1663,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var result = await client.Appearance.ApplyFolderAsync(folder.Id, mode, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"{(mode == OutfitFolderMode.Replace ? "Wearing" : "Added")} outfit folder {folder.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
@@ -1452,7 +1684,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var contents = await client.Appearance.FetchCurrentOutfitAsync(_owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(contents);
+                await ApplyOutfitWithResolutionAsync(contents).ConfigureAwait(true);
             }
             catch (OperationCanceledException)
             {
@@ -1467,14 +1699,40 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Resolves link targets before showing a freshly changed outfit. The outfit endpoints can return
+        /// links without embedded item metadata, which would otherwise render as "Item (unknown)".
+        /// </summary>
+        private async Task ApplyOutfitWithResolutionAsync(InventoryContents contents)
+        {
+            if (_owner.Client is null)
+            {
+                ApplyOutfitContents(contents);
+                return;
+            }
+
+            var links = await ResolveMissingLinkItemsAsync(
+                contents.Links,
+                InventorySource.Personal,
+                _owner.SessionToken,
+                maximumDetails: 200).ConfigureAwait(true);
+            ApplyOutfitContents(contents with { Links = links });
+        }
+
         private void ApplyOutfitContents(InventoryContents contents)
         {
             CurrentOutfit.Clear();
             SelectedOutfitEntry = null;
             _wornItemIds.Clear();
+            _wornDetails.Clear();
             foreach (var link in contents.Links)
             {
-                var item = link.Item;
+                var resolvedLink = link.Item is null
+                    && link.IsFolderLink == false
+                    && _owner.InventoryCache.TryGetItem(link.TargetId, out var cachedTarget)
+                    ? link with { Item = cachedTarget }
+                    : link;
+                var item = resolvedLink.Item;
                 var name = string.IsNullOrWhiteSpace(link.Name) ? item?.Name ?? "Unnamed item" : link.Name;
                 var kind = "Worn item";
                 if (link.IsFolderLink == true)
@@ -1486,8 +1744,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
                 }
 
-                CurrentOutfit.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item));
+                var wornDetail = DescribeWorn(item, link.TargetId);
+                CurrentOutfit.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item, wornDetail));
                 _wornItemIds.Add(link.TargetId);
+                _wornDetails[link.TargetId] = wornDetail;
             }
 
             if (contents.Links.Count == 0)
@@ -1495,14 +1755,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 foreach (var item in contents.Items)
                 {
                     var kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
-                    CurrentOutfit.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item));
+                    var wornDetail = DescribeWorn(item, item.Id);
+                    CurrentOutfit.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item, wornDetail));
                     _wornItemIds.Add(item.Id);
+                    _wornDetails[item.Id] = wornDetail;
                 }
             }
 
             foreach (var root in Roots)
             {
-                root.RefreshWornState(_wornItemIds);
+                root.RefreshWornState(_wornItemIds, _wornDetails);
             }
 
             OutfitStatus = CurrentOutfit.Count == 0
@@ -1515,7 +1777,43 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ApplyWornMarks(InventoryTreeNodeViewModel node)
         {
-            node.RefreshWornState(_wornItemIds);
+            node.RefreshWornState(_wornItemIds, _wornDetails);
+        }
+
+        private string DescribeWorn(InventoryItem? item, Guid itemId)
+        {
+            if (_owner.Client is { } client)
+            {
+                if (client.Appearance.Self is { } self)
+                {
+                    var attachment = self.Attachments.FirstOrDefault(candidate => candidate.ItemId == itemId);
+                    if (attachment is not null)
+                    {
+                        return $"attached to {InventoryText.AttachmentPointName((AttachmentPoint)attachment.AttachmentPoint)}";
+                    }
+                }
+
+                var observed = client.Objects.GetObserved()
+                    .FirstOrDefault(candidate => candidate.AttachmentItemId == itemId && candidate.AttachmentState is > 0);
+                if (observed?.AttachmentState is { } state)
+                {
+                    return $"attached to {InventoryText.AttachmentPointName(AttachmentStateCodec.Decode(state))}";
+                }
+            }
+
+            if (item?.Flags is { } flags && item.AssetType is 5 or 13)
+            {
+                return $"worn as {InventoryText.WearableLayerName(flags & 0xff)}";
+            }
+
+            if (item?.AssetType == 21)
+            {
+                return "gesture active";
+            }
+
+            return item?.AssetType == 6 || item?.InventoryType is 6 or 17
+                ? "attachment point not reported"
+                : "worn";
         }
 
         private void ApplyFilter()
@@ -1658,7 +1956,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var result = await client.Appearance.RemoveItemAsync(entry.LinkId, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"Took off {entry.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
@@ -1680,7 +1978,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var result = await client.Appearance.ReplaceItemAsync(entry.LinkId, item.TargetId, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"Replaced {entry.Name} with {item.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
@@ -1700,7 +1998,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var result = await client.Appearance.SetGestureActiveAsync(entry.ItemId, false, _owner.SessionToken).ConfigureAwait(true);
-                ApplyOutfitContents(result.CurrentOutfit);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"Deactivated gesture {entry.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
@@ -1746,6 +2044,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             ErrorMessage = ErrorText.Describe(exception);
             Status = "The inventory operation failed.";
             _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+        }
+
+        public void Dispose()
+        {
+            _owner.InventoryCache.FolderUpdated -= OnCacheFolderUpdated;
+            _owner.InventoryCache.SyncCompleted -= OnCacheSyncCompleted;
         }
     }
 }

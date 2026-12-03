@@ -4,10 +4,10 @@
         x:Class="LibFopSLop.Avalonia.Views.ItemPropertiesWindow"
         x:DataType="vm:ItemPropertiesViewModel"
         Title="Item properties"
-        Width="640"
-        Height="700"
+        Width="680"
+        Height="860"
         MinWidth="520"
-        MinHeight="480"
+        MinHeight="560"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Inventory item properties">
@@ -17,6 +17,11 @@
       <TextBlock Text="{Binding Status}" Classes="muted"
                  AutomationProperties.LiveSetting="Polite"
                  AutomationProperties.Name="Properties status" />
+      <ProgressBar IsIndeterminate="True"
+                   IsVisible="{Binding IsBusy}"
+                   Height="6"
+                   Margin="0,2,0,2"
+                   AutomationProperties.Name="Loading item properties" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive"
@@ -63,9 +68,23 @@
             <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding CreatorText}" Margin="0,0,0,4" />
+            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
+              <SelectableTextBlock Text="{Binding CreatorText}" VerticalAlignment="Center" />
+              <Button Classes="chatSender"
+                      Content="Open profile"
+                      Command="{Binding ViewCreatorCommand}"
+                      IsVisible="{Binding CanViewCreator}"
+                      AutomationProperties.Name="Open creator profile" />
+            </StackPanel>
             <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding OwnerText}" Margin="0,0,0,4" />
+            <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,0,4">
+              <SelectableTextBlock Text="{Binding OwnerText}" VerticalAlignment="Center" />
+              <Button Classes="chatSender"
+                      Content="Open profile"
+                      Command="{Binding ViewOwnerCommand}"
+                      IsVisible="{Binding CanViewOwner}"
+                      AutomationProperties.Name="Open owner profile" />
+            </StackPanel>
             <TextBlock Grid.Row="5" Text="Created" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="6" Text="Sale" Classes="muted" Margin="0,0,8,4" />

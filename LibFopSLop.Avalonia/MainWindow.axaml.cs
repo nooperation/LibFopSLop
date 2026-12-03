@@ -396,11 +396,31 @@ public partial class MainWindow : Window
         menu.Items.Add(people);
     }
 
+    private void OnNearbyContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (e.Source is not Visual source
+            || source.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is not RadarAvatarViewModel person)
+        {
+            return;
+        }
+
+        var menu = new ContextMenu();
+        AddResidentActions(menu, person.AgentId, person.Name, isObject: false);
+        menu.Open(NearbyList);
+        e.Handled = true;
+    }
+
     private void AddChatSenderActions(ContextMenu menu, ChatMessage message)
     {
-        var agentId = message.ProfileAgentId;
-        var name = message.SenderLabel;
-        var isObject = message.SenderKind == ChatSenderKind.Object;
+        AddResidentActions(
+            menu,
+            message.ProfileAgentId,
+            message.SenderLabel,
+            message.SenderKind == ChatSenderKind.Object);
+    }
+
+    private void AddResidentActions(ContextMenu menu, Guid agentId, string name, bool isObject)
+    {
         menu.Items.Add(CreateMenuItem(
             isObject ? "View owner's profile" : "View profile",
             () => Dispatcher.UIThread.Post(
@@ -433,7 +453,7 @@ public partial class MainWindow : Window
         menu.Items.Add(new Separator());
         menu.Items.Add(CreateMenuItem(
             isObject ? "Copy object name" : "Copy name",
-            () => CopyToClipboard(message.SenderLabel, "Name copied to the clipboard.")));
+            () => CopyToClipboard(name, "Name copied to the clipboard.")));
         menu.Items.Add(CreateMenuItem(
             "Copy URL",
             () => CopyToClipboard(

@@ -21,6 +21,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _nextModify;
         private bool _nextCopy;
         private bool _nextTransfer;
+        private string _creatorName = string.Empty;
+        private string _ownerName = string.Empty;
 
         public ItemPropertiesViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source)
         {
@@ -31,6 +33,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             IsReadOnly = source != InventorySource.Personal;
             SaveCommand = new AsyncRelayCommand(SaveAsync, () => CanSave, ReportError);
             CopyToInventoryCommand = new AsyncRelayCommand(CopyToInventoryAsync, () => IsReadOnly && !IsBusy, ReportError);
+            ViewCreatorCommand = new RelayCommand(ViewCreator, () => CanViewCreator);
+            ViewOwnerCommand = new RelayCommand(ViewOwner, () => CanViewOwner);
         }
 
         public event EventHandler<string>? Saved;
@@ -101,8 +105,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string KindText => _details is null
             ? "Loading…"
             : InventoryText.AssetKind(_details.Item.AssetType, _details.Item.InventoryType);
-        public string CreatorText => FormatId(_details?.CreatorId);
-        public string OwnerText => FormatId(_details?.OwnerId);
+        public string CreatorText => string.IsNullOrWhiteSpace(_creatorName)
+            ? FormatId(_details?.CreatorId)
+            : _creatorName;
+        public string OwnerText => string.IsNullOrWhiteSpace(_ownerName)
+            ? FormatId(_details?.OwnerId)
+            : _ownerName;
+        public bool CanViewCreator => _details?.CreatorId is { } id && id != Guid.Empty;
+        public bool CanViewOwner => _details?.OwnerId is { } id && id != Guid.Empty;
         public string CreatedText => _details?.CreatedAt is { } created ? created.LocalDateTime.ToString("g") : "Not reported";
         public string SaleText => _details?.SaleType switch
         {
@@ -155,6 +165,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public AsyncRelayCommand SaveCommand { get; }
         public AsyncRelayCommand CopyToInventoryCommand { get; }
+        public RelayCommand ViewCreatorCommand { get; }
+        public RelayCommand ViewOwnerCommand { get; }
 
         public async Task LoadAsync()
         {
@@ -175,8 +187,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Name = _details.Item.Name;
                 Description = _details.Item.Description;
                 ApplyMasks(_details.OwnerMask, _details.NextOwnerMask);
-                Status = IsReadOnly ? "Library item. Properties are read-only." : "Properties loaded.";
                 NotifyDetailsChanged();
+                await ResolveCreatorOwnerAsync().ConfigureAwait(true);
+                Status = IsReadOnly ? "Library item. Properties are read-only." : "Properties loaded.";
             }
             catch (Exception exception)
             {
@@ -341,6 +354,53 @@ namespace LibFopSLop.Avalonia.ViewModels
             return rights.Count == 0 ? "nothing" : string.Join(", ", rights);
         }
 
+        private async Task ResolveCreatorOwnerAsync()
+        {
+            if (_details is null)
+            {
+                return;
+            }
+
+            var ids = new[] { _details.CreatorId ?? Guid.Empty, _details.OwnerId ?? Guid.Empty }
+                .Where(id => id != Guid.Empty)
+                .Distinct()
+                .ToArray();
+            if (ids.Length == 0)
+            {
+                return;
+            }
+
+            var names = await _owner.ResolveResidentNamesAsync(ids, _owner.SessionToken).ConfigureAwait(true);
+            if (_details.CreatorId is { } creatorId && names.TryGetValue(creatorId, out var creatorName))
+            {
+                _creatorName = creatorName;
+            }
+
+            if (_details.OwnerId is { } ownerId && names.TryGetValue(ownerId, out var ownerName))
+            {
+                _ownerName = ownerName;
+            }
+
+            OnPropertyChanged(nameof(CreatorText));
+            OnPropertyChanged(nameof(OwnerText));
+        }
+
+        private void ViewCreator()
+        {
+            if (_details?.CreatorId is { } id && id != Guid.Empty)
+            {
+                _owner.RequestResidentProfile(id, CreatorText);
+            }
+        }
+
+        private void ViewOwner()
+        {
+            if (_details?.OwnerId is { } id && id != Guid.Empty)
+            {
+                _owner.RequestResidentProfile(id, OwnerText);
+            }
+        }
+
         private static string FormatId(Guid? id)
         {
             return id is { } value && value != Guid.Empty ? value.ToString("D") : "Not reported";
@@ -352,11 +412,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(KindText));
             OnPropertyChanged(nameof(CreatorText));
             OnPropertyChanged(nameof(OwnerText));
+            OnPropertyChanged(nameof(CanViewCreator));
+            OnPropertyChanged(nameof(CanViewOwner));
             OnPropertyChanged(nameof(CreatedText));
             OnPropertyChanged(nameof(SaleText));
             OnPropertyChanged(nameof(GroupRightsText));
             OnPropertyChanged(nameof(EveryoneRightsText));
             OnPropertyChanged(nameof(PermissionsSummary));
+            ViewCreatorCommand.RaiseCanExecuteChanged();
+            ViewOwnerCommand.RaiseCanExecuteChanged();
         }
 
         private void ReportError(Exception exception)

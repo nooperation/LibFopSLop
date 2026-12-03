@@ -10,7 +10,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private IReadOnlyList<MapLabel> _mapLabels = Array.Empty<MapLabel>();
         private double _selfMapRegionX;
         private double _selfMapRegionY;
-        private string _localMapSummary = "Local map unavailable until you enter a region.";
 
         public MapTileService MapTiles { get; } = new();
 
@@ -36,12 +35,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _selfMapRegionY;
             private set => SetProperty(ref _selfMapRegionY, value);
-        }
-
-        public string LocalMapSummary
-        {
-            get => _localMapSummary;
-            private set => SetProperty(ref _localMapSummary, value);
         }
 
         private void UpdateMapProjection()
@@ -89,13 +82,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SelfMapRegionX = selfX;
                 SelfMapRegionY = selfY;
                 MapLabels = [new MapLabel(Math.Floor(regionGridX), Math.Floor(regionGridY), region.Name)];
-                var people = NearbyAvatars
-                    .Take(8)
-                    .Select(avatar => $"{avatar.DisplayName}, {avatar.DistanceText}")
-                    .ToArray();
-                LocalMapSummary = people.Length == 0
-                    ? $"{region.Name} local map. You are at {location.Position.X:0}, {location.Position.Y:0}. No other avatars are shown yet."
-                    : $"{region.Name} local map. You are at {location.Position.X:0}, {location.Position.Y:0}. {NearbyAvatars.Count} other people: {string.Join("; ", people)}.";
             }
             catch (InvalidOperationException)
             {
@@ -109,7 +95,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             MapLabels = Array.Empty<MapLabel>();
             SelfMapRegionX = 0;
             SelfMapRegionY = 0;
-            LocalMapSummary = "Local map unavailable until you enter a region.";
         }
     }
 }

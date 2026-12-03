@@ -37,6 +37,11 @@
         <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
         <TextBlock Text="{Binding Status}" Classes="muted"
                    AutomationProperties.LiveSetting="Polite" />
+        <ProgressBar IsIndeterminate="True"
+                     IsVisible="{Binding IsBusy}"
+                     Height="6"
+                     Margin="0,2,0,2"
+                     AutomationProperties.Name="Loading group information" />
         <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                    TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Assertive" />
