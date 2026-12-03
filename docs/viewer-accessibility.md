@@ -280,4 +280,6 @@ exercised wearing a clothing item, taking it off, replacing a worn hairbase with
 item, loading the next inventory page, and reading the Current Outfit list through UIA. The Current
 Outfit rows resolved attachment, layer, and gesture details with no `Item (unknown)` entries. The
 login cache check also confirmed personal and Library folder maps under the account directory, and a
-live gesture check downloaded a shared sound asset through the public sound CDN.
+live gesture check downloaded a shared sound asset through the public sound CDN. A repeat login
+reported 704 cached folders checked with zero contents fetched, and clicking Preview sound on the
+BadCoder "Beep" gesture ended with "Local sound preview finished."

@@ -42,6 +42,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Raised after a full sync finishes or is cancelled, so open inventory views can apply the cache.</summary>
         public event EventHandler? SyncCompleted;
 
+        /// <summary>The last full-sync counters; <see cref="InventorySyncProgress.Fetched"/> is zero on a clean delta run.</summary>
+        public InventorySyncProgress? LastSyncProgress { get; private set; }
+
         /// <summary>Switches this service to the account directory before the first login-time load.</summary>
         public void ConfigureAccount(string accountName)
         {
@@ -295,6 +298,12 @@ namespace LibFopSLop.Avalonia.Services
             }
             finally
             {
+                LastSyncProgress = new InventorySyncProgress(
+                    Volatile.Read(ref completed),
+                    total,
+                    Volatile.Read(ref fetched),
+                    Volatile.Read(ref errors),
+                    Volatile.Read(ref itemCount));
                 await SaveAsync(CancellationToken.None).ConfigureAwait(false);
                 SyncCompleted?.Invoke(this, EventArgs.Empty);
             }
@@ -357,6 +366,12 @@ namespace LibFopSLop.Avalonia.Services
                         AgentId = _agentId,
                         Folders = _personalFolders.ToDictionary(entry => entry.Key, entry => entry.Value),
                         LibraryFolders = _libraryFolders.ToDictionary(entry => entry.Key, entry => entry.Value),
+                        LastSyncUtc = LastSyncProgress is null ? null : DateTimeOffset.UtcNow,
+                        LastSyncCompleted = LastSyncProgress?.Completed,
+                        LastSyncTotal = LastSyncProgress?.Total,
+                        LastSyncFetched = LastSyncProgress?.Fetched,
+                        LastSyncErrors = LastSyncProgress?.Errors,
+                        LastSyncItems = LastSyncProgress?.Items,
                     };
                 }
 
@@ -409,6 +424,15 @@ namespace LibFopSLop.Avalonia.Services
                     _libraryItemsById.Clear();
                     LoadFolders(document.Folders ?? [], _personalFolders, _personalItemsById);
                     LoadFolders(document.LibraryFolders ?? [], _libraryFolders, _libraryItemsById);
+                    if (document.LastSyncCompleted is { } syncCompleted)
+                    {
+                        LastSyncProgress = new InventorySyncProgress(
+                            syncCompleted,
+                            document.LastSyncTotal ?? syncCompleted,
+                            document.LastSyncFetched ?? 0,
+                            document.LastSyncErrors ?? 0,
+                            document.LastSyncItems ?? 0);
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -546,6 +570,12 @@ namespace LibFopSLop.Avalonia.Services
             public Guid AgentId { get; set; }
             public Dictionary<Guid, InventoryCachedFolder> Folders { get; set; } = [];
             public Dictionary<Guid, InventoryCachedFolder> LibraryFolders { get; set; } = [];
+            public DateTimeOffset? LastSyncUtc { get; set; }
+            public int? LastSyncCompleted { get; set; }
+            public int? LastSyncTotal { get; set; }
+            public int? LastSyncFetched { get; set; }
+            public int? LastSyncErrors { get; set; }
+            public int? LastSyncItems { get; set; }
         }
 
         private sealed class InventoryCachedFolder
