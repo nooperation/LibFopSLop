@@ -50,6 +50,7 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly IBrush SelfBrush = new ImmutableSolidColorBrush(Color.Parse("#45E07E"));
         private static readonly IBrush FriendBrush = new ImmutableSolidColorBrush(Color.Parse("#4CC9F0"));
         private static readonly IBrush OtherBrush = new ImmutableSolidColorBrush(Color.Parse("#FFD166"));
+        private static readonly IBrush LandmarkBrush = new ImmutableSolidColorBrush(Color.Parse("#F15BB5"));
         private static readonly IBrush LabelBackground = new ImmutableSolidColorBrush(Color.Parse("#B3121A22"));
         private static readonly IBrush LabelForeground = new ImmutableSolidColorBrush(Color.Parse("#FFFFFFFF"));
         private static readonly IBrush ShadowBrush = new ImmutableSolidColorBrush(Color.Parse("#80000000"));
@@ -294,8 +295,12 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var brush = dot.IsSelf == true ? SelfBrush : dot.IsFriend == true ? FriendBrush : OtherBrush;
-                var radius = dot.IsSelf == true ? 7 : 5;
+                var brush = dot.IsSelf == true
+                    ? SelfBrush
+                    : dot.IsLandmark == true
+                        ? LandmarkBrush
+                        : dot.IsFriend == true ? FriendBrush : OtherBrush;
+                var radius = dot.IsSelf == true || dot.IsLandmark == true ? 7 : 5;
                 context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), radius + 3, radius + 3);
                 context.DrawEllipse(brush, dot.IsSelf == true ? SelfPen : OtherPen, new Point(x, y), radius, radius);
                 visible.Add((dot, x, y));
@@ -303,9 +308,11 @@ namespace LibFopSLop.Avalonia.Controls
 
             // Draw every dot before names so a label background cannot hide another avatar's marker.
             var occupied = new List<Rect>();
-            foreach (var entry in visible.OrderByDescending(item => item.Dot.IsSelf))
+            foreach (var entry in visible.OrderByDescending(item => item.Dot.IsSelf || item.Dot.IsLandmark))
             {
-                if (entry.Dot.IsSelf == false && (ShowLabels == false || IsInteractive == false))
+                if (entry.Dot.IsSelf == false
+                    && entry.Dot.IsLandmark == false
+                    && (ShowLabels == false || IsInteractive == false))
                 {
                     continue;
                 }
@@ -317,7 +324,7 @@ namespace LibFopSLop.Avalonia.Controls
                     Typeface.Default,
                     11,
                     LabelForeground);
-                var radius = entry.Dot.IsSelf == true ? 7 : 5;
+                var radius = entry.Dot.IsSelf == true || entry.Dot.IsLandmark == true ? 7 : 5;
                 if (TryFindLabelOrigin(text, entry.X, entry.Y, radius, occupied, out var origin) == false)
                 {
                     continue;

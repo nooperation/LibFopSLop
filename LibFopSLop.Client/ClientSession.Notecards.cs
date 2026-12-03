@@ -39,10 +39,9 @@ namespace LibFopSLop.Client
             try
             {
                 var before = await ReadPersonalNotecardAsync(itemId, true, stop.Token).ConfigureAwait(false);
-                if (before.AssetId is not { } previousAssetId)
-                {
-                    throw new InvalidOperationException("NotecardAssetUnavailable");
-                }
+                // A freshly created notecard has no asset yet. Its first save uploads one, so an
+                // absent or empty asset id is expected rather than unavailable.
+                var previousAssetId = before.AssetId ?? Guid.Empty;
                 IReadOnlyList<NotecardEmbeddedItem> previousItems = [];
                 if (previousAssetId != Guid.Empty)
                 {
@@ -187,6 +186,13 @@ namespace LibFopSLop.Client
             try
             {
                 var details = await ReadPersonalNotecardAsync(itemId, false, stop.Token).ConfigureAwait(false);
+                if (details.AssetId is not { } assetId || assetId == Guid.Empty)
+                {
+                    // The item exists but has never been saved. The editor opens an empty notecard
+                    // and its first save creates the asset.
+                    return new PersonalNotecard(itemId, Guid.Empty, string.Empty, 0);
+                }
+
                 var asset = await DownloadPersonalNotecardAssetAsync(details, stop.Token).ConfigureAwait(false);
                 var contents = NotecardCodec.DecodeContents(asset.Data.Span);
                 return new PersonalNotecard(itemId, asset.AssetId, contents.Text, asset.PacketCount)

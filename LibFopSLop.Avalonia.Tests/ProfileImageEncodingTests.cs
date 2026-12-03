@@ -1,4 +1,5 @@
 using CoreJ2K;
+using CoreJ2K.j2k.util;
 using CoreJ2K.Skia;
 using LibFopSLop.Avalonia.Services;
 using SkiaSharp;
@@ -28,5 +29,28 @@ public sealed class ProfileImageEncodingTests
         using var decoded = J2kImage.DecodeToImage<SKBitmap>(new MemoryStream(jpeg2000));
         Assert.Equal(24, decoded.Width);
         Assert.Equal(24, decoded.Height);
+    }
+
+    [Fact]
+    public void OversizedJpeg2000InputIsResizedWithItsAspectRatio()
+    {
+        using var bitmap = new SKBitmap(1024, 768);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            canvas.Clear(SKColors.CornflowerBlue);
+        }
+
+        var parameters = new ParameterList
+        {
+            ["rate"] = "2.0",
+            ["file_format"] = "off",
+            ["Mct"] = "on",
+        };
+        var sourceJpeg2000 = J2kImage.ToBytes(bitmap, parameters);
+        var resized = ProfileImageEncoding.EncodeToJpeg2000(sourceJpeg2000);
+
+        using var decoded = J2kImage.DecodeToImage<SKBitmap>(new MemoryStream(resized));
+        Assert.Equal(512, decoded.Width);
+        Assert.Equal(384, decoded.Height);
     }
 }

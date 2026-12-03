@@ -6,7 +6,8 @@ namespace LibFopSLop.Avalonia.Models
         double RegionY,
         string Name,
         bool IsSelf = false,
-        bool IsFriend = false);
+        bool IsFriend = false,
+        bool IsLandmark = false);
 
     /// <summary>A region label drawn on the map.</summary>
     public sealed record MapLabel(double RegionX, double RegionY, string Name);

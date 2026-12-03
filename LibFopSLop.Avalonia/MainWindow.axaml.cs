@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private InventoryWindow? _inventoryWindow;
     private MapWindow? _mapWindow;
     private ObjectsWindow? _objectsWindow;
+    private AttachmentsWindow? _attachmentsWindow;
     private SearchWindow? _searchWindow;
     private UploadWindow? _uploadWindow;
     private MutesWindow? _mutesWindow;
@@ -77,7 +78,9 @@ public partial class MainWindow : Window
         viewModel.FriendRightsRequested += OnFriendRightsRequested;
         viewModel.InventoryRequested += OnInventoryRequested;
         viewModel.MapRequested += OnMapRequested;
+        viewModel.MapFocusRequested += OnMapFocusRequested;
         viewModel.ObjectsRequested += OnObjectsRequested;
+        viewModel.AttachmentsRequested += OnAttachmentsRequested;
         viewModel.SearchRequested += OnSearchRequested;
         viewModel.MutesRequested += OnMutesRequested;
         viewModel.UploadRequested += OnUploadRequested;
@@ -891,6 +894,43 @@ public partial class MainWindow : Window
         _mapWindow = new MapWindow(_viewModel);
         _mapWindow.Closed += (_, _) => _mapWindow = null;
         _mapWindow.Show(this);
+    }
+
+    private void OnMapFocusRequested(object? sender, LandmarkTarget target)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_mapWindow is null)
+        {
+            _mapWindow = new MapWindow(_viewModel, target);
+            _mapWindow.Closed += (_, _) => _mapWindow = null;
+            _mapWindow.Show(this);
+            return;
+        }
+
+        _mapWindow.Activate();
+        _ = _mapWindow.FocusLandmarkAsync(target);
+    }
+
+    private void OnAttachmentsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_attachmentsWindow is not null)
+        {
+            _attachmentsWindow.Activate();
+            return;
+        }
+
+        _attachmentsWindow = new AttachmentsWindow(_viewModel);
+        _attachmentsWindow.Closed += (_, _) => _attachmentsWindow = null;
+        _attachmentsWindow.Show(this);
     }
 
     private void OnObjectsRequested(object? sender, EventArgs e)

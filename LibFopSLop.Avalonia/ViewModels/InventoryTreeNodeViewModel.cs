@@ -165,30 +165,83 @@ namespace LibFopSLop.Avalonia.ViewModels
             InventoryNodeKind.Folder => "▣",
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => "…",
             _ when IsFolderLink => "▣",
-            _ when IsNotecard => "N",
-            _ when IsScript => "S",
-            _ when IsObject => "O",
-            _ when IsGesture => "G",
-            _ when IsWearable => "C",
-            _ when IsAnimation => "A",
-            _ when IsTexture => "T",
-            _ when IsLandmark => "L",
-            _ when IsSound => "♪",
-            _ => "•",
+            _ => GlyphForItem(Item),
         };
 
         public IBrush GlyphBrush => Kind switch
         {
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => LoadMoreBrush,
             InventoryNodeKind.Folder => FolderBrush,
-            _ when IsScript == true => ScriptBrush,
-            _ when IsNotecard == true => NotecardBrush,
-            _ when IsObject == true => ObjectBrush,
-            _ when IsGesture == true => GestureBrush,
-            _ when IsWearable == true => ClothingBrush,
-            _ when IsTexture == true => TextureBrush,
-            _ => OtherBrush,
+            _ => BrushForItem(Item),
         };
+
+        /// <summary>The compact type glyph shared with the current-outfit list.</summary>
+        public static string GlyphForItem(InventoryItem? item)
+        {
+            if (item?.AssetType is { } asset)
+            {
+                return asset switch
+                {
+                    7 => "N",
+                    10 => "S",
+                    6 => "O",
+                    21 => "G",
+                    5 or 13 => "C",
+                    20 => "A",
+                    0 => "T",
+                    3 => "L",
+                    1 => "♪",
+                    2 => "@",
+                    25 => "M",
+                    _ => "•",
+                };
+            }
+
+            return item?.InventoryType switch
+            {
+                7 => "N",
+                10 => "S",
+                6 or 17 => "O",
+                20 => "G",
+                5 or 13 or 18 => "C",
+                19 => "A",
+                0 or 15 => "T",
+                3 => "L",
+                1 => "♪",
+                2 => "@",
+                25 => "M",
+                _ => "•",
+            };
+        }
+
+        /// <summary>The item-type colour shared with the current-outfit list.</summary>
+        public static IBrush BrushForItem(InventoryItem? item)
+        {
+            if (item?.AssetType is { } asset)
+            {
+                return asset switch
+                {
+                    10 => ScriptBrush,
+                    7 => NotecardBrush,
+                    6 => ObjectBrush,
+                    21 => GestureBrush,
+                    5 or 13 => ClothingBrush,
+                    0 => TextureBrush,
+                    _ => OtherBrush,
+                };
+            }
+
+            return item?.InventoryType switch
+            {
+                10 => ScriptBrush,
+                7 => NotecardBrush,
+                6 or 17 => ObjectBrush,
+                20 => GestureBrush,
+                5 or 13 or 18 => ClothingBrush,
+                0 or 15 => TextureBrush,
+                _ => OtherBrush,
+            };
+        }
 
         public int ItemPage => _itemPage;
 
@@ -238,16 +291,27 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsTrash => IsFolder == true && PreferredType == 3;
 
-        public bool IsNotecard => Item?.AssetType == 7 || Item?.InventoryType == 7;
-        public bool IsScript => Item?.AssetType == 10 || Item?.InventoryType == 10;
-        public bool IsObject => Item?.AssetType == 6 || Item?.InventoryType == 6;
-        public bool IsWearable => Item?.AssetType is 5 or 13 or 18 or 20 or 21
-            || Item?.InventoryType is 5 or 13 or 18 or 20 or 21;
-        public bool IsGesture => Item?.AssetType == 21 || Item?.InventoryType == 21;
-        public bool IsAnimation => Item?.AssetType == 20 || Item?.InventoryType == 20;
-        public bool IsTexture => Item?.AssetType == 0 || Item?.InventoryType == 0;
-        public bool IsLandmark => Item?.AssetType == 3 || Item?.InventoryType == 3;
-        public bool IsSound => Item?.AssetType == 1 || Item?.InventoryType == 1;
+        private int? AssetTypeHint => Item?.AssetType is { } asset ? asset : Item?.InventoryType;
+
+        public bool IsNotecard => AssetTypeHint == 7;
+        public bool IsScript => AssetTypeHint == 10;
+        public bool IsObject => Item?.AssetType is { } asset
+            ? asset == 6
+            : Item?.InventoryType is 6 or 17;
+        public bool IsWearable => Item?.AssetType is { } asset
+            ? asset is 5 or 13 or 21
+            : Item?.InventoryType is 18 or 20;
+        public bool IsGesture => Item?.AssetType is { } asset
+            ? asset == 21
+            : Item?.InventoryType == 20;
+        public bool IsAnimation => Item?.AssetType is { } asset
+            ? asset == 20
+            : Item?.InventoryType == 19;
+        public bool IsTexture => Item?.AssetType is { } asset
+            ? asset == 0
+            : Item?.InventoryType is 0 or 15;
+        public bool IsLandmark => AssetTypeHint == 3;
+        public bool IsSound => AssetTypeHint == 1;
         public bool HasMoreItems => IsLoaded == true
             && InventoryPaging.HasMore(AllItems.Count + AllLinks.Count, ItemNodes.Count);
 
@@ -536,6 +600,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public InventoryItem? Item { get; }
         public bool IsGesture => Item?.AssetType == 21 || Item?.InventoryType == 21;
         public bool IsAttachment => Item?.InventoryType == 6;
+        public string Glyph => InventoryTreeNodeViewModel.GlyphForItem(Item);
+        public IBrush GlyphBrush => InventoryTreeNodeViewModel.BrushForItem(Item);
         public string AccessibleName => $"{Name}, {KindText}";
     }
 }

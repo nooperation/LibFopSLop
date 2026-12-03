@@ -477,6 +477,37 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Updates a personal item's name, description, and/or owner/next-owner masks in one AIS PATCH and
+        /// returns the properties read back from the service. Null leaves a field unchanged.
+        /// </summary>
+        public Task<InventoryItemDetails> UpdateItemPropertiesAsync(
+            Guid itemId,
+            string? name = null,
+            string? description = null,
+            uint? ownerMask = null,
+            uint? nextOwnerMask = null,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            if (name is null && description is null && ownerMask is null && nextOwnerMask is null)
+            {
+                throw new ArgumentException("Supply a name, description, owner mask, or next-owner mask.");
+            }
+
+            if (name is not null)
+            {
+                ValidateInventoryName(name);
+            }
+
+            if (description is not null && (description.Length > 127 || description.Any(character => character is < ' ' or > '~' or '|')))
+            {
+                throw new ArgumentException("Use a description of up to 127 printable ASCII characters, without pipes.", nameof(description));
+            }
+
+            return GetConnectedSession().UpdateInventoryItemPropertiesAsync(itemId, name, description, ownerMask, nextOwnerMask, cancellationToken);
+        }
+
+        /// <summary>
         /// Sets an item or link thumbnail through the AIS item PATCH and returns the read-back metadata. Pass null to
         /// clear it, matching the viewer's empty thumbnail map (llfloaterchangeitemthumbnail.cpp:1088-1106).
         /// </summary>
@@ -565,6 +596,20 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
             return GetConnectedSession().GetViewerAssetAsync(type, assetId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads an item's asset bytes, preferring ViewerAsset and falling back to the authorized
+        /// transfer path for an owned personal item. Library items use ViewerAsset only.
+        /// </summary>
+        public Task<byte[]> GetInventoryAssetAsync(
+            Guid itemId,
+            InventorySource source,
+            ViewerAssetType type,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().GetInventoryAssetAsync(itemId, source, type, cancellationToken);
         }
 
         /// <summary>

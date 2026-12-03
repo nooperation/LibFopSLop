@@ -10,28 +10,68 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         public static string AssetKind(int? assetType, int? inventoryType)
         {
-            var type = inventoryType ?? assetType;
-            return type switch
+            if (assetType is { } asset)
             {
-                0 => "Texture",
-                1 => "Sound",
-                2 => "Calling card",
-                3 => "Landmark",
-                5 or 18 => "Clothing",
-                6 => "Object",
-                7 => "Notecard",
-                10 => "Script",
-                13 => "Body part",
-                20 => "Animation",
-                21 => "Gesture",
-                25 => "Material",
-                _ => $"Item ({type?.ToString() ?? "unknown"})",
-            };
+                var kind = asset switch
+                {
+                    0 => "Texture",
+                    1 => "Sound",
+                    2 => "Calling card",
+                    3 => "Landmark",
+                    5 => "Clothing",
+                    6 => "Object",
+                    7 => "Notecard",
+                    10 => "Script",
+                    13 => "Body part",
+                    20 => "Animation",
+                    21 => "Gesture",
+                    25 => "Material",
+                    _ => null,
+                };
+                if (kind is not null)
+                {
+                    return kind;
+                }
+            }
+
+            if (inventoryType is { } inventory)
+            {
+                var kind = inventory switch
+                {
+                    0 or 15 => "Texture",
+                    1 => "Sound",
+                    2 => "Calling card",
+                    3 => "Landmark",
+                    5 or 18 => "Clothing",
+                    6 or 17 => "Object",
+                    7 => "Notecard",
+                    10 => "Script",
+                    13 => "Body part",
+                    19 => "Animation",
+                    20 => "Gesture",
+                    25 => "Material",
+                    _ => null,
+                };
+                if (kind is not null)
+                {
+                    return kind;
+                }
+            }
+
+            var type = assetType ?? inventoryType;
+            return $"Item ({type?.ToString() ?? "unknown"})";
         }
     }
 
     public sealed record InventoryEditorRequest(Guid ItemId, string Name, EditorKind Kind, InventorySource Source);
-    public sealed record InventoryPropertiesRequest(string Name, string Details);
+    public sealed record InventoryPropertiesRequest(Guid ItemId, string Name, InventorySource Source);
+    public sealed record InventoryItemOpenRequest(
+        Guid ItemId,
+        string Name,
+        InventorySource Source,
+        Guid? AssetId,
+        int? AssetType,
+        int? InventoryType);
 
     /// <summary>
     /// Second Life style inventory: one tree containing folders and their items, lazy folder loading with
@@ -50,7 +90,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _filterText = string.Empty;
         private int _typeFilterIndex;
         private string _errorMessage = string.Empty;
-        private string _itemDetails = string.Empty;
         private bool _isBusy;
         private bool _isOutfitBusy;
 
@@ -81,12 +120,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             OpenSelectedCommand = new AsyncRelayCommand(OpenSelectedAsync, () => SelectedNode is not null, ReportError);
             WearSelectedCommand = new AsyncRelayCommand(WearSelectedAsync, CanWearSelected, ReportError);
             WearReplaceSelectedCommand = new AsyncRelayCommand(WearReplaceSelectedAsync, CanWearReplaceSelected, ReportError);
-            AttachSelectedCommand = new AsyncRelayCommand(AttachSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal }, ReportError);
-            RezSelectedCommand = new AsyncRelayCommand(RezSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal }, ReportError);
+            AttachSelectedCommand = new AsyncRelayCommand(AttachSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal or InventorySource.Library }, ReportError);
+            RezSelectedCommand = new AsyncRelayCommand(RezSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal or InventorySource.Library }, ReportError);
+            CopyToInventoryCommand = new AsyncRelayCommand(CopyToInventoryAsync, CanCopyToInventory, ReportError);
             ToggleGestureSelectedCommand = new AsyncRelayCommand(ToggleGestureSelectedAsync, () => SelectedNode is { IsItem: true, IsGesture: true, Source: InventorySource.Personal }, ReportError);
             RenameSelectedCommand = new AsyncRelayCommand(RenameSelectedAsync, CanRenameSelected, ReportError);
             TrashSelectedCommand = new AsyncRelayCommand(TrashSelectedAsync, () => SelectedNode is { IsItem: true, Source: InventorySource.Personal }, ReportError);
-            DetailsSelectedCommand = new AsyncRelayCommand(DetailsSelectedAsync, () => SelectedNode is { IsItem: true }, ReportError);
             MoveSelectedCommand = new AsyncRelayCommand(MoveSelectedAsync, CanMoveSelected, ReportError);
             CopySelectedCommand = new AsyncRelayCommand(CopySelectedAsync, CanMoveSelected, ReportError);
             OfferSelectedCommand = new AsyncRelayCommand(OfferSelectedAsync, () => SelectedNode is { IsItem: true, Source: InventorySource.Personal }, ReportError);
@@ -248,20 +287,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasError => ErrorMessage.Length > 0;
 
-        public string ItemDetails
-        {
-            get => _itemDetails;
-            private set
-            {
-                if (SetProperty(ref _itemDetails, value))
-                {
-                    OnPropertyChanged(nameof(HasItemDetails));
-                }
-            }
-        }
-
-        public bool HasItemDetails => ItemDetails.Length > 0;
-
         public bool IsBusy
         {
             get => _isBusy;
@@ -300,10 +325,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand WearReplaceSelectedCommand { get; }
         public AsyncRelayCommand AttachSelectedCommand { get; }
         public AsyncRelayCommand RezSelectedCommand { get; }
+        public AsyncRelayCommand CopyToInventoryCommand { get; }
         public AsyncRelayCommand ToggleGestureSelectedCommand { get; }
         public AsyncRelayCommand RenameSelectedCommand { get; }
         public AsyncRelayCommand TrashSelectedCommand { get; }
-        public AsyncRelayCommand DetailsSelectedCommand { get; }
         public AsyncRelayCommand MoveSelectedCommand { get; }
         public AsyncRelayCommand CopySelectedCommand { get; }
         public AsyncRelayCommand OfferSelectedCommand { get; }
@@ -323,6 +348,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Func<IReadOnlyList<InventoryTreeNodeViewModel>, Task<InventoryTreeNodeViewModel?>>? PickFolderAsync { get; set; }
         public event EventHandler<InventoryEditorRequest>? OpenEditorRequested;
         public event EventHandler<InventoryPropertiesRequest>? ItemPropertiesRequested;
+        public event EventHandler<InventoryItemOpenRequest>? ItemOpenRequested;
 
         public async Task InitializeAsync()
         {
@@ -334,7 +360,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             IsBusy = true;
             ErrorMessage = string.Empty;
-            ItemDetails = string.Empty;
             SelectedNode = null;
             SelectedOutfitEntry = null;
             Status = "Loading inventory…";
@@ -649,7 +674,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            await ShowItemDetailsAsync(node).ConfigureAwait(true);
+            ItemOpenRequested?.Invoke(
+                this,
+                new InventoryItemOpenRequest(
+                    node.TargetId,
+                    node.Name,
+                    node.Source,
+                    node.Item?.AssetId,
+                    node.Item?.AssetType,
+                    node.Item?.InventoryType));
         }
 
         private async Task OpenSelectedAsync()
@@ -690,7 +723,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (node.Source == InventorySource.Library)
             {
-                await WearLibraryItemAsync(node).ConfigureAwait(true);
+                if (node.IsGesture == true)
+                {
+                    await ActivateLibraryGestureAsync(node).ConfigureAwait(true);
+                }
+                else
+                {
+                    await WearLibraryItemAsync(node).ConfigureAwait(true);
+                }
+
                 return;
             }
 
@@ -704,6 +745,42 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ? $"Activated gesture {node.Name}."
                     : $"{(replace ? "Replaced with" : "Wearing or adding")} {node.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task ActivateLibraryGestureAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            var destination = FindDestinationFolder(21);
+            if (destination is null)
+            {
+                Status = "A Gestures folder is required to activate a Library gesture.";
+                return;
+            }
+
+            try
+            {
+                var copy = await client.Inventory.CopyItemAsync(
+                    node.TargetId,
+                    destination.Id,
+                    InventorySource.Library,
+                    _owner.SessionToken).ConfigureAwait(true);
+                var result = await client.Appearance.SetGestureActiveAsync(copy.Id, true, _owner.SessionToken).ConfigureAwait(true);
+                ApplyOutfitContents(result.CurrentOutfit);
+                Status = $"Copied {copy.Name} into {destination.Name} and activated it.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                if (destination.IsLoaded == true)
+                {
+                    await LoadFolderAsync(destination).ConfigureAwait(true);
+                }
             }
             catch (Exception exception)
             {
@@ -754,6 +831,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 21 => 21,
                 _ => 5,
             };
+            return FindDestinationFolder(preferredType);
+        }
+
+        private InventoryTreeNodeViewModel? FindDestinationFolder(int preferredType)
+        {
             foreach (var root in Roots.Where(root => root.Source == InventorySource.Personal))
             {
                 var found = FindFolderByPreferredType(root, preferredType);
@@ -800,8 +882,35 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Appearance.AttachItemAsync(node.TargetId, point.Value, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
-                Status = $"Attached {node.Name}.";
+                var itemId = node.TargetId;
+                var name = node.Name;
+                if (node.Source == InventorySource.Library)
+                {
+                    var destination = FindDestinationFolder(6);
+                    if (destination is null)
+                    {
+                        Status = "An Objects folder is required to attach a Library item.";
+                        return;
+                    }
+
+                    var copy = await client.Inventory.CopyItemAsync(
+                        node.TargetId,
+                        destination.Id,
+                        InventorySource.Library,
+                        _owner.SessionToken).ConfigureAwait(true);
+                    itemId = copy.Id;
+                    name = copy.Name;
+                    Status = $"Copied {name} into {destination.Name}. ";
+                    if (destination.IsLoaded == true)
+                    {
+                        await LoadFolderAsync(destination).ConfigureAwait(true);
+                    }
+                }
+
+                await client.Appearance.AttachItemAsync(itemId, point.Value, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+                Status = node.Source == InventorySource.Library
+                    ? $"Copied {name} into My Inventory and attached it."
+                    : $"Attached {name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 await RefreshOutfitAsync().ConfigureAwait(true);
             }
@@ -827,10 +936,37 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                var itemId = node.TargetId;
+                var name = node.Name;
+                if (node.Source == InventorySource.Library)
+                {
+                    var destination = FindDestinationFolder(6);
+                    if (destination is null)
+                    {
+                        Status = "An Objects folder is required to rez a Library item.";
+                        return;
+                    }
+
+                    var copy = await client.Inventory.CopyItemAsync(
+                        node.TargetId,
+                        destination.Id,
+                        InventorySource.Library,
+                        _owner.SessionToken).ConfigureAwait(true);
+                    itemId = copy.Id;
+                    name = copy.Name;
+                    Status = $"Copied {name} into {destination.Name}. ";
+                    if (destination.IsLoaded == true)
+                    {
+                        await LoadFolderAsync(destination).ConfigureAwait(true);
+                    }
+                }
+
                 var placement = new InventoryObjectPlacement(location.Position + new Vector3(2, 0, 0));
-                await client.Objects.RezInventoryAsync(node.TargetId, placement, _owner.SessionToken).ConfigureAwait(true);
-                Status = $"Rezzed {node.Name}.";
-                _owner.Announcer.Announce($"Rezzed {node.Name} nearby.", AnnouncementPriority.Polite);
+                await client.Objects.RezInventoryAsync(itemId, placement, _owner.SessionToken).ConfigureAwait(true);
+                Status = node.Source == InventorySource.Library
+                    ? $"Copied {name} into My Inventory and rezzed it nearby."
+                    : $"Rezzed {name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
@@ -944,87 +1080,74 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task DetailsSelectedAsync()
+        private Task PropertiesSelectedAsync()
         {
             if (SelectedNode is { IsItem: true } node)
             {
-                await ShowItemDetailsAsync(node).ConfigureAwait(true);
+                RequestItemProperties(node);
             }
+
+            return Task.CompletedTask;
         }
 
-        private async Task PropertiesSelectedAsync()
+        private void RequestItemProperties(InventoryTreeNodeViewModel node)
         {
-            if (SelectedNode is { IsItem: true } node)
-            {
-                await ShowItemDetailsAsync(node, showDialog: true).ConfigureAwait(true);
-            }
+            ItemPropertiesRequested?.Invoke(this, new InventoryPropertiesRequest(node.TargetId, node.Name, node.Source));
         }
 
-        private async Task ShowItemDetailsAsync(InventoryTreeNodeViewModel node, bool showDialog = false)
+        private bool CanCopyToInventory()
         {
-            if (_owner.Client is not { } client)
+            return SelectedNode is { Source: InventorySource.Library } node
+                && (node.IsItem == true || node.IsFolder == true);
+        }
+
+        private async Task CopyToInventoryAsync()
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { Source: InventorySource.Library } node)
             {
+                return;
+            }
+
+            var personalRoots = Roots.Where(root => root.Source == InventorySource.Personal).ToArray();
+            InventoryTreeNodeViewModel? destination;
+            if (PickFolderAsync is not null)
+            {
+                destination = await PickFolderAsync(personalRoots).ConfigureAwait(true);
+            }
+            else
+            {
+                destination = personalRoots.FirstOrDefault();
+            }
+
+            if (destination is null)
+            {
+                Status = "Choose a destination in My Inventory.";
                 return;
             }
 
             try
             {
-                var details = await client.Inventory.FetchItemDetailsAsync(node.TargetId, node.Source, _owner.SessionToken).ConfigureAwait(true);
-                ItemDetails = FormatDetails(details);
-                Status = $"Details for {node.Name}.";
-                if (showDialog == true)
+                if (node.IsFolder == true)
                 {
-                    ItemPropertiesRequested?.Invoke(this, new InventoryPropertiesRequest(node.Name, ItemDetails));
+                    await client.Inventory.CopyLibraryFolderAsync(node.Id, destination.Id, true, _owner.SessionToken).ConfigureAwait(true);
+                    Status = $"Copied the Library folder {node.Name} into {destination.Name}.";
                 }
                 else
                 {
-                    _owner.Announcer.Announce(ItemDetails, AnnouncementPriority.Polite);
+                    var copy = await client.Inventory.CopyItemAsync(node.TargetId, destination.Id, InventorySource.Library, _owner.SessionToken).ConfigureAwait(true);
+                    Status = $"Copied {copy.Name} into {destination.Name}.";
+                }
+
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                if (destination.IsLoaded == true)
+                {
+                    await LoadFolderAsync(destination).ConfigureAwait(true);
                 }
             }
             catch (Exception exception)
             {
                 ReportError(exception);
             }
-        }
-
-        private static string FormatDetails(InventoryItemDetails details)
-        {
-            var lines = new List<string>
-            {
-                $"Name: {details.Item.Name}",
-                $"Description: {details.Item.Description}",
-                $"Kind: {InventoryText.AssetKind(details.Item.AssetType, details.Item.InventoryType)}",
-            };
-            if (details.AssetId is { } asset)
-            {
-                lines.Add($"Asset: {asset}");
-            }
-
-            if (details.CreatorId is { } creator)
-            {
-                lines.Add($"Creator: {creator}");
-            }
-
-            if (details.OwnerId is { } owner)
-            {
-                lines.Add($"Owner: {owner}");
-            }
-
-            if (details.CreatedAt is { } created)
-            {
-                lines.Add($"Created: {created.LocalDateTime:d}");
-            }
-
-            if (details.OwnerMask is { } ownerMask)
-            {
-                lines.Add($"Owner permissions: {ownerMask:X}");
-            }
-
-            if (details.SaleType is { } sale)
-            {
-                lines.Add($"Sale: {sale} for L${details.SalePrice ?? 0}");
-            }
-            return string.Join(Environment.NewLine, lines);
         }
 
         private bool CanMoveSelected()
@@ -1217,6 +1340,37 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return null;
+        }
+
+        /// <summary>Applies a saved item name to the matching loaded row without reloading the tree.</summary>
+        public void ApplyItemProperties(Guid itemId, string name, InventorySource source)
+        {
+            foreach (var root in Roots)
+            {
+                if (root.Source == source && FindItemRecursive(root, itemId) is { } node)
+                {
+                    node.ApplyRename(name);
+                    return;
+                }
+            }
+
+            static InventoryTreeNodeViewModel? FindItemRecursive(InventoryTreeNodeViewModel folder, Guid itemId)
+            {
+                if (FindItemNode(folder, itemId) is { } direct)
+                {
+                    return direct;
+                }
+
+                foreach (var child in folder.FolderChildren)
+                {
+                    if (FindItemRecursive(child, itemId) is { } nested)
+                    {
+                        return nested;
+                    }
+                }
+
+                return null;
+            }
         }
 
         private async Task PurgeTrashAsync()
@@ -1566,10 +1720,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             WearReplaceSelectedCommand.RaiseCanExecuteChanged();
             AttachSelectedCommand.RaiseCanExecuteChanged();
             RezSelectedCommand.RaiseCanExecuteChanged();
+            CopyToInventoryCommand.RaiseCanExecuteChanged();
             ToggleGestureSelectedCommand.RaiseCanExecuteChanged();
             RenameSelectedCommand.RaiseCanExecuteChanged();
             TrashSelectedCommand.RaiseCanExecuteChanged();
-            DetailsSelectedCommand.RaiseCanExecuteChanged();
             MoveSelectedCommand.RaiseCanExecuteChanged();
             CopySelectedCommand.RaiseCanExecuteChanged();
             OfferSelectedCommand.RaiseCanExecuteChanged();

@@ -37,6 +37,7 @@ namespace LibFopSLop.Avalonia.Views
             };
             _viewModel.OpenEditorRequested += OnOpenEditorRequested;
             _viewModel.ItemPropertiesRequested += OnItemPropertiesRequested;
+            _viewModel.ItemOpenRequested += OnItemOpenRequested;
             DataContext = _viewModel;
             Opened += (_, _) =>
             {
@@ -59,9 +60,194 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnItemPropertiesRequested(object? sender, InventoryPropertiesRequest request)
         {
+            if (_owner is null)
+            {
+                return;
+            }
+
             Dispatcher.UIThread.Post(
-                () => new ItemPropertiesWindow(request.Name, request.Details).ShowDialog(this),
+                () =>
+                {
+                    var window = new ItemPropertiesWindow(
+                        _owner,
+                        request.ItemId,
+                        request.Name,
+                        request.Source,
+                        newName => _viewModel?.ApplyItemProperties(request.ItemId, newName, request.Source));
+                    window.ShowDialog(this);
+                },
                 DispatcherPriority.Background);
+        }
+
+        private async void OnItemOpenRequested(object? sender, InventoryItemOpenRequest request)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            if (request.AssetType is { } assetType)
+            {
+                switch (assetType)
+                {
+                    case 0:
+                        await OpenTextureAsync(request);
+                        return;
+                    case 1:
+                        new SoundWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
+                        return;
+                    case 20:
+                        new AnimationWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
+                        return;
+                    case 21:
+                        new GestureWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
+                        return;
+                    case 3:
+                        await OpenLandmarkAsync(request);
+                        return;
+                }
+            }
+            else
+            {
+                switch (request.InventoryType)
+                {
+                    case 0 or 15:
+                        await OpenTextureAsync(request);
+                        return;
+                    case 1:
+                        new SoundWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
+                        return;
+                    case 19:
+                        new AnimationWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
+                        return;
+                    case 20:
+                        new GestureWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
+                        return;
+                    case 3:
+                        await OpenLandmarkAsync(request);
+                        return;
+                }
+            }
+
+            ShowItemProperties(request);
+        }
+
+        private void ShowItemProperties(InventoryItemOpenRequest request)
+        {
+            var window = new ItemPropertiesWindow(
+                _owner!,
+                request.ItemId,
+                request.Name,
+                request.Source,
+                newName => _viewModel?.ApplyItemProperties(request.ItemId, newName, request.Source));
+            window.Show(this);
+        }
+
+        private async Task OpenTextureAsync(InventoryItemOpenRequest request)
+        {
+            if (_owner?.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var assetId = request.AssetId;
+                if (assetId is not { } id || id == Guid.Empty)
+                {
+                    var details = await client.Inventory.FetchItemDetailsAsync(request.ItemId, request.Source, _owner.SessionToken);
+                    assetId = details.AssetId;
+                }
+
+                if (assetId is not { } textureId || textureId == Guid.Empty)
+                {
+                    _owner.Announcer.Announce("This texture has no asset yet.", AnnouncementPriority.Polite);
+                    return;
+                }
+
+                var bitmap = await _owner.Textures.GetTextureAsync(client, textureId, _owner.SessionToken);
+                if (bitmap is null)
+                {
+                    _owner.Announcer.Announce("The texture could not be loaded.", AnnouncementPriority.Assertive);
+                    return;
+                }
+
+                new ImageViewerWindow(
+                    $"Texture — {request.Name}",
+                    $"Texture {request.Name}",
+                    bitmap,
+                    textureId,
+                    $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}{Environment.NewLine}Asset UUID: {textureId:D}")
+                    .Show(this);
+            }
+            catch (Exception exception)
+            {
+                _owner.Announcer.Announce(ErrorText.Describe(exception), AnnouncementPriority.Assertive);
+            }
+        }
+
+        private Task OpenLandmarkForNodeAsync(InventoryTreeNodeViewModel node)
+        {
+            return OpenLandmarkAsync(new InventoryItemOpenRequest(
+                node.TargetId,
+                node.Name,
+                node.Source,
+                node.Item?.AssetId,
+                node.Item?.AssetType,
+                node.Item?.InventoryType));
+        }
+
+        private async Task OpenLandmarkAsync(InventoryItemOpenRequest request)
+        {
+            if (_owner?.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var target = await LandmarkService.ResolveAsync(
+                    client,
+                    request.ItemId,
+                    request.Source,
+                    request.Name,
+                    _owner.SessionToken);
+                _owner.RequestMapFocus(target);
+                _owner.Announcer.Announce($"Map opened at {target.CoordinatesText}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                _owner.Announcer.Announce(
+                    $"The landmark could not be opened: {ErrorText.Describe(exception)}",
+                    AnnouncementPriority.Assertive);
+            }
+        }
+
+        private async Task TeleportToLandmarkAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner?.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var target = await LandmarkService.ResolveAsync(
+                    client,
+                    node.TargetId,
+                    node.Source,
+                    node.Name,
+                    _owner.SessionToken);
+                _owner.Announcer.Announce($"Teleporting to {target.RegionName}…", AnnouncementPriority.Polite);
+                var region = await LandmarkService.TeleportAsync(client, target, _owner.SessionToken);
+                _owner.Announcer.Announce($"Arrived in {region}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                _owner.Announcer.Announce(
+                    $"The landmark teleport failed: {ErrorText.Describe(exception)}",
+                    AnnouncementPriority.Assertive);
+            }
         }
 
         private void OnTreeContextRequested(object? sender, ContextRequestedEventArgs e)
@@ -137,13 +323,24 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 AddSection(menu, folderMaintenance);
+
+                var libraryItems = new List<MenuItem>();
+                AddIfCanExecute(libraryItems, "Copy to My Inventory…", _viewModel.CopyToInventoryCommand);
+                AddSection(menu, libraryItems);
                 return menu;
             }
 
             var primaryItems = new List<MenuItem>();
-            if (node.IsNotecard || node.IsScript)
+            if (node.IsNotecard || node.IsScript || node.IsTexture || node.IsSound || node.IsGesture
+                || node.IsAnimation || node.IsLandmark)
             {
                 AddIfCanExecute(primaryItems, "Open", _viewModel.OpenSelectedCommand);
+            }
+
+            if (node.IsLandmark)
+            {
+                primaryItems.Add(CreateActionItem("Show on map", () => _ = OpenLandmarkForNodeAsync(node)));
+                primaryItems.Add(CreateActionItem("Teleport to landmark", () => _ = TeleportToLandmarkAsync(node)));
             }
 
             AddIfCanExecute(primaryItems, node.IsGesture ? "Activate / deactivate gesture" : "Wear / Add", _viewModel.WearSelectedCommand);
@@ -164,6 +361,11 @@ namespace LibFopSLop.Avalonia.Views
                 copyItems.Add(CreateActionItem(
                     "Copy asset UUID",
                     () => CopyToClipboard(assetId.ToString("D"), "Asset UUID copied to the clipboard.")));
+            }
+
+            if (node.Source == InventorySource.Library)
+            {
+                copyItems.Add(CommandItem("Copy to My Inventory…", _viewModel.CopyToInventoryCommand));
             }
 
             AddSection(menu, copyItems);
@@ -248,11 +450,22 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnTreeDoubleTapped(object? sender, TappedEventArgs e)
         {
-            if (_viewModel?.SelectedNode is not { } node || node.IsFolder == true)
+            if (_viewModel is null)
             {
                 return;
             }
 
+            // Resolve the row from the event source too: a double-click can arrive before the
+            // two-way SelectedItem binding has processed the first click.
+            var node = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>()?.DataContext as InventoryTreeNodeViewModel
+                ?? (e.Source as TreeViewItem)?.DataContext as InventoryTreeNodeViewModel
+                ?? _viewModel.SelectedNode;
+            if (node is null || node.IsFolder == true)
+            {
+                return;
+            }
+
+            _viewModel.SelectedNode = node;
             await _viewModel.ActivateNodeAsync(node);
         }
 

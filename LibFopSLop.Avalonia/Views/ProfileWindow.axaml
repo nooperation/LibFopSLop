@@ -83,9 +83,16 @@
                   <TextBlock Text="Privacy" FontWeight="SemiBold" />
                   <CheckBox Content="Hide my age from my profile"
                             IsChecked="{Binding HideAge}"
+                            IsEnabled="{Binding CanEditHideAge}"
                             AutomationProperties.Name="Hide my age" />
+                  <TextBlock Text="This server does not report the hide-age setting."
+                             Classes="muted"
+                             FontSize="11"
+                             TextWrapping="Wrap"
+                             IsVisible="{Binding HideAgeUnavailable}" />
                   <CheckBox Content="Allow my profile in search results"
                             IsChecked="{Binding AllowPublish}"
+                            IsEnabled="{Binding CanEditAllowPublish}"
                             AutomationProperties.Name="Allow profile in search results" />
                   <Button Content="Save privacy settings" Command="{Binding SavePrivacyCommand}"
                           HorizontalAlignment="Left" />

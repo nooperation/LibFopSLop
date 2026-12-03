@@ -144,12 +144,21 @@ viewer. Folders load their items when expanded; folders with more than 200 rows 
 items" row. Each row's accessible name includes its kind, whether it is worn, and any permission
 restriction such as `(No Copy)`, `(No Transfer)`, or `(No Modify)`. The filter field searches the
 folders and items that have already loaded; expand a folder to load more. The context menu includes
-**Copy UUID** and, when known, **Copy asset UUID**.
+**Copy UUID**, **Copy asset UUID**, and a library item's **Copy to My Inventory** action. Item
+properties open an editable form with name, description, IDs, sale information, and permission
+checkboxes for you and the next owner; unsupported permission edits are reported rather than shown
+as raw masks.
 
-The Current Outfit tab lists every worn item and its kind. Select a worn item to take it off, replace
-it with an item selected in the Inventory tab, or deactivate a gesture. Saved-outfit folders can be
-worn or added from the folder's context menu. Every wear, remove, replace, and attach refreshes the
-outfit and the worn indicators.
+Double-clicking an item opens the window for its kind: the shared image viewer for textures, a
+player with in-world and local preview for sounds, a gesture editor, play/stop for animations, the
+map with a landmark marker for landmarks, and Properties for other items. Library wearables can be
+worn, attached, or rezzed through the same actions; the viewer copies them into My Inventory first
+and says so in the status text.
+
+The Current Outfit tab lists every worn item and its kind, with a small kind glyph before the name to
+keep the list compact. Select a worn item to take it off, replace it with an item selected in the
+Inventory tab, or deactivate a gesture. Saved-outfit folders can be worn or added from the folder's
+context menu. Every wear, remove, replace, and attach refreshes the outfit and the worn indicators.
 
 ## Nearby people and objects
 
@@ -163,6 +172,11 @@ Nearby objects open in a dedicated **Nearby objects** window (View → Nearby ob
 name, owner, and interaction filters. Use Details to write object information to the transcript and
 select it for the World panel, or use the applicable Touch, Sit, Take, and Pay actions. The main
 nearby panel keeps only the nearest objects so busy regions stay responsive.
+
+The **Attachments** window (View → Attachments, or the Attachments button under movement) lists what
+nearby avatars are wearing. It filters by just you, just others, a specific avatar from a dropdown of
+avatars with attachment information, distance, or name, and each row has a Profile button. The
+objects browser no longer duplicates these worn-by filters.
 
 ## Dialogs and consent
 
@@ -192,7 +206,8 @@ startup as well as the main window. Screen readers are unaffected by the visual 
   Type carefully if this matters to you.
 - Profile pictures, group insignias, and pick snapshots are decoded and displayed; the image
   elements have accessible names such as "Profile picture of", "Group picture of", and "Pick picture
-  of". Object images, animations, and sounds are not displayed.
+  of". Object images and media textures are not displayed; sound previews and animation playback
+  have their own windows, and landmarks open on the map.
 - The graphical maps are visual companions. Every map action is available from the region list,
   nearby list, summaries, and coordinate fields, but the map picture itself has no per-dot UIA
   children.
@@ -213,9 +228,9 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 
 The accessibility tree was inspected with Windows UI Automation. The live smoke test
 (`tools/gui-live-smoke.ps1`) drives the real window through UIA and verifies the login form, connected
-main window, People and world window, inventory tree with permission tags and Copy UUID, nearby
-objects, self profile, world map, preferences, outgoing and incoming nearby chat, incoming IM,
-cross-message selection, transcript find and copy, and the chat-wide sender menu on the live grid.
-Live checks also exercised wearing a clothing item, taking it off, replacing a worn hairbase with
-another inventory item, loading the next inventory page, and reading the Current Outfit list through
-UIA.
+main window, movement pad, People and world window, inventory tree with permission tags and Copy
+UUID, item properties, nearby objects, attachments, self profile, world map, preferences, outgoing
+and incoming nearby chat, incoming IM, cross-message selection, transcript find and copy, and the
+chat-wide sender menu on the live grid. Live checks also exercised wearing a clothing item, taking it
+off, replacing a worn hairbase with another inventory item, loading the next inventory page, and
+reading the Current Outfit list through UIA.

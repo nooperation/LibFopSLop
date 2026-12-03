@@ -103,6 +103,32 @@ public sealed class InventoryTreeTests
     }
 
     [Fact]
+    public void GestureAndAnimationInventoryTypesUseTheAssetTypeKind()
+    {
+        var gesture = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            new InventoryItem(Guid.NewGuid(), Guid.NewGuid(), "Wave", string.Empty, 21, 20, 0),
+            InventorySource.Personal,
+            isLink: false,
+            Guid.Empty);
+        var animation = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            new InventoryItem(Guid.NewGuid(), Guid.NewGuid(), "Dance", string.Empty, 20, 19, 0),
+            InventorySource.Personal,
+            isLink: false,
+            Guid.Empty);
+
+        Assert.Equal("Gesture", gesture.KindText);
+        Assert.True(gesture.IsGesture);
+        Assert.False(gesture.IsAnimation);
+        Assert.Equal("G", gesture.Glyph);
+        Assert.Equal("Animation", animation.KindText);
+        Assert.True(animation.IsAnimation);
+        Assert.False(animation.IsGesture);
+        Assert.Equal("A", animation.Glyph);
+    }
+
+    [Fact]
     public void LoadedEmptyFolderDropsThePlaceholder()
     {
         var folder = InventoryTreeNodeViewModel.Folder(

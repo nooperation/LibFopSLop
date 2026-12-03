@@ -363,6 +363,16 @@ try {
     $mainShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-main-' + $AccountIndex + '.png')
     Write-Output ("SCREENSHOT " + $mainShot)
 
+    foreach ($movementName in @(
+        'Hold to turn left', 'Hold to move forward', 'Hold to turn right',
+        'Hold to move left', 'Hold to move backward', 'Hold to move right',
+        'Browse attachments')) {
+        if ($null -eq (Wait-UiaByName $root $movementName 8)) {
+            throw "The movement pad control '$movementName' was not found."
+        }
+    }
+    Write-Output 'GUI_MOVEMENT_PAD_OK'
+
     # The left rail opens the people/world panels.
     $root = Get-UiaRoot $viewer
     $friendsButton = Wait-UiaByName $root 'Open friends' 8
@@ -507,6 +517,34 @@ try {
     }
     Write-Output 'GUI_INVENTORY_UUID_OK'
 
+    # Double-clicking a non-preview item opens the editable properties form.
+    [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $uuidItem.SetFocus()
+    $propertiesRect = $uuidItem.Current.BoundingRectangle
+    $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        $clickX = [int]($propertiesRect.X + [Math]::Min(150, $propertiesRect.Width / 2))
+        $clickY = [int]($propertiesRect.Y + $propertiesRect.Height / 2)
+        [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+        Start-Sleep -Milliseconds 250
+        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 120
+        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    finally {
+        [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+    }
+    $propertiesWindow = Wait-WindowTitle $viewer 'Item properties' 15
+    if ($propertiesWindow -eq [IntPtr]::Zero) { throw "The item properties window did not open." }
+    $propertiesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($propertiesWindow)
+    if ($null -eq (Wait-UiaByName $propertiesRoot 'Item name' 10)) { throw "The item name field was not found." }
+    if ($null -eq (Wait-UiaByName $propertiesRoot 'Next owner can transfer' 10)) { throw "The next-owner permissions were not found." }
+    Write-Output 'GUI_ITEM_PROPERTIES_OK'
+    Close-NativeWindow $propertiesWindow
+
     Save-Screenshot $inventory ('fopslop-live-inventory-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $inventory
 
@@ -537,6 +575,27 @@ try {
     Write-Output 'GUI_OBJECTS_OK'
     Save-Screenshot $objectsWindow ('fopslop-live-objects-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $objectsWindow
+
+    Start-Sleep -Milliseconds 800
+    $root = Get-UiaRoot $viewer
+    Invoke-Menu $root 'View' 'Attachments'
+    $attachmentsWindow = Wait-WindowTitle $viewer 'Attachments' 15
+    if ($attachmentsWindow -eq [IntPtr]::Zero) { throw "The attachments window did not open." }
+    $attachmentsRoot = [System.Windows.Automation.AutomationElement]::FromHandle($attachmentsWindow)
+    if ($null -eq (Wait-UiaByName $attachmentsRoot 'Attachment wearer filter' 10)) { throw "The attachment wearer filter was not found." }
+    if ($null -eq (Wait-UiaByName $attachmentsRoot 'Attachment avatar filter' 10)) { throw "The attachment avatar filter was not found." }
+    $attachmentsListCondition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::List)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            'Attachments')))
+    if ($null -eq $attachmentsRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $attachmentsListCondition)) {
+        throw "The attachments list was not found."
+    }
+    Write-Output 'GUI_ATTACHMENTS_OK'
+    Close-NativeWindow $attachmentsWindow
 
     Start-Sleep -Milliseconds 800
     $root = Get-UiaRoot $viewer

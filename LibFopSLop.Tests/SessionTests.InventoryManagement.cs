@@ -68,6 +68,66 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task InventoryManagementUpdatesItemNameDescriptionAndPermissionMasks()
+        {
+            var name = "Before";
+            var description = "Old description";
+            var ownerMask = 0x7FFFFFFFu;
+            var nextOwnerMask = 0u;
+            var patches = 0;
+            await WithInventoryManagementClientAsync(async (request, token) =>
+            {
+                if (request.RequestUri!.AbsolutePath != ManagementItemPath(s_managementItem))
+                {
+                    return ManagementOrdinaryFolder(request);
+                }
+
+                if (request.Method == HttpMethod.Get)
+                {
+                    return ManagementItem(name, description, ownerMask: ownerMask, nextOwnerMask: nextOwnerMask);
+                }
+
+                Assert.Equal(HttpMethod.Patch, request.Method);
+                patches++;
+                var patch = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                Assert.Contains(patch.Descendants("key"), key => key.Value == "permissions");
+                var permissions = patch.Descendants("map").Last();
+                var values = permissions.Descendants("integer").Select(value => value.Value).ToArray();
+                ownerMask = uint.Parse(values[^2], System.Globalization.CultureInfo.InvariantCulture);
+                nextOwnerMask = uint.Parse(values[^1], System.Globalization.CultureInfo.InvariantCulture);
+                static string Field(XElement document, string key)
+                {
+                    return document.Descendants("key")
+                        .First(element => element.Value == key)
+                        .ElementsAfterSelf()
+                        .First()
+                        .Value;
+                }
+
+                name = Field(patch, "name");
+                description = Field(patch, "desc");
+                return GridFixture.Ok("<llsd><map/></llsd>");
+            }, async (client, token) =>
+            {
+                await Assert.ThrowsAsync<ArgumentException>(
+                    () => client.Inventory.UpdateItemPropertiesAsync(s_managementItem, cancellationToken: token));
+
+                var updated = await client.Inventory.UpdateItemPropertiesAsync(
+                    s_managementItem,
+                    "After",
+                    "New description",
+                    0x00004000,
+                    0x0000C000,
+                    token);
+
+                Assert.Equal(("After", "New description"), (updated.Item.Name, updated.Item.Description));
+                Assert.Equal(0x00004000u, updated.OwnerMask);
+                Assert.Equal(0x0000C000u, updated.NextOwnerMask);
+                Assert.Equal(1, patches);
+            });
+        }
+
+        [Fact]
         public async Task InventoryManagementRejectsSuccessfulPatchWithoutMatchingReadback()
         {
             var writes = 0;
@@ -330,12 +390,30 @@ namespace LibFopSLop.Tests
                 """);
         }
 
-        private static HttpResponseMessage ManagementItem(string name, string description, Guid? itemId = null)
+        private static HttpResponseMessage ManagementItem(
+            string name,
+            string description,
+            Guid? itemId = null,
+            uint? ownerMask = null,
+            uint? nextOwnerMask = null)
         {
+            var permissions = ownerMask is null && nextOwnerMask is null
+                ? string.Empty
+                : $"""
+                <key>permissions</key><map>
+                <key>creator_id</key><uuid>{GridFixture.Agent:D}</uuid>
+                <key>owner_id</key><uuid>{GridFixture.Agent:D}</uuid>
+                <key>base_mask</key><integer>2147483647</integer>
+                <key>group_mask</key><integer>0</integer>
+                <key>everyone_mask</key><integer>0</integer>
+                <key>owner_mask</key><integer>{ownerMask ?? 2147483647}</integer>
+                <key>next_owner_mask</key><integer>{nextOwnerMask ?? 0}</integer>
+                </map>
+                """;
             return GridFixture.Ok($"""
             <llsd><map><key>item_id</key><uuid>{itemId ?? s_managementItem:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
             <key>type</key><string>clothing</string><key>inv_type</key><string>wearable</string>
-            <key>name</key><string>{name}</string><key>desc</key><string>{description}</string></map></llsd>
+            <key>name</key><string>{name}</string><key>desc</key><string>{description}</string>{permissions}</map></llsd>
             """);
         }
 

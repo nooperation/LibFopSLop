@@ -66,6 +66,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _canEdit;
         private bool _hideAge;
         private bool _allowPublish;
+        private bool _canEditHideAge = true;
+        private bool _canEditAllowPublish = true;
         private Bitmap? _avatarImage;
         private Bitmap? _firstLifeImage;
         private string _imageStatus = string.Empty;
@@ -249,6 +251,27 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _allowPublish;
             set => SetProperty(ref _allowPublish, value);
+        }
+
+        /// <summary>False when the current grid profile reply does not advertise hide_age.</summary>
+        public bool CanEditHideAge
+        {
+            get => _canEditHideAge;
+            private set
+            {
+                if (SetProperty(ref _canEditHideAge, value))
+                {
+                    OnPropertyChanged(nameof(HideAgeUnavailable));
+                }
+            }
+        }
+
+        public bool HideAgeUnavailable => IsSelf && CanEditHideAge == false;
+
+        public bool CanEditAllowPublish
+        {
+            get => _canEditAllowPublish;
+            private set => SetProperty(ref _canEditAllowPublish, value);
         }
 
         public Bitmap? AvatarImage
@@ -486,6 +509,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Online = document.Online ? "Online" : "Offline";
                     HideAge = document.HideAge ?? false;
                     AllowPublish = document.AllowPublish;
+                    CanEditHideAge = document.HideAge is not null;
+                    CanEditAllowPublish = true;
                     CanEditAbout = IsSelf;
                 }
                 catch (Exception)
@@ -498,6 +523,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                         ? $"Member since {since.LocalDateTime:d}"
                         : "Member since unknown";
                     Online = legacy.Online is { } online ? (online ? "Online" : "Offline") : string.Empty;
+                    HideAge = legacy.HideAge ?? false;
+                    AllowPublish = legacy.AllowPublish ?? false;
+                    CanEditHideAge = legacy.HideAge is not null;
+                    CanEditAllowPublish = legacy.AllowPublish is not null;
                     CanEditAbout = IsSelf;
                 }
 
@@ -1087,11 +1116,36 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            ErrorMessage = string.Empty;
+            var saved = false;
+            var skippedHideAge = false;
             try
             {
-                await client.Avatar.SetHideAgeAsync(HideAge, _owner.SessionToken).ConfigureAwait(true);
-                await client.Avatar.SetAllowPublishAsync(AllowPublish, _owner.SessionToken).ConfigureAwait(true);
-                Status = "Profile privacy updated.";
+                if (CanEditHideAge)
+                {
+                    try
+                    {
+                        await client.Avatar.SetHideAgeAsync(HideAge, _owner.SessionToken).ConfigureAwait(true);
+                        saved = true;
+                    }
+                    catch (ResidentProfileException error) when (error.Code == "ResidentProfileSettingUnavailable")
+                    {
+                        CanEditHideAge = false;
+                        skippedHideAge = true;
+                    }
+                }
+
+                if (CanEditAllowPublish)
+                {
+                    await client.Avatar.SetAllowPublishAsync(AllowPublish, _owner.SessionToken).ConfigureAwait(true);
+                    saved = true;
+                }
+
+                Status = skippedHideAge
+                    ? "Search visibility saved. This server does not support hiding your age."
+                    : saved
+                        ? "Profile privacy updated."
+                        : "No privacy settings changed.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)

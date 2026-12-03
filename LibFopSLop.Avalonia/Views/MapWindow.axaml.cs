@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -13,18 +14,28 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public MapWindow(MainViewModel owner)
+        public MapWindow(MainViewModel owner, LandmarkTarget? landmark = null)
             : this()
         {
             _viewModel = new MapViewModel(owner);
             DataContext = _viewModel;
-            Opened += (_, _) =>
+            Opened += async (_, _) =>
             {
-                if (_viewModel.RefreshCommand.CanExecute(null))
+                if (landmark is not null)
+                {
+                    await _viewModel.FocusLandmarkAsync(landmark);
+                }
+                else if (_viewModel.RefreshCommand.CanExecute(null))
                 {
                     _viewModel.RefreshCommand.Execute(null);
                 }
             };
+        }
+
+        /// <summary>Focuses an already-open map on a landmark target.</summary>
+        public Task FocusLandmarkAsync(LandmarkTarget target)
+        {
+            return _viewModel?.FocusLandmarkAsync(target) ?? Task.CompletedTask;
         }
 
         private void OnRegionClicked(object? sender, LibFopSLop.Avalonia.Models.MapRegionClickedEventArgs e)

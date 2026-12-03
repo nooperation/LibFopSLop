@@ -8,16 +8,37 @@ namespace LibFopSLop.Avalonia.Services
     public static class ProfileImageEncoding
     {
         private const int MaximumDimension = 512;
+        private const int MaximumUploadBytes = 1024 * 1024;
 
         public static byte[] EncodeToJpeg2000(byte[] imageBytes)
         {
             ArgumentNullException.ThrowIfNull(imageBytes);
+            SKBitmap? source = null;
             if (IsJpeg2000Codestream(imageBytes) == true)
             {
-                return imageBytes;
+                try
+                {
+                    using var j2kStream = new MemoryStream(imageBytes, writable: false);
+                    source = J2kImage.DecodeToImage<SKBitmap>(j2kStream);
+                }
+                catch (Exception)
+                {
+                    source = null;
+                }
+
+                // Keep an already-valid codestream untouched; only oversized or undecodable input
+                // goes through the resize/encode path below.
+                if (source is not null
+                    && source.Width <= MaximumDimension
+                    && source.Height <= MaximumDimension
+                    && imageBytes.Length <= MaximumUploadBytes)
+                {
+                    source.Dispose();
+                    return imageBytes;
+                }
             }
 
-            SKBitmap? source = SKBitmap.Decode(imageBytes);
+            source ??= SKBitmap.Decode(imageBytes);
             try
             {
                 if (source is null)

@@ -67,6 +67,88 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Updates editable item properties in one partial AIS PATCH: name, description, and/or the
+        /// owner and next-owner permission masks. Other permission fields are carried from the
+        /// current AIS item so the server does not have to infer them.
+        /// </summary>
+        public async Task<InventoryItemDetails> UpdateInventoryItemPropertiesAsync(
+            Guid itemId,
+            string? name,
+            string? description,
+            uint? ownerMask,
+            uint? nextOwnerMask,
+            CancellationToken token)
+        {
+            var (item, map) = await ReadInventoryManagementItemAsync(itemId, token).ConfigureAwait(false);
+            await ReadInventoryManagementFolderAsync(item.ParentId, token).ConfigureAwait(false);
+
+            var nameChanged = name is not null && item.Name != name;
+            var descriptionChanged = description is not null && item.Description != description;
+            var permissionsChanged = ownerMask is not null || nextOwnerMask is not null;
+            if (nameChanged == false && descriptionChanged == false && permissionsChanged == false)
+            {
+                return InventoryAis.ReadDetails(item, map);
+            }
+
+            // The viewer sends the whole item map from updateServer(), removing only the asset
+            // fields and writing permission masks as signed LLSD integers. A partial permissions
+            // map is not enough for the AIS item route.
+            var updates = new Dictionary<string, LlsdXml.Value>(map.Entries, StringComparer.Ordinal);
+            updates.Remove("asset_id");
+            updates.Remove("shadow_id");
+            if (nameChanged == true)
+            {
+                updates["name"] = new LlsdXml.Scalar<string>(name!);
+            }
+
+            if (descriptionChanged == true)
+            {
+                updates["desc"] = new LlsdXml.Scalar<string>(description!);
+            }
+
+            if (permissionsChanged == true)
+            {
+                var permissions = InventoryAis.Field(map, "permissions") as LlsdXml.Map;
+                var values = permissions is null
+                    ? new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+                    : new Dictionary<string, LlsdXml.Value>(permissions.Entries, StringComparer.Ordinal);
+                values["owner_mask"] = new LlsdXml.Scalar<int>(
+                    unchecked((int)(ownerMask ?? InventoryAis.Bits(permissions, "owner_mask") ?? 0)));
+                values["next_owner_mask"] = new LlsdXml.Scalar<int>(
+                    unchecked((int)(nextOwnerMask ?? InventoryAis.Bits(permissions, "next_owner_mask") ?? 0)));
+                updates["permissions"] = new LlsdXml.Map(values);
+            }
+
+            await PatchInventoryItemAsync(itemId, updates, token).ConfigureAwait(false);
+
+            // Permission and metadata updates can become visible a moment after the PATCH returns.
+            // Poll the AIS item instead of rejecting a save that the grid has already accepted.
+            for (var attempt = 0; ; attempt++)
+            {
+                var (refreshed, refreshedMap) = await ReadInventoryManagementItemAsync(itemId, token).ConfigureAwait(false);
+                var identityMatches = refreshed.ParentId == item.ParentId
+                    && (name is null || refreshed.Name == name)
+                    && (description is null || refreshed.Description == description);
+                if (identityMatches == true)
+                {
+                    var result = InventoryAis.ReadDetails(refreshed, refreshedMap);
+                    if ((ownerMask is null || result.OwnerMask == ownerMask)
+                        && (nextOwnerMask is null || result.NextOwnerMask == nextOwnerMask))
+                    {
+                        return result;
+                    }
+                }
+
+                if (attempt >= 11)
+                {
+                    throw InventoryAis.Invalid();
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
         /// Sets or clears an item or link thumbnail with the viewer's partial PATCH body:
         /// <c>{"thumbnail":{"asset_id":"&lt;uuid&gt;"}}</c> or an empty map (llfloaterchangeitemthumbnail.cpp:1088-1106).
         /// The AIS item route serves link rows too, and the viewer applies the same update to both object kinds.

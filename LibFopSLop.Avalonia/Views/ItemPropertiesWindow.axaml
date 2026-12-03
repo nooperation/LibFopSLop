@@ -1,27 +1,115 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ItemPropertiesWindow"
+        x:DataType="vm:ItemPropertiesViewModel"
         Title="Item properties"
-        Width="520"
-        Height="480"
-        MinWidth="420"
-        MinHeight="320"
+        Width="640"
+        Height="700"
+        MinWidth="520"
+        MinHeight="480"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Inventory item properties">
-  <DockPanel Margin="20">
-    <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-      <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
-                 AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="Properties reported by the inventory service." Classes="muted" TextWrapping="Wrap" />
+  <DockPanel Margin="18">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+      <TextBlock Text="Item properties" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="{Binding Status}" Classes="muted"
+                 AutomationProperties.LiveSetting="Polite"
+                 AutomationProperties.Name="Properties status" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                 TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive"
+                 AutomationProperties.Name="Properties error" />
     </StackPanel>
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
+      <Button Content="Copy item UUID" Click="OnCopyItemIdClick"
+              AutomationProperties.Name="Copy item UUID" />
+      <Button Content="Copy asset UUID" Click="OnCopyAssetIdClick"
+              AutomationProperties.Name="Copy asset UUID" />
+      <Button Content="Copy to My Inventory" Command="{Binding CopyToInventoryCommand}"
+              IsVisible="{Binding IsReadOnly}"
+              AutomationProperties.Name="Copy library item to My Inventory" />
+      <Button Content="Save" Command="{Binding SaveCommand}" IsVisible="{Binding CanEdit}" MinWidth="90" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </StackPanel>
-    <TextBox x:Name="DetailsBox"
-             IsReadOnly="True"
-             AcceptsReturn="True"
-             TextWrapping="Wrap"
-             AutomationProperties.Name="Item properties" />
+
+    <ScrollViewer>
+      <StackPanel Spacing="10">
+        <StackPanel Spacing="3">
+          <TextBlock Text="Name" FontWeight="SemiBold" />
+          <TextBox Text="{Binding Name, Mode=TwoWay}"
+                   IsReadOnly="{Binding IsReadOnly}"
+                   AutomationProperties.Name="Item name" />
+        </StackPanel>
+
+        <StackPanel Spacing="3">
+          <TextBlock Text="Description" FontWeight="SemiBold" />
+          <TextBox Text="{Binding Description, Mode=TwoWay}"
+                   AcceptsReturn="True"
+                   TextWrapping="Wrap"
+                   Height="76"
+                   IsReadOnly="{Binding IsReadOnly}"
+                   AutomationProperties.Name="Item description" />
+        </StackPanel>
+
+        <Border Classes="panel" Padding="10">
+          <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" >
+            <TextBlock Grid.Row="0" Text="Type" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="1" Text="Item UUID" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ItemIdText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding CreatorText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding OwnerText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="5" Text="Created" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="6" Text="Sale" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="6" Grid.Column="1" Text="{Binding SaleText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="7" Text="Group members" Classes="muted" Margin="0,0,8,0" />
+            <SelectableTextBlock Grid.Row="7" Grid.Column="1" Text="{Binding GroupRightsText}" />
+          </Grid>
+        </Border>
+
+        <TextBlock Text="Permissions" FontWeight="SemiBold" FontSize="15" />
+        <TextBlock Text="{Binding PermissionsSummary}" Classes="muted" TextWrapping="Wrap" />
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+          <Border Classes="panel" Padding="10">
+            <StackPanel Spacing="4">
+              <TextBlock Text="You can" FontWeight="SemiBold" />
+              <CheckBox Content="Modify" IsChecked="{Binding OwnerModify, Mode=TwoWay}"
+                        IsEnabled="{Binding CanEdit}"
+                        AutomationProperties.Name="You can modify" />
+              <CheckBox Content="Copy" IsChecked="{Binding OwnerCopy, Mode=TwoWay}"
+                        IsEnabled="{Binding CanEdit}"
+                        AutomationProperties.Name="You can copy" />
+              <CheckBox Content="Transfer" IsChecked="{Binding OwnerTransfer, Mode=TwoWay}"
+                        IsEnabled="{Binding CanEdit}"
+                        AutomationProperties.Name="You can transfer" />
+            </StackPanel>
+          </Border>
+          <Border Grid.Column="1" Classes="panel" Padding="10">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Next owner can" FontWeight="SemiBold" />
+              <CheckBox Content="Modify" IsChecked="{Binding NextModify, Mode=TwoWay}"
+                        IsEnabled="{Binding CanEdit}"
+                        AutomationProperties.Name="Next owner can modify" />
+              <CheckBox Content="Copy" IsChecked="{Binding NextCopy, Mode=TwoWay}"
+                        IsEnabled="{Binding CanEdit}"
+                        AutomationProperties.Name="Next owner can copy" />
+              <CheckBox Content="Transfer" IsChecked="{Binding NextTransfer, Mode=TwoWay}"
+                        IsEnabled="{Binding CanEdit}"
+                        AutomationProperties.Name="Next owner can transfer" />
+            </StackPanel>
+          </Border>
+        </Grid>
+        <TextBlock Text="{Binding EveryoneRightsText, StringFormat='Everyone: {0}'}"
+                   Classes="muted" TextWrapping="Wrap" />
+      </StackPanel>
+    </ScrollViewer>
   </DockPanel>
 </Window>

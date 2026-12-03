@@ -47,6 +47,7 @@
         <MenuItem Header="Copy _transcript" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
         <MenuItem Header="_Inventory browser" Command="{Binding ShowInventoryCommand}" InputGesture="Ctrl+I" />
         <MenuItem Header="Nearby _objects" Command="{Binding ShowObjectsCommand}" />
+        <MenuItem Header="A_ttachments" Command="{Binding ShowAttachmentsCommand}" />
         <MenuItem Header="_Map" Command="{Binding ShowMapCommand}" InputGesture="Ctrl+M" />
         <MenuItem Header="My _profile" Command="{Binding ShowSelfProfileCommand}" InputGesture="Ctrl+Shift+P" />
         <MenuItem Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
@@ -342,45 +343,76 @@
               <StackPanel Spacing="4">
                 <TextBlock Text="Movement" Classes="subheading" />
                 <TextBlock Text="{Binding MovementModeText}" Classes="muted" TextWrapping="Wrap" />
-                <WrapPanel Orientation="Horizontal">
-                  <controls:HoldButton Classes="compact" Content="Forward" Movement="Forward" Margin="0,0,4,4"
-                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                       AutomationProperties.Name="Hold to move forward"
-                                       AutomationProperties.HelpText="Press and hold to keep moving forward, then release to stop." />
-                  <controls:HoldButton Classes="compact" Content="Back" Movement="Backward" Margin="0,0,4,4"
-                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                       AutomationProperties.Name="Hold to move backward"
-                                       AutomationProperties.HelpText="Press and hold to keep moving backward, then release to stop." />
-                  <controls:HoldButton Classes="compact" Content="Left" Movement="StrafeLeft" Margin="0,0,4,4"
-                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                       AutomationProperties.Name="Hold to move left"
-                                       AutomationProperties.HelpText="Press and hold to keep moving left, then release to stop." />
-                  <controls:HoldButton Classes="compact" Content="Right" Movement="StrafeRight" Margin="0,0,4,4"
-                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                       AutomationProperties.Name="Hold to move right"
-                                       AutomationProperties.HelpText="Press and hold to keep moving right, then release to stop." />
-                  <controls:HoldButton Classes="compact" Content="Turn left" Movement="TurnLeft" Margin="0,0,4,4"
-                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                       AutomationProperties.Name="Hold to turn left"
-                                       AutomationProperties.HelpText="Press and hold to keep turning left, then release to stop." />
-                  <controls:HoldButton Classes="compact" Content="Turn right" Movement="TurnRight" Margin="0,0,4,4"
-                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                       AutomationProperties.Name="Hold to turn right"
-                                       AutomationProperties.HelpText="Press and hold to keep turning right, then release to stop." />
-                  <Button Classes="compact" Content="Jump" Command="{Binding JumpCommand}" Margin="0,0,4,4" />
-                  <Button Classes="compact" Content="Fly" Command="{Binding FlyCommand}" Margin="0,0,4,4" />
-                  <Button Classes="compact" Content="Run" Command="{Binding RunCommand}" Margin="0,0,4,4" />
-                  <Button Classes="compact" Content="Stand" Command="{Binding StandCommand}" Margin="0,0,4,4" />
-                  <Button Classes="compact" Content="Sit" Command="{Binding SitGroundCommand}" Margin="0,0,4,4"
+                <Grid Margin="0,4,0,0">
+                  <Grid ColumnDefinitions="Auto,Auto,Auto"
+                        RowDefinitions="Auto,Auto"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center">
+                    <controls:HoldButton Grid.Row="0" Grid.Column="0" Content="↺" Width="42" Height="38"
+                                         FontSize="18" Padding="0" Margin="2"
+                                         Movement="TurnLeft"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to turn left"
+                                         AutomationProperties.HelpText="Press and hold to keep turning left, then release to stop." />
+                    <controls:HoldButton Grid.Row="0" Grid.Column="1" Content="↑" Width="42" Height="38"
+                                         FontSize="18" Padding="0" Margin="2"
+                                         Movement="Forward"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to move forward"
+                                         AutomationProperties.HelpText="Press and hold to keep moving forward, then release to stop." />
+                    <controls:HoldButton Grid.Row="0" Grid.Column="2" Content="↻" Width="42" Height="38"
+                                         FontSize="18" Padding="0" Margin="2"
+                                         Movement="TurnRight"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to turn right"
+                                         AutomationProperties.HelpText="Press and hold to keep turning right, then release to stop." />
+                    <controls:HoldButton Grid.Row="1" Grid.Column="0" Content="←" Width="42" Height="38"
+                                         FontSize="18" Padding="0" Margin="2"
+                                         Movement="StrafeLeft"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to move left"
+                                         AutomationProperties.HelpText="Press and hold to keep moving left, then release to stop." />
+                    <controls:HoldButton Grid.Row="1" Grid.Column="1" Content="↓" Width="42" Height="38"
+                                         FontSize="18" Padding="0" Margin="2"
+                                         Movement="Backward"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to move backward"
+                                         AutomationProperties.HelpText="Press and hold to keep moving backward, then release to stop." />
+                    <controls:HoldButton Grid.Row="1" Grid.Column="2" Content="→" Width="42" Height="38"
+                                         FontSize="18" Padding="0" Margin="2"
+                                         Movement="StrafeRight"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to move right"
+                                         AutomationProperties.HelpText="Press and hold to keep moving right, then release to stop." />
+                  </Grid>
+                </Grid>
+                <WrapPanel HorizontalAlignment="Center" Margin="0,4,0,0">
+                  <Button Classes="compact" Content="⇧ Jump" Command="{Binding JumpCommand}"
+                          Margin="0,0,4,4" MinWidth="76" />
+                  <Button Classes="compact" Content="✈ Fly" Command="{Binding FlyCommand}"
+                          Margin="0,0,4,4" MinWidth="76" />
+                  <Button Classes="compact" Content="» Run" Command="{Binding RunCommand}"
+                          Margin="0,0,4,4" MinWidth="76" />
+                  <Button Classes="compact" Content="● Stand" Command="{Binding StandCommand}"
+                          Margin="0,0,4,4" MinWidth="76" />
+                  <Button Classes="compact" Content="↓ Sit" Command="{Binding SitGroundCommand}"
+                          Margin="0,0,4,4" MinWidth="76"
                           AutomationProperties.Name="Sit on the ground" />
                 </WrapPanel>
+                <TextBlock Text="Hold arrows to move or turn." Classes="muted" FontSize="11" />
                 <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite" />
-                <Button Classes="compact" Content="Browse nearby objects…"
-                        Command="{Binding ShowObjectsCommand}"
-                        HorizontalAlignment="Stretch"
-                        AutomationProperties.Name="Browse nearby objects"
-                        AutomationProperties.HelpText="Opens a filterable browser for every object in the region." />
+                <WrapPanel>
+                  <Button Classes="compact" Content="Objects…"
+                          Command="{Binding ShowObjectsCommand}"
+                          Margin="0,0,4,0"
+                          AutomationProperties.Name="Browse nearby objects"
+                          AutomationProperties.HelpText="Opens a filterable browser for every object in the region." />
+                  <Button Classes="compact" Content="Attachments…"
+                          Command="{Binding ShowAttachmentsCommand}"
+                          AutomationProperties.Name="Browse attachments"
+                          AutomationProperties.HelpText="Opens a browser of attachments worn by nearby avatars." />
+                </WrapPanel>
               </StackPanel>
             </Border>
 

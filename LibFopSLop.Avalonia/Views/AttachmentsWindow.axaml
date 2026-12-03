@@ -1,0 +1,99 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.AttachmentsWindow"
+        x:DataType="vm:AttachmentsViewModel"
+        Title="Attachments"
+        Width="920"
+        Height="680"
+        MinWidth="680"
+        MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Attachments browser">
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+      <TextBlock Text="Attachments" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Find attachments worn by nearby avatars. Filter by you or others, a specific avatar, distance, or name."
+                 Classes="muted" TextWrapping="Wrap" />
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBox Text="{Binding FilterText, Mode=TwoWay}"
+                 PlaceholderText="Filter by attachment or avatar name"
+                 AutomationProperties.Name="Filter attachments"
+                 AutomationProperties.HelpText="Shows attachments whose names or avatar names contain this text." />
+        <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" Margin="8,0,0,0"
+                AutomationProperties.Name="Refresh attachments" />
+      </Grid>
+      <WrapPanel Orientation="Horizontal">
+        <TextBlock Text="Show" VerticalAlignment="Center" Margin="0,0,6,6" />
+        <ComboBox ItemsSource="{Binding ScopeOptions}"
+                  SelectedItem="{Binding SelectedScope, Mode=TwoWay}"
+                  Width="130" Margin="0,0,14,6"
+                  AutomationProperties.Name="Attachment wearer filter">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:AttachmentScopeOption">
+              <TextBlock Text="{Binding Label}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <TextBlock Text="Avatar" VerticalAlignment="Center" Margin="0,0,6,6" />
+        <ComboBox ItemsSource="{Binding AvatarOptions}"
+                  SelectedItem="{Binding SelectedAvatar, Mode=TwoWay}"
+                  Width="220" Margin="0,0,14,6"
+                  AutomationProperties.Name="Attachment avatar filter"
+                  AutomationProperties.HelpText="Select one nearby avatar with attachments, or all avatars.">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:AttachmentAvatarOption">
+              <TextBlock Text="{Binding Label}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <TextBlock Text="Distance" VerticalAlignment="Center" Margin="0,0,6,6" />
+        <ComboBox ItemsSource="{Binding DistanceOptions}"
+                  SelectedItem="{Binding SelectedDistance, Mode=TwoWay}"
+                  Width="140" Margin="0,0,0,6"
+                  AutomationProperties.Name="Maximum attachment distance">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:ObjectDistanceOption">
+              <TextBlock Text="{Binding Label}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+      </WrapPanel>
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding CountSummary}" Classes="muted" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="100"
+              AutomationProperties.Name="Close attachments browser" />
+    </StackPanel>
+
+    <Border Classes="panel" ClipToBounds="True">
+      <ListBox ItemsSource="{Binding Attachments}"
+               Classes="roster"
+               AutomationProperties.Name="Attachments"
+               AutomationProperties.HelpText="Each row names the attachment, its wearer, attachment point, and distance.">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:AttachmentRowViewModel">
+            <Grid ColumnDefinitions="*,Auto" Margin="0,1">
+              <StackPanel Spacing="1">
+                <TextBlock Text="{Binding AttachmentName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.Name="{Binding AccessibleName}" />
+                <WrapPanel>
+                  <TextBlock Text="{Binding AvatarName}" FontSize="12" />
+                  <TextBlock Text="{Binding PointText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
+                  <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
+                </WrapPanel>
+              </StackPanel>
+              <Button Grid.Column="1" Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="{Binding AvatarName, StringFormat='Open profile of {0}'}" />
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </Border>
+  </DockPanel>
+</Window>

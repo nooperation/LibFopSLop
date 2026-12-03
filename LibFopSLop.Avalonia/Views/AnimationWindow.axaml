@@ -1,0 +1,56 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.AnimationWindow"
+        x:DataType="vm:AnimationWindowViewModel"
+        Title="Animation"
+        Width="540"
+        Height="500"
+        MinWidth="440"
+        MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Animation properties and player">
+  <DockPanel Margin="18">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+      <TextBlock Text="{Binding Title}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap"
+                 AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="{Binding Status}" Classes="muted"
+                 AutomationProperties.LiveSetting="Polite"
+                 AutomationProperties.Name="Animation status" />
+      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                 TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
+      <Button Content="Play animation" Command="{Binding PlayCommand}" />
+      <Button Content="Stop animation" Command="{Binding StopCommand}" />
+      <Button Content="Stop all animations" Command="{Binding StopAllCommand}" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+
+    <ScrollViewer>
+      <StackPanel Spacing="10">
+        <Border Classes="panel" Padding="10">
+          <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
+            <TextBlock Text="Kind" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="1" Text="Item UUID" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ItemIdText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding CreatorText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,4" />
+            <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding OwnerText}" Margin="0,0,0,4" />
+            <TextBlock Grid.Row="5" Text="Created" Classes="muted" Margin="0,0,8,0" />
+            <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" />
+          </Grid>
+        </Border>
+        <TextBlock Text="Play starts the animation on your avatar so nearby residents see it. Stop ends it. Stop all clears every self animation except ground-sit and do-not-disturb."
+                   Classes="muted" TextWrapping="Wrap" />
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

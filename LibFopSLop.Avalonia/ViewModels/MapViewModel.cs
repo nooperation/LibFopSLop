@@ -49,6 +49,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _zoomLevel = 2;
         private int _targetRegionX;
         private int _targetRegionY;
+        private LandmarkTarget? _landmarkTarget;
 
         public MapViewModel(MainViewModel owner)
         {
@@ -233,10 +234,56 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (e.PropertyName == nameof(MainViewModel.MapDots))
             {
-                MapDots = _owner.MapDots;
+                MapDots = _landmarkTarget is { } target
+                    ? [new MapDot(target.MapRegionX, target.MapRegionY, target.MapMarkerLabel, IsLandmark: true)]
+                    : _owner.MapDots;
                 OnPropertyChanged(nameof(MapSummary));
                 CenterOnMeCommand.RaiseCanExecuteChanged();
             }
+        }
+
+        /// <summary>Centres the map on a landmark and draws its marker. Loads the current map first when needed.</summary>
+        public async Task FocusLandmarkAsync(LandmarkTarget target)
+        {
+            ArgumentNullException.ThrowIfNull(target);
+            _landmarkTarget = target;
+            if (Regions.Count == 0 && IsBusy == false)
+            {
+                await LoadAroundCurrentRegionAsync().ConfigureAwait(true);
+            }
+
+            var row = Regions.FirstOrDefault(candidate =>
+                candidate.Region.X == target.GridX && candidate.Region.Y == target.GridY);
+            if (row is null)
+            {
+                row = new MapRegionRow(new MapRegion(
+                    (ushort)Math.Clamp(target.GridX, 0, ushort.MaxValue),
+                    (ushort)Math.Clamp(target.GridY, 0, ushort.MaxValue),
+                    target.RegionName,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Guid.Empty));
+                Regions.Insert(0, row);
+            }
+
+            SelectedRegion = row;
+            _targetRegionX = target.GridX;
+            _targetRegionY = target.GridY;
+            CenterRegionX = target.MapRegionX;
+            CenterRegionY = target.MapRegionY;
+            TargetX = target.LocalX.ToString("0", CultureInfo.InvariantCulture);
+            TargetY = target.LocalY.ToString("0", CultureInfo.InvariantCulture);
+            TargetZ = target.LocalZ.ToString("0", CultureInfo.InvariantCulture);
+            MapDots = [new MapDot(target.MapRegionX, target.MapRegionY, target.MapMarkerLabel, IsLandmark: true)];
+            if (MapLabels.Any(label => label.RegionX == target.GridX && label.RegionY == target.GridY) == false)
+            {
+                MapLabels = MapLabels.Append(new MapLabel(target.GridX, target.GridY, target.RegionName)).ToArray();
+            }
+
+            Status = $"Landmark: {target.CoordinatesText}.";
+            OnPropertyChanged(nameof(MapSummary));
         }
 
         private void CenterOnSelf()

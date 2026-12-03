@@ -81,6 +81,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ShowInventoryCommand = new RelayCommand(() => InventoryRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowMapCommand = new RelayCommand(() => MapRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowObjectsCommand = new RelayCommand(() => ObjectsRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowAttachmentsCommand = new RelayCommand(() => AttachmentsRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowSelfProfileCommand = new RelayCommand(() => RequestResidentProfile(SelfId, SelfLegacyName), () => State == SessionState.Connected);
             ShowSearchCommand = new RelayCommand(() => SearchRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ShowUploadCommand = new RelayCommand(() => UploadRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
@@ -131,6 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand ShowInventoryCommand { get; }
         public RelayCommand ShowMapCommand { get; }
         public RelayCommand ShowObjectsCommand { get; }
+        public RelayCommand ShowAttachmentsCommand { get; }
         public RelayCommand ShowSelfProfileCommand { get; }
         public RelayCommand ShowSearchCommand { get; }
         public RelayCommand ShowUploadCommand { get; }
@@ -143,6 +145,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler? InventoryRequested;
         public event EventHandler? MapRequested;
         public event EventHandler? ObjectsRequested;
+        public event EventHandler? AttachmentsRequested;
+        public event EventHandler<LandmarkTarget>? MapFocusRequested;
         public event EventHandler? SearchRequested;
         public event EventHandler? UploadRequested;
         public event EventHandler? AddFriendRequested;
@@ -153,6 +157,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler? PreferencesRequested;
         public event EventHandler? AboutRequested;
         public event EventHandler<string>? TranscriptCopied;
+
+        /// <summary>Opens or focuses the world map on a landmark target.</summary>
+        public void RequestMapFocus(LandmarkTarget target)
+        {
+            ArgumentNullException.ThrowIfNull(target);
+            MapFocusRequested?.Invoke(this, target);
+        }
 
         public SessionState State
         {
@@ -836,6 +847,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ShowInventoryCommand.RaiseCanExecuteChanged();
             ShowMapCommand.RaiseCanExecuteChanged();
             ShowObjectsCommand.RaiseCanExecuteChanged();
+            ShowAttachmentsCommand.RaiseCanExecuteChanged();
             ShowSelfProfileCommand.RaiseCanExecuteChanged();
             ShowSearchCommand.RaiseCanExecuteChanged();
             ShowUploadCommand.RaiseCanExecuteChanged();

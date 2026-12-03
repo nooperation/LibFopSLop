@@ -99,6 +99,67 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task NewNotecardWithoutAnAssetOpensEmpty()
+        {
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem)
+                    ? NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF, Guid.Empty)
+                    : ManagementOrdinaryFolder(request)), async (client, token) =>
+            {
+                var note = await client.Inventory.GetNotecardAsync(s_managementItem, token);
+                Assert.Equal(string.Empty, note.Text);
+                Assert.Equal(Guid.Empty, note.AssetId);
+                Assert.False(note.HasUnparsedEmbeddedItems);
+            });
+        }
+
+        [Fact]
+        public async Task NewNotecardFirstSaveUploadsItsAsset()
+        {
+            var peer = new SimulatorFixture();
+            var assetId = Guid.NewGuid();
+            var currentAsset = Guid.Empty;
+            var content = NotecardCodec.Encode("first save");
+            await WithInventoryManagementClientAsync(async (request, token) =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/notecard")
+                {
+                    return GridFixture.Ok("<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/uploader</uri></map></llsd>");
+                }
+
+                if (path == "/uploader")
+                {
+                    Assert.Equal(content, await request.Content!.ReadAsByteArrayAsync(token));
+                    currentAsset = assetId;
+                    return GridFixture.Ok($"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{assetId:D}</uuid></map></llsd>");
+                }
+
+                return path == ManagementItemPath(s_managementItem)
+                    ? NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF, currentAsset)
+                    : ManagementOrdinaryFolder(request);
+            }, async (client, token) =>
+            {
+                var empty = await client.Inventory.GetNotecardAsync(s_managementItem, token);
+                Assert.Equal(Guid.Empty, empty.AssetId);
+                Assert.Equal(string.Empty, empty.Text);
+
+                Assert.Equal(assetId, await client.Inventory.SaveNotecardAsync(s_managementItem, "first save", token));
+                Assert.Equal(assetId, currentAsset);
+
+                var reading = client.Inventory.GetNotecardAsync(s_managementItem, token);
+                var packet = await peer.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(packet.Body.AsSpan(30), out var parameters));
+                Assert.Equal(assetId, parameters.AssetId);
+                var transferId = new Guid(packet.Body.AsSpan(0, 16), bigEndian: true);
+                peer.Send(MessageId.TransferInfo, 110, TransferFixture.Info(transferId, content.Length, parameters).Body);
+                peer.Send(MessageId.TransferPacket, 111, TransferFixture.Data(transferId, 0, 1, System.Text.Encoding.UTF8.GetString(content)).Body);
+                var note = await reading.WaitAsync(token);
+                Assert.Equal(("first save", assetId), (note.Text, note.AssetId));
+            }, peer, notecards: true);
+        }
+
+        [Fact]
         public async Task NotecardReadRecoversTextFromDamagedEmbeddedInventory()
         {
             var peer = new SimulatorFixture();

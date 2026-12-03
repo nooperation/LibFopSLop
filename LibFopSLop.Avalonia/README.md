@@ -40,7 +40,9 @@ The main window puts the two things that matter most in the centre of the experi
   leaving.
 - Resident profiles with profile and first-life pictures decoded from SL textures, about text, first
   life, groups, picks, private notes, and a standard editor for your own profile. **My profile** is
-  in the toolbar, the View menu, and Ctrl+Shift+P. Click any profile, group, or pick picture to open
+  in the toolbar, the View menu, and Ctrl+Shift+P. Privacy saving skips a hide-age setting that the
+  current grid does not advertise, saves the search-visibility setting, and explains what happened
+  instead of failing the whole save. Click any profile, group, or pick picture to open
   a large aspect-preserving viewer with dimensions, asset UUID, available identity metadata, and a
   profile button when the owner is known.
 - Profile Groups and Picks tabs with selectable lists and detail panes: group pictures, charters,
@@ -48,9 +50,10 @@ The main window puts the two things that matter most in the centre of the experi
   teleport. You can create, edit, and delete picks on your own profile.
 - Configurable resident names: legacy names, display names with the legacy username, or display
   names only. Display-name lookups resolve in the background without hiding the legacy fallback.
-- Profile pictures and first-life pictures can be uploaded from local images; the viewer resizes and
-  encodes them as JPEG 2000. Raw JPEG 2000 codestreams are accepted without recompression; JP2
-  containers are recompressed to the codestream form the uploader accepts.
+- Profile pictures and first-life pictures can be uploaded from local images; oversized images are
+  resized with their aspect ratio preserved and encoded as JPEG 2000. Raw JPEG 2000 codestreams are
+  accepted without recompression when they already fit; larger codestreams are decoded and resized,
+  and JP2 containers are recompressed to the codestream form the uploader accepts.
 - Inventory browser with one Second Life style tree containing folders and items, lazy folder
   loading, 200-row paging, worn badges, type colours, one search box, a type filter, Expand loaded
   and Collapse all, and right-click context menus for only the actions that apply: open, wear/add,
@@ -60,6 +63,15 @@ The main window puts the two things that matter most in the centre of the experi
   folders no longer look empty until a manual refresh. Item rows show permission restrictions such
   as (No Copy), (No Transfer), and (No Modify), and the context menu can copy the item UUID or the
   asset UUID.
+- Item properties is an editable form rather than a text dump: name, description, item/asset UUIDs,
+  creator, owner, creation date, sale information, and permission checkboxes for you and the next
+  owner. Saving updates the item through AIS and polls the readback so a delayed permission update
+  is not reported as a failure.
+- Double-click an inventory item to open its kind-specific window: textures use the shared image
+  viewer, sounds have in-world and local preview controls, gestures open an editor, animations have
+  play/stop controls, landmarks open the world map with a marker, and other items open Properties.
+  Library items can be worn, attached, or rezzed by copying them to My Inventory first, and Library
+  items and folders have an explicit Copy to My Inventory action.
 - Current Outfit tab with take-off, replace-with-selected, gesture activate/deactivate, saved-outfit
   wear/add, and automatic refresh after every outfit change.
 - Notecard reading accepts version 1 and version 2 headers, leading UTF-8 BOMs, missing trailing
@@ -69,11 +81,17 @@ The main window puts the two things that matter most in the centre of the experi
   current-region inclusion, avatar dots, search, click-to-target, and teleport. Double-click either
   the world map or the compact local map to teleport to that point.
 - Nearby people radar with profiles, IM, and a filter. A dedicated nearby-objects browser reads the
-  full simulator snapshot and filters by distance, name, clickable, scripted, sittable, worn by
-  others, or worn by you, with owner profiles and only the applicable touch/sit/take/pay actions.
-- Movement buttons hold the control while the pointer or Space/Enter is held and send a stop on
-  release; jump, fly, run, stand, sit, local teleport, region/SLURL teleport, home, teleport offers
-  and lures, and script teleport requests remain available.
+  full simulator snapshot and filters by distance, name, clickable, scripted, and sittable, with
+  owner profiles and only the applicable touch/sit/take/pay actions. A separate attachments browser
+  lists what nearby avatars are wearing and filters by just me, just others, one avatar, distance,
+  or name.
+- Movement uses a D-pad: turn left and turn right sit above forward, with strafe left, backward, and
+  strafe right below. Directional controls hold while the pointer or Space/Enter is held and send a
+  stop on release; jump, fly, run, stand, sit, local teleport, region/SLURL teleport, home, teleport
+  offers and lures, and script teleport requests remain available.
+- Landmark items open the world map at their stored position with a landmark marker, and the
+  inventory context menu can teleport to them. A stale landmark whose region no longer exists
+  reports a clear failure instead of silently doing nothing.
 - Region, parcel, position, SL time, sim statistics, economy, and script-control status.
 - Money balance, payments to residents or objects with confirmation, uploads with cost
   confirmation, map, directory search, and the server mute list.
@@ -128,8 +146,9 @@ protected with DPAPI for the current Windows user. Optional chat logs are writte
 digest auto-login hook, and drives the real UI through Windows UI Automation. It verifies:
 
 1. Real grid login and the connected main window (including the region summary).
-2. Inventory tree with (No Copy)/(No Transfer)/(No Modify) item tags and Copy UUID, nearby-objects
-   browser, self-profile editor, world map, and Preferences.
+2. Movement pad controls, inventory tree with (No Copy)/(No Transfer)/(No Modify) tags and Copy
+   UUID, the item properties form, nearby-objects and attachments browsers, self-profile editor,
+   world map, and Preferences.
 3. Outgoing nearby chat typed through the real composer, received by the second account.
 4. Copy transcript, selecting and copying the whole chat surface, and the on-demand transcript find
    box, including Escape restoring the transcript.
@@ -152,10 +171,12 @@ design.
 
 ## Deliberate limits
 
-- No 3D rendering, voice, or media playback. Profile pictures, group insignias, pick snapshots, and
-  map tiles are decoded and shown; object images, animations, and sounds are not. Objects are
-  described as text and IDs. Some regions do not grant ViewerAsset, so textures fall back to the
-  public Second Life asset CDN by UUID.
+- No 3D rendering or voice. Profile pictures, group insignias, pick snapshots, and map tiles are
+  decoded and shown; object images and media textures are not. Sound assets can be previewed locally
+  and played in world, and animations can be played or stopped, but the viewer does not render a 3D
+  avatar. Objects are described as text and IDs. Some regions do not grant ViewerAsset, so textures
+  fall back to the public Second Life asset CDN by UUID, and personal/Library assets fall back to the
+  authorized inventory transfer path where the grid allows it.
 - No MFA or terms-acceptance flow. Those logins are reported with an explanation.
 - Uploads accept caller-encoded assets only: JPEG2000 for textures and snapshots, Ogg Vorbis for
   sounds, and Second Life `.anim` for animations. The viewer does not convert images or capture

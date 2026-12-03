@@ -26,8 +26,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _clickableOnly;
         private bool _scriptedOnly;
         private bool _sittableOnly;
-        private bool _wornByOthersOnly;
-        private bool _wornByMeOnly;
         private string _status = "Reading nearby objects…";
         private int _matchingCount;
 
@@ -115,30 +113,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public bool WornByOthersOnly
-        {
-            get => _wornByOthersOnly;
-            set
-            {
-                if (SetProperty(ref _wornByOthersOnly, value))
-                {
-                    Refresh();
-                }
-            }
-        }
-
-        public bool WornByMeOnly
-        {
-            get => _wornByMeOnly;
-            set
-            {
-                if (SetProperty(ref _wornByMeOnly, value))
-                {
-                    Refresh();
-                }
-            }
-        }
-
         public string Status
         {
             get => _status;
@@ -210,16 +184,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     if (SittableOnly && !isSittable)
-                    {
-                        continue;
-                    }
-
-                    if (WornByOthersOnly && !isWornByOther)
-                    {
-                        continue;
-                    }
-
-                    if (WornByMeOnly && !isWornByMe)
                     {
                         continue;
                     }

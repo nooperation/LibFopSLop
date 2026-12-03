@@ -14,7 +14,7 @@
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
       <TextBlock Text="Nearby objects" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="Browse every object the simulator streams. Filter by distance, interaction, scripts, seats, or attachments."
+      <TextBlock Text="Browse every object the simulator streams. Filter by distance, interaction, scripts, or seats. Use the Attachments browser for worn items."
                  Classes="muted" TextWrapping="Wrap" />
       <Grid ColumnDefinitions="*,Auto">
         <TextBox Text="{Binding FilterText, Mode=TwoWay}"
@@ -45,10 +45,6 @@
                   AutomationProperties.Name="Show only scripted objects" />
         <CheckBox Content="Sittable" IsChecked="{Binding SittableOnly, Mode=TwoWay}" Margin="0,0,12,6"
                   AutomationProperties.Name="Show only sittable objects" />
-        <CheckBox Content="Worn by others" IsChecked="{Binding WornByOthersOnly, Mode=TwoWay}" Margin="0,0,12,6"
-                  AutomationProperties.Name="Show only attachments worn by other residents" />
-        <CheckBox Content="Worn by me" IsChecked="{Binding WornByMeOnly, Mode=TwoWay}" Margin="0,0,12,6"
-                  AutomationProperties.Name="Show only my attachments" />
       </WrapPanel>
       <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" />
       <TextBlock Text="{Binding CountSummary}" Classes="muted" />
