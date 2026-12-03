@@ -184,12 +184,13 @@ digest auto-login hook, and drives the real UI through Windows UI Automation. It
 Focused checks are available for features that need a fixture or repeated setup:
 `-OnlyScriptDialog` (a temporary scripted object sends a dialog and text box), `-OnlyInventoryCreate`,
 `-OnlyPickTeleport`, `-OnlyGroupLeave`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
-`-OnlyAboutLand`, `-OnlyLibraryActions`, `-OnlyLandmarkTeleport`, `-OnlyProfileLeave`,
-`-OnlyProfileImage`, and `-OnlyDisconnect`. The script-dialog and group-notice fixtures live in
-`LibFopSLop.LiveTests` (`gui-script-fixture` and `gui-group-notice-fixture`); they create their own
-objects or notices and clean up after the check where possible. The library live tests also expose
-`script-dialogs`, `script-permissions`, `group-notice-detail`, `cleanup-gui-fixtures`, and
-`notecard-recovery` for direct protocol checks.
+`-OnlyAboutLand`, `-OnlyLibraryActions`, `-OnlyLandmarkTeleport`, `-OnlyStaleLandmark`,
+`-OnlyProfileLeave`, `-OnlyProfileImage`, and `-OnlyDisconnect`. `-OnlyStaleLandmark` expects the
+Derpyland Square landmark in the primary smoke account's Landmarks folder. The script-dialog and
+group-notice fixtures live in `LibFopSLop.LiveTests` (`gui-script-fixture` and
+`gui-group-notice-fixture`); they create their own objects or notices and clean up after the check
+where possible. The library live tests also expose `script-dialogs`, `script-permissions`,
+`group-notice-detail`, `cleanup-gui-fixtures`, and `notecard-recovery` for direct protocol checks.
 
 It prints status lines and saves screenshots to `%TEMP%\fopslop-live-*.png`. Credentials and the
 digest are never printed. The Debug-only auto-login hook is compiled out of Release builds; it is

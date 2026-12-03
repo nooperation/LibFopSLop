@@ -22,6 +22,8 @@ param(
     [switch]$OnlyGroupInfo,
     [switch]$OnlyLibraryActions,
     [switch]$OnlyLandmarkTeleport,
+    [switch]$OnlyStaleLandmark,
+    [string]$LandmarkName = 'Derpyland Square',
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
     [switch]$OnlyGroupModeration,
@@ -384,7 +386,7 @@ try {
     }
     & dotnet build $liveProject -v q | Out-Null
 
-    if ($OnlyScriptDialog -or $OnlyInventoryCreate -or $OnlyPickTeleport -or $OnlyGroupLeave -or $OnlyAboutLand -or $OnlyLandmarkTeleport -or $OnlyProfileLeave -or $OnlyDisconnect -or $OnlyProfileImage -or $OnlyGroupNotice) {
+    if (-not $OnlyStaleLandmark -and ($OnlyScriptDialog -or $OnlyInventoryCreate -or $OnlyPickTeleport -or $OnlyGroupLeave -or $OnlyAboutLand -or $OnlyLandmarkTeleport -or $OnlyProfileLeave -or $OnlyDisconnect -or $OnlyProfileImage -or $OnlyGroupNotice)) {
         # The fixture/creation checks use the disposable smoke account; the GUI owns it.
         $AccountIndex = 1
     }
@@ -1141,7 +1143,7 @@ try {
         exit 0
     }
 
-    if ($OnlyLandmarkTeleport) {
+    if ($OnlyLandmarkTeleport -or $OnlyStaleLandmark) {
         Start-Sleep -Seconds 2
         $root = Get-UiaRoot $viewer
         $inventoryButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Inventory'
@@ -1175,26 +1177,47 @@ try {
 
         $personalRoot = Get-LandmarkTreeItem 'My Inventory, folder' $null
         if ($null -eq $personalRoot) { throw "The My Inventory root was not found." }
+        if ($OnlyStaleLandmark) {
+            $refreshInventory = Find-UiaByTypeAndName $inventoryRoot ([System.Windows.Automation.ControlType]::Button) 'Refresh'
+            if ($null -ne $refreshInventory) {
+                $refreshInventory.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Seconds 3
+                $personalRoot = Get-LandmarkTreeItem 'My Inventory, folder' $null
+                if ($null -eq $personalRoot) { throw "The My Inventory root was not found after refreshing inventory." }
+            }
+        }
         $personalRoot.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         $landmarksFolder = Get-LandmarkTreeItem 'Landmarks, folder' $personalRoot
-        if ($null -eq $landmarksFolder) { throw "The personal Landmarks folder was not found." }
-        $landmarksFolder.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        if ($null -eq $landmarksFolder -and -not $OnlyStaleLandmark) { throw "The personal Landmarks folder was not found." }
+        if ($null -ne $landmarksFolder) {
+            $landmarksFolder.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        }
         Start-Sleep -Seconds 2
 
         $landmark = $null
         $deadline = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $deadline -and $null -eq $landmark) {
             foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
-                if ($treeItem.Current.Name -notmatch ', Landmark(,|$)') { continue }
+                if ($OnlyStaleLandmark) {
+                    if ($treeItem.Current.Name.StartsWith($LandmarkName + ', Landmark', [System.StringComparison]::Ordinal) -eq $false) { continue }
+                }
+                elseif ($treeItem.Current.Name -notmatch ', Landmark(,|$)') { continue }
                 $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
-                if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem -and ($parent.GetRuntimeId() -join ':') -eq ($landmarksFolder.GetRuntimeId() -join ':')) {
+                if ($null -eq $parent -or $parent.Current.ControlType -ne [System.Windows.Automation.ControlType]::TreeItem) { continue }
+                $parentId = $parent.GetRuntimeId() -join ':'
+                $isRootChild = $parentId -eq ($personalRoot.GetRuntimeId() -join ':')
+                $isLandmarksChild = $null -ne $landmarksFolder -and $parentId -eq ($landmarksFolder.GetRuntimeId() -join ':')
+                if ($isLandmarksChild -or ($OnlyStaleLandmark -and $isRootChild)) {
                     $landmark = $treeItem
                     break
                 }
             }
             if ($null -eq $landmark) { Start-Sleep -Milliseconds 500 }
         }
-        if ($null -eq $landmark) { throw "No personal landmark was found." }
+        if ($null -eq $landmark) {
+            if ($OnlyStaleLandmark) { throw "The accepted landmark '$LandmarkName' was not found in My Inventory or Landmarks." }
+            throw "No personal landmark was found."
+        }
         $landmarkName = $landmark.Current.Name.Split(',')[0]
         Write-Output ("GUI_LANDMARK_STEP selected " + $landmarkName)
 
@@ -1224,6 +1247,31 @@ try {
         }
         if ($null -eq $teleportItem) { throw "The landmark teleport menu item was not found." }
         $teleportItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        if ($OnlyStaleLandmark) {
+            $failure = $null
+            $deadline = (Get-Date).AddSeconds(70)
+            while ((Get-Date) -lt $deadline -and $null -eq $failure) {
+                try {
+                    foreach ($element in (Get-UiaRoot $viewer).FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                        if ($element.Current.Name -like '*The landmark teleport failed:*') {
+                            $failure = $element.Current.Name
+                            break
+                        }
+                    }
+                }
+                catch { }
+                if ($null -eq $failure) { Start-Sleep -Milliseconds 500 }
+            }
+            if ($null -eq $failure) { throw "The stale landmark teleport did not report a failure." }
+            Write-Output ("GUI_STALE_LANDMARK_MESSAGE " + $failure)
+            if ($failure -notlike '*no longer exist*' -and $failure -notlike '*not available*') {
+                throw "The stale landmark failure was not clear about the unavailable destination: $failure"
+            }
+            Write-Output 'GUI_STALE_LANDMARK_OK'
+            Write-Output 'GUI_LIVE_SMOKE_PASSED'
+            exit 0
+        }
 
         $deadline = (Get-Date).AddSeconds(90)
         $arrived = $false

@@ -6,14 +6,12 @@ in the generated `coverage-todos.md`.
 
 ## Open verification
 
-- [ ] Live-verify the stale-landmark failure path with a landmark whose region no longer exists.
-      Building such a landmark needs a controlled landmark asset; normal landmark teleport through
-      the inventory context menu was verified live on 2026-12-03, including a cross-region arrival.
 - [ ] Verify the exact reported notecard "~Furry~ Sim Info Feb 2019"
       (`3c75a4d6-bdf1-265b-fa88-7b35812f3c75`) once its asset or an account that owns it is accessible.
       The `notecard-recovery` live probe was added and currently reports
       `ReportedNotecardUnavailable` (the grid returns an unsuccessful HTTP status for the item id from
       the smoke account). The tolerant decoder and a session-level recovery test are in place.
+
 ## Known capability gaps
 
 - Group voice calls are not implemented; the Groups menu lists Voice call for parity and announces
@@ -30,3 +28,6 @@ in the generated `coverage-todos.md`.
 - [ ] Run the live `script-dialogs` and `script-permissions` features on each release. They create
       and clean up real scripted objects in Sandbox Island and passed on 2026-12-03. The GUI
       script-dialog and text-box checks also passed against a real fixture on 2026-12-03.
+- [ ] Run the focused `-OnlyStaleLandmark` GUI check on each release. It selected the Derpyland
+      Square landmark whose region no longer exists, received the grid's `no_host` failure, and
+      announced that the destination may be unavailable or may no longer exist on 2026-12-03.

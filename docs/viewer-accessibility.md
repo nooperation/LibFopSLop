@@ -375,7 +375,10 @@ the inventory tree; Wear / Add, Attach…, and Rez in world all completed from t
 The Library copy path exposed a missing creator on copied items; rez now falls back to the owner
 when the service omits the creator, and the created-object verification skips only that absent
 field. A personal landmark was selected through the inventory tree and teleported through the
-inventory context menu; the viewer completed the cross-region transition and reported arrival.
+inventory context menu; the viewer completed the cross-region transition and reported arrival. The
+same menu was used with a stale Derpyland Square landmark whose region no longer exists. The grid
+rejected the teleport with `no_host`, and instead of showing that code the viewer announced that it
+could not find the destination region and that the landmark may no longer exist.
 The unexpected-disconnect window was exercised through a debug-only test hook: the notice appeared,
 Keep chat open preserved the transcript and reconnect bar, and Sign in again returned to the
 sign-in form. A resident profile opened through directory search selected a group the account had

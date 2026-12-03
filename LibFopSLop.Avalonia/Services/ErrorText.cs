@@ -13,6 +13,8 @@ namespace LibFopSLop.Avalonia.Services
                 GridException grid => DescribeGrid(grid),
                 ConnectionException connection =>
                     $"Could not enter the region during {Humanize(connection.Stage.ToString())} ({connection.Code}).",
+                RemoteTeleportException remote => DescribeRemoteTeleport(remote),
+                RegionException region => DescribeRegion(region),
                 OperationCanceledException => "The operation was cancelled.",
                 TimeoutException => "The operation timed out.",
                 UnauthorizedAccessException => "The file or folder could not be accessed.",
@@ -51,6 +53,55 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return message;
+        }
+
+        private static string DescribeRemoteTeleport(RemoteTeleportException error)
+        {
+            var reason = error.Detail.Trim();
+            var known = reason switch
+            {
+                "no_host" =>
+                    "Unable to find the destination region. It may be temporarily unavailable or may no longer exist.",
+                "nolandmark_tport" => "The landmark destination could not be located.",
+                "noaccess_tport" => "You do not have access to that teleport destination.",
+                "invalid_tport" =>
+                    "Teleport attempts are limited to six per minute. Wait a minute and try again.",
+                "blocked_tport" => "Teleport is currently blocked. Try again in a moment.",
+                "timeout_tport" or "expired_tport" =>
+                    "The teleport did not complete in time. Try again in a few minutes.",
+                "invalid_region_handoff" or "expired_region_handoff" =>
+                    "The region crossing did not complete. Try again in a few minutes.",
+                "no_inventory_host" => "The inventory system is currently unavailable.",
+                _ => null,
+            };
+            if (known is not null)
+            {
+                return known;
+            }
+
+            if (string.IsNullOrWhiteSpace(error.Detail) == false
+                && string.Equals(error.Detail, error.Code, StringComparison.Ordinal) == false
+                && (reason.Contains(' ') || reason.Contains('.')))
+            {
+                return reason;
+            }
+
+            if (string.IsNullOrWhiteSpace(error.AlertId) == false)
+            {
+                return $"The destination region did not accept the teleport ({error.AlertId}).";
+            }
+
+            return "The teleport failed. The destination region may be unavailable.";
+        }
+
+        private static string DescribeRegion(RegionException error)
+        {
+            return error.Code switch
+            {
+                "RegionHandleTimeout" =>
+                    "The landmark's region did not respond. The landmark may point to a place that no longer exists.",
+                _ => $"The region request failed ({error.Code}).",
+            };
         }
 
         private static string Humanize(string value)
