@@ -199,7 +199,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal("?parcelid=42&trackno=1", query);
                 Assert.Equal(HttpMethod.Put, method);
                 Assert.NotNull(body);
-                var environment = Assert.Single(body!.Descendants("key").Where(key => key.Value == "environment")).ElementsAfterSelf().First();
+                var environment = Assert.Single(body!.Descendants("key"), key => key.Value == "environment").ElementsAfterSelf().First();
                 Assert.Equal(new[] { "day_length", "day_offset", "day_asset", "day_name", "flags" }, environment.Descendants("key").Select(key => key.Value));
                 Assert.Equal(77, result.Settings?.DayHash);
                 Assert.Equal(new[] { "a", "b" }, result.Settings?.DayNames);

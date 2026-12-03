@@ -163,7 +163,7 @@ namespace LibFopSLop.Client
             if (reply.Success == true && reply.Position is { } echoed)
             {
                 var home = new HomeLocationState(context.Movement.RegionHandle, echoed);
-                Volatile.Write(ref _homeLocation, home);
+                _homeLocation = home;
                 _events.TryWrite(new HomeLocationUpdatedEvent(home));
             }
 

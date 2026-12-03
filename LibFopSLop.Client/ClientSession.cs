@@ -108,7 +108,9 @@ namespace LibFopSLop.Client
             _names = new DisplayNameController(this);
             Objects = new ObjectController(() => _login!, () => _activeGroup?.GroupId ?? Guid.Empty, _stop.Token, services.Time, QueueObjectPacketAsync,
                 (region, kind, body, reliable, token) => QueuePacketToRegionAsync(region, kind, body, reliable, token),
-                update => events.TryWrite(update), (id, ct) => ReadObjectPhysicsAsync(id, ct), GetTrashId,
+                update => events.TryWrite(update),
+                async (id, ct) => (ObjectPhysicsSnapshot?)await ReadObjectPhysicsAsync(id, ct).ConfigureAwait(false),
+                GetTrashId,
                 group => _groupMemberships.TryGetValue(group, out var membership) ? membership.GroupPowers : 0,
                 id => _objectAnimations.TryRemove(id, out _));
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,

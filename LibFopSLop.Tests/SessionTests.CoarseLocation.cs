@@ -64,7 +64,7 @@ namespace LibFopSLop.Tests
                 var legacy = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 1 && item.Locations.Avatars[0].X == 3);
                 Assert.Equal(Guid.Empty, legacy.Locations.Avatars[0].AgentId);
                 Assert.Equal(new CoarseAvatarLocation(Guid.Empty, 3, 3, 3), legacy.Locations.Prey);
-                Assert.Equal(1, client.Map.CoarseLocations.Avatars.Count);
+                Assert.Single(client.Map.CoarseLocations.Avatars);
                 Assert.Equal(3, client.Map.CoarseLocations.Avatars[0].X);
             }
             finally

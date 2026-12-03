@@ -33,7 +33,7 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static bool TryReadSoundTrigger(ReadOnlySpan<byte> body, out SimSoundTrigger trigger)
         {
-            trigger = default;
+            trigger = default!;
             var reader = new FieldReader(body);
             if (reader.TryGuid(out var soundId) == false
                 || reader.TryGuid(out var ownerId) == false
@@ -53,7 +53,7 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static bool TryReadAttachedSound(ReadOnlySpan<byte> body, out SimAttachedSound attached)
         {
-            attached = default;
+            attached = default!;
             var reader = new FieldReader(body);
             if (reader.TryGuid(out var soundId) == false
                 || reader.TryGuid(out var objectId) == false
@@ -71,7 +71,7 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static bool TryReadAttachedSoundGainChange(ReadOnlySpan<byte> body, out SimAttachedSoundGainChange change)
         {
-            change = default;
+            change = default!;
             var reader = new FieldReader(body);
             if (reader.TryGuid(out var objectId) == false || reader.TryFloat32(out var gain) == false || reader.Remaining != 0)
             {

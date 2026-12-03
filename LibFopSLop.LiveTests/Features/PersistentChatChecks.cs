@@ -37,7 +37,7 @@ namespace LibFopSLop.LiveTests.Features
                     kind = "persistent-chat",
                     code = "ConversationListRejectedByViewerValidation",
                     reason = "SelfParticipant",
-                    rows = rawRows.Items.Count,
+                    rows = rawRows!.Items.Count,
                 }));
                 observed = conversationId;
             }

@@ -119,7 +119,7 @@ namespace LibFopSLop.Client
         /// </summary>
         internal void ApplyEmptyServerMuteList()
         {
-            Volatile.Write(ref _serverMutes, Array.Empty<ObjectMuteEntry>());
+            _serverMutes = Array.Empty<ObjectMuteEntry>();
             SetMuteListSatisfied();
             SaveMuteCache(Array.Empty<ObjectMuteEntry>());
             _events.TryWrite(new MuteListClearedEvent());

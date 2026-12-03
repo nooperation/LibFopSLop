@@ -104,7 +104,7 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool TryReadActiveGroupDetails(ReadOnlySpan<byte> body, Guid agent, out SimActiveGroup group)
         {
-            group = default;
+            group = default!;
             var reader = new FieldReader(body);
             if (reader.TryGuid(out var recipient) == false
                 || recipient != agent

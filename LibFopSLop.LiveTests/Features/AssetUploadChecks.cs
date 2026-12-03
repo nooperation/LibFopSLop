@@ -17,9 +17,9 @@ namespace LibFopSLop.LiveTests.Features
             {
                 kind = "asset-upload",
                 code = "ViewerBenefitsObserved",
-                textureUploadCost = benefits.TextureUploadCost,
-                soundUploadCost = benefits.SoundUploadCost,
-                animationUploadCost = benefits.AnimationUploadCost,
+                textureUploadCost = benefits?.TextureUploadCost,
+                soundUploadCost = benefits?.SoundUploadCost,
+                animationUploadCost = benefits?.AnimationUploadCost,
                 largeTextureUploadCosts = benefits?.LargeTextureUploadCosts,
                 attachmentLimit = benefits?.AttachmentLimit,
             }));

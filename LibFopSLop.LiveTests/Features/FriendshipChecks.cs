@@ -67,7 +67,7 @@ namespace LibFopSLop.LiveTests.Features
                 newRights = changed?.NewRightsFrom,
                 modifyGranted = changed?.ModifyObjectsGranted,
             }));
-            if (changed.NewRightsFrom is not { } granted || (granted & 4u) == 0 || changed.ModifyObjectsGranted == false)
+            if (changed is null || changed.NewRightsFrom is not { } granted || (granted & 4u) == 0 || changed.ModifyObjectsGranted == false)
             {
                 throw new LiveCheckException("RightsPushDidNotGrantModify");
             }

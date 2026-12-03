@@ -99,7 +99,7 @@ namespace LibFopSLop.Client
         private async Task<RegionEnteredEvent> RunTeleportAsync(MessageId kind, Func<byte[]> buildBody, bool zeroCode, ulong? destinationHandle, Vector3 position, CancellationToken token)
         {
             if (Interlocked.CompareExchange(ref _teleportPending, 1, 0) != 0
-                || Volatile.Read(ref _teleportMoving) == true)
+                || _teleportMoving == true)
             {
                 Interlocked.Exchange(ref _teleportPending, 0);
                 throw new InvalidOperationException("A teleport is already in progress.");
@@ -203,13 +203,13 @@ namespace LibFopSLop.Client
             }
             if (Volatile.Read(ref _pendingTeleportCompletion) is null
                 && Interlocked.CompareExchange(ref _teleportPending, 0, 0) == 0
-                && Volatile.Read(ref _teleportMoving) == false)
+                && _teleportMoving == false)
             {
                 throw new InvalidOperationException("No teleport is in progress.");
             }
 
             await SendTeleportCancelAsync(Volatile.Read(ref _pendingTeleportHandle), "TeleportCancelledByCaller", token).ConfigureAwait(false);
-            Volatile.Write(ref _teleportMoving, false);
+            _teleportMoving = false;
         }
 
         private async Task CancelTeleportAsync(ulong regionHandle, string code)
