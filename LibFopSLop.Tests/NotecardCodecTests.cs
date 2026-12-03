@@ -61,6 +61,55 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void VersionOneAndBomPrefixedNotecardsRemainReadable()
+        {
+            var versionOne = Encoding.UTF8.GetBytes(
+                "Linden text version 1\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\nhello}\n");
+            Assert.Equal("hello", NotecardCodec.Decode(versionOne));
+
+            var withBom = Encoding.UTF8.GetPreamble()
+                .Concat(Encoding.UTF8.GetBytes("Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\nhello}\n"))
+                .ToArray();
+            Assert.Equal("hello", NotecardCodec.Decode(withBom));
+        }
+
+        [Fact]
+        public void DamagedEmbeddedItemsFallBackToTheTextPayload()
+        {
+            var asset = Encoding.UTF8.GetBytes(
+                "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 1\n{\next char index 0\ninv_item\t0\nitem_id not-a-guid\n}\n}\nText length 5\nhello}\n");
+
+            var contents = NotecardCodec.DecodeContents(asset);
+
+            Assert.Equal("hello", contents.Text);
+            Assert.Empty(contents.Items);
+            Assert.True(contents.EmbeddedItemsUnparsed);
+        }
+
+        [Fact]
+        public void MissingFooterStillExposesTheTextPayload()
+        {
+            var asset = Encoding.UTF8.GetBytes(
+                "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\nhello");
+
+            Assert.Equal("hello", NotecardCodec.Decode(asset));
+        }
+
+        [Fact]
+        public void TextLengthLineInsideTheBodyDoesNotHijackRecovery()
+        {
+            const string text = "Intro\nText length 5\nhello}\nEnd";
+            var asset = Encoding.UTF8.GetBytes(
+                "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 1\n{\next char index 0\ninv_item\t0\nitem_id not-a-guid\n}\n}\n" +
+                $"Text length {Encoding.UTF8.GetByteCount(text)}\n{text}}}\n");
+
+            var contents = NotecardCodec.DecodeContents(asset);
+
+            Assert.Equal(text, contents.Text);
+            Assert.True(contents.EmbeddedItemsUnparsed);
+        }
+
+        [Fact]
         public void NotecardRejectsEmbeddedInventoryMalformedLengthAndInvalidUtf8()
         {
             var body = Encoding.UTF8.GetString(NotecardCodec.Encode("hello"));

@@ -619,6 +619,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (node.IsPlaceholder == true)
+            {
+                if (node.ParentFolder is { } parent)
+                {
+                    SelectedNode = parent;
+                    parent.IsExpanded = true;
+                    EnsureFolderLoaded(parent);
+                }
+
+                return;
+            }
+
             if (node.IsFolder == true)
             {
                 node.IsExpanded = !node.IsExpanded;
@@ -1368,6 +1380,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 node.IsVisible = unfiltered;
                 return node.IsVisible;
+            }
+
+            if (node.IsPlaceholder == true)
+            {
+                // The placeholder is visible with its parent so the unloaded folder keeps its
+                // expander, but it is not itself a filter match.
+                node.IsVisible = true;
+                return false;
             }
 
             var selfTextMatch = filter.Length > 0

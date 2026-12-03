@@ -13,7 +13,21 @@ namespace LibFopSLop.Client
 
     public sealed record InventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int? Version, Guid? ThumbnailId = null, bool Favorite = false);
 
-    public sealed record InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags, Guid? ThumbnailId = null, bool Favorite = false);
+    public sealed record InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags, Guid? ThumbnailId = null, bool Favorite = false)
+    {
+        /// <summary>The item's asset id when the folder response carried it.</summary>
+        public Guid? AssetId { get; init; }
+
+        public Guid? CreatorId { get; init; }
+        public Guid? OwnerId { get; init; }
+        public Guid? GroupId { get; init; }
+        public uint? BaseMask { get; init; }
+        public uint? OwnerMask { get; init; }
+        public uint? GroupMask { get; init; }
+        public uint? EveryoneMask { get; init; }
+        public uint? NextOwnerMask { get; init; }
+        public bool? IsGroupOwned { get; init; }
+    }
 
     public sealed record InventoryLink(Guid Id, Guid ParentId, string Name, string Description, Guid TargetId, bool IsFolderLink, InventoryItem? Item, InventoryFolder? Folder);
 
@@ -169,7 +183,20 @@ namespace LibFopSLop.Client
                 LlsdXml.Scalar<string> { Data: "glbin" } => 28,
                 _ => Number(map, "inv_type"),
             };
-            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags, ReadThumbnail(map), ReadFavorite(map));
+            var permissions = Field(map, "permissions") as LlsdXml.Map;
+            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags, ReadThumbnail(map), ReadFavorite(map))
+            {
+                AssetId = ReadAssetId(map),
+                CreatorId = OptionalId(permissions, "creator_id"),
+                OwnerId = OptionalId(permissions, "owner_id"),
+                GroupId = OptionalId(permissions, "group_id"),
+                BaseMask = Bits(permissions, "base_mask"),
+                OwnerMask = Bits(permissions, "owner_mask"),
+                GroupMask = Bits(permissions, "group_mask"),
+                EveryoneMask = Bits(permissions, "everyone_mask"),
+                NextOwnerMask = Bits(permissions, "next_owner_mask"),
+                IsGroupOwned = (Field(permissions, "is_owner_group") as LlsdXml.Scalar<bool>)?.Data,
+            };
         }
 
         /// <summary>

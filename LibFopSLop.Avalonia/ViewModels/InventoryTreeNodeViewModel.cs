@@ -10,6 +10,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         Folder,
         Item,
         LoadMore,
+        Placeholder,
     }
 
     /// <summary>
@@ -106,6 +107,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsFolder => Kind == InventoryNodeKind.Folder;
         public bool IsItem => Kind == InventoryNodeKind.Item;
         public bool IsLoadMore => Kind == InventoryNodeKind.LoadMore;
+        public bool IsPlaceholder => Kind == InventoryNodeKind.Placeholder;
 
         public bool IsExpanded
         {
@@ -161,7 +163,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Glyph => Kind switch
         {
             InventoryNodeKind.Folder => "▣",
-            InventoryNodeKind.LoadMore => "…",
+            InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => "…",
             _ when IsFolderLink => "▣",
             _ when IsNotecard => "N",
             _ when IsScript => "S",
@@ -177,7 +179,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public IBrush GlyphBrush => Kind switch
         {
-            InventoryNodeKind.LoadMore => LoadMoreBrush,
+            InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => LoadMoreBrush,
             InventoryNodeKind.Folder => FolderBrush,
             _ when IsScript == true => ScriptBrush,
             _ when IsNotecard == true => NotecardBrush,
@@ -209,6 +211,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return "Load the next page";
                 }
 
+                if (Kind == InventoryNodeKind.Placeholder)
+                {
+                    return "Loading items…";
+                }
+
                 return IsWorn == true ? $"{KindText}, worn" : KindText;
             }
         }
@@ -217,6 +224,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             InventoryNodeKind.Folder => "Folder",
             InventoryNodeKind.LoadMore => "Load more",
+            InventoryNodeKind.Placeholder => "Loading",
             _ when IsFolderLink => "Folder link",
             _ => InventoryText.AssetKind(Item?.AssetType, Item?.InventoryType),
         };
@@ -224,8 +232,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string AccessibleName => Kind switch
         {
             InventoryNodeKind.Folder => $"{Name}, folder, {Subfolders.Count} subfolders{(IsLoaded == true ? $", {AllItems.Count + AllLinks.Count} items" : string.Empty)}",
-            InventoryNodeKind.LoadMore => Name,
-            _ => $"{Name}, {KindText}{(IsWorn == true ? ", worn" : string.Empty)}",
+            InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => Name,
+            _ => $"{Name}, {KindText}{(IsWorn == true ? ", worn" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
         };
 
         public bool IsTrash => IsFolder == true && PreferredType == 3;
@@ -243,6 +251,44 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool HasMoreItems => IsLoaded == true
             && InventoryPaging.HasMore(AllItems.Count + AllLinks.Count, ItemNodes.Count);
 
+        /// <summary>Permission restrictions shown beside item rows, e.g. (No Copy) (No Transfer).</summary>
+        public string PermissionTagsText
+        {
+            get
+            {
+                if (IsItem == false || Item is null)
+                {
+                    return string.Empty;
+                }
+
+                var mask = Item.OwnerMask ?? Item.BaseMask;
+                if (mask is not { } value)
+                {
+                    return string.Empty;
+                }
+
+                var tags = new List<string>(3);
+                if ((value & (uint)ObjectPermissionBits.Copy) == 0)
+                {
+                    tags.Add("(No Copy)");
+                }
+
+                if ((value & (uint)ObjectPermissionBits.Transfer) == 0)
+                {
+                    tags.Add("(No Transfer)");
+                }
+
+                if ((value & (uint)ObjectPermissionBits.Modify) == 0)
+                {
+                    tags.Add("(No Modify)");
+                }
+
+                return string.Join(' ', tags);
+            }
+        }
+
+        public bool HasPermissionTags => PermissionTagsText.Length > 0;
+
         public static InventoryTreeNodeViewModel Folder(
             InventoryViewModel owner,
             Guid folderId,
@@ -252,7 +298,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             int preferredType,
             InventoryTreeNodeViewModel? parentFolder = null)
         {
-            return new InventoryTreeNodeViewModel(
+            var node = new InventoryTreeNodeViewModel(
                 owner,
                 InventoryNodeKind.Folder,
                 folderId,
@@ -264,6 +310,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ParentFolder = parentFolder,
             };
+            node.RebuildChildren();
+            return node;
         }
 
         public static InventoryTreeNodeViewModel ItemNode(
@@ -309,6 +357,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ParentFolder = folder,
                 IsLoaded = true,
+            };
+        }
+
+        private static InventoryTreeNodeViewModel PlaceholderNode(InventoryViewModel owner, InventoryTreeNodeViewModel folder)
+        {
+            return new InventoryTreeNodeViewModel(
+                owner,
+                InventoryNodeKind.Placeholder,
+                Guid.Empty,
+                folder.Id,
+                "Loading items…",
+                string.Empty,
+                folder.Source,
+                0)
+            {
+                ParentFolder = folder,
             };
         }
 
@@ -407,6 +471,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (HasMoreItems == true)
             {
                 Children.Add(LoadMoreNode(Owner, this));
+            }
+
+            // TreeView only draws an expander when ItemsSource has a child. An unloaded folder with
+            // no subfolders has not yet discovered its items, so keep one placeholder row until the
+            // folder is loaded. This makes every folder expandable from the first view.
+            if (IsLoaded == false && Subfolders.Count == 0 && ItemNodes.Count == 0 && HasMoreItems == false)
+            {
+                Children.Add(PlaceholderNode(Owner, this));
             }
 
             OnPropertyChanged(nameof(HasMoreItems));

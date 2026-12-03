@@ -23,6 +23,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _filterText = string.Empty;
         private bool _isSelected;
 
+        public override string ToString() => AccessibleTabName;
+
         public ConversationViewModel(ConversationKind kind, Guid targetId, string title)
         {
             Kind = kind;

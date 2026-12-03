@@ -49,6 +49,9 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>The login response's classified_categories table used by classified filters (llclassifiedinfo.cpp:35-50).</summary>
         public IReadOnlyList<LoginClassifiedCategory>? ClassifiedCategories { get; init; }
 
+        /// <summary>The login response's buddy-list rows, requested with the "buddy-list" option.</summary>
+        public IReadOnlyList<LoginBuddy>? Buddies { get; init; }
+
         /// <summary>The login response's agent_access_max ("A", "M", "PG" or empty): the actual content access.</summary>
         public string AgentAccessMax { get; init; } = string.Empty;
 
@@ -76,4 +79,7 @@ namespace LibFopSLop.Protocol.Http
     public sealed record LoginClassifiedCategory(int CategoryId, string Name);
 
     public sealed record LoginInventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int Version);
+
+    /// <summary>One login buddy-list row: rights given to the friend and rights received from the friend.</summary>
+    public sealed record LoginBuddy(Guid AgentId, uint RightsHas, uint RightsGiven);
 }

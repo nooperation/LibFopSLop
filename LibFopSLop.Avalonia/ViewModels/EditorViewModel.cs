@@ -118,7 +118,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var notecard = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
                     Text = notecard.Text;
-                    Status = "Notecard loaded.";
+                    if (notecard.HasUnparsedEmbeddedItems)
+                    {
+                        CanSave = false;
+                        Status = "Notecard loaded read-only: its embedded-item block could not be decoded.";
+                    }
+                    else
+                    {
+                        Status = "Notecard loaded.";
+                    }
                 }
                 else
                 {

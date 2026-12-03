@@ -18,6 +18,21 @@ namespace LibFopSLop.Client
         internal IReadOnlyList<Buddy> Buddies => _buddies.Values.ToArray();
         internal Guid TrackedFriend => _trackedFriend;
 
+        /// <summary>Seeds the buddy roster from login buddy-list rows, applying any presence that arrived first.</summary>
+        internal void SeedBuddies(LoginData login)
+        {
+            if (login.Buddies is not { } buddies)
+            {
+                return;
+            }
+
+            foreach (var buddy in buddies)
+            {
+                var online = _pendingBuddyStatus.TryRemove(buddy.AgentId, out var pending) && pending;
+                _buddies[buddy.AgentId] = new Buddy(buddy.AgentId, online, buddy.RightsGiven, buddy.RightsHas);
+            }
+        }
+
         public async Task<Guid> OfferInventoryItemAsync(Guid recipient, Guid itemId, CancellationToken token)
         {
             const uint copyAndTransfer = 0xA000;

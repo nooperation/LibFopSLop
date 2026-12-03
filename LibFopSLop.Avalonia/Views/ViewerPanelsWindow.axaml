@@ -1,0 +1,156 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ViewerPanelsWindow"
+        x:DataType="vm:MainViewModel"
+        Title="People and world"
+        Width="780"
+        Height="760"
+        MinWidth="620"
+        MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="People and world">
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+      <TextBlock Text="People and world" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="{Binding StatusDetail}" Classes="muted" TextWrapping="Wrap" />
+    </StackPanel>
+    <TabControl x:Name="Tabs" AutomationProperties.Name="People and world panels">
+      <TabControl.Styles>
+        <Style Selector="TabItem">
+          <Setter Property="FontSize" Value="12" />
+          <Setter Property="Padding" Value="8,4" />
+          <Setter Property="MinHeight" Value="28" />
+        </Style>
+      </TabControl.Styles>
+      <TabItem Header="Friends" AutomationProperties.Name="Friends panel">
+        <DockPanel Margin="8">
+          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+            <TextBlock Text="Friends" Classes="heading" AutomationProperties.HeadingLevel="2" />
+            <TextBlock Text="{Binding FriendsSummary}" Classes="muted" TextWrapping="Wrap" />
+            <Button Classes="compact" Content="Add friend…" Command="{Binding AddFriendCommand}"
+                    HorizontalAlignment="Left"
+                    AutomationProperties.Name="Add friend by name" />
+          </StackPanel>
+          <ListBox ItemsSource="{Binding Friends}"
+                   Classes="roster"
+                   AutomationProperties.Name="Friends list"
+                   AutomationProperties.HelpText="Press the chat button to open an instant message conversation.">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:FriendViewModel">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                    <Button Classes="compact" Content="Chat" Command="{Binding InstantMessageCommand}"
+                            AutomationProperties.Name="{Binding Name, StringFormat='Chat with {0}'}" />
+                    <Button Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
+                            AutomationProperties.Name="{Binding Name, StringFormat='Profile of {0}'}" />
+                    <Button Classes="compact" Content="Rights" Command="{Binding RightsCommand}"
+                            AutomationProperties.Name="{Binding Name, StringFormat='Friend rights for {0}'}" />
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="Groups" AutomationProperties.Name="Groups panel">
+        <DockPanel Margin="8">
+          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
+            <TextBlock Text="Groups" Classes="heading" AutomationProperties.HeadingLevel="2" />
+            <TextBlock Text="{Binding GroupsSummary}" Classes="muted" TextWrapping="Wrap" />
+          </StackPanel>
+          <ListBox ItemsSource="{Binding Groups}"
+                   Classes="roster"
+                   AutomationProperties.Name="Groups list">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:GroupViewModel">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                  <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,0,0">
+                    <Button Classes="compact" Content="Chat" Command="{Binding OpenChatCommand}"
+                            AutomationProperties.Name="{Binding Name, StringFormat='Group chat for {0}'}" />
+                    <Button Classes="compact" Content="Info" Command="{Binding InfoCommand}"
+                            AutomationProperties.Name="{Binding Name, StringFormat='Group info for {0}'}" />
+                    <Button Classes="compact" Content="Notices" Command="{Binding NoticesCommand}"
+                            AutomationProperties.Name="{Binding Name, StringFormat='Notices for {0}'}" />
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="World" AutomationProperties.Name="World panel">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="8">
+            <TextBlock Text="World" Classes="heading" AutomationProperties.HeadingLevel="2" />
+            <TextBlock Text="{Binding RegionName}" FontWeight="SemiBold"
+                       AutomationProperties.Name="{Binding RegionName, StringFormat='Region {0}'}" />
+            <TextBlock Text="{Binding ParcelSummaryText}" TextWrapping="Wrap"
+                       AutomationProperties.Name="{Binding ParcelSummaryText, StringFormat='Parcel: {0}'}" />
+            <TextBlock Text="{Binding PositionText}" Classes="muted"
+                       AutomationProperties.Name="{Binding PositionText, StringFormat='Position {0}'}" />
+            <TextBlock Text="{Binding WorldTimeText}" Classes="muted"
+                       AutomationProperties.Name="{Binding WorldTimeText, StringFormat='World time {0}'}" />
+            <Separator />
+            <TextBlock Text="Selected object" Classes="subheading" />
+            <StackPanel Spacing="4" IsVisible="{Binding HasSelectedRadarObject}">
+              <TextBlock Text="{Binding SelectedRadarObject.DisplayName}" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding SelectedRadarObject.Description}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding SelectedRadarObject.DistanceText}" Classes="muted" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Classes="compact" Content="Touch" Command="{Binding SelectedRadarObject.TouchCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="Sit" Command="{Binding SelectedRadarObject.SitCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="Pay" Command="{Binding SelectedRadarObject.PayCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="Take" Command="{Binding SelectedRadarObject.TakeCommand}" Margin="0,0,6,6" />
+              </WrapPanel>
+            </StackPanel>
+            <Separator />
+            <TextBlock Text="Movement controls are in the main window's nearby panel." Classes="muted" TextWrapping="Wrap" />
+
+            <TextBlock Text="Local teleport (current region)" Classes="subheading" />
+            <WrapPanel Orientation="Horizontal">
+              <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0" />
+              <TextBox Text="{Binding LocalX, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                       AutomationProperties.Name="Local teleport X" />
+              <TextBlock Text="Y" VerticalAlignment="Center" Margin="0,0,4,0" />
+              <TextBox Text="{Binding LocalY, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                       AutomationProperties.Name="Local teleport Y" />
+              <TextBlock Text="Z" VerticalAlignment="Center" Margin="0,0,4,0" />
+              <TextBox Text="{Binding LocalZ, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
+                       AutomationProperties.Name="Local teleport Z" />
+              <Button Classes="compact" Content="Teleport" Command="{Binding LocalTeleportCommand}"
+                      AutomationProperties.Name="Teleport within the region" />
+            </WrapPanel>
+
+            <TextBlock Text="Teleport to a region" Classes="subheading" />
+            <TextBlock Text="Enter a region name, or Region/X/Y/Z, for example Sandbox Island/128/128/25."
+                       Classes="muted" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBox Text="{Binding TeleportDestination, Mode=TwoWay}"
+                       AutomationProperties.Name="Region teleport destination"
+                       AutomationProperties.HelpText="Region name, or region name followed by X, Y, and Z coordinates." />
+              <Button Grid.Column="1" Classes="compact" Content="Teleport" Margin="8,0,0,0"
+                      Command="{Binding RegionTeleportCommand}" />
+            </Grid>
+            <Button Classes="compact" Content="Go home" Command="{Binding HomeCommand}"
+                    AutomationProperties.Name="Teleport home" />
+
+            <Separator />
+            <TextBlock Text="Diagnostics" Classes="subheading" />
+            <TextBlock Text="{Binding SimStatsText}" TextWrapping="Wrap" Classes="muted" />
+            <TextBlock Text="{Binding RegionEconomyText}" TextWrapping="Wrap" Classes="muted" />
+            <TextBlock Text="{Binding ScriptControlsStatus}" TextWrapping="Wrap" Classes="muted" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

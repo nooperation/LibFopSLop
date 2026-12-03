@@ -330,6 +330,7 @@ namespace LibFopSLop.Client
             {
                 case LoggedIn result when !_closing:
                     _login = result.Login;
+                    SeedBuddies(result.Login);
                     if (_services.Hub is { } hub)
                     {
                         hub.Unrouted = (datagram, source) => _inbox.Writer.TryWrite(new UnroutedDatagram(datagram, source));

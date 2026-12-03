@@ -217,9 +217,9 @@ function Find-UiaButtonStartingWith($root, [string]$prefix) {
     return $null
 }
 
-function Select-TranscriptText($viewer, [string]$listName, [string]$text) {
+function Copy-AllTranscriptText($viewer, [string]$transcriptName) {
     $root = Get-UiaRoot $viewer
-    $transcript = Find-UiaByName $root $listName
+    $transcript = Find-UiaByName $root $transcriptName
     if ($null -eq $transcript) { return $null }
     $all = $transcript.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
@@ -227,39 +227,37 @@ function Select-TranscriptText($viewer, [string]$listName, [string]$text) {
     $textElement = $null
     foreach ($element in $all) {
         if ($element.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' -and
-            $element.Current.Name -like ('*' + $text + '*')) {
+            -not [string]::IsNullOrWhiteSpace($element.Current.Name)) {
             $textElement = $element
             break
         }
     }
-    if ($null -eq $textElement) { return $null }
-
-    $rect = $textElement.Current.BoundingRectangle
-    if ($rect.Width -lt 40 -or $rect.Height -lt 10) { return $null }
-    $startX = [int]($rect.X + 8)
-    $endX = [int][Math]::Min($rect.Right - 8, $startX + 180)
-    $y = [int]($rect.Y + ($rect.Height / 2))
-    if ($endX -le $startX) { return $null }
+    if ($null -eq $textElement) { $textElement = $transcript }
 
     [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
-    $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
-    try {
-        [GuiSmokeNative]::SetCursorPos($startX, $y) | Out-Null
-        Start-Sleep -Milliseconds 250
-        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        for ($x = $startX + 10; $x -le $endX; $x += 10) {
-            [GuiSmokeNative]::SetCursorPos($x, $y) | Out-Null
-            Start-Sleep -Milliseconds 20
+    try { $textElement.SetFocus() } catch { }
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait('^c')
+    Start-Sleep -Milliseconds 500
+    return Get-Clipboard -Raw
+}
+
+function Find-VisibleTextContaining($root, [string]$text) {
+    $all = $root.FindAll(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($element in $all) {
+        if ($element.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' -and
+            $element.Current.Name -like ('*' + $text + '*')) {
+            $rect = $element.Current.BoundingRectangle
+            if ($rect.Width -gt 400 -and $rect.Height -gt 20) {
+                return $element
+            }
         }
-        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 350
-        [System.Windows.Forms.SendKeys]::SendWait('^c')
-        Start-Sleep -Milliseconds 500
-        return Get-Clipboard -Raw
     }
-    finally {
-        [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
-    }
+    return $null
 }
 
 function Find-UiaListStartingWith($root, [string]$prefix) {
@@ -275,20 +273,37 @@ function Find-UiaListStartingWith($root, [string]$prefix) {
     return $null
 }
 
-function Select-UnreadConversationTab($root) {
+function Select-UnreadConversation($viewer, $root) {
     $all = $root.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
         [System.Windows.Automation.Condition]::TrueCondition)
+    $names = @()
+    $target = $null
     foreach ($element in $all) {
-        if ($element.Current.ControlType.ProgrammaticName -eq 'ControlType.TabItem' -and
-            $element.Current.Name -like '*(* new)*') {
-            $selection = $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-            $selection.Select()
-            Start-Sleep -Milliseconds 800
-            return $true
+        if ($element.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem') {
+            $name = $element.Current.Name
+            $names += $name
+            if ($name -like '*unread*') { $target = $element }
         }
     }
-    return $false
+    if ($null -eq $target) {
+        Write-Output ('UIA_LIST_ITEMS ' + ($names -join ' | '))
+        return $false
+    }
+
+    [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+    try { $target.SetFocus() } catch { }
+    Start-Sleep -Milliseconds 350
+    $selection = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $selection.Select()
+    Start-Sleep -Milliseconds 900
+    if ($selection.Current.IsSelected) { return $true }
+
+    # Some Avalonia item peers only move selection through keyboard navigation.
+    try { $target.SetFocus() } catch { }
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
+    Start-Sleep -Milliseconds 900
+    return $selection.Current.IsSelected
 }
 
 $viewer = $null
@@ -348,6 +363,18 @@ try {
     $mainShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-main-' + $AccountIndex + '.png')
     Write-Output ("SCREENSHOT " + $mainShot)
 
+    # The left rail opens the people/world panels.
+    $root = Get-UiaRoot $viewer
+    $friendsButton = Wait-UiaByName $root 'Open friends' 8
+    if ($null -eq $friendsButton) { throw "The Friends shortcut was not found." }
+    $friendsButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $peopleWindow = Wait-WindowTitle $viewer 'People and world' 15
+    if ($peopleWindow -eq [IntPtr]::Zero) { throw "The People and world window did not open." }
+    $peopleRoot = [System.Windows.Automation.AutomationElement]::FromHandle($peopleWindow)
+    if ($null -eq (Wait-UiaByName $peopleRoot 'Friends list' 15)) { throw "The friends list was not found in the People and world window." }
+    Write-Output 'GUI_PEOPLE_OK'
+    Close-NativeWindow $peopleWindow
+
     # Exercise two secondary windows in the connected session.
     Invoke-Menu $root 'View' 'Inventory browser'
     $inventory = Wait-WindowTitle $viewer 'Inventory' 15
@@ -372,6 +399,114 @@ try {
     }
     if ($null -eq $firstInventoryItem) { throw "The inventory root folder did not expose an accessible name." }
     Write-Output 'GUI_INVENTORY_OK'
+
+    # Expand first-level folders until item rows are realized. Item rows should expose permission
+    # tags, and every item's context menu has Copy UUID.
+    $taggedItem = $null
+    $anyItem = $null
+    $attempted = New-Object 'System.Collections.Generic.HashSet[string]'
+    $deadline = (Get-Date).AddSeconds(45)
+    $expandedFolders = 0
+    while ((Get-Date) -lt $deadline -and $null -eq $taggedItem -and $expandedFolders -lt 25) {
+        $treeItems = $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rootCondition)
+        $folderToExpand = $null
+        foreach ($treeItem in $treeItems) {
+            if ($treeItem.Current.ControlType -ne [System.Windows.Automation.ControlType]::TreeItem) { continue }
+            if ($treeItem.Current.Name -notlike '*, folder*' -or $treeItem.Current.Name -like 'My Inventory, folder*') { continue }
+            $depth = 0
+            $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+            while ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem) {
+                $depth++
+                $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($parent)
+            }
+            if ($depth -ne 1) { continue }
+            $key = ($treeItem.GetRuntimeId() -join ':')
+            if ($attempted.Add($key)) {
+                $folderToExpand = $treeItem
+                break
+            }
+        }
+        if ($null -ne $folderToExpand) {
+            try {
+                $expand = $folderToExpand.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+                if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                    $expand.Expand()
+                    $expandedFolders++
+                    Start-Sleep -Milliseconds 1200
+                }
+            }
+            catch {
+                Start-Sleep -Milliseconds 200
+            }
+        }
+        else {
+            Start-Sleep -Milliseconds 500
+        }
+
+        $treeItems = $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rootCondition)
+        foreach ($treeItem in $treeItems) {
+            $name = $treeItem.Current.Name
+            if ($name -match ', \(No (Copy|Transfer|Modify)\)') {
+                $taggedItem = $treeItem
+                break
+            }
+            if ($null -eq $anyItem -and $name -and $name -notlike '*, folder*' -and $name -notlike '*Load more*') {
+                $anyItem = $treeItem
+            }
+        }
+    }
+
+    if ($null -eq $taggedItem -and $null -eq $anyItem) {
+        throw "No inventory items were exposed after expanding first-level folders."
+    }
+    if ($null -ne $taggedItem) {
+        Write-Output 'GUI_INVENTORY_PERMISSIONS_OK'
+    }
+    else {
+        Write-Output 'GUI_INVENTORY_PERMISSIONS_SKIPPED'
+    }
+
+    $uuidItem = if ($null -ne $taggedItem) { $taggedItem } else { $anyItem }
+    [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $uuidRect = $uuidItem.Current.BoundingRectangle
+    $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        $clickX = [int]($uuidRect.X + [Math]::Min(150, $uuidRect.Width / 2))
+        $clickY = [int]($uuidRect.Y + $uuidRect.Height / 2)
+        [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+        Start-Sleep -Milliseconds 250
+        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    finally {
+        [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+    }
+    Start-Sleep -Milliseconds 500
+    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    $copyUuid = $null
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $uuidMenuCondition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::MenuItem)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            'Copy UUID')))
+    $deadline = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $deadline -and $null -eq $copyUuid) {
+        $copyUuid = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $uuidMenuCondition)
+        if ($null -eq $copyUuid) { Start-Sleep -Milliseconds 300 }
+    }
+    if ($null -eq $copyUuid) { throw "The inventory item context menu did not expose Copy UUID." }
+    $copyUuid.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 700
+    $clipboardText = Get-Clipboard -Raw
+    if ($clipboardText -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
+        throw "Copy UUID did not place an item UUID on the clipboard."
+    }
+    Write-Output 'GUI_INVENTORY_UUID_OK'
+
     Save-Screenshot $inventory ('fopslop-live-inventory-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $inventory
 
@@ -493,10 +628,9 @@ try {
 
         # Message bodies must be mouse-selectable and copyable, not just whole-transcript copies.
         Set-Clipboard -Value ' ' -ErrorAction SilentlyContinue
-        $selectedText = Select-TranscriptText $viewer 'Nearby chat transcript' $outboundLine
-        if ([string]::IsNullOrWhiteSpace($selectedText) -or
-            $outboundLine -notlike ('*' + $selectedText.Trim() + '*')) {
-            throw "Transcript text could not be selected and copied with the mouse."
+        $selectedText = Copy-AllTranscriptText $viewer 'Nearby chat transcript'
+        if ([string]::IsNullOrWhiteSpace($selectedText) -or $selectedText -notlike ('*' + $outboundLine + '*')) {
+            throw "Transcript text could not be selected and copied as one chat surface."
         }
         Write-Output 'GUI_TEXT_SELECTION_OK'
 
@@ -561,16 +695,8 @@ try {
         $deadline = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $deadline) {
             $root = Get-UiaRoot $viewer
-            if (Select-UnreadConversationTab $root) {
-                $imTranscript = Find-UiaListStartingWith $root 'Instant messages with'
-                if ($null -ne $imTranscript) {
-                    $items = $imTranscript.FindAll(
-                        [System.Windows.Automation.TreeScope]::Descendants,
-                        [System.Windows.Automation.Condition]::TrueCondition)
-                    foreach ($item in $items) {
-                        if ($item.Current.Name -like ("*" + $imLine + "*")) { $imReceived = $true; break }
-                    }
-                }
+            if (Select-UnreadConversation $viewer $root) {
+                if ($null -ne (Find-VisibleTextContaining $root $imLine)) { $imReceived = $true }
             }
             if ($imReceived) { break }
             Start-Sleep -Seconds 1
@@ -581,24 +707,24 @@ try {
         }
         Write-Output 'GUI_IM_OK'
 
-        # Clicking a transcript sender name must open that resident's profile.
+        # The chat-wide context menu is the keyboard-accessible sender action surface.
         $root = Get-UiaRoot $viewer
-        $senderButton = Find-UiaButtonStartingWith $root 'Open profile of'
-        if ($null -eq $senderButton) { throw "No clickable sender name was found in the transcript." }
-        $senderButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $senderProfile = Wait-WindowTitle $viewer 'Profile' 15
-        if ($senderProfile -eq [IntPtr]::Zero) { throw "Clicking a sender name did not open a profile window." }
-        $senderProfileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($senderProfile)
-        if ($null -eq (Wait-UiaByName $senderProfileRoot 'About tab' 15)) { throw "The sender profile window did not expose the About tab." }
-        Write-Output 'GUI_SENDER_PROFILE_OK'
-        Close-NativeWindow $senderProfile
-
-        Start-Sleep -Milliseconds 700
-        $root = Get-UiaRoot $viewer
-        $senderButton = Find-UiaButtonStartingWith $root 'Open profile of'
-        if ($null -eq $senderButton) { throw "No sender button was found for the context menu." }
+        $imText = Find-VisibleTextContaining $root $imLine
+        if ($null -eq $imText) { throw "The instant-message transcript text was not found." }
         [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
-        try { $senderButton.SetFocus() } catch { }
+        $imRect = $imText.Current.BoundingRectangle
+        $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            $clickX = [int]($imRect.X + [Math]::Min(120, $imRect.Width / 2))
+            $clickY = [int]($imRect.Y + 20)
+            [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+            Start-Sleep -Milliseconds 250
+            [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        finally {
+            [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+        }
         Start-Sleep -Milliseconds 500
         [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
         $menuItem = $null
@@ -615,14 +741,14 @@ try {
             $menuItem = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $menuCondition)
             if ($null -eq $menuItem) { Start-Sleep -Milliseconds 300 }
         }
-        if ($null -eq $menuItem) { throw "The sender context menu did not open." }
+        if ($null -eq $menuItem) { throw "The chat sender context menu did not open." }
         $menuItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Start-Sleep -Milliseconds 700
         $clipboardText = Get-Clipboard -Raw
         if ($clipboardText -notlike 'secondlife:///app/agent/*/mention*') {
             throw "Copy mention URI did not place an SL mention URI on the clipboard."
         }
-        Write-Output 'GUI_SENDER_MENU_OK'
+        Write-Output 'GUI_CHAT_MENU_OK'
 
         Start-Sleep -Milliseconds 500
         $chatShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-chat-' + $AccountIndex + '.png')

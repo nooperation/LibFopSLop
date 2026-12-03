@@ -2,9 +2,11 @@ using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client;
 
@@ -77,6 +79,15 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            if (node.IsPlaceholder)
+            {
+                node = node.ParentFolder;
+                if (node is null)
+                {
+                    return;
+                }
+            }
+
             _viewModel.SelectedNode = node;
             var menu = BuildInventoryMenu(node);
             menu.Open(InventoryTree);
@@ -86,7 +97,7 @@ namespace LibFopSLop.Avalonia.Views
         private ContextMenu BuildInventoryMenu(InventoryTreeNodeViewModel node)
         {
             var menu = new ContextMenu();
-            if (_viewModel is null)
+            if (_viewModel is null || node.IsPlaceholder)
             {
                 return menu;
             }
@@ -142,6 +153,21 @@ namespace LibFopSLop.Avalonia.Views
             AddIfCanExecute(primaryItems, "Properties…", _viewModel.PropertiesSelectedCommand);
             AddSection(menu, primaryItems);
 
+            var copyItems = new List<MenuItem>
+            {
+                CreateActionItem(
+                    "Copy UUID",
+                    () => CopyToClipboard(node.TargetId.ToString("D"), "Item UUID copied to the clipboard.")),
+            };
+            if (node.Item?.AssetId is { } assetId && assetId != Guid.Empty)
+            {
+                copyItems.Add(CreateActionItem(
+                    "Copy asset UUID",
+                    () => CopyToClipboard(assetId.ToString("D"), "Asset UUID copied to the clipboard.")));
+            }
+
+            AddSection(menu, copyItems);
+
             var maintenanceItems = new List<MenuItem>();
             AddIfCanExecute(maintenanceItems, "Rename…", _viewModel.RenameSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Move…", _viewModel.MoveSelectedCommand);
@@ -174,6 +200,31 @@ namespace LibFopSLop.Avalonia.Views
             if (command.CanExecute(null))
             {
                 items.Add(CommandItem(header, command));
+            }
+        }
+
+        private void CopyToClipboard(string text, string successMessage)
+        {
+            _ = CopyToClipboardAsync(text, successMessage);
+        }
+
+        private async Task CopyToClipboardAsync(string text, string successMessage)
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is null)
+            {
+                _owner?.Announcer.Announce("The clipboard is not available.", AnnouncementPriority.Assertive);
+                return;
+            }
+
+            try
+            {
+                await clipboard.SetTextAsync(text);
+                _owner?.Announcer.Announce(successMessage, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                _owner?.Announcer.Announce($"Could not copy the text: {exception.Message}", AnnouncementPriority.Assertive);
             }
         }
 

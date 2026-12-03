@@ -9,6 +9,9 @@ namespace LibFopSLop.Client
         /// <summary>The notecard's LLEmbeddedItems rows; empty for a plain notecard.</summary>
         public IReadOnlyList<NotecardEmbeddedItem> Items { get; init; } = [];
 
+        /// <summary>True when the text was recovered but its embedded-item block could not be decoded; saving is unsafe.</summary>
+        public bool HasUnparsedEmbeddedItems { get; init; }
+
         public override string ToString()
         {
             return nameof(PersonalNotecard);
@@ -44,7 +47,13 @@ namespace LibFopSLop.Client
                 if (previousAssetId != Guid.Empty)
                 {
                     var previous = await DownloadPersonalNotecardAssetAsync(before, stop.Token).ConfigureAwait(false);
-                    previousItems = NotecardCodec.DecodeContents(previous.Data.Span).Items;
+                    var previousContents = NotecardCodec.DecodeContents(previous.Data.Span);
+                    if (previousContents.EmbeddedItemsUnparsed)
+                    {
+                        throw new NotecardFormatException("NotecardEmbeddedInventoryUnparsed");
+                    }
+
+                    previousItems = previousContents.Items;
                 }
                 // The viewer's editor writes its embedded item blocks back on save (llviewertexteditor.cpp:1393-1410).
                 var contents = NotecardCodec.DecodeContents(asset);
@@ -180,7 +189,11 @@ namespace LibFopSLop.Client
                 var details = await ReadPersonalNotecardAsync(itemId, false, stop.Token).ConfigureAwait(false);
                 var asset = await DownloadPersonalNotecardAssetAsync(details, stop.Token).ConfigureAwait(false);
                 var contents = NotecardCodec.DecodeContents(asset.Data.Span);
-                return new PersonalNotecard(itemId, asset.AssetId, contents.Text, asset.PacketCount) { Items = contents.Items };
+                return new PersonalNotecard(itemId, asset.AssetId, contents.Text, asset.PacketCount)
+                {
+                    Items = contents.Items,
+                    HasUnparsedEmbeddedItems = contents.EmbeddedItemsUnparsed,
+                };
             }
             finally
             {

@@ -8,6 +8,9 @@ namespace LibFopSLop.Client
         /// <summary>The notecard's LLEmbeddedItems rows; empty for a plain notecard.</summary>
         public IReadOnlyList<NotecardEmbeddedItem> Items { get; init; } = [];
 
+        /// <summary>True when the text was recovered but its embedded-item block could not be decoded; saving is unsafe.</summary>
+        public bool HasUnparsedEmbeddedItems { get; init; }
+
         public override string ToString()
         {
             return nameof(ObjectNotecard);
@@ -51,7 +54,13 @@ namespace LibFopSLop.Client
             if (item.Details.AssetId is { } previousAssetId && previousAssetId != Guid.Empty)
             {
                 var previous = await DownloadObjectNotecardAsync(objectId, item.Details, token).ConfigureAwait(false);
-                previousItems = NotecardCodec.DecodeContents(previous.Data.Span).Items;
+                var previousContents = NotecardCodec.DecodeContents(previous.Data.Span);
+                if (previousContents.EmbeddedItemsUnparsed)
+                {
+                    throw new NotecardFormatException("NotecardEmbeddedInventoryUnparsed");
+                }
+
+                previousItems = previousContents.Items;
             }
 
             var asset = NotecardCodec.Encode(text, previousItems);
@@ -98,7 +107,11 @@ namespace LibFopSLop.Client
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
             var asset = await DownloadObjectNotecardAsync(objectId, item.Details, token).ConfigureAwait(false);
             var contents = NotecardCodec.DecodeContents(asset.Data.Span);
-            var result = new ObjectNotecard(objectId, itemId, asset.AssetId, contents.Text, asset.PacketCount) { Items = contents.Items };
+            var result = new ObjectNotecard(objectId, itemId, asset.AssetId, contents.Text, asset.PacketCount)
+            {
+                Items = contents.Items,
+                HasUnparsedEmbeddedItems = contents.EmbeddedItemsUnparsed,
+            };
             _events.TryWrite(new ObjectNotecardReadEvent(result));
             return result;
         }

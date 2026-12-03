@@ -98,6 +98,31 @@ namespace LibFopSLop.Tests
             }, peer, notecards: true);
         }
 
+        [Fact]
+        public async Task NotecardReadRecoversTextFromDamagedEmbeddedInventory()
+        {
+            var peer = new SimulatorFixture();
+            var assetId = Guid.NewGuid();
+            var content = System.Text.Encoding.UTF8.GetBytes(
+                "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 1\n{\next char index 0\ninv_item\t0\nitem_id not-a-guid\n}\n}\nText length 5\nhello}\n");
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem)
+                    ? NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF, assetId)
+                    : ManagementOrdinaryFolder(request)), async (client, token) =>
+            {
+                var reading = client.Inventory.GetNotecardAsync(s_managementItem, token);
+                var packet = await peer.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(packet.Body.AsSpan(30), out var parameters));
+                var transferId = new Guid(packet.Body.AsSpan(0, 16), bigEndian: true);
+                peer.Send(MessageId.TransferInfo, 110, TransferFixture.Info(transferId, content.Length, parameters).Body);
+                peer.Send(MessageId.TransferPacket, 111, TransferFixture.Data(transferId, 0, 1, System.Text.Encoding.UTF8.GetString(content)).Body);
+                var note = await reading.WaitAsync(token);
+                Assert.Equal(("hello", assetId), (note.Text, note.AssetId));
+                Assert.True(note.HasUnparsedEmbeddedItems);
+                Assert.Empty(note.Items);
+            }, peer, notecards: true);
+        }
+
         [Theory]
         [InlineData(0)]
         [InlineData(16384)]

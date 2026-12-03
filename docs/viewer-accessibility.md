@@ -10,25 +10,30 @@ regions used for announcements are polite and assertive UIA live regions. Start 
 before or after launching the viewer; both orders work.
 
 When you sign in, focus moves to the message box automatically. The status bar and toolbar are
-ordinary text and are read with the screen reader's browse commands. Lists and transcripts are
-focusable; use the arrow keys to move through rows, and Page Up/Page Down to move by view.
+ordinary text and are read with the screen reader's browse commands. Lists are focusable; use the
+arrow keys to move through rows, and Page Up/Page Down to move by view. The transcript is one
+focusable text surface rather than a list of rows; use the screen reader's text commands to read
+it, or select text with the keyboard or mouse and copy it.
 
 ## The main window in reading order
 
 1. Menu bar: File, View, Help.
 2. Toolbar: status, avatar, region, position, balance, and window actions.
-3. Left panel tabs: Friends, Groups, World, Inventory.
-4. Centre conversation area: selected tab header, unread summary, transcript find field, transcript,
-   typing indicator, and the message box.
+3. Left rail: the Chats list, then the People and world menu (Friends, Groups, World, Inventory, Map,
+   Objects, My profile, Preferences, Mute list).
+4. Centre conversation area: the selected conversation name on the chat list row, one large
+   transcript, the find box when requested, the typing indicator, and the message box.
 5. Right panel: the local map (a visual companion with a textual summary), Nearby people and its
-   filter, the people list, and the collapsible Nearby objects list.
+   filter, the people list, and the always-expanded movement controls.
 6. Status bar: current status, unread summary, polite announcement, and urgent announcement.
 
-The two primary elements are deliberately large and central:
+The primary elements are deliberately large and central:
 
+- The **transcript** fills the centre and is a single selectable text surface, so a drag or Ctrl+A
+  selects across message boundaries.
 - The **message box** sits below the transcript and is focused after sign-in.
 - **Nearby people** is always visible on the right. Each person has a name, distance, Chat, and
-  Profile button.
+  Profile button. Movement controls stay expanded below the list.
 
 ## Keyboard shortcuts
 
@@ -38,16 +43,18 @@ The two primary elements are deliberately large and central:
 | F8 | Focus the message box. |
 | Ctrl+U | Select the next unread conversation. |
 | Ctrl+D | Disconnect. |
-| Ctrl+Shift+C | Copy the selected transcript. |
+| Ctrl+Shift+C | Copy the whole selected conversation. |
 | Ctrl+, | Open Preferences. |
 | Ctrl+I | Open the inventory browser. |
 | Ctrl+M | Open the map. |
 | Ctrl+Shift+P | Open your own profile editor. |
-| Ctrl+F | Open directory search. |
+| Ctrl+F | Open the transcript find box. |
+| Ctrl+Shift+F | Open directory search. |
 | Enter | Send the message (when the composer or Send button is focused). |
 | Escape | Close a dialog without the destructive action, or clear the transcript find field. |
 | Tab / Shift+Tab | Move between controls. |
-| Arrow keys | Move through lists and read transcript rows. |
+| Arrow keys | Move through lists; when the transcript is focused, move the text caret/selection. |
+| Shift+F10 | Open the focused transcript's or inventory item's context menu. |
 | Alt+letter | Open menu items by access key. |
 
 ## Announcements and self-voicing
@@ -73,14 +80,22 @@ available in the transcripts.
 
 ## Reading and sending chat
 
-- Focus the transcript list and use Up/Down to read messages. Each row's accessible name includes
-  the sender, message kind, time (when timestamps are enabled), and text.
-- The find field above the transcript filters the visible messages. Escape clears it.
+- The transcript is one focusable text surface. Tab to it, then use the screen reader's browse or
+  text commands to read it. A mouse drag or Ctrl+A selects across multiple messages, and Ctrl+C
+  copies the selection. Ctrl+Shift+C copies the whole conversation.
+- Each line still names its speaker and message kind, and timestamps appear when enabled. Scripted
+  objects are marked `(object)` so they cannot be mistaken for residents.
+- Click a sender name, or use the transcript context menu (Shift+F10), to open that resident's
+  profile or reach View profile, Send IM, Add friend, Teleport to, Offer teleport, Request teleport,
+  Report abuse, Block, and Copy name/URL/mention URI. The context menu also has a **People in this
+  chat** submenu listing every interactive sender.
+- Find is hidden until you press Ctrl+F or the toolbar Find button. The find field filters the
+  visible messages; Escape clears it and returns focus to the composer.
 - The message box is labelled with its destination, for example "Message to nearby chat" or
   "Message to nopbot Resident". Press Enter or activate Send.
 - Slash commands are text commands. Type `/help` for the list, or see the README.
-- Opening a new IM tab does not steal focus. The tab header includes the unread count, and Ctrl+U
-  jumps to the next unread conversation.
+- A new IM does not steal focus. Its chat row includes the unread count, and Ctrl+U jumps to the next
+  unread conversation.
 
 ## Local map and world map
 
@@ -126,12 +141,14 @@ headers, direct-message titles, and your own name.
 
 The inventory browser (Ctrl+I) is one tree containing both folders and items, like the official
 viewer. Folders load their items when expanded; folders with more than 200 rows add a "Load more
-items" row. Each row's accessible name includes its kind and whether it is worn. The filter field
-searches the folders and items that have already loaded; expand a folder to load more.
+items" row. Each row's accessible name includes its kind, whether it is worn, and any permission
+restriction such as `(No Copy)`, `(No Transfer)`, or `(No Modify)`. The filter field searches the
+folders and items that have already loaded; expand a folder to load more. The context menu includes
+**Copy UUID** and, when known, **Copy asset UUID**.
 
 The Current Outfit tab lists every worn item and its kind. Select a worn item to take it off, replace
 it with an item selected in the Inventory tab, or deactivate a gesture. Saved-outfit folders can be
-worn or added from the inventory action panel. Every wear, remove, replace, and attach refreshes the
+worn or added from the folder's context menu. Every wear, remove, replace, and attach refreshes the
 outfit and the worn indicators.
 
 ## Nearby people and objects
@@ -142,9 +159,10 @@ reported them, with distance in metres. Filter by name or ignore the filter. Eac
 - **Chat** to open or select a direct conversation.
 - **Profile** to open the resident profile window with About, First Life, Groups, Picks, and Notes.
 
-Nearby objects are in the collapsible "Nearby objects" section at the bottom of the panel. Use
-Details to write object information to the transcript and select it for the World panel, or Sit to
-request sitting.
+Nearby objects open in a dedicated **Nearby objects** window (View → Nearby objects) with distance,
+name, owner, and interaction filters. Use Details to write object information to the transcript and
+select it for the World panel, or use the applicable Touch, Sit, Take, and Pay actions. The main
+nearby panel keeps only the nearest objects so busy regions stay responsive.
 
 ## Dialogs and consent
 
@@ -194,8 +212,10 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 ## Verification
 
 The accessibility tree was inspected with Windows UI Automation. The live smoke test
-(`tools/gui-live-smoke.ps1`) drives the real window through UIA, verifies the login form, connected
-main window, inventory tree, world map, preferences, outgoing and incoming nearby chat, incoming IM,
-and transcript copy on the live grid. Live checks also exercised wearing a clothing item, taking it
-off, replacing a worn hairbase with another inventory item, loading the next inventory page, and
-reading the Current Outfit list through UIA.
+(`tools/gui-live-smoke.ps1`) drives the real window through UIA and verifies the login form, connected
+main window, People and world window, inventory tree with permission tags and Copy UUID, nearby
+objects, self profile, world map, preferences, outgoing and incoming nearby chat, incoming IM,
+cross-message selection, transcript find and copy, and the chat-wide sender menu on the live grid.
+Live checks also exercised wearing a clothing item, taking it off, replacing a worn hairbase with
+another inventory item, loading the next inventory page, and reading the Current Outfit list through
+UIA.

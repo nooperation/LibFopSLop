@@ -7,30 +7,35 @@ conversations and actions are presented as text.
 
 The main window puts the two things that matter most in the centre of the experience:
 
-- The **conversation area** is the centre column: a selectable transcript, an on-demand find box
-  (Find button or Ctrl+F), and a large message box with an always-visible Send button.
+- The **conversation area** is one large, continuously selectable transcript in the centre with a
+  message box at the bottom. There is no per-conversation tab strip or transcript header; the
+  selected chat is shown in the left list. Find is on demand via the Find button or Ctrl+F.
+- The **left rail** is the chat list plus a compact menu for Friends, Groups, World, Inventory, Map,
+  Objects, My profile, Preferences, and the Mute list. Friends, groups, and world information open
+  in a separate People and world window.
 - **Nearby people** are a permanent right-hand panel with names, distances, chat and profile
   actions, and a filter. A live local map above the list shows you and nearby avatars, and the
-  movement controls sit in a collapsed section at the bottom of that panel.
-- Friends, groups, world information, and the inventory entry point are secondary panels on the
-  left. Inventory, the nearby-objects browser, map, directory search, uploads, and the mute list
-  open in their own windows.
+  movement controls remain expanded at the bottom of that panel.
 
 ## Features
 
 - Sign in with account name, password, and any start location (`last`, `home`, or
   `Region/X/Y/Z`); optional remembered account and password encrypted with Windows DPAPI.
 - Nearby chat, whispers, shouts, direct instant messages, group chat, and conferences with
-  unread counts, typing indicators, timestamps, transcript find, and transcript copy. Messages
-  name the actual speaker (including you), keep selectable text, and show scripted-object names
-  with an `(object)` marker so objects cannot impersonate residents.
-- Click a sender name to open that resident's profile. Right-click or press Shift+F10 for View
-  profile, Send IM, Add friend, Teleport to, Offer teleport, Request teleport, Report abuse, Block,
-  and Copy name/URL/mention URI. Object rows target the owner's profile.
-- Conference tabs are named from the invitation's session name or its initiator, and each
+  unread counts, typing indicators, timestamps, transcript find, and transcript copy. Every chat
+  uses one selectable text surface, so a mouse drag or Ctrl+A selects and copies text across
+  multiple messages. Messages name the actual speaker (including you) and show scripted-object
+  names with an `(object)` marker so objects cannot impersonate residents.
+- Click a sender name (the cursor changes over it) to open that resident's profile. Right-click the
+  chat, or press Shift+F10 on the focused transcript, for sender actions: View profile, Send IM, Add
+  friend, Teleport to, Offer teleport, Request teleport, Report abuse, Block, Copy name/URL/mention
+  URI, and a People in this chat menu for keyboard and screen-reader access. Object rows target the
+  owner's profile.
+- Conference chats are named from the invitation's session name or its initiator, and each
   conference row carries that name as context.
-- Friends roster with presence, IM, profiles, tracking, rights editing, friendship offers, and
-  friend removal.
+- Friends roster seeded from the login buddy-list, with presence, IM, profiles, tracking, rights
+  editing, friendship offers, and friend removal. The roster includes offline friends, not only
+  friendships formed during the current session.
 - Groups with activation, chat, information, members, notices, notice sending, invitations, and
   leaving.
 - Resident profiles with profile and first-life pictures decoded from SL textures, about text, first
@@ -50,17 +55,25 @@ The main window puts the two things that matter most in the centre of the experi
   loading, 200-row paging, worn badges, type colours, one search box, a type filter, Expand loaded
   and Collapse all, and right-click context menus for only the actions that apply: open, wear/add,
   wear/replace, attach, rez, rename, move, copy, offer, trash, outfit actions, and Properties.
-  Empty folders are hidden while filtering, and notecards and scripts remain read/write.
+  Empty loaded folders are hidden while filtering, and notecards and scripts remain read/write.
+  Folders receive an expander immediately, even before their items have loaded, so item-only
+  folders no longer look empty until a manual refresh. Item rows show permission restrictions such
+  as (No Copy), (No Transfer), and (No Modify), and the context menu can copy the item UUID or the
+  asset UUID.
 - Current Outfit tab with take-off, replace-with-selected, gesture activate/deactivate, saved-outfit
   wear/add, and automatic refresh after every outfit change.
+- Notecard reading accepts version 1 and version 2 headers, leading UTF-8 BOMs, missing trailing
+  braces, larger embedded-item blocks, and damaged embedded-item records (the readable text is
+  recovered, and saving is disabled when the embedded inventory cannot be preserved).
 - Pannable and zoomable world map using the Second Life map tile service, with region labels,
   current-region inclusion, avatar dots, search, click-to-target, and teleport. Double-click either
   the world map or the compact local map to teleport to that point.
 - Nearby people radar with profiles, IM, and a filter. A dedicated nearby-objects browser reads the
   full simulator snapshot and filters by distance, name, clickable, scripted, sittable, worn by
   others, or worn by you, with owner profiles and only the applicable touch/sit/take/pay actions.
-- Movement (step, turn, jump, fly, run, sit, stand), local teleport, region/SLURL teleport, home,
-  teleport offers and lures, and script teleport requests.
+- Movement buttons hold the control while the pointer or Space/Enter is held and send a stop on
+  release; jump, fly, run, stand, sit, local teleport, region/SLURL teleport, home, teleport offers
+  and lures, and script teleport requests remain available.
 - Region, parcel, position, SL time, sim statistics, economy, and script-control status.
 - Money balance, payments to residents or objects with confirmation, uploads with cost
   confirmation, map, directory search, and the server mute list.
@@ -76,12 +89,13 @@ FopSLop Viewer treats UI Automation as a first-class output, not an afterthought
   (polite and assertive) and can also be self-voiced on Windows.
 - Announcement categories, the "only when inactive" option, typing announcements, and self-voicing
   voice/rate/volume are configurable in Preferences.
-- Transcripts are ordinary focusable lists. Use the arrow keys to read messages, select message text
-  with the mouse, and **Ctrl+Shift+C** to copy the whole transcript.
+- The transcript is one focusable selectable text surface. Drag across messages or press Ctrl+A,
+  then Ctrl+C to copy; **Ctrl+Shift+C** copies the whole conversation. The transcript exposes its
+  full text to UI Automation.
 - **F8** focuses the message box, **Ctrl+F** opens transcript find, **Ctrl+Shift+F** opens directory
   search, **F1** opens the shortcut list, and **Ctrl+U** selects the next unread conversation.
-- Sender names and profile pictures are real buttons, so they are reachable by keyboard and expose
-  their profile action to UI Automation.
+- The chat context menu is reachable with Shift+F10 and includes a People in this chat submenu, so
+  sender profiles and actions remain accessible without a mouse. Profile pictures are buttons.
 - Font scaling (100%–200%) and a high-contrast mode are in Preferences.
 - Dialog buttons that grant permissions start off; closing a permission dialog denies rather than
   grants. Destructive confirmations focus **No** by default.
@@ -114,12 +128,14 @@ protected with DPAPI for the current Windows user. Optional chat logs are writte
 digest auto-login hook, and drives the real UI through Windows UI Automation. It verifies:
 
 1. Real grid login and the connected main window (including the region summary).
-2. Inventory tree, nearby-objects browser, self-profile editor, world map, and Preferences.
+2. Inventory tree with (No Copy)/(No Transfer)/(No Modify) item tags and Copy UUID, nearby-objects
+   browser, self-profile editor, world map, and Preferences.
 3. Outgoing nearby chat typed through the real composer, received by the second account.
-4. Copy transcript, mouse-selecting message text, and the on-demand transcript find box, including
-   Escape restoring the transcript.
-5. Incoming nearby chat and a direct IM from the second account, including the unread IM tab.
-6. Clickable sender names opening a profile and the sender context menu's Copy mention URI.
+4. Copy transcript, selecting and copying the whole chat surface, and the on-demand transcript find
+   box, including Escape restoring the transcript.
+5. Incoming nearby chat and a direct IM from the second account, including selecting the unread
+   conversation from the left chat list.
+6. The chat-wide sender context menu and mention URI copying, plus the People and world window.
 
 ```powershell
 ./tools/gui-live-smoke.ps1

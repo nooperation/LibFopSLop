@@ -104,6 +104,12 @@
                                  Classes="muted"
                                  FontSize="12"
                                  TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding PermissionTagsText}"
+                                 IsVisible="{Binding HasPermissionTags}"
+                                 Foreground="{DynamicResource ViewerWarningForeground}"
+                                 FontSize="11"
+                                 FontWeight="SemiBold"
+                                 TextWrapping="Wrap" />
                     </StackPanel>
                     <Border Grid.Column="2"
                             IsVisible="{Binding IsWorn}"

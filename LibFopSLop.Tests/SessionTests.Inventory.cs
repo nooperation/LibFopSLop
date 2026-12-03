@@ -35,7 +35,12 @@ namespace LibFopSLop.Tests
             var contents = InventoryAis.ReadContents(LlsdXml.Read(document), s_root, currentOutfit: false);
 
             Assert.Equal(new InventoryFolder(s_root, Guid.Empty, "Objects", 6, 12), contents.Folder);
-            Assert.Equal(new InventoryItem(s_target, s_root, "Library object", string.Empty, 6, null, null), Assert.Single(contents.Items));
+            Assert.Equal(
+                new InventoryItem(s_target, s_root, "Library object", string.Empty, 6, null, null)
+                {
+                    BaseMask = uint.MaxValue,
+                },
+                Assert.Single(contents.Items));
             Assert.Empty(contents.Folders);
             Assert.Empty(contents.Links);
         }

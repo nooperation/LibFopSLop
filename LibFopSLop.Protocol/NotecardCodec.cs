@@ -25,12 +25,22 @@ namespace LibFopSLop.Protocol
     }
 
     /// <summary>A notecard's text and its embedded inventory items.</summary>
-    public sealed record NotecardContents(string Text, IReadOnlyList<NotecardEmbeddedItem> Items);
+    public sealed record NotecardContents(string Text, IReadOnlyList<NotecardEmbeddedItem> Items)
+    {
+        /// <summary>True when the text was recovered but the embedded-item block could not be decoded.</summary>
+        public bool EmbeddedItemsUnparsed { get; init; }
+    }
 
     public static class NotecardCodec
     {
         public const int MaximumTextBytes = 65536;
-        public const int MaximumAssetBytes = MaximumTextBytes + 1024;
+
+        /// <summary>
+        /// The text is capped at 64 KiB, but a notecard may also embed up to 1000 inventory-item
+        /// blocks. A small fixed overhead rejected otherwise readable notecards with embedded
+        /// inventory, so allow a reasonable block allowance on top of the text limit.
+        /// </summary>
+        public const int MaximumAssetBytes = MaximumTextBytes + (1024 * 1024);
         private const int MaximumItemLineBytes = 16384;
         private const int MaximumEmbeddedItems = 1000;
         private const string Header = "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\n";
@@ -119,8 +129,34 @@ namespace LibFopSLop.Protocol
         /// </summary>
         public static NotecardContents DecodeContents(ReadOnlySpan<byte> asset)
         {
-            if (asset.Length > MaximumAssetBytes
-                || ReadLine(ref asset).SequenceEqual("Linden text version 2"u8) == false
+            try
+            {
+                return DecodeContentsStrict(asset);
+            }
+            catch (NotecardFormatException)
+            {
+                // Some older or third-party notecards have a valid text payload but an embedded-item
+                // block that the strict viewer-compatible parser rejects. Reading the text is still
+                // safe; saving is disabled when the embedded inventory could not be preserved.
+                if (TryDecodeFallbackText(asset, out var text))
+                {
+                    return new NotecardContents(text, []) { EmbeddedItemsUnparsed = true };
+                }
+
+                throw;
+            }
+        }
+
+        private static NotecardContents DecodeContentsStrict(ReadOnlySpan<byte> asset)
+        {
+            if (asset.Length > MaximumAssetBytes)
+            {
+                throw new NotecardFormatException("NotecardHeaderUnsupported");
+            }
+
+            var versionLine = ReadLine(ref asset);
+            if ((versionLine.SequenceEqual("Linden text version 1"u8) == false
+                    && versionLine.SequenceEqual("Linden text version 2"u8) == false)
                 || ReadLine(ref asset).SequenceEqual("{"u8) == false
                 || ReadLine(ref asset).SequenceEqual("LLEmbeddedItems version 1"u8) == false
                 || ReadLine(ref asset).SequenceEqual("{"u8) == false)
@@ -149,7 +185,9 @@ namespace LibFopSLop.Protocol
 
                 // Keep the exact "ext char index" line and inv_item block so saves can write it back unchanged.
                 var rawStart = embeddedStart.Length - asset.Length;
-                if (ReadLine(ref asset).StartsWith("ext char index "u8) == false
+                var extCharLine = TrimStart(ReadLine(ref asset));
+                if ((extCharLine.StartsWith("ext char index "u8) == false
+                        && extCharLine.StartsWith("ext char index\t"u8) == false)
                     || TrimStart(ReadLine(ref asset)).StartsWith("inv_item"u8) == false
                     || ReadLine(ref asset).SequenceEqual("{"u8) == false)
                 {
@@ -199,6 +237,145 @@ namespace LibFopSLop.Protocol
             {
                 throw new NotecardFormatException("NotecardTextInvalidUtf8");
             }
+        }
+
+        /// <summary>
+        /// Finds the Text length line and returns its exact UTF-8 payload without requiring the embedded-item
+        /// block or footer to parse. This is a read-only recovery path for older/third-party notecards.
+        /// </summary>
+        private static bool TryDecodeFallbackText(ReadOnlySpan<byte> asset, out string text)
+        {
+            text = string.Empty;
+            if (asset.StartsWith("﻿"u8))
+            {
+                asset = asset[3..];
+            }
+
+            var position = 0;
+            var firstLine = true;
+            var textLength = -1;
+            var textStart = -1;
+            var looseLength = -1;
+            var looseStart = -1;
+            while (position < asset.Length)
+            {
+                var relativeEnd = asset[position..].IndexOf((byte)'\n');
+                if (relativeEnd < 0)
+                {
+                    break;
+                }
+
+                var lineEnd = position + relativeEnd;
+                var line = asset[position..lineEnd];
+                if (line.Length > 0 && line[^1] == (byte)'\r')
+                {
+                    line = line[..^1];
+                }
+
+                var trimmed = TrimStart(line);
+                if (firstLine)
+                {
+                    firstLine = false;
+                    if (trimmed.StartsWith("Linden text version "u8) == false)
+                    {
+                        return false;
+                    }
+                }
+
+                var prefix = "Text length "u8;
+                if (trimmed.StartsWith(prefix)
+                    && Utf8Parser.TryParse(trimmed[prefix.Length..], out int length, out var consumed)
+                    && consumed == trimmed.Length - prefix.Length
+                    && length is >= 0 and <= MaximumTextBytes)
+                {
+                    var candidateStart = lineEnd + 1;
+                    if (asset.Length - candidateStart >= length)
+                    {
+                        if (looseStart < 0)
+                        {
+                            looseLength = length;
+                            looseStart = candidateStart;
+                        }
+
+                        // A real Text length line is followed by its exact payload and then the
+                        // notecard footer. Requiring that shape prevents a line inside the body
+                        // (or inside an embedded item's description) from hijacking recovery.
+                        if (IsNotecardFooter(asset[(candidateStart + length)..]))
+                        {
+                            textLength = length;
+                            textStart = candidateStart;
+                            break;
+                        }
+                    }
+                }
+
+                position = lineEnd + 1;
+            }
+
+            if (textLength < 0 && looseStart >= 0)
+            {
+                textLength = looseLength;
+                textStart = looseStart;
+            }
+
+            if (textLength < 0 || textStart < 0 || asset.Length - textStart < textLength)
+            {
+                return false;
+            }
+
+            var content = asset.Slice(textStart, textLength);
+            if (content.Contains((byte)0))
+            {
+                return false;
+            }
+
+            try
+            {
+                text = s_utf8.GetString(content);
+                return true;
+            }
+            catch (DecoderFallbackException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when the bytes after a candidate text payload are only the notecard's closing brace,
+        /// trailing whitespace, or null padding. The asset may also end immediately after the text.
+        /// </summary>
+        private static bool IsNotecardFooter(ReadOnlySpan<byte> footer)
+        {
+            var index = 0;
+            while (index < footer.Length && IsFooterPadding(footer[index]))
+            {
+                index++;
+            }
+
+            if (index == footer.Length)
+            {
+                return true;
+            }
+
+            if (footer[index] != (byte)'}')
+            {
+                return false;
+            }
+
+            for (index++; index < footer.Length; index++)
+            {
+                if (footer[index] != (byte)'}' && IsFooterPadding(footer[index]) == false)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsFooterPadding(byte value)
+        {
+            return value is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or 0;
         }
 
         private static NotecardEmbeddedItem ReadEmbeddedItem(ref ReadOnlySpan<byte> asset)

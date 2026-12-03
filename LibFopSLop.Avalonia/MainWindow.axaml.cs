@@ -5,8 +5,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -17,6 +19,8 @@ namespace LibFopSLop.Avalonia;
 
 public partial class MainWindow : Window
 {
+    private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
+    private static readonly Cursor TextCursor = new(StandardCursorType.Ibeam);
     private readonly HashSet<ConversationViewModel> _hookedConversations = [];
     private readonly Queue<Func<Task>> _interactionQueue = new();
     private MainViewModel? _viewModel;
@@ -30,7 +34,17 @@ public partial class MainWindow : Window
     private SearchWindow? _searchWindow;
     private UploadWindow? _uploadWindow;
     private MutesWindow? _mutesWindow;
+    private ViewerPanelsWindow? _viewerPanelsWindow;
+    private readonly List<ChatTranscriptSpan> _transcriptSpans = [];
+    private ConversationViewModel? _renderedConversation;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
+
+    private sealed record ChatTranscriptSpan(
+        int Start,
+        int End,
+        int SenderStart,
+        int SenderEnd,
+        ChatMessage Message);
 
     public MainWindow()
     {
@@ -92,6 +106,8 @@ public partial class MainWindow : Window
             HookConversation(conversation);
         }
 
+        RenderTranscript(viewModel.SelectedConversation);
+
         // A maximized window can persist a width larger than the current working area. Clamp the
         // restored size and centre it so the nearby column never starts off-screen.
         var screen = Screens.Primary;
@@ -144,8 +160,11 @@ public partial class MainWindow : Window
 
     private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (sender is ConversationViewModel conversation)
+        var conversation = _viewModel?.Conversations.FirstOrDefault(candidate =>
+            ReferenceEquals(candidate.DisplayMessages, sender));
+        if (conversation is not null && ReferenceEquals(conversation, _viewModel?.SelectedConversation))
         {
+            RenderTranscript(conversation);
             ScrollConversationToEnd(conversation);
         }
     }
@@ -157,28 +176,20 @@ public partial class MainWindow : Window
 
     private void ScrollConversationToEnd(ConversationViewModel conversation)
     {
-        if (_viewModel is not { } viewModel || !viewModel.Settings.AutoScrollTranscript || conversation.DisplayMessages.Count == 0)
+        if (_viewModel is not { } viewModel
+            || !viewModel.Settings.AutoScrollTranscript
+            || !ReferenceEquals(conversation, viewModel.SelectedConversation)
+            || ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd)
         {
             return;
         }
 
         void ScrollNow()
         {
-            var list = this.GetVisualDescendants()
-                .OfType<ListBox>()
-                .FirstOrDefault(candidate => ReferenceEquals(candidate.DataContext, conversation));
-            if (list is null || conversation.DisplayMessages.Count == 0)
-            {
-                return;
-            }
-
-            list.ScrollIntoView(conversation.DisplayMessages[^1]);
-            var scrollViewer = list.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
-            scrollViewer?.ScrollToEnd();
+            TranscriptScroller.ScrollToEnd();
         }
 
         Dispatcher.UIThread.Post(ScrollNow, DispatcherPriority.Background);
-        // The first post can run before the tab's item container is realized; retry once after layout.
         DispatcherTimer.RunOnce(ScrollNow, TimeSpan.FromMilliseconds(150));
     }
 
@@ -187,6 +198,7 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(MainViewModel.SelectedConversation)
             && _viewModel?.SelectedConversation is { } conversation)
         {
+            RenderTranscript(conversation);
             ScrollConversationToEnd(conversation);
         }
 
@@ -221,34 +233,168 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
-    private void OnChatSenderClick(object? sender, RoutedEventArgs e)
+    private void RenderTranscript(ConversationViewModel? conversation)
     {
-        if (_viewModel is not null
-            && sender is Button { DataContext: ChatMessage message }
-            && message.IsSenderInteractive)
+        var preserveSelection = ReferenceEquals(_renderedConversation, conversation);
+        var previousStart = preserveSelection ? ChatTranscript.SelectionStart : 0;
+        var previousEnd = preserveSelection ? ChatTranscript.SelectionEnd : 0;
+        _renderedConversation = conversation;
+        _transcriptSpans.Clear();
+
+        var transcript = new System.Text.StringBuilder();
+        void AddText(string text)
         {
-            _viewModel.RequestResidentProfile(message.ProfileAgentId, message.SenderLabel);
-            e.Handled = true;
+            transcript.Append(text);
+        }
+
+        if (conversation is not null)
+        {
+            var first = true;
+            foreach (var message in conversation.DisplayMessages)
+            {
+                if (!first)
+                {
+                    AddText("\n\n");
+                }
+
+                first = false;
+                var messageStart = transcript.Length;
+                AddText(message.TimestampText);
+                AddText(message.ContextPrefix);
+                var senderStart = transcript.Length;
+                AddText(message.SenderLabel);
+                var senderEnd = transcript.Length;
+                AddText($"{message.SenderSuffix} ");
+                AddText(message.MessageText);
+                _transcriptSpans.Add(new ChatTranscriptSpan(messageStart, transcript.Length, senderStart, senderEnd, message));
+            }
+        }
+
+        ChatTranscript.Text = transcript.ToString();
+        if (preserveSelection && previousStart != previousEnd)
+        {
+            var maximum = _transcriptSpans.Count == 0 ? 0 : _transcriptSpans[^1].End;
+            ChatTranscript.SelectionStart = Math.Clamp(previousStart, 0, maximum);
+            ChatTranscript.SelectionEnd = Math.Clamp(previousEnd, 0, maximum);
         }
     }
 
-    private void OnChatSenderContextRequested(object? sender, ContextRequestedEventArgs e)
+    private void OnChatTranscriptTapped(object? sender, TappedEventArgs e)
     {
         if (_viewModel is null
-            || sender is not Control { DataContext: ChatMessage message } control
-            || !message.IsSenderInteractive)
+            || ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd
+            || !TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index))
         {
             return;
         }
 
-        var menu = BuildChatSenderMenu(message);
-        menu.Open(control);
+        var span = FindTranscriptSpan(index);
+        if (span is { Message.IsSenderInteractive: true }
+            && index >= span.SenderStart
+            && index < span.SenderEnd)
+        {
+            _viewModel.RequestResidentProfile(span.Message.ProfileAgentId, span.Message.SenderLabel);
+            e.Handled = true;
+        }
+    }
+
+    private void OnChatTranscriptPointerMoved(object? sender, PointerEventArgs e)
+    {
+        var overSender = TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index)
+            && FindTranscriptSpan(index) is { Message.IsSenderInteractive: true } span
+            && index >= span.SenderStart
+            && index < span.SenderEnd;
+        ChatTranscript.Cursor = overSender ? HandCursor : TextCursor;
+    }
+
+    private void OnChatTranscriptContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (_viewModel?.SelectedConversation is not { } conversation)
+        {
+            return;
+        }
+
+        ChatMessage? message = null;
+        if (e.TryGetPosition(ChatTranscript, out var point)
+            && TryGetTranscriptIndex(point, out var pointerIndex))
+        {
+            message = FindTranscriptSpan(pointerIndex)?.Message;
+        }
+
+        if (message is null && ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd)
+        {
+            message = FindTranscriptSpan(ChatTranscript.SelectionStart)?.Message;
+        }
+
+        message ??= conversation.DisplayMessages.LastOrDefault();
+        var menu = BuildTranscriptMenu(message);
+        menu.Open(ChatTranscript);
         e.Handled = true;
     }
 
-    private ContextMenu BuildChatSenderMenu(ChatMessage message)
+    private ContextMenu BuildTranscriptMenu(ChatMessage? message)
     {
         var menu = new ContextMenu();
+        var copy = new MenuItem
+        {
+            Header = "Copy",
+            IsEnabled = ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd,
+        };
+        copy.Click += (_, _) => ChatTranscript.Copy();
+        menu.Items.Add(copy);
+        var selectAll = new MenuItem { Header = "Select all" };
+        selectAll.Click += (_, _) => ChatTranscript.SelectAll();
+        menu.Items.Add(selectAll);
+
+        if (message is { IsSenderInteractive: true })
+        {
+            menu.Items.Add(new Separator());
+            AddChatSenderActions(menu, message);
+        }
+
+        AddChatParticipantsMenu(menu);
+        return menu;
+    }
+
+    private void AddChatParticipantsMenu(ContextMenu menu)
+    {
+        if (_viewModel?.SelectedConversation is not { } conversation)
+        {
+            return;
+        }
+
+        var participants = conversation.DisplayMessages
+            .Where(message => message.IsSenderInteractive)
+            .GroupBy(message => message.ProfileAgentId)
+            .Select(group => group.First())
+            .Take(50)
+            .ToArray();
+        if (participants.Length == 0)
+        {
+            return;
+        }
+
+        var people = new MenuItem { Header = "People in this chat" };
+        foreach (var participant in participants)
+        {
+            var item = new MenuItem
+            {
+                Header = participant.SenderKind == ChatSenderKind.Object
+                    ? $"{participant.SenderLabel} (object owner)"
+                    : participant.SenderLabel,
+            };
+            item.Click += (_, _) => _viewModel.RequestResidentProfile(
+                participant.ProfileAgentId,
+                participant.SenderLabel);
+            people.Items.Add(item);
+        }
+
+        menu.Items.Add(new Separator());
+        menu.Items.Add(people);
+    }
+
+    private void AddChatSenderActions(ContextMenu menu, ChatMessage message)
+    {
         var agentId = message.ProfileAgentId;
         var name = message.SenderLabel;
         var isObject = message.SenderKind == ChatSenderKind.Object;
@@ -295,7 +441,54 @@ public partial class MainWindow : Window
             () => CopyToClipboard(
                 $"secondlife:///app/agent/{agentId}/mention",
                 "Mention URI copied to the clipboard.")));
-        return menu;
+    }
+
+    private ChatTranscriptSpan? FindTranscriptSpan(int index)
+    {
+        foreach (var span in _transcriptSpans)
+        {
+            if (index >= span.Start && index <= span.End)
+            {
+                return span;
+            }
+        }
+
+        return null;
+    }
+
+    private bool TryGetTranscriptIndex(Point point, out int index)
+    {
+        index = 0;
+        var layout = ChatTranscript.TextLayout;
+        if (layout is null || layout.TextLines.Count == 0)
+        {
+            return false;
+        }
+
+        var relative = new Point(
+            point.X - ChatTranscript.Padding.Left,
+            point.Y - ChatTranscript.Padding.Top);
+        var y = 0.0;
+        TextLine? line = null;
+        foreach (var candidate in layout.TextLines)
+        {
+            line = candidate;
+            if (relative.Y < y + candidate.Height)
+            {
+                break;
+            }
+
+            y += candidate.Height;
+        }
+
+        if (line is null)
+        {
+            return false;
+        }
+
+        var hit = line.GetCharacterHitFromDistance(relative.X);
+        index = (int)line.Start + hit.FirstCharacterIndex;
+        return true;
     }
 
     private static MenuItem CreateMenuItem(string header, Action action)
@@ -436,6 +629,42 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnTranscriptFindClearClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.SelectedConversation is { } conversation)
+        {
+            conversation.FilterText = string.Empty;
+            TranscriptFindBox.Focus();
+        }
+    }
+
+    private void OnFriendsClick(object? sender, RoutedEventArgs e) => ShowViewerPanels(0);
+
+    private void OnGroupsClick(object? sender, RoutedEventArgs e) => ShowViewerPanels(1);
+
+    private void OnWorldClick(object? sender, RoutedEventArgs e) => ShowViewerPanels(2);
+
+    private void ShowViewerPanels(int tab)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_viewerPanelsWindow is null)
+        {
+            _viewerPanelsWindow = new ViewerPanelsWindow(_viewModel);
+            _viewerPanelsWindow.Closed += (_, _) => _viewerPanelsWindow = null;
+            _viewerPanelsWindow.Show(this);
+        }
+        else
+        {
+            _viewerPanelsWindow.Activate();
+        }
+
+        _viewerPanelsWindow.SelectTab(tab);
+    }
+
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter || e.KeyModifiers.HasFlag(KeyModifiers.Shift))
@@ -458,6 +687,23 @@ public partial class MainWindow : Window
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(false);
+        _viewModel?.ReleaseMovementHolds();
+    }
+
+    private void OnMovementHoldStarted(object? sender, EventArgs e)
+    {
+        if (sender is HoldButton { Movement: var movement })
+        {
+            _viewModel?.BeginMovementHold(movement);
+        }
+    }
+
+    private void OnMovementHoldEnded(object? sender, EventArgs e)
+    {
+        if (sender is HoldButton { Movement: var movement })
+        {
+            _viewModel?.EndMovementHold(movement);
+        }
     }
 
     private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)

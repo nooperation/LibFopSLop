@@ -8,6 +8,8 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed partial class MainViewModel
     {
         private readonly SemaphoreSlim _movementGate = new(1, 1);
+        private readonly SemaphoreSlim _heldMovementGate = new(1, 1);
+        private MovementControls _heldMovementControls;
         private bool _isFlying;
         private bool _isRunning;
         private bool _isSeated;
@@ -142,6 +144,108 @@ namespace LibFopSLop.Avalonia.ViewModels
                 () => PulseMovementAsync(controls, direction),
                 () => IsConnected,
                 ReportError);
+        }
+
+        /// <summary>Adds a held movement control; movement continues until the matching release.</summary>
+        public void BeginMovementHold(MovementControls controls)
+        {
+            _ = SetMovementHoldAsync(controls, pressed: true);
+        }
+
+        /// <summary>Removes one held movement control and stops when no controls remain.</summary>
+        public void EndMovementHold(MovementControls controls)
+        {
+            _ = SetMovementHoldAsync(controls, pressed: false);
+        }
+
+        /// <summary>Releases every held movement control, used when the window loses focus or closes.</summary>
+        public void ReleaseMovementHolds()
+        {
+            _ = SetMovementHoldAsync(MovementControls.None, pressed: false, releaseAll: true);
+        }
+
+        private async Task SetMovementHoldAsync(MovementControls controls, bool pressed, bool releaseAll = false)
+        {
+            await _heldMovementGate.WaitAsync().ConfigureAwait(true);
+            try
+            {
+                if (releaseAll)
+                {
+                    _heldMovementControls = MovementControls.None;
+                }
+                else if (pressed)
+                {
+                    _heldMovementControls |= controls;
+                }
+                else
+                {
+                    _heldMovementControls &= ~controls;
+                }
+
+                var client = _session.Client;
+                if (client is null)
+                {
+                    return;
+                }
+
+                if (_heldMovementControls == MovementControls.None)
+                {
+                    await client.Movement.StopAsync(_sessionLifetime.Token).ConfigureAwait(true);
+                    MovementStatus = "Movement stopped.";
+                }
+                else
+                {
+                    await client.Movement.SetInputAsync(_heldMovementControls, _sessionLifetime.Token).ConfigureAwait(true);
+                    MovementStatus = $"Holding {DescribeMovementControls(_heldMovementControls)}.";
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+            finally
+            {
+                _heldMovementGate.Release();
+            }
+        }
+
+        private static string DescribeMovementControls(MovementControls controls)
+        {
+            var parts = new List<string>(4);
+            if ((controls & MovementControls.Forward) != 0)
+            {
+                parts.Add("forward");
+            }
+
+            if ((controls & MovementControls.Backward) != 0)
+            {
+                parts.Add("backward");
+            }
+
+            if ((controls & MovementControls.StrafeLeft) != 0)
+            {
+                parts.Add("left");
+            }
+
+            if ((controls & MovementControls.StrafeRight) != 0)
+            {
+                parts.Add("right");
+            }
+
+            if ((controls & MovementControls.TurnLeft) != 0)
+            {
+                parts.Add("turning left");
+            }
+
+            if ((controls & MovementControls.TurnRight) != 0)
+            {
+                parts.Add("turning right");
+            }
+
+            return parts.Count == 0 ? "movement" : string.Join(" and ", parts);
         }
 
         private async Task PulseMovementAsync(MovementControls controls, string direction)

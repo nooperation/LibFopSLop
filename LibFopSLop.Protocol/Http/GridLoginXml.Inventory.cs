@@ -6,7 +6,7 @@ namespace LibFopSLop.Protocol.Http
     internal static partial class GridLoginXml
     {
         private static readonly string[] s_loginOptions = ["login-flags", "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-skel-lib",
-            "inventory-lib-owner", "gestures", "event_categories", "event_notifications", "classified_categories"];
+            "inventory-lib-owner", "gestures", "event_categories", "event_notifications", "classified_categories", "buddy-list"];
 
         /// <summary>Reads the active gesture rows; the viewer ignores null item or asset ids (llstartup.cpp:2368-2379).</summary>
         private static IReadOnlyList<LoginGesture>? ReadGestures(Dictionary<string, XElement> fields)
@@ -30,6 +30,31 @@ namespace LibFopSLop.Protocol.Http
                 {
                     rows.Add(new LoginGesture(itemId, assetId));
                 }
+            }
+
+            return rows.AsReadOnly();
+        }
+
+        /// <summary>Reads the login buddy-list rows that seed LLAvatarTracker (llstartup.cpp:2122-2152).</summary>
+        private static IReadOnlyList<LoginBuddy>? ReadBuddyList(Dictionary<string, XElement> fields)
+        {
+            if (fields.TryGetValue("buddy-list", out var value) == false)
+            {
+                return null;
+            }
+
+            var rows = new List<LoginBuddy>();
+            foreach (var entry in ReadArray(value))
+            {
+                var row = ReadStruct(entry);
+                if (Guid.TryParseExact(OptionalScalar(row, "buddy_id"), "D", out var agentId) == false || agentId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                _ = uint.TryParse(OptionalScalar(row, "buddy_rights_has"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rightsHas);
+                _ = uint.TryParse(OptionalScalar(row, "buddy_rights_given"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rightsGiven);
+                rows.Add(new LoginBuddy(agentId, rightsHas, rightsGiven));
             }
 
             return rows.AsReadOnly();

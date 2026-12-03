@@ -93,6 +93,7 @@ namespace LibFopSLop.Protocol.Http
                 EventCategories = ReadEventCategories(fields),
                 EventNotifications = ReadEventNotifications(fields),
                 ClassifiedCategories = ReadClassifiedCategories(fields),
+                Buddies = ReadBuddyList(fields),
                 AgentAccessMax = fields.ContainsKey("agent_access_max") ? RequireScalar(fields, "agent_access_max", "string") : string.Empty,
                 AgentRegionAccess = fields.ContainsKey("agent_region_access") ? RequireScalar(fields, "agent_region_access", "string") : string.Empty,
             };
