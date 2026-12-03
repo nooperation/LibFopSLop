@@ -276,7 +276,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         membership.GroupPowers,
                         membership.Contribution,
                         membership.AcceptNotices,
-                        membership.GroupId == active);
+                        membership.GroupId == active,
+                        membership.InsigniaId);
                     _groupMap.Add(membership.GroupId, group);
                     Groups.Add(group);
                 }
@@ -286,7 +287,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         membership.Name,
                         membership.GroupPowers,
                         membership.Contribution,
-                        membership.AcceptNotices);
+                        membership.AcceptNotices,
+                        membership.InsigniaId);
                     group.IsActive = membership.GroupId == active;
                 }
             }
@@ -1027,7 +1029,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     membership.GroupPowers,
                     membership.Contribution,
                     membership.AcceptNotices,
-                    membership.GroupId == _activeGroupId);
+                    membership.GroupId == _activeGroupId,
+                    membership.InsigniaId);
                 _groupMap.Add(membership.GroupId, group);
                 Groups.Add(group);
                 SortGroups();
@@ -1047,7 +1050,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     membership.Name,
                     membership.GroupPowers,
                     membership.Contribution,
-                    membership.AcceptNotices);
+                    membership.AcceptNotices,
+                    membership.InsigniaId);
                 if (_groupRosterSynced == false)
                 {
                     ExtendGroupRosterSyncQuietPeriod();

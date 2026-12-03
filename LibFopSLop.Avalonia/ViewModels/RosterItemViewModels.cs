@@ -1,6 +1,8 @@
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -178,6 +180,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _contribution;
         private bool _acceptNotices;
         private bool _isActive;
+        private Guid _insigniaId;
+        private Bitmap? _insignia;
+        private bool _isInsigniaLoading;
 
         public GroupViewModel(
             MainViewModel owner,
@@ -186,7 +191,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             ulong powers,
             int contribution,
             bool acceptNotices,
-            bool isActive)
+            bool isActive,
+            Guid insigniaId = default)
         {
             _owner = owner;
             GroupId = groupId;
@@ -195,11 +201,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             _contribution = contribution;
             _acceptNotices = acceptNotices;
             _isActive = isActive;
+            _insigniaId = insigniaId;
             OpenChatCommand = new AsyncRelayCommand(() => _owner.OpenGroupChatAsync(this));
             InfoCommand = new RelayCommand(() => _owner.RequestGroupInfo(GroupId, Name));
             NoticesCommand = new RelayCommand(() => _owner.RequestGroupNotices(GroupId, Name));
             ActivateCommand = new AsyncRelayCommand(() => _owner.ActivateGroupAsync(this), () => !IsActive);
             LeaveCommand = new AsyncRelayCommand(() => _owner.LeaveGroupAsync(this));
+            VoiceCallCommand = new RelayCommand(StartVoiceCall);
+            _ = LoadInsigniaAsync();
         }
 
         public Guid GroupId { get; }
@@ -249,6 +258,29 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _acceptNotices, value);
         }
 
+        public Guid InsigniaId
+        {
+            get => _insigniaId;
+            private set => SetProperty(ref _insigniaId, value);
+        }
+
+        public Bitmap? Insignia
+        {
+            get => _insignia;
+            private set
+            {
+                if (SetProperty(ref _insignia, value))
+                {
+                    OnPropertyChanged(nameof(HasInsignia));
+                }
+            }
+        }
+
+        public bool HasInsignia => Insignia is not null;
+        public string InsigniaAlt => $"Group picture of {Name}";
+        public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : Name.Trim()[..1].ToUpperInvariant();
+        public string CopySlurlText => $"secondlife:///app/group/{GroupId:D}/about";
+
         public string DisplayName => IsActive ? $"{Name} (active)" : Name;
         public string AccessibleName => IsActive ? $"{Name}, active group" : $"{Name}, not active";
 
@@ -257,13 +289,51 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand NoticesCommand { get; }
         public AsyncRelayCommand ActivateCommand { get; }
         public AsyncRelayCommand LeaveCommand { get; }
+        public RelayCommand VoiceCallCommand { get; }
 
-        public void UpdateMembership(string name, ulong powers, int contribution, bool acceptNotices)
+        public void UpdateMembership(string name, ulong powers, int contribution, bool acceptNotices, Guid insigniaId = default)
         {
             Name = name;
             Powers = powers;
             Contribution = contribution;
             AcceptNotices = acceptNotices;
+            if (insigniaId != Guid.Empty && insigniaId != InsigniaId)
+            {
+                InsigniaId = insigniaId;
+                Insignia = null;
+                _ = LoadInsigniaAsync();
+            }
+        }
+
+        private async Task LoadInsigniaAsync()
+        {
+            if (InsigniaId == Guid.Empty || _isInsigniaLoading || _owner.Client is not { } client)
+            {
+                return;
+            }
+
+            _isInsigniaLoading = true;
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                Insignia = await _owner.Textures.GetTextureAsync(client, InsigniaId, timeout.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // A group picture is decorative; the name and actions remain available.
+            }
+            finally
+            {
+                _isInsigniaLoading = false;
+            }
+        }
+
+        private void StartVoiceCall()
+        {
+            _owner.Announcer.Announce(
+                $"Group voice calls are not available in this viewer yet. {Name} can still use group chat.",
+                AnnouncementPriority.Polite);
         }
     }
 

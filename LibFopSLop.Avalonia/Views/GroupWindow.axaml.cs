@@ -1,5 +1,10 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -39,6 +44,109 @@ namespace LibFopSLop.Avalonia.Views
             if (index >= 0 && index < Tabs.Items.Count)
             {
                 Tabs.SelectedIndex = index;
+            }
+        }
+
+        private void OnTabSelectionChanged(object? sender, SelectionChangedEventArgs e)
+        {
+            if (_viewModel is null || ReferenceEquals(e.Source, Tabs) == false)
+            {
+                return;
+            }
+
+            if (Tabs.SelectedIndex == 3 && _viewModel.LoadAccountCommand.CanExecute(null))
+            {
+                _viewModel.LoadAccountCommand.Execute(null);
+            }
+            else if (Tabs.SelectedIndex == 4 && _viewModel.LoadExperiencesCommand.CanExecute(null))
+            {
+                _viewModel.LoadExperiencesCommand.Execute(null);
+            }
+        }
+
+        private void OnOwnerClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is null || _viewModel.OwnerId == Guid.Empty)
+            {
+                return;
+            }
+
+            _viewModel.Owner.RequestResidentProfile(_viewModel.OwnerId, _viewModel.OwnerName);
+        }
+
+        private void OnMemberContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            var member = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as GroupMemberRow
+                ?? _viewModel.SelectedMember;
+            if (member is null)
+            {
+                return;
+            }
+
+            _viewModel.SelectedMember = member;
+            var owner = _viewModel.Owner;
+            var menu = new ContextMenu();
+            menu.Items.Add(CreateMenuItem("View profile", () => owner.RequestResidentProfile(member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("Send IM", () => owner.OpenDirectMessage(member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("Add friend", () => _ = owner.OfferFriendshipAsync(member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = owner.OfferTeleportToAsync(member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("Pay", () => owner.RequestPayAsync(member.AgentId, member.Name)));
+            menu.Items.Add(new Separator());
+            menu.Items.Add(CreateMenuItem("Eject from group", _viewModel.EjectMemberCommand));
+            menu.Items.Add(CreateMenuItem("Ban from group", _viewModel.BanMemberCommand));
+            menu.Items.Add(CreateMenuItem("Remove group ban", _viewModel.UnbanMemberCommand));
+            menu.Items.Add(new Separator());
+            menu.Items.Add(CreateMenuItem("Copy name", () => CopyToClipboard(member.Name, "Name copied to the clipboard.")));
+            menu.Items.Add(CreateMenuItem("Copy UUID", () => CopyToClipboard(member.AgentId.ToString("D"), "Member UUID copied to the clipboard.")));
+            menu.Open(MembersList);
+            e.Handled = true;
+        }
+
+        private static MenuItem CreateMenuItem(string header, System.Windows.Input.ICommand command)
+        {
+            return new MenuItem
+            {
+                Header = header,
+                Command = command,
+                IsEnabled = command.CanExecute(null),
+            };
+        }
+
+        private static MenuItem CreateMenuItem(string header, Action action)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => action();
+            return item;
+        }
+
+        private void CopyToClipboard(string text, string message)
+        {
+            _ = CopyToClipboardAsync(text, message);
+        }
+
+        private async Task CopyToClipboardAsync(string text, string message)
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await clipboard.SetTextAsync(text);
+                _viewModel?.Owner.Announcer.Announce(message, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                _viewModel?.Owner.Announcer.Announce(
+                    $"Could not copy the text: {exception.Message}",
+                    AnnouncementPriority.Assertive);
             }
         }
 

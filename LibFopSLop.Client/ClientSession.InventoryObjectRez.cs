@@ -44,7 +44,10 @@ namespace LibFopSLop.Client
                     throw new ObjectException("CoalescedInventoryObjectRezUnsupported");
                 }
                 var item = ToWireInventoryItem(details, "InventoryObjectRez");
-                var world = await Objects.RezInventoryWithinMutationAsync(item, placement, removeItem, ct).ConfigureAwait(false);
+                var creatorFallback = details.CreatorId is null || details.CreatorId == Guid.Empty;
+                var world = await Objects
+                    .RezInventoryWithinMutationAsync(item, placement, removeItem, ct, verifyCreator: creatorFallback == false)
+                    .ConfigureAwait(false);
                 if (removeItem == false)
                 {
                     var retained = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, ct).ConfigureAwait(false);

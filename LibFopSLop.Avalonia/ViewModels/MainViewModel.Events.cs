@@ -351,7 +351,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddSystemMessage(reason, ChatMessageKind.Error);
             Announcer.Announce(reason, AnnouncementPriority.Assertive);
             await _session.TeardownAsync().ConfigureAwait(true);
-            EndSessionState(reason);
+            EndSessionState(reason, preserveChat: true);
+            DisconnectedNoticeRequested?.Invoke(this, reason);
         }
 
         private void HandleSystemMessage(string text, string sender, InstantDialog dialog)
@@ -457,6 +458,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             ParcelName = string.IsNullOrWhiteSpace(parcel.Parcel.Name) ? "Unnamed parcel" : parcel.Parcel.Name;
             ParcelSummary = $"{parcel.Parcel.Area:N0} m²";
+            CurrentParcel = parcel.Parcel;
+            OnPropertyChanged(nameof(ParcelMusicText));
         }
 
         private void HandleHomeLocationUpdated(HomeLocationUpdatedEvent home)

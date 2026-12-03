@@ -4,10 +4,10 @@
         x:Class="LibFopSLop.Avalonia.Views.GroupWindow"
         x:DataType="vm:GroupWindowViewModel"
         Title="{Binding WindowTitle}"
-        Width="760"
-        Height="700"
-        MinWidth="560"
-        MinHeight="440"
+        Width="820"
+        Height="740"
+        MinWidth="620"
+        MinHeight="480"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Group information">
@@ -34,9 +34,15 @@
           <TextBlock Text="{Binding RoleCount}" Classes="muted" />
           <TextBlock Text="{Binding Balance}" Classes="muted" />
         </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Owner:" Classes="muted" VerticalAlignment="Center" />
+          <Button Classes="compact" Content="{Binding OwnerName}" Click="OnOwnerClick"
+                  AutomationProperties.Name="{Binding OwnerName, StringFormat='Open group owner {0}'}"
+                  AutomationProperties.HelpText="Opens the owner's profile." />
+        </StackPanel>
+        <TextBlock Text="{Binding FounderText}" Classes="muted" />
         <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
-        <TextBlock Text="{Binding Status}" Classes="muted"
-                   AutomationProperties.LiveSetting="Polite" />
+        <TextBlock Text="{Binding Status}" Classes="muted" AutomationProperties.LiveSetting="Polite" />
         <ProgressBar IsIndeterminate="True"
                      IsVisible="{Binding IsBusy}"
                      Height="6"
@@ -56,48 +62,119 @@
       <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
     </StackPanel>
 
-    <TabControl x:Name="Tabs" AutomationProperties.Name="Group sections">
-      <TabItem Header="Info" AutomationProperties.Name="Group information tab">
+    <TabControl x:Name="Tabs" SelectionChanged="OnTabSelectionChanged" AutomationProperties.Name="Group sections">
+      <TabItem Header="General" AutomationProperties.Name="Group general tab">
         <ScrollViewer>
           <StackPanel Margin="10" Spacing="10">
             <TextBlock Text="Membership" FontWeight="SemiBold" />
             <TextBlock Text="{Binding Membership}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding MyRoleText}" TextWrapping="Wrap" />
             <TextBlock Text="{Binding Enrollment}" TextWrapping="Wrap" />
-            <TextBlock Text="Charter" FontWeight="SemiBold" />
+            <TextBlock Text="Description" FontWeight="SemiBold" Margin="0,6,0,0" />
             <TextBox Text="{Binding Charter}"
                      IsReadOnly="True"
                      AcceptsReturn="True"
                      TextWrapping="Wrap"
-                     MinHeight="180"
-                     AutomationProperties.Name="Group charter" />
+                     MinHeight="150"
+                     AutomationProperties.Name="Group description" />
+            <Expander Header="My group settings"
+                      IsExpanded="False"
+                      AutomationProperties.Name="My group settings section">
+              <StackPanel Spacing="6" Margin="0,8,0,0">
+                <CheckBox Content="Receive group notices"
+                          IsChecked="{Binding AcceptNotices, Mode=TwoWay}"
+                          AutomationProperties.Name="Receive group notices" />
+                <CheckBox Content="Show this group in my profile"
+                          IsChecked="{Binding ListInProfile, Mode=TwoWay}"
+                          AutomationProperties.Name="Show group in my profile" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Weekly land contribution (m²)" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding ContributionText, Mode=TwoWay}" Width="100"
+                           AutomationProperties.Name="Weekly group land contribution" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button Content="Save my settings" Command="{Binding SaveSettingsCommand}"
+                          AutomationProperties.HelpText="Saves notice, profile visibility, and contribution settings." />
+                  <TextBlock Text="{Binding SettingsStatus}" Classes="muted" VerticalAlignment="Center"
+                             AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+              </StackPanel>
+            </Expander>
             <Button Content="Refresh group information" Command="{Binding RefreshCommand}" HorizontalAlignment="Left" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Members" AutomationProperties.Name="Group members tab">
-        <DockPanel Margin="8">
-          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
-            <Button Content="Load members" Command="{Binding LoadMembersCommand}"
-                    AutomationProperties.HelpText="Loads up to the first 500 group members." />
-          </StackPanel>
-          <ListBox ItemsSource="{Binding Members}" Classes="roster"
-                   AutomationProperties.Name="Group members">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:GroupMemberRow">
-                <StackPanel Spacing="1">
-                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
-                             AutomationProperties.Name="{Binding AccessibleName}" />
-                  <TextBlock Text="{Binding Title}" Classes="muted" FontSize="12" />
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
+      <TabItem Header="Members &amp; Roles" AutomationProperties.Name="Group members and roles tab">
+        <Grid Margin="8" ColumnDefinitions="3*,2*" ColumnSpacing="10" RowDefinitions="*">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
+              <Button Content="Load members" Command="{Binding LoadMembersCommand}"
+                      AutomationProperties.HelpText="Loads up to the first 500 group members." />
+              <TextBlock Text="{Binding MembersStatus}" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" />
+            </StackPanel>
+            <ListBox x:Name="MembersList"
+                     ItemsSource="{Binding Members}"
+                     SelectedItem="{Binding SelectedMember, Mode=TwoWay}"
+                     Classes="roster"
+                     ContextRequested="OnMemberContextRequested"
+                     AutomationProperties.Name="Group members"
+                     AutomationProperties.HelpText="Right-click a member, or press Shift+F10, for profile, instant message, friend, teleport, pay, and moderation actions.">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:GroupMemberRow">
+                  <StackPanel Spacing="1">
+                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                               AutomationProperties.Name="{Binding AccessibleName}" />
+                    <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
+                    <TextBlock Text="{Binding Title}" Classes="muted" FontSize="12" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+
+          <DockPanel Grid.Column="1">
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
+              <Button Content="Load roles" Command="{Binding LoadRolesCommand}" />
+              <TextBlock Text="{Binding RolesStatus}" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+              <TextBlock Text="{Binding SelectedRolePowersText}" Classes="muted" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding SelectedMemberPowersText}" Classes="muted" TextWrapping="Wrap" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Classes="compact" Content="Assign role" Command="{Binding AssignRoleCommand}" Margin="0,0,6,6"
+                        AutomationProperties.HelpText="Adds the selected role to the selected member." />
+                <Button Classes="compact" Content="Remove role" Command="{Binding RemoveRoleCommand}" Margin="0,0,6,6"
+                        AutomationProperties.HelpText="Removes the selected role from the selected member." />
+                <Button Classes="compact" Content="Use as my title" Command="{Binding SelectTitleCommand}" Margin="0,0,6,6"
+                        AutomationProperties.HelpText="Selects the selected role's title for your group name." />
+              </WrapPanel>
+              <WrapPanel Orientation="Horizontal">
+                <Button Classes="compact" Content="Eject member" Command="{Binding EjectMemberCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="Ban member" Command="{Binding BanMemberCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="Remove ban" Command="{Binding UnbanMemberCommand}" Margin="0,0,6,6" />
+              </WrapPanel>
+            </StackPanel>
+            <ListBox ItemsSource="{Binding Roles}"
+                     SelectedItem="{Binding SelectedRole, Mode=TwoWay}"
+                     Classes="roster"
+                     AutomationProperties.Name="Group roles">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:GroupRoleRow">
+                  <StackPanel Spacing="1">
+                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                               AutomationProperties.Name="{Binding AccessibleName}" />
+                    <TextBlock Text="{Binding Title}" Classes="muted" FontSize="12" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Grid>
       </TabItem>
 
       <TabItem Header="Notices" AutomationProperties.Name="Group notices tab">
-        <Grid Margin="8" RowDefinitions="Auto,2*,Auto,Auto" >
+        <Grid Margin="8" RowDefinitions="Auto,2*,Auto,Auto">
           <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
             <Button Content="Refresh notices" Command="{Binding RequestNoticesCommand}" />
           </StackPanel>
@@ -115,6 +192,7 @@
                              AutomationProperties.Name="{Binding AccessibleName}" />
                   <TextBlock Text="{Binding Sender}" Classes="muted" FontSize="12" />
                   <TextBlock Text="{Binding SentText}" Classes="muted" FontSize="12" />
+                  <TextBlock Text="{Binding AttachmentText}" Classes="muted" FontSize="12" />
                 </StackPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
@@ -126,8 +204,12 @@
                      IsReadOnly="True"
                      AcceptsReturn="True"
                      TextWrapping="Wrap"
-                     MinHeight="110"
+                     MinHeight="100"
                      AutomationProperties.Name="Notice text" />
+            <TextBlock Text="When a notice has an attachment, opening it sends an inventory offer. Accept the offer to add the attachment to My Inventory."
+                       Classes="muted"
+                       FontSize="12"
+                       TextWrapping="Wrap" />
           </StackPanel>
 
           <Expander Grid.Row="3" Header="Send a group notice (members with notice rights only)"
@@ -147,6 +229,61 @@
                       AutomationProperties.HelpText="Sends the notice to every member of the group. Confirmation is required." />
             </StackPanel>
           </Expander>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="Land &amp; L$" AutomationProperties.Name="Group land and money tab">
+        <Grid Margin="10" RowDefinitions="Auto,3*,Auto,2*">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+            <Button Content="Load group account" Command="{Binding LoadAccountCommand}" />
+            <TextBlock Text="{Binding LandStatus}" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" />
+          </StackPanel>
+          <TextBox Grid.Row="1" Text="{Binding AccountSummaryText}"
+                   IsReadOnly="True"
+                   AcceptsReturn="True"
+                   TextWrapping="Wrap"
+                   MinHeight="160"
+                   AutomationProperties.Name="Group account summary" />
+          <TextBlock Grid.Row="2" Text="Group parcels in this region" FontWeight="SemiBold" Margin="0,10,0,4" />
+          <ListBox Grid.Row="3" ItemsSource="{Binding GroupParcels}" Classes="roster"
+                   AutomationProperties.Name="Group parcels in this region">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:GroupParcelRow">
+                <StackPanel Spacing="1">
+                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                             AutomationProperties.Name="{Binding AccessibleName}" />
+                  <TextBlock Text="{Binding Status}" Classes="muted" FontSize="12" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="Experiences" AutomationProperties.Name="Group experiences tab">
+        <Grid Margin="10" ColumnDefinitions="2*,3*" ColumnSpacing="10" RowDefinitions="Auto,*">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+            <Button Content="Load group experiences" Command="{Binding LoadExperiencesCommand}" />
+          </StackPanel>
+          <ListBox Grid.Row="1"
+                   ItemsSource="{Binding Experiences}"
+                   SelectedItem="{Binding SelectedExperience, Mode=TwoWay}"
+                   Classes="roster"
+                   AutomationProperties.Name="Group experiences">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:GroupExperienceRow">
+                <StackPanel Spacing="1">
+                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                             AutomationProperties.Name="{Binding AccessibleName}" />
+                  <TextBlock Text="{Binding MaturityText}" Classes="muted" FontSize="12" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <Border Grid.Row="1" Grid.Column="1" Classes="panel" Padding="10">
+            <TextBlock Text="{Binding SelectedExperienceSummary}" TextWrapping="Wrap"
+                       AutomationProperties.Name="Experience profile" />
+          </Border>
         </Grid>
       </TabItem>
     </TabControl>

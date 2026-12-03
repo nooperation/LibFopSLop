@@ -36,6 +36,10 @@
       </StackPanel>
       <TextBlock Text="{Binding Status}" Classes="muted"
                  AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding MapDotSummary}" Classes="muted" FontSize="12"
+                 AutomationProperties.AutomationId="MapDotSummary"
+                 AutomationProperties.Name="{Binding MapDotSummary}"
+                 AutomationProperties.LiveSetting="Polite" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />
@@ -43,6 +47,7 @@
 
     <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" Spacing="8">
       <TextBlock Text="{Binding MapSummary}" TextWrapping="Wrap"
+                 AutomationProperties.Name="{Binding MapSummary}"
                  AutomationProperties.LiveSetting="Polite" />
       <WrapPanel Orientation="Horizontal">
         <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0" />

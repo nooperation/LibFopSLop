@@ -1495,15 +1495,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var created = await client.Inventory.CreateFolderAsync(folder.Id, name, _owner.SessionToken).ConfigureAwait(true);
+                var node = InventoryTreeNodeViewModel.Folder(
+                    this,
+                    created.Id,
+                    created.ParentId,
+                    string.IsNullOrWhiteSpace(created.Name) ? name : created.Name,
+                    folder.Source,
+                    created.PreferredType,
+                    folder,
+                    created.Version);
+                folder.AddSubfolder(node);
+                folder.IsExpanded = true;
+                node.IsExpanded = true;
+                SelectedNode = node;
+                ApplyFilter();
                 Status = $"Created folder {name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
-                await LoadFolderAsync(folder).ConfigureAwait(true);
-                var node = folder.Subfolders.FirstOrDefault(child => child.Id == created.Id);
-                if (node is not null)
-                {
-                    node.IsExpanded = true;
-                    SelectedNode = node;
-                }
             }
             catch (Exception exception)
             {
@@ -1539,9 +1546,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var item = kind == EditorKind.Notecard
                     ? await client.Inventory.CreateNotecardAsync(folder.Id, name, cancellationToken: _owner.SessionToken).ConfigureAwait(true)
                     : await client.Inventory.CreateScriptAsync(folder.Id, name, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+                // The folder's cached contents may still match its old version; merge the new item in
+                // before the cache-first reload so the row appears immediately.
+                _owner.InventoryCache.RememberItemInFolder(folder.Id, item, folder.Source);
+                folder.IsExpanded = true;
+                folder.AddItems([item], [], ItemPageSize, reset: false);
+                ApplyWornMarks(folder);
+                ApplyFilter();
                 Status = $"Created {name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
-                await LoadFolderAsync(folder).ConfigureAwait(true);
                 var node = FindItemNode(folder, item.Id);
                 if (node is not null)
                 {

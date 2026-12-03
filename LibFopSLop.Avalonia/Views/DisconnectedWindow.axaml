@@ -1,0 +1,33 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.DisconnectedWindow"
+        Width="470"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="You have been disconnected">
+  <StackPanel Margin="24" Spacing="14">
+    <TextBlock Text="You have been disconnected"
+               FontSize="23"
+               FontWeight="SemiBold"
+               AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="ReasonText"
+               TextWrapping="Wrap"
+               AutomationProperties.Name="Disconnect reason" />
+    <TextBlock Text="You can leave the chat open to read the last messages, or sign in again. Sending and other in-world actions are unavailable until you reconnect."
+               Classes="muted"
+               TextWrapping="Wrap" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Keep chat open"
+              IsDefault="True"
+              MinWidth="130"
+              Click="OnKeepChatClick"
+              AutomationProperties.HelpText="Closes this notice and leaves the transcript visible." />
+      <Button Content="Sign in again"
+              MinWidth="120"
+              Click="OnSignInClick"
+              AutomationProperties.HelpText="Closes the transcript and shows the sign-in form." />
+    </StackPanel>
+  </StackPanel>
+</Window>

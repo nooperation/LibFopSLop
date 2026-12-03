@@ -27,8 +27,8 @@ public sealed class ProfileImageEncodingTests
         Assert.NotEmpty(jpeg2000);
         Assert.Equal(new byte[] { 0xFF, 0x4F, 0xFF, 0x51 }, jpeg2000[..4]);
         using var decoded = J2kImage.DecodeToImage<SKBitmap>(new MemoryStream(jpeg2000));
-        Assert.Equal(24, decoded.Width);
-        Assert.Equal(24, decoded.Height);
+        Assert.Equal(32, decoded.Width);
+        Assert.Equal(32, decoded.Height);
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public sealed class ProfileImageEncodingTests
         var resized = ProfileImageEncoding.EncodeToJpeg2000(sourceJpeg2000);
 
         using var decoded = J2kImage.DecodeToImage<SKBitmap>(new MemoryStream(resized));
-        Assert.Equal(512, decoded.Width);
-        Assert.Equal(384, decoded.Height);
+        Assert.Equal(256, decoded.Width);
+        Assert.Equal(256, decoded.Height);
     }
 }

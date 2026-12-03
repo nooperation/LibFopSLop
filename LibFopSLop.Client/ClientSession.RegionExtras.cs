@@ -189,6 +189,24 @@ namespace LibFopSLop.Client
                 _mapItems.TryRemove(itemType, out _);
             }
         }
+        /// <summary>
+        /// Sends one MapItemRequest without waiting for its reply. The caller collects the matching
+        /// MapItemsEvent replies; this is used to ask for many regions at once, because the reply
+        /// carries no region handle and is correlated only by item type.
+        /// </summary>
+        internal async Task SendMapItemRequestAsync(ulong regionHandle, uint itemType, CancellationToken token)
+        {
+            var login = _login!;
+            const uint OrdinaryEstateId = 0;
+            const uint LayerFlag = 2;
+            await SendRawAsync(
+                MessageId.MapItemRequest,
+                SimMessages.MapItemRequest(login.Agent, login.Session, LayerFlag, OrdinaryEstateId, false, itemType, regionHandle),
+                true,
+                false,
+                token).ConfigureAwait(false);
+        }
+
         private void ObserveRegionExtras(Packet packet, LoginData login)
         {
             switch (packet.Message)

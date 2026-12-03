@@ -36,6 +36,8 @@ public partial class MainWindow : Window
     private UploadWindow? _uploadWindow;
     private MutesWindow? _mutesWindow;
     private ViewerPanelsWindow? _viewerPanelsWindow;
+    private AboutLandWindow? _aboutLandWindow;
+    private readonly SoundPreviewService _parcelMusic = new();
     private readonly List<ChatTranscriptSpan> _transcriptSpans = [];
     private ConversationViewModel? _renderedConversation;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
@@ -101,6 +103,7 @@ public partial class MainWindow : Window
         viewModel.ConferenceInvitationReceived += OnConferenceInvitationReceived;
         viewModel.TeleportOfferReceived += OnTeleportOfferReceived;
         viewModel.SimulatorAlertReceived += OnSimulatorAlertReceived;
+        viewModel.DisconnectedNoticeRequested += OnDisconnectedNoticeRequested;
         viewModel.LoadUrlReceived += OnLoadUrlReceived;
         viewModel.UrlFloaterReceived += OnUrlFloaterReceived;
         viewModel.Conversations.CollectionChanged += OnConversationsChanged;
@@ -739,6 +742,8 @@ public partial class MainWindow : Window
         }
 
         e.Cancel = true;
+        _parcelMusic.Stop();
+        _parcelMusic.Dispose();
         _viewModel.Settings.WindowWidth = Math.Max(760, Bounds.Width);
         _viewModel.Settings.WindowHeight = Math.Max(480, Bounds.Height);
         _viewModel.Settings.Save();
@@ -757,6 +762,95 @@ public partial class MainWindow : Window
     private void OnExitClick(object? sender, EventArgs e)
     {
         Close();
+    }
+
+    private void OnRegionClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_viewModel.CurrentParcel is not { } parcel)
+        {
+            _viewModel.Announcer.Announce(
+                "Parcel information is not available yet. Try again in a moment.",
+                AnnouncementPriority.Polite);
+            return;
+        }
+
+        if (_aboutLandWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        _aboutLandWindow = new AboutLandWindow(_viewModel, parcel);
+        _aboutLandWindow.Closed += (_, _) => _aboutLandWindow = null;
+        _aboutLandWindow.Show(this);
+    }
+
+    private async void OnBalanceClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _viewModel.RefreshBalanceFromServerAsync();
+        }
+        catch (Exception exception)
+        {
+            _viewModel.Announcer.Announce(
+                $"The balance could not be refreshed: {ErrorText.Describe(exception)}",
+                AnnouncementPriority.Assertive);
+        }
+    }
+
+    private void OnPlayParcelMusicClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var url = _viewModel.CurrentParcel?.MusicUrl;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            _viewModel.Announcer.Announce("This parcel has no music stream.", AnnouncementPriority.Polite);
+            return;
+        }
+
+        try
+        {
+            _parcelMusic.Volume = (float)(ParcelVolumeSlider.Value / 100.0);
+            _parcelMusic.PlayStream(url);
+            _viewModel.Announcer.Announce("Parcel music started.", AnnouncementPriority.Polite);
+        }
+        catch (Exception exception)
+        {
+            _viewModel.Announcer.Announce(
+                $"Parcel music could not be played: {exception.Message}",
+                AnnouncementPriority.Assertive);
+        }
+    }
+
+    private void OnStopParcelMusicClick(object? sender, RoutedEventArgs e)
+    {
+        _parcelMusic.Stop();
+        _viewModel?.Announcer.Announce("Parcel music stopped.", AnnouncementPriority.Polite);
+    }
+
+    private void OnParcelVolumeChanged(object? sender, global::Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        _parcelMusic.Volume = (float)(e.NewValue / 100.0);
+    }
+
+    private void OnSignInAgainClick(object? sender, RoutedEventArgs e)
+    {
+        _viewModel?.SignInAgain();
     }
 
     private void EnqueueInteraction(Func<Task> show)
@@ -1261,6 +1355,18 @@ public partial class MainWindow : Window
                 showDecline: false,
                 acceptLabel: "OK");
         });
+    }
+
+    private void OnDisconnectedNoticeRequested(object? sender, string reason)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var window = new DisconnectedWindow(_viewModel, reason);
+        window.Show(this);
+        window.Activate();
     }
 
     private void OnLoadUrlReceived(object? sender, LoadUrlRequestedEvent request)

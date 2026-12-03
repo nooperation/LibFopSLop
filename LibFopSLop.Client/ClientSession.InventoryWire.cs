@@ -6,7 +6,12 @@ namespace LibFopSLop.Client
     {
         private static SimInventoryItem ToWireInventoryItem(InventoryItemDetails details, string errorPrefix)
         {
-            var creator = RequireInventoryWireField(details.CreatorId, errorPrefix, "Creator");
+            // Some AIS item replies, notably copies made from Library content, omit CreatorID.
+            // Falling back to the current owner lets the object be attached or rezzed; the
+            // simulator uses the creator as display metadata for an owned inventory object.
+            var creator = details.CreatorId is { } candidate && candidate != Guid.Empty
+                ? candidate
+                : details.OwnerId ?? Guid.Empty;
             if (creator == Guid.Empty)
             {
                 throw new ObjectException(errorPrefix + "CreatorUnavailable");

@@ -49,6 +49,60 @@ public sealed class InventoryTreeTests
     }
 
     [Fact]
+    public void FolderCountsIncludeEveryLoadedDescendant()
+    {
+        var root = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            Guid.Empty,
+            "My Inventory",
+            InventorySource.Personal,
+            preferredType: 8);
+        var child = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            root.Id,
+            "Objects",
+            InventorySource.Personal,
+            preferredType: 6,
+            root);
+        var grandchild = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            child.Id,
+            "Gadgets",
+            InventorySource.Personal,
+            preferredType: 6,
+            child);
+        root.AddSubfolder(child);
+        child.AddSubfolder(grandchild);
+
+        root.AddItems([CreateItem(root.Id, "Root item")], [], pageSize: 50, reset: true);
+        child.AddItems(
+            [CreateItem(child.Id, "Child one"), CreateItem(child.Id, "Child two")],
+            [],
+            pageSize: 50,
+            reset: true);
+
+        Assert.Equal(3, root.RecursiveItemCount);
+        Assert.Equal(2, root.RecursiveFolderCount);
+        Assert.Contains("2 folders, 3 items", root.SecondaryText);
+        Assert.Contains("2 subfolders, 3 items", root.AccessibleName);
+    }
+
+    private static InventoryItem CreateItem(Guid parentId, string name)
+    {
+        return new InventoryItem(
+            Guid.NewGuid(),
+            parentId,
+            name,
+            string.Empty,
+            AssetType: 6,
+            InventoryType: 6,
+            Flags: 0);
+    }
+
+    [Fact]
     public void ItemPermissionTagsReportMissingCopyTransferAndModify()
     {
         var item = new InventoryItem(

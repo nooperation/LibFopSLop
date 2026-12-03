@@ -132,8 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _isLoaded, value))
                 {
-                    OnPropertyChanged(nameof(SecondaryText));
-                    OnPropertyChanged(nameof(AccessibleName));
+                    NotifyCountsChanged();
                 }
             }
         }
@@ -251,18 +250,28 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public int ItemPage => _itemPage;
 
+        /// <summary>Items and links directly in this folder, plus those in every loaded descendant folder.</summary>
+        public int RecursiveItemCount => AllItems.Count
+            + AllLinks.Count
+            + Subfolders.Sum(folder => folder.RecursiveItemCount);
+
+        /// <summary>Subfolders in the loaded skeleton below this folder.</summary>
+        public int RecursiveFolderCount => Subfolders.Count
+            + Subfolders.Sum(folder => folder.RecursiveFolderCount);
+
         public string SecondaryText
         {
             get
             {
                 if (Kind == InventoryNodeKind.Folder)
                 {
-                    var itemCount = AllItems.Count + AllLinks.Count;
-                    var folderWord = Subfolders.Count == 1 ? "folder" : "folders";
+                    var itemCount = RecursiveItemCount;
+                    var folderCount = RecursiveFolderCount;
+                    var folderWord = folderCount == 1 ? "folder" : "folders";
                     var itemWord = itemCount == 1 ? "item" : "items";
-                    return IsLoaded == false
-                        ? $"{Subfolders.Count} {folderWord}"
-                        : $"{Subfolders.Count} {folderWord}, {itemCount} {itemWord}";
+                    return IsLoaded == false && AllItems.Count == 0 && AllLinks.Count == 0
+                        ? $"{folderCount} {folderWord}"
+                        : $"{folderCount} {folderWord}, {itemCount} {itemWord}";
                 }
 
                 if (Kind == InventoryNodeKind.LoadMore)
@@ -290,7 +299,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string AccessibleName => Kind switch
         {
-            InventoryNodeKind.Folder => $"{Name}, folder, {Subfolders.Count} subfolders{(IsLoaded == true ? $", {AllItems.Count + AllLinks.Count} items" : string.Empty)}",
+            InventoryNodeKind.Folder => $"{Name}, folder, {RecursiveFolderCount} subfolders, {RecursiveItemCount} items",
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => Name,
             _ => $"{Name}, {KindText}{(IsWorn == true ? $", {WornText}" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
         };
@@ -448,6 +457,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
+        private void NotifyCountsChanged()
+        {
+            OnPropertyChanged(nameof(RecursiveItemCount));
+            OnPropertyChanged(nameof(RecursiveFolderCount));
+            OnPropertyChanged(nameof(SecondaryText));
+            OnPropertyChanged(nameof(AccessibleName));
+            ParentFolder?.NotifyCountsChanged();
+        }
+
         public void AddSubfolder(InventoryTreeNodeViewModel folder)
         {
             if (Subfolders.Any(existing => existing.Id == folder.Id) == true)
@@ -458,6 +476,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Subfolders.Add(folder);
             Subfolders.Sort((left, right) => string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase));
             RebuildChildren();
+            NotifyCountsChanged();
         }
 
         public void AddItems(
@@ -478,6 +497,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             AllLinks.AddRange(links);
             IsLoaded = true;
             AppendItemPage(pageSize);
+            NotifyCountsChanged();
         }
 
         public void AppendItemPage(int pageSize)

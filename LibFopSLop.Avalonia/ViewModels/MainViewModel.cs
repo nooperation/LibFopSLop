@@ -28,6 +28,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private CancellationTokenSource? _connectCancellation;
         private CancellationTokenSource _sessionLifetime = new();
         private SessionState _state = SessionState.Disconnected;
+        private bool _keepChatOpenAfterDisconnect;
+        private Protocol.Wire.SimParcelProperties? _currentParcel;
+#if DEBUG
+        private static readonly bool s_testDisconnectEnabled =
+            string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DISCONNECT"), "1", StringComparison.Ordinal);
+#else
+        private static readonly bool s_testDisconnectEnabled = false;
+#endif
         private ConversationViewModel? _selectedConversation;
         private string _inputText = string.Empty;
         private string _selfName = "Not signed in";
@@ -89,6 +97,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ClearNearbyFilterCommand = new RelayCommand(() => NearbyFilter = string.Empty);
             ShowMutesCommand = new RelayCommand(() => MutesRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ExitCommand = new RelayCommand(() => ExitRequested?.Invoke(this, EventArgs.Empty));
+            SimulateDisconnectCommand = new RelayCommand(SimulateDisconnect, () => s_testDisconnectEnabled && IsConnected);
 
             _session.ClientEventReceived += OnClientEvent;
             _session.SubscriptionFaulted += OnSubscriptionFaulted;
@@ -124,6 +133,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public AsyncRelayCommand SendCommand { get; }
         public AsyncRelayCommand DisconnectCommand { get; }
+        public RelayCommand SimulateDisconnectCommand { get; }
         public RelayCommand NextUnreadCommand { get; }
         public RelayCommand FocusComposerCommand { get; }
         public RelayCommand ShowTranscriptFindCommand { get; }
@@ -160,6 +170,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler? PreferencesRequested;
         public event EventHandler? AboutRequested;
         public event EventHandler<string>? TranscriptCopied;
+        public event EventHandler<string>? DisconnectedNoticeRequested;
 
         /// <summary>Opens or focuses the world map on a landmark target.</summary>
         public void RequestMapFocus(LandmarkTarget target)
@@ -181,6 +192,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(IsDisconnecting));
                     OnPropertyChanged(nameof(ShowLogin));
                     OnPropertyChanged(nameof(ShowMain));
+                    OnPropertyChanged(nameof(ShowReconnectBar));
                     OnPropertyChanged(nameof(WindowTitle));
                     OnPropertyChanged(nameof(CanSend));
                     OnPropertyChanged(nameof(SelfSummary));
@@ -194,8 +206,53 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsDisconnected => State == SessionState.Disconnected;
         public bool IsConnecting => State == SessionState.Connecting;
         public bool IsDisconnecting => State == SessionState.Disconnecting;
-        public bool ShowLogin => State == SessionState.Disconnected;
-        public bool ShowMain => State != SessionState.Disconnected;
+
+        /// <summary>True after an unexpected disconnect when the reader chose to keep the transcript open.</summary>
+        public bool KeepChatOpenAfterDisconnect
+        {
+            get => _keepChatOpenAfterDisconnect;
+            private set
+            {
+                if (SetProperty(ref _keepChatOpenAfterDisconnect, value))
+                {
+                    OnPropertyChanged(nameof(ShowLogin));
+                    OnPropertyChanged(nameof(ShowMain));
+                    OnPropertyChanged(nameof(ShowReconnectBar));
+                }
+            }
+        }
+
+        public bool ShowReconnectBar => IsDisconnected && KeepChatOpenAfterDisconnect;
+        public bool ShowLogin => State == SessionState.Disconnected && KeepChatOpenAfterDisconnect == false;
+        public bool ShowMain => State != SessionState.Disconnected || KeepChatOpenAfterDisconnect;
+        public bool ShowTestDisconnect => s_testDisconnectEnabled;
+
+        /// <summary>
+        /// Debug-only hook used by the GUI smoke test to exercise the unexpected-disconnect window
+        /// and the keep-chat-open path without tearing down the machine's network.
+        /// </summary>
+        private void SimulateDisconnect()
+        {
+            if (s_testDisconnectEnabled == false || State != SessionState.Connected)
+            {
+                return;
+            }
+
+            _ = HandleForcedDisconnectAsync("The connection to the region closed (test).");
+        }
+
+        /// <summary>Keeps the current transcript visible after an unexpected disconnect.</summary>
+        public void KeepChatOpen()
+        {
+            KeepChatOpenAfterDisconnect = true;
+        }
+
+        /// <summary>Leaves the kept transcript and shows the sign-in form again.</summary>
+        public void SignInAgain()
+        {
+            KeepChatOpenAfterDisconnect = false;
+            StatusDetail = "Signed out. Sign in to reconnect.";
+        }
 
         public bool IsTranscriptFindVisible
         {
@@ -313,6 +370,31 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string BalanceText => Balance is { } balance ? $"L${balance:N0}" : "L$—";
+
+        /// <summary>The most recently read parcel, including its music URL and media settings.</summary>
+        public Protocol.Wire.SimParcelProperties? CurrentParcel
+        {
+            get => _currentParcel;
+            private set => SetProperty(ref _currentParcel, value);
+        }
+
+        /// <summary>Re-reads the money balance from the grid, as the official balance chip does.</summary>
+        public async Task RefreshBalanceFromServerAsync()
+        {
+            if (State != SessionState.Connected || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            await RefreshBalanceAsync(client, _sessionLifetime.Token).ConfigureAwait(true);
+            Announcer.Announce(
+                Balance is null ? "The balance could not be refreshed." : $"Balance is {BalanceText}.",
+                Balance is null ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+        }
+
+        public string ParcelMusicText => CurrentParcel is { MusicUrl.Length: > 0 }
+            ? $"Parcel music: {CurrentParcel.MusicUrl}"
+            : "This parcel has no music stream.";
 
         public string WindowTitle => State switch
         {
@@ -549,7 +631,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void EndSessionState(string detail)
+        private void EndSessionState(string detail, bool preserveChat = false)
         {
             _worldTimer.Stop();
             _radarTimer.Stop();
@@ -559,6 +641,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _sessionLifetime.Cancel();
             _sessionLifetime.Dispose();
             _sessionLifetime = new CancellationTokenSource();
+            KeepChatOpenAfterDisconnect = preserveChat;
             State = SessionState.Disconnected;
             ConnectionStatus = "Disconnected";
             StatusDetail = detail;
@@ -571,6 +654,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             PositionText = string.Empty;
             ParcelName = "No parcel";
             ParcelSummary = string.Empty;
+            CurrentParcel = null;
             Balance = null;
             _lastLocation = null;
             _lastParcelRefresh = DateTimeOffset.MinValue;
@@ -728,6 +812,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var parcel = await client.Parcels.GetParcelAtAsync(location.Position, timeout.Token).ConfigureAwait(true);
                 ParcelName = string.IsNullOrWhiteSpace(parcel.Name) ? "Unnamed parcel" : parcel.Name;
                 ParcelSummary = $"{parcel.Area:N0} m²";
+                CurrentParcel = parcel;
+                OnPropertyChanged(nameof(ParcelMusicText));
                 if (parcel.IsGroupOwned && parcel.GroupId != Guid.Empty)
                 {
                     _ = ResolveGroupOwnerAsync(client, parcel.GroupId, token);

@@ -14,6 +14,19 @@
 param(
     [switch]$KeepOpen,
     [switch]$SkipPeerChat,
+    [switch]$OnlyScriptDialog,
+    [switch]$OnlyInventoryCreate,
+    [switch]$OnlyPickTeleport,
+    [switch]$OnlyGroupLeave,
+    [switch]$OnlyAboutLand,
+    [switch]$OnlyGroupInfo,
+    [switch]$OnlyLibraryActions,
+    [switch]$OnlyLandmarkTeleport,
+    [switch]$OnlyProfileLeave,
+    [switch]$OnlyDisconnect,
+    [switch]$OnlyGroupModeration,
+    [switch]$OnlyProfileImage,
+    [switch]$OnlyGroupNotice,
     [int]$AccountIndex = 0,
     [int]$TimeoutSeconds = 120
 )
@@ -226,9 +239,10 @@ function Save-Screenshot([IntPtr]$handle, [string]$name) {
 function Test-MainWindowConnected($process) {
     try {
         $root = Get-UiaRoot $process
-        $connected = Find-UiaByName $root 'Connected'
+        $regionButton = Find-UiaByName $root 'Open About Land'
         $transcript = Find-UiaByName $root 'Nearby chat transcript'
-        return ($null -ne $connected -and $null -ne $transcript)
+        $profileButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'My profile'
+        return ($null -ne $regionButton -and $null -ne $transcript -and $null -ne $profileButton -and $profileButton.Current.IsEnabled)
     }
     catch {
         return $false
@@ -358,8 +372,11 @@ $peerLog = Join-Path $env:TEMP 'fopslop-gui-live-peer.log'
 $peerErr = Join-Path $env:TEMP 'fopslop-gui-live-peer-err.log'
 $watchLog = Join-Path $env:TEMP 'fopslop-gui-live-watch.log'
 $watchErr = Join-Path $env:TEMP 'fopslop-gui-live-watch-err.log'
+$fixtureLog = Join-Path $env:TEMP 'fopslop-gui-live-script-fixture.log'
+$fixtureErr = Join-Path $env:TEMP 'fopslop-gui-live-script-fixture-err.log'
 $watcher = $null
-Remove-Item $viewerLog, $viewerErr, $peerLog, $peerErr, $watchLog, $watchErr -ErrorAction SilentlyContinue
+$fixture = $null
+Remove-Item $viewerLog, $viewerErr, $peerLog, $peerErr, $watchLog, $watchErr, $fixtureLog, $fixtureErr -ErrorAction SilentlyContinue
 
 try {
     if (-not (Test-Path $viewerExe)) {
@@ -367,18 +384,25 @@ try {
     }
     & dotnet build $liveProject -v q | Out-Null
 
+    if ($OnlyScriptDialog -or $OnlyInventoryCreate -or $OnlyPickTeleport -or $OnlyGroupLeave -or $OnlyAboutLand -or $OnlyLandmarkTeleport -or $OnlyProfileLeave -or $OnlyDisconnect -or $OnlyProfileImage -or $OnlyGroupNotice) {
+        # The fixture/creation checks use the disposable smoke account; the GUI owns it.
+        $AccountIndex = 1
+    }
     $profile = Get-SmokeProfile $AccountIndex
     Write-Output ("SMOKE_ACCOUNT " + $profile.Username)
 
     $env:LIBFOPSLOP_VIEWER_TEST_USER = $profile.Username
     $env:LIBFOPSLOP_VIEWER_TEST_DIGEST = $profile.DigestBase64
     $env:LIBFOPSLOP_VIEWER_TEST_START = $profile.Location
+    if ($OnlyDisconnect) {
+        $env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT = '1'
+    }
     try {
         $viewer = Start-Process -FilePath $viewerExe -PassThru `
             -RedirectStandardOutput $viewerLog -RedirectStandardError $viewerErr
     }
     finally {
-        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START -ErrorAction SilentlyContinue
+        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT -ErrorAction SilentlyContinue
     }
 
     if (-not (Wait-ProcessWindow $viewer 20)) { throw "The viewer window did not appear." }
@@ -397,6 +421,1283 @@ try {
     }
 
     Write-Output 'GUI_LOGIN_OK'
+
+    if ($OnlyScriptDialog) {
+        $fixtureArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-script-fixture')
+        $fixture = Start-Process -FilePath 'dotnet' -ArgumentList $fixtureArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $fixtureLog -RedirectStandardError $fixtureErr
+        $fixtureReady = $null
+        $deadline = (Get-Date).AddSeconds(120)
+        while ((Get-Date) -lt $deadline -and $null -eq $fixtureReady) {
+            if ($fixture.HasExited) { throw "The script fixture exited before it was ready." }
+            if (Test-Path $fixtureLog) {
+                foreach ($line in (Get-Content $fixtureLog -ErrorAction SilentlyContinue)) {
+                    if ($line -like '*"code":"Ready"*') {
+                        $fixtureReady = $line | ConvertFrom-Json
+                        break
+                    }
+                }
+            }
+            if ($null -eq $fixtureReady) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $fixtureReady) { throw "The script fixture did not become ready." }
+        Write-Output ("GUI_SCRIPT_FIXTURE_READY " + $fixtureReady.objectId)
+        $fixtureName = 'LibFopSLop GUI fixture ' + $fixtureReady.nonce.Substring(0, 8)
+        $dialogWindow = Wait-WindowTitle $viewer $fixtureName 60
+        if ($dialogWindow -eq [IntPtr]::Zero) { throw "The script dialog window did not open." }
+        $dialogRoot = [System.Windows.Automation.AutomationElement]::FromHandle($dialogWindow)
+        $dialogMessage = Find-UiaEditByName $dialogRoot 'Script dialog message'
+        if ($null -eq $dialogMessage) { throw "The script dialog message control was not found." }
+        $chooseButton = Wait-UiaByName $dialogRoot 'Reply with Choose' 10
+        if ($null -eq $chooseButton) { throw "The script dialog reply buttons were not found." }
+        if ($null -eq (Wait-UiaByName $dialogRoot 'Reply with Skip' 5)) {
+            throw "The script dialog did not expose every reply button."
+        }
+        Save-Screenshot $dialogWindow 'fopslop-live-script-dialog.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        $chooseButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $editCondition = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$viewer.Id)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Edit)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, 'Text answer')))
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $textAnswer = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and $null -eq $textAnswer) {
+            $textAnswer = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
+            if ($null -eq $textAnswer) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $textAnswer) { throw "The script text-box answer control was not found." }
+        $textAnswer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('GUI text answer')
+        $submitButton = Wait-UiaByName $desktop 'Submit text answer' 10
+        if ($null -eq $submitButton) { throw "The script text-box Submit button was not found." }
+        $textWindow = [GuiSmokeNative]::Find([uint32]$viewer.Id, $fixtureName)
+        if ($textWindow -ne [IntPtr]::Zero) {
+            Save-Screenshot $textWindow 'fopslop-live-script-textbox.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        }
+        $submitButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        if (-not $fixture.WaitForExit(60000)) {
+            throw "The script fixture did not observe the GUI dialog and text-box answers."
+        }
+        $fixtureOutput = Get-Content $fixtureLog -Raw
+        if ($fixtureOutput -notlike '*GuiConfirmedButtonAndTextbox*') {
+            throw "The script fixture did not confirm both answers."
+        }
+        Write-Output 'GUI_SCRIPT_DIALOG_OK'
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyInventoryCreate) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $inventoryButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Inventory'
+        if ($null -eq $inventoryButton) { throw "The Inventory left-rail button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $inventoryButton.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        if ($inventoryButton.Current.IsEnabled -eq $false) { throw "The Inventory button stayed disabled." }
+        Write-Output 'GUI_INVENTORY_CREATE_STEP open-inventory'
+        $inventoryButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $inventory = Wait-WindowTitle $viewer 'Inventory' 20
+        if ($inventory -eq [IntPtr]::Zero) { throw "The inventory window did not open for creation checks." }
+        $inventoryRoot = [System.Windows.Automation.AutomationElement]::FromHandle($inventory)
+        $inventoryTree = Wait-UiaByName $inventoryRoot 'Inventory folders and items' 15
+        if ($null -eq $inventoryTree) { throw "The inventory tree was not found for creation checks." }
+        $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TreeItem)
+        $rootPattern = '^My Inventory, folder, (\d+) subfolders, (\d+) items$'
+        $beforeFolders = -1
+        $beforeItems = -1
+        $rootItem = $null
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline -and $beforeItems -lt 0) {
+            foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                if ($treeItem.Current.Name -match $rootPattern) {
+                    $beforeFolders = [int]$Matches[1]
+                    $beforeItems = [int]$Matches[2]
+                    $rootItem = $treeItem
+                    break
+                }
+            }
+            if ($beforeItems -lt 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($beforeItems -lt 0) { throw "The inventory root count was not readable before creation." }
+        try {
+            $rootItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            $rootItem.SetFocus()
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+
+        $nonce = Get-Date -Format 'HHmmss'
+        $folderName = "GUI create test $nonce"
+        $notecardName = "GUI notecard $nonce"
+        $scriptName = "GUI script $nonce"
+
+        function Invoke-TextPrompt([string]$title, [string]$value) {
+            $promptWindow = Wait-WindowTitle $viewer $title 20
+            if ($promptWindow -eq [IntPtr]::Zero) { throw "The '$title' prompt did not open." }
+            $promptRoot = [System.Windows.Automation.AutomationElement]::FromHandle($promptWindow)
+            $valueBox = Wait-UiaByName $promptRoot 'Value' 10
+            if ($null -eq $valueBox) { throw "The '$title' value field was not found." }
+            $valueBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+            $ok = Find-UiaByTypeAndName $promptRoot ([System.Windows.Automation.ControlType]::Button) 'OK'
+            if ($null -eq $ok) { throw "The '$title' OK button was not found." }
+            Write-Output ("GUI_INVENTORY_CREATE_STEP prompt-ok " + $title)
+            $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 1200
+        }
+
+        $newFolder = Wait-UiaByName $inventoryRoot 'New folder' 10
+        if ($null -eq $newFolder) { throw "The New folder button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $newFolder.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        if ($newFolder.Current.IsEnabled -eq $false) { throw "The New folder button stayed disabled." }
+        Write-Output 'GUI_INVENTORY_CREATE_STEP new-folder'
+        $newFolder.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Write-Output 'GUI_INVENTORY_CREATE_STEP folder-prompt'
+        Invoke-TextPrompt 'New folder' $folderName
+        $folderItem = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and $null -eq $folderItem) {
+            foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                if ($treeItem.Current.Name.StartsWith($folderName + ', folder', [System.StringComparison]::Ordinal)) {
+                    $folderItem = $treeItem
+                    break
+                }
+            }
+            if ($null -eq $folderItem) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $folderItem) { throw "The new folder did not appear in the inventory tree." }
+
+        $newNotecard = Wait-UiaByName $inventoryRoot 'New notecard' 10
+        if ($null -eq $newNotecard) { throw "The New notecard button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $newNotecard.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        if ($newNotecard.Current.IsEnabled -eq $false) { throw "The New notecard button stayed disabled." }
+        Write-Output 'GUI_INVENTORY_CREATE_STEP notecard'
+        $newNotecard.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Invoke-TextPrompt 'New notecard' $notecardName
+        $notecardEditor = Wait-WindowTitle $viewer 'Notecard' 30
+        if ($notecardEditor -eq [IntPtr]::Zero) { throw "The notecard editor did not open." }
+        Close-NativeWindow $notecardEditor
+
+        $newScript = Wait-UiaByName $inventoryRoot 'New script' 10
+        if ($null -eq $newScript) { throw "The New script button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $newScript.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        if ($newScript.Current.IsEnabled -eq $false) { throw "The New script button stayed disabled." }
+        Write-Output 'GUI_INVENTORY_CREATE_STEP script'
+        $newScript.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Invoke-TextPrompt 'New script' $scriptName
+        $scriptEditor = Wait-WindowTitle $viewer 'Script' 30
+        if ($scriptEditor -eq [IntPtr]::Zero) { throw "The script editor did not open." }
+        Close-NativeWindow $scriptEditor
+
+        $foundNotecard = $false
+        $foundScript = $false
+        $folderSummary = ''
+        $afterFolders = -1
+        $afterItems = -1
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and ($foundNotecard -eq $false -or $foundScript -eq $false -or $afterItems -lt 0)) {
+            foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                $name = $treeItem.Current.Name
+                if ($name.StartsWith($notecardName + ',', [System.StringComparison]::Ordinal)) { $foundNotecard = $true }
+                if ($name.StartsWith($scriptName + ',', [System.StringComparison]::Ordinal)) { $foundScript = $true }
+                if ($name.StartsWith($folderName + ', folder', [System.StringComparison]::Ordinal)) { $folderSummary = $name }
+                if ($name -match $rootPattern) {
+                    $afterFolders = [int]$Matches[1]
+                    $afterItems = [int]$Matches[2]
+                }
+            }
+            if ($foundNotecard -eq $false -or $foundScript -eq $false -or $afterItems -lt 0) {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if ($foundNotecard -eq $false) { throw "The new notecard did not appear in the inventory tree." }
+        if ($foundScript -eq $false) { throw "The new script did not appear in the inventory tree." }
+        if ($folderSummary -notlike '*2 items*') { throw "The new folder did not count the two created items." }
+        if ($afterItems -lt $beforeItems + 2) { throw "The inventory root item count did not include the created items." }
+        if ($afterFolders -lt $beforeFolders + 1) { throw "The inventory root folder count did not include the created folder." }
+        Write-Output ("GUI_INVENTORY_CREATE_OK beforeFolders=" + $beforeFolders + " afterFolders=" + $afterFolders + " beforeItems=" + $beforeItems + " afterItems=" + $afterItems)
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyPickTeleport) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $profileButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'My profile'
+        if ($null -eq $profileButton) { throw "The My profile left-rail button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $profileButton.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        if ($profileButton.Current.IsEnabled -eq $false) { throw "The My profile button stayed disabled." }
+        Write-Output 'GUI_PICK_CREATE_STEP open-profile'
+        $profileButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $profileWindow = Wait-WindowTitle $viewer 'Profile' 20
+        if ($profileWindow -eq [IntPtr]::Zero) { throw "The profile window did not open for pick checks." }
+        $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
+        $picksTab = Wait-UiaByName $profileRoot 'Picks tab' 10
+        if ($null -eq $picksTab) { throw "The profile Picks tab was not found." }
+        $picksTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 600
+
+        $nonce = Get-Date -Format 'HHmmss'
+        $pickName = "GUI pick $nonce"
+        $newPick = Wait-UiaByName $profileRoot 'New pick' 10
+        if ($null -eq $newPick) { throw "The New pick button was not found." }
+        $newPick.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $pickEditor = Wait-WindowTitle $viewer 'Edit pick' 15
+        if ($pickEditor -eq [IntPtr]::Zero) { throw "The pick editor did not open." }
+        $pickEditorRoot = [System.Windows.Automation.AutomationElement]::FromHandle($pickEditor)
+        $pickNameBox = Wait-UiaByName $pickEditorRoot 'Pick name' 10
+        if ($null -eq $pickNameBox) { throw "The pick name field was not found." }
+        $pickNameBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($pickName)
+        $savePick = Find-UiaByTypeAndName $pickEditorRoot ([System.Windows.Automation.ControlType]::Button) 'Save pick'
+        if ($null -eq $savePick) { throw "The Save pick button was not found." }
+        Write-Output 'GUI_PICK_CREATE_STEP save'
+        $savePick.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $pickElement = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and $null -eq $pickElement) {
+            $pickElement = Find-UiaByName $profileRoot ('Pick ' + $pickName)
+            if ($null -eq $pickElement) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $pickElement) { throw "The new pick did not appear in the profile." }
+        $listItem = $pickElement
+        while ($null -ne $listItem -and $listItem.Current.ControlType -ne [System.Windows.Automation.ControlType]::ListItem) {
+            $listItem = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($listItem)
+        }
+        if ($null -eq $listItem) { throw "The new pick row was not selectable." }
+        $listItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+
+        $teleportPick = Find-UiaByTypeAndName $profileRoot ([System.Windows.Automation.ControlType]::Button) 'Teleport'
+        if ($null -eq $teleportPick) { throw "The profile pick Teleport button was not found." }
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline -and $teleportPick.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 500 }
+        if ($teleportPick.Current.IsEnabled -eq $false) {
+            $shot = Save-Screenshot $profileWindow 'fopslop-live-pick-disabled.png'
+            throw ("The pick Teleport button stayed disabled. Screenshot: " + $shot)
+        }
+        Write-Output 'GUI_PICK_TELEPORT_OK'
+
+        $deletePick = Find-UiaByTypeAndName $profileRoot ([System.Windows.Automation.ControlType]::Button) 'Delete pick'
+        if ($null -ne $deletePick -and $deletePick.Current.IsEnabled) {
+            $deletePick.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $confirmWindow = Wait-WindowTitle $viewer 'Delete pick' 10
+            if ($confirmWindow -ne [IntPtr]::Zero) {
+                $confirmRoot = [System.Windows.Automation.AutomationElement]::FromHandle($confirmWindow)
+                $yes = Find-UiaByTypeAndName $confirmRoot ([System.Windows.Automation.ControlType]::Button) 'Yes, continue'
+                if ($null -ne $yes) { $yes.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+                Start-Sleep -Milliseconds 1200
+            }
+        }
+        Close-NativeWindow $profileWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyGroupLeave) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'Search directory'
+        $searchWindow = Wait-WindowTitle $viewer 'Search directory' 20
+        if ($searchWindow -eq [IntPtr]::Zero) { throw "The directory search window did not open." }
+        $searchRoot = [System.Windows.Automation.AutomationElement]::FromHandle($searchWindow)
+
+        $category = Wait-UiaByName $searchRoot 'Search category' 10
+        if ($null -eq $category) { throw "The search category selector was not found." }
+        $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Milliseconds 500
+        $groupsOption = Find-UiaByTypeAndName $category ([System.Windows.Automation.ControlType]::ListItem) 'Groups'
+        if ($null -eq $groupsOption) {
+            $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+            $groupsOption = Find-UiaByTypeAndName $desktop ([System.Windows.Automation.ControlType]::ListItem) 'Groups'
+        }
+        if ($null -eq $groupsOption) { throw "The Groups search category was not found." }
+        $groupsOption.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+
+        $searchText = Wait-UiaByName $searchRoot 'Search text' 10
+        if ($null -eq $searchText) { throw "The search text field was not found." }
+        $searchText.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('sandbox')
+        $searchButton = Wait-UiaByName $searchRoot 'Search' 10
+        if ($null -eq $searchButton) { throw "The Search button was not found." }
+        $searchButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $results = Wait-UiaByName $searchRoot 'Search results' 10
+        if ($null -eq $results) { throw "The search results list was not found." }
+        $resultCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $firstResult = $null
+        $deadline = (Get-Date).AddSeconds(40)
+        while ((Get-Date) -lt $deadline -and $null -eq $firstResult) {
+            $resultItems = $results.FindAll([System.Windows.Automation.TreeScope]::Children, $resultCondition)
+            if ($resultItems.Count -gt 0) { $firstResult = $resultItems[0] }
+            if ($null -eq $firstResult) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $firstResult) { throw "The group search returned no results." }
+        $firstResult.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+
+        $groupInfo = Wait-UiaByName $searchRoot 'Group info' 10
+        if ($null -eq $groupInfo) { throw "The Group info action was not available for the search result." }
+        $groupInfo.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $groupWindow = Wait-WindowTitle $viewer 'Group' 20
+        if ($groupWindow -eq [IntPtr]::Zero) { throw "The Group Info window did not open from the search result." }
+        $groupRoot = [System.Windows.Automation.AutomationElement]::FromHandle($groupWindow)
+        Start-Sleep -Seconds 5
+        $leave = Find-UiaByTypeAndName $groupRoot ([System.Windows.Automation.ControlType]::Button) 'Leave group'
+        if ($null -eq $leave) { throw "The Group Info Leave group button was not found." }
+        if ($leave.Current.IsEnabled) {
+            $shot = Save-Screenshot $groupWindow 'fopslop-live-group-leave-enabled.png'
+            throw ("Leave group was enabled for a group the search account has not joined. Screenshot: " + $shot)
+        }
+        Write-Output 'GUI_GROUP_LEAVE_DISABLED_OK'
+        Close-NativeWindow $groupWindow
+        Close-NativeWindow $searchWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyAboutLand) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $regionButton = Wait-UiaByName $root 'Open About Land' 10
+        if ($null -eq $regionButton) { throw "The About Land region button was not found." }
+        $regionButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $aboutWindow = Wait-WindowTitle $viewer 'About Land' 25
+        if ($aboutWindow -eq [IntPtr]::Zero) { throw "The About Land window did not open." }
+        $aboutRoot = [System.Windows.Automation.AutomationElement]::FromHandle($aboutWindow)
+        Start-Sleep -Seconds 8
+        $aboutAllCondition = [System.Windows.Automation.Condition]::TrueCondition
+
+        function Select-AboutTab([string]$name) {
+            $tab = Wait-UiaByName $aboutRoot $name 10
+            if ($null -eq $tab) { throw "The About Land '$name' was not found." }
+            $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            Start-Sleep -Milliseconds 500
+        }
+
+        function Read-AboutEdit([string]$name) {
+            $edit = Find-UiaEditByName $aboutRoot $name
+            if ($null -eq $edit) { return $null }
+            try { return $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { return $edit.Current.Name }
+        }
+
+        Select-AboutTab 'General land information'
+        $description = Read-AboutEdit 'Parcel description'
+        if ([string]::IsNullOrWhiteSpace($description)) { throw "About Land General did not show a parcel description state." }
+
+        Select-AboutTab 'Covenant tab'
+        $covenant = Read-AboutEdit 'Estate covenant text'
+        if ($null -eq $covenant) { throw "About Land Covenant did not expose covenant text." }
+
+        Select-AboutTab 'Objects tab'
+        $objectOwners = Find-UiaByTypeAndName $aboutRoot ([System.Windows.Automation.ControlType]::List) 'Object owners on this parcel'
+        if ($null -eq $objectOwners) { throw "About Land Objects did not expose the object-owner list." }
+        $objectOwnerCount = $objectOwners.FindAll([System.Windows.Automation.TreeScope]::Children, $aboutAllCondition).Count
+
+        Select-AboutTab 'Options tab'
+        $optionsText = ''
+        foreach ($element in $aboutRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $aboutAllCondition)) {
+            if ($element.Current.Name -like 'Fly:*') { $optionsText = $element.Current.Name; break }
+        }
+        if ($optionsText.Length -eq 0) { throw "About Land Options did not show parcel flags." }
+
+        Select-AboutTab 'Media tab'
+        $mediaUrl = Read-AboutEdit 'Parcel media URL'
+        if ($null -eq $mediaUrl) { throw "About Land Media did not expose the media URL field." }
+
+        Select-AboutTab 'Sound tab'
+        $musicUrl = Read-AboutEdit 'Parcel music URL'
+        if ($null -eq $musicUrl) { throw "About Land Sound did not expose the music URL field." }
+
+        Select-AboutTab 'Access tab'
+        $allowed = Find-UiaByTypeAndName $aboutRoot ([System.Windows.Automation.ControlType]::List) 'Allowed residents'
+        $banned = Find-UiaByTypeAndName $aboutRoot ([System.Windows.Automation.ControlType]::List) 'Banned residents'
+        if ($null -eq $allowed -or $null -eq $banned) { throw "About Land Access did not expose both resident lists." }
+
+        Select-AboutTab 'Experiences tab'
+        $experiences = Find-UiaByTypeAndName $aboutRoot ([System.Windows.Automation.ControlType]::List) 'Parcel experiences'
+        if ($null -eq $experiences) { throw "About Land Experiences did not expose the experience list." }
+
+        Select-AboutTab 'Environment tab'
+        $environment = Read-AboutEdit 'Parcel environment settings'
+        if ([string]::IsNullOrWhiteSpace($environment)) { throw "About Land Environment did not show environment settings." }
+
+        Write-Output ("GUI_ABOUT_LAND_CONTENT_OK description=" + $description.Length + " covenant=" + $covenant.Length + " objectOwners=" + $objectOwnerCount + " media=" + $mediaUrl.Length + " music=" + $musicUrl.Length + " environment=" + $environment.Length)
+        Close-NativeWindow $aboutWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyGroupInfo) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $groupsButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Open groups'
+        if ($null -eq $groupsButton) { throw "The Groups left-rail button was not found." }
+        $groupsButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $peopleWindow = Wait-WindowTitle $viewer 'People and world' 20
+        if ($peopleWindow -eq [IntPtr]::Zero) { throw "The People and world window did not open." }
+        $peopleRoot = [System.Windows.Automation.AutomationElement]::FromHandle($peopleWindow)
+        $groupsTab = Wait-UiaByName $peopleRoot 'Groups panel' 10
+        if ($null -eq $groupsTab) { throw "The Groups panel tab was not found." }
+        $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $groupsList = Wait-UiaByName $peopleRoot 'Groups list' 10
+        if ($null -eq $groupsList) { throw "The Groups list was not found." }
+        $listItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $firstGroup = $null
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $null -eq $firstGroup) {
+            $groupItems = $groupsList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
+            if ($groupItems.Count -gt 0) {
+                foreach ($candidate in $groupItems) {
+                    if ($candidate.Current.Name.StartsWith('Bad Coders', [System.StringComparison]::Ordinal)) {
+                        $firstGroup = $candidate
+                        break
+                    }
+                }
+                if ($null -eq $firstGroup) { $firstGroup = $groupItems[0] }
+            }
+            if ($null -eq $firstGroup) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $firstGroup) { throw "The Groups list was empty." }
+        $firstGroup.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $firstGroup.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $groupMenuCondition = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::MenuItem)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty,
+                'View Info')))
+        $groupMenu = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $groupMenu) {
+            $groupMenu = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $groupMenuCondition)
+            if ($null -eq $groupMenu) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $groupMenu) { throw "The group context menu did not open." }
+        $groupMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $groupWindow = Wait-WindowTitle $viewer 'Group' 20
+        if ($groupWindow -eq [IntPtr]::Zero) { throw "The Group Info window did not open." }
+        $groupRoot = [System.Windows.Automation.AutomationElement]::FromHandle($groupWindow)
+        $membersTab = Wait-UiaByName $groupRoot 'Group members and roles tab' 10
+        if ($null -eq $membersTab) { throw "The group members and roles tab was not found." }
+        $membersTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $membersList = Wait-UiaByName $groupRoot 'Group members' 10
+        if ($null -eq $membersList) { throw "The group members list was not found." }
+        $deadline = (Get-Date).AddSeconds(45)
+        $memberCount = 0
+        while ((Get-Date) -lt $deadline -and $memberCount -eq 0) {
+            $memberCount = $membersList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition).Count
+            if ($memberCount -eq 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($memberCount -eq 0) { throw "The group members list did not auto-load." }
+
+        $loadRoles = Wait-UiaByName $groupRoot 'Load roles' 10
+        if ($null -eq $loadRoles) { throw "The Load roles button was not found." }
+        $loadRoles.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $rolesList = Wait-UiaByName $groupRoot 'Group roles' 10
+        if ($null -eq $rolesList) { throw "The group roles list was not found." }
+        $deadline = (Get-Date).AddSeconds(45)
+        $roleCount = 0
+        while ((Get-Date) -lt $deadline -and $roleCount -eq 0) {
+            $roleCount = $rolesList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition).Count
+            if ($roleCount -eq 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($roleCount -eq 0) { throw "The group roles list did not load." }
+
+        $landTab = Wait-UiaByName $groupRoot 'Group land and money tab' 10
+        $landTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Seconds 1
+        $loadAccount = Wait-UiaByName $groupRoot 'Load group account' 10
+        if ($null -ne $loadAccount -and $loadAccount.Current.IsEnabled) {
+            $loadAccount.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        $deadline = (Get-Date).AddSeconds(60)
+        $accountText = ''
+        while ((Get-Date) -lt $deadline -and $accountText.Length -eq 0) {
+            $accountEdit = Find-UiaEditByName $groupRoot 'Group account summary'
+            if ($null -ne $accountEdit) {
+                try { $accountText = $accountEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $accountText = '' }
+            }
+            if ($accountText -eq 'Loading the group account...' -or $accountText.Length -eq 0) {
+                $accountText = ''
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if ($accountText -notlike '*Balance: L$*') { throw "The group account summary did not load." }
+
+        $experiencesTab = Wait-UiaByName $groupRoot 'Group experiences tab' 10
+        $experiencesTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Seconds 1
+        $loadExperiences = Wait-UiaByName $groupRoot 'Load group experiences' 10
+        if ($null -ne $loadExperiences -and $loadExperiences.Current.IsEnabled) {
+            $loadExperiences.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        $experiencesList = Wait-UiaByName $groupRoot 'Group experiences' 10
+        if ($null -eq $experiencesList) { throw "The group experiences list was not found." }
+        Start-Sleep -Seconds 3
+        Write-Output ("GUI_GROUP_INFO_SECTIONS_OK members=" + $memberCount + " roles=" + $roleCount)
+        Close-NativeWindow $groupWindow
+        Close-NativeWindow $peopleWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyLibraryActions) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $inventoryButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Inventory'
+        if ($null -eq $inventoryButton) { throw "The Inventory left-rail button was not found." }
+        $inventoryButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $inventory = Wait-WindowTitle $viewer 'Inventory' 20
+        if ($inventory -eq [IntPtr]::Zero) { throw "The inventory window did not open for Library checks." }
+        $inventoryRoot = [System.Windows.Automation.AutomationElement]::FromHandle($inventory)
+        $inventoryTree = Wait-UiaByName $inventoryRoot 'Inventory folders and items' 15
+        if ($null -eq $inventoryTree) { throw "The inventory tree was not found for Library checks." }
+        $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TreeItem)
+        $listItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+
+        function Get-TreeItemByPrefix([string]$prefix, $parentItem) {
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline) {
+                foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                    if ($treeItem.Current.Name.StartsWith($prefix, [System.StringComparison]::Ordinal) -eq $false) { continue }
+                    if ($null -eq $parentItem) { return $treeItem }
+                    $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+                    if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem) {
+                        if (($parent.GetRuntimeId() -join ':') -eq ($parentItem.GetRuntimeId() -join ':')) { return $treeItem }
+                    }
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            return $null
+        }
+
+        function Invoke-InventoryMenu([string]$menuPrefix, $item) {
+            [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
+            Start-Sleep -Milliseconds 300
+            $item.SetFocus()
+            $rect = $item.Current.BoundingRectangle
+            $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+            try {
+                $clickX = [int]($rect.X + [Math]::Min(150, $rect.Width / 2))
+                $clickY = [int]($rect.Y + $rect.Height / 2)
+                [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+                Start-Sleep -Milliseconds 250
+                [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            }
+            finally {
+                [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+            }
+            Start-Sleep -Milliseconds 500
+            [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+            $menuItem = $null
+            $deadline = (Get-Date).AddSeconds(6)
+            while ((Get-Date) -lt $deadline -and $null -eq $menuItem) {
+                $menuItem = Find-UiaMenuItemStartingWith $desktop $menuPrefix
+                if ($null -eq $menuItem) { Start-Sleep -Milliseconds 300 }
+            }
+            if ($null -eq $menuItem) { throw "The inventory menu did not expose '$menuPrefix'." }
+            $menuItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 800
+        }
+
+        function Wait-AnnouncementText([string]$needle, [int]$seconds = 30) {
+            $deadline = (Get-Date).AddSeconds($seconds)
+            while ((Get-Date) -lt $deadline) {
+                foreach ($scanRoot in @($inventoryRoot, (Get-UiaRoot $viewer))) {
+                    foreach ($element in $scanRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                        if ($element.Current.Name -like ('*' + $needle + '*')) { return $true }
+                    }
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            return $false
+        }
+
+        $libraryRoot = Get-TreeItemByPrefix 'Library, folder' $null
+        if ($null -eq $libraryRoot) { throw "The Library root was not found in the inventory tree." }
+        $libraryRoot.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Seconds 2
+        Write-Output 'GUI_LIBRARY_STEP root-expanded'
+
+        $clothing = Get-TreeItemByPrefix 'Body Parts, folder' $libraryRoot
+        if ($null -eq $clothing) { throw "The Library Body Parts folder was not found." }
+        $clothing.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Seconds 2
+        Write-Output 'GUI_LIBRARY_STEP body-parts-expanded'
+
+        $wearable = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and $null -eq $wearable) {
+            foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                $name = $treeItem.Current.Name
+                if ($name -notmatch ', Body Part(,|$)') { continue }
+                $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+                if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem -and ($parent.GetRuntimeId() -join ':') -eq ($clothing.GetRuntimeId() -join ':')) {
+                    $wearable = $treeItem
+                    break
+                }
+            }
+            if ($null -eq $wearable) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $wearable) { throw "No wearable Library item was found in Body Parts." }
+        $wearableName = $wearable.Current.Name.Split(',')[0]
+        Write-Output ("GUI_LIBRARY_STEP wearable " + $wearableName)
+
+        Invoke-InventoryMenu 'Wear / Add' $wearable
+        if (-not (Wait-AnnouncementText ('Wearing ' + $wearableName) 45)) {
+            throw "Wearing the Library item was not confirmed."
+        }
+        Write-Output 'GUI_LIBRARY_WEAR_OK'
+
+        $objectsFolder = Get-TreeItemByPrefix 'Objects, folder' $libraryRoot
+        if ($null -eq $objectsFolder) { throw "The Library Objects folder was not found." }
+        $objectsFolder.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Seconds 2
+        $objectItem = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and $null -eq $objectItem) {
+            foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                $name = $treeItem.Current.Name
+                if ($name -notmatch ', Object(,|$)') { continue }
+                $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+                if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem -and ($parent.GetRuntimeId() -join ':') -eq ($objectsFolder.GetRuntimeId() -join ':')) {
+                    $objectItem = $treeItem
+                    break
+                }
+            }
+            if ($null -eq $objectItem) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $objectItem) { throw "No Library object item was found in Objects." }
+
+        Invoke-InventoryMenu 'Attach' $objectItem
+        $attachButton = $null
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $null -eq $attachButton) {
+            $attachButton = Find-UiaByTypeAndName $desktop ([System.Windows.Automation.ControlType]::Button) 'Attach'
+            if ($null -eq $attachButton) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $attachButton) { throw "The attach-point window did not open." }
+        $attachButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if (-not (Wait-AnnouncementText 'attached it' 45)) {
+            throw "Attaching the Library item was not confirmed."
+        }
+        Write-Output 'GUI_LIBRARY_ATTACH_OK'
+
+        $rezFolder = Get-TreeItemByPrefix 'Sculpt Prims - Examples, folder' $objectsFolder
+        $rezItem = $objectItem
+        if ($null -ne $rezFolder) {
+            $rezFolder.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            Start-Sleep -Seconds 2
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $deadline) {
+                $candidateItem = $null
+                foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                    if ($treeItem.Current.Name -notmatch ', Object(,|$)') { continue }
+                    $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+                    if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem -and ($parent.GetRuntimeId() -join ':') -eq ($rezFolder.GetRuntimeId() -join ':')) {
+                        $candidateItem = $treeItem
+                        break
+                    }
+                }
+                if ($null -ne $candidateItem) { $rezItem = $candidateItem; break }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+
+        Invoke-InventoryMenu 'Rez in world' $rezItem
+        if (-not (Wait-AnnouncementText 'rezzed it nearby' 60)) {
+            throw "Rezzing the Library item was not confirmed."
+        }
+        Write-Output 'GUI_LIBRARY_REZ_OK'
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyLandmarkTeleport) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $inventoryButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Inventory'
+        if ($null -eq $inventoryButton) { throw "The Inventory left-rail button was not found." }
+        $inventoryButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $inventory = Wait-WindowTitle $viewer 'Inventory' 20
+        if ($inventory -eq [IntPtr]::Zero) { throw "The inventory window did not open for landmark checks." }
+        $inventoryRoot = [System.Windows.Automation.AutomationElement]::FromHandle($inventory)
+        $inventoryTree = Wait-UiaByName $inventoryRoot 'Inventory folders and items' 15
+        if ($null -eq $inventoryTree) { throw "The inventory tree was not found for landmark checks." }
+        $treeItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TreeItem)
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+
+        function Get-LandmarkTreeItem([string]$prefix, $parentItem) {
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline) {
+                foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                    if ($treeItem.Current.Name.StartsWith($prefix, [System.StringComparison]::Ordinal) -eq $false) { continue }
+                    if ($null -eq $parentItem) { return $treeItem }
+                    $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+                    if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem -and ($parent.GetRuntimeId() -join ':') -eq ($parentItem.GetRuntimeId() -join ':')) {
+                        return $treeItem
+                    }
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            return $null
+        }
+
+        $personalRoot = Get-LandmarkTreeItem 'My Inventory, folder' $null
+        if ($null -eq $personalRoot) { throw "The My Inventory root was not found." }
+        $personalRoot.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $landmarksFolder = Get-LandmarkTreeItem 'Landmarks, folder' $personalRoot
+        if ($null -eq $landmarksFolder) { throw "The personal Landmarks folder was not found." }
+        $landmarksFolder.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Seconds 2
+
+        $landmark = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and $null -eq $landmark) {
+            foreach ($treeItem in $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $treeItemCondition)) {
+                if ($treeItem.Current.Name -notmatch ', Landmark(,|$)') { continue }
+                $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($treeItem)
+                if ($null -ne $parent -and $parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem -and ($parent.GetRuntimeId() -join ':') -eq ($landmarksFolder.GetRuntimeId() -join ':')) {
+                    $landmark = $treeItem
+                    break
+                }
+            }
+            if ($null -eq $landmark) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $landmark) { throw "No personal landmark was found." }
+        $landmarkName = $landmark.Current.Name.Split(',')[0]
+        Write-Output ("GUI_LANDMARK_STEP selected " + $landmarkName)
+
+        [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
+        Start-Sleep -Milliseconds 300
+        $landmark.SetFocus()
+        $rect = $landmark.Current.BoundingRectangle
+        $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        try {
+            $clickX = [int]($rect.X + [Math]::Min(150, $rect.Width / 2))
+            $clickY = [int]($rect.Y + $rect.Height / 2)
+            [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+            Start-Sleep -Milliseconds 250
+            [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        finally {
+            [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
+        }
+        Start-Sleep -Milliseconds 500
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $teleportItem = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $teleportItem) {
+            $teleportItem = Find-UiaMenuItemStartingWith $desktop 'Teleport to landmark'
+            if ($null -eq $teleportItem) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $teleportItem) { throw "The landmark teleport menu item was not found." }
+        $teleportItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $deadline = (Get-Date).AddSeconds(90)
+        $arrived = $false
+        while ((Get-Date) -lt $deadline -and $arrived -eq $false) {
+            try {
+                $viewerRootNow = Get-UiaRoot $viewer
+                foreach ($element in $viewerRootNow.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if ($element.Current.Name -like 'Arrived in*' -or $element.Current.Name -like 'Entered region*') { $arrived = $true; break }
+                }
+            }
+            catch {
+                # The main window's automation peer is briefly unavailable during a region transition.
+            }
+            if ($arrived -eq $false) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($arrived -eq $false) { throw "The landmark teleport did not report arrival." }
+        Write-Output 'GUI_LANDMARK_TELEPORT_OK'
+
+        $viewerRootNow = Get-UiaRoot $viewer
+        $regionButton = Wait-UiaByName $viewerRootNow 'Open About Land' 10
+        if ($null -eq $regionButton) { throw "The About Land button was not found after the landmark teleport." }
+        $regionButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $aboutWindow = Wait-WindowTitle $viewer 'About Land' 20
+        if ($aboutWindow -eq [IntPtr]::Zero) { throw "About Land did not open after the landmark teleport." }
+        $aboutRoot = [System.Windows.Automation.AutomationElement]::FromHandle($aboutWindow)
+        Start-Sleep -Seconds 5
+        $soundTab = Wait-UiaByName $aboutRoot 'Sound tab' 10
+        if ($null -ne $soundTab) {
+            $soundTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            Start-Sleep -Milliseconds 500
+            $musicEdit = Find-UiaEditByName $aboutRoot 'Parcel music URL'
+            $musicUrl = ''
+            if ($null -ne $musicEdit) {
+                try { $musicUrl = $musicEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $musicUrl = '' }
+            }
+            Close-NativeWindow $aboutWindow
+            if ([string]::IsNullOrWhiteSpace($musicUrl) -or $musicUrl -eq 'No music stream.') {
+                Write-Output 'GUI_PARCEL_MUSIC_NO_STREAM'
+            }
+            else {
+                $playMusic = Find-UiaByTypeAndName $viewerRootNow ([System.Windows.Automation.ControlType]::Button) 'Play parcel music'
+                if ($null -eq $playMusic) { throw "The Play parcel music button was not found." }
+                $playMusic.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $started = $false
+                $failed = $false
+                $deadline = (Get-Date).AddSeconds(20)
+                while ((Get-Date) -lt $deadline -and $started -eq $false -and $failed -eq $false) {
+                    try {
+                        foreach ($element in (Get-UiaRoot $viewer).FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                            if ($element.Current.Name -like '*Parcel music started*') { $started = $true; break }
+                            if ($element.Current.Name -like '*Parcel music could not be played*') { $failed = $true; break }
+                        }
+                    }
+                    catch { }
+                    if ($started -eq $false -and $failed -eq $false) { Start-Sleep -Milliseconds 500 }
+                }
+                if ($failed) { throw "The parcel music stream could not be played." }
+                if ($started -eq $false) { throw "Parcel music did not confirm playback." }
+                $volumeSlider = Wait-UiaByName $viewerRootNow 'Parcel music volume' 5
+                if ($null -ne $volumeSlider) {
+                    try { $volumeSlider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue(40) } catch { }
+                }
+                $stopMusic = Find-UiaByTypeAndName $viewerRootNow ([System.Windows.Automation.ControlType]::Button) 'Stop parcel music'
+                if ($null -ne $stopMusic) { $stopMusic.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+                Write-Output 'GUI_PARCEL_MUSIC_OK'
+            }
+        }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyProfileLeave) {
+        Start-Sleep -Seconds 2
+        $peerProfile = Get-SmokeProfile (1 - $AccountIndex)
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'Search directory'
+        $searchWindow = Wait-WindowTitle $viewer 'Search directory' 20
+        if ($searchWindow -eq [IntPtr]::Zero) { throw "The directory search window did not open." }
+        $searchRoot = [System.Windows.Automation.AutomationElement]::FromHandle($searchWindow)
+        $category = Wait-UiaByName $searchRoot 'Search category' 10
+        if ($null -eq $category) { throw "The search category selector was not found." }
+        $category.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Milliseconds 500
+        $peopleOption = Find-UiaByTypeAndName $category ([System.Windows.Automation.ControlType]::ListItem) 'People'
+        if ($null -eq $peopleOption) {
+            $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+            $peopleOption = Find-UiaByTypeAndName $desktop ([System.Windows.Automation.ControlType]::ListItem) 'People'
+        }
+        if ($null -eq $peopleOption) { throw "The People search category was not found." }
+        $peopleOption.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $searchText = Wait-UiaByName $searchRoot 'Search text' 10
+        $searchText.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($peerProfile.Username)
+        $searchButton = Wait-UiaByName $searchRoot 'Search' 10
+        $searchButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $results = Wait-UiaByName $searchRoot 'Search results' 10
+        $listItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $firstResult = $null
+        $deadline = (Get-Date).AddSeconds(40)
+        while ((Get-Date) -lt $deadline -and $null -eq $firstResult) {
+            $resultItems = $results.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
+            if ($resultItems.Count -gt 0) { $firstResult = $resultItems[0] }
+            if ($null -eq $firstResult) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $firstResult) { throw "The people search returned no results." }
+        $firstResult.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $profileAction = Wait-UiaByName $searchRoot 'Profile' 10
+        if ($null -eq $profileAction) { throw "The Profile action was not available for the person result." }
+        $profileAction.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $profileWindow = Wait-WindowTitle $viewer 'Profile' 20
+        if ($profileWindow -eq [IntPtr]::Zero) { throw "The resident profile window did not open." }
+        $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
+        $groupsTab = Wait-UiaByName $profileRoot 'Groups tab' 10
+        if ($null -eq $groupsTab) { throw "The profile Groups tab was not found." }
+        $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $profileGroups = Wait-UiaByName $profileRoot 'Profile groups' 10
+        if ($null -eq $profileGroups) { throw "The profile groups list was not found." }
+        Start-Sleep -Milliseconds 800
+        $profileGroupItems = $profileGroups.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
+        if ($profileGroupItems.Count -eq 0) { throw "The resident profile had no visible groups." }
+        $checkedGroups = 0
+        $verified = $false
+        foreach ($profileGroup in $profileGroupItems) {
+            if ($checkedGroups -ge 12) { break }
+            $checkedGroups++
+            $profileGroup.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            Start-Sleep -Milliseconds 1200
+            $membershipState = ''
+            $deadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $deadline -and $membershipState.Length -eq 0) {
+                foreach ($element in $profileRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if ($element.Current.Name -like '*You are not a member*') { $membershipState = 'nonmember'; break }
+                    if ($element.Current.Name -like '*You are a member*') { $membershipState = 'member'; break }
+                }
+                if ($membershipState.Length -eq 0) { Start-Sleep -Milliseconds 300 }
+            }
+            if ($membershipState -eq 'nonmember') {
+                $leave = Find-UiaByTypeAndName $profileRoot ([System.Windows.Automation.ControlType]::Button) 'Leave'
+                if ($null -eq $leave) { throw "The profile Leave button was not found." }
+                if ($leave.Current.IsEnabled) {
+                    $shot = Save-Screenshot $profileWindow 'fopslop-live-profile-leave-enabled.png'
+                    throw ("Profile Leave was enabled for a non-member group. Screenshot: " + $shot)
+                }
+                $verified = $true
+                break
+            }
+        }
+        if ($verified -eq $false) { throw "No non-member group was found in the resident profile." }
+        Write-Output ("GUI_PROFILE_LEAVE_DISABLED_OK groupsChecked=" + $checkedGroups)
+        Close-NativeWindow $profileWindow
+        Close-NativeWindow $searchWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyDisconnect) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        if ($null -eq (Find-UiaByName $root 'Nearby chat transcript')) { throw "The transcript was not visible before the disconnect test." }
+        Invoke-Menu $root 'File' 'Simulate disconnect (test)'
+        $disconnectedTitle = Wait-UiaByName ([System.Windows.Automation.AutomationElement]::RootElement) 'You have been disconnected' 20
+        if ($null -eq $disconnectedTitle) { throw "The disconnected notice did not appear." }
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $keepButton = Wait-UiaByName $desktop 'Keep chat open' 10
+        if ($null -eq $keepButton) { throw "The Keep chat open button was not found." }
+        if ($null -eq (Wait-UiaByName $desktop 'Sign in again' 10)) { throw "The disconnected notice did not offer Sign in again." }
+        Write-Output 'GUI_DISCONNECT_NOTICE_OK'
+        $keepButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Seconds 1
+        $root = Get-UiaRoot $viewer
+        if ($null -eq (Find-UiaByName $root 'Nearby chat transcript')) {
+            throw "The transcript was not kept open after choosing Keep chat open."
+        }
+        $reconnect = Wait-UiaByName $root 'Sign in again' 10
+        if ($null -eq $reconnect) { throw "The reconnect bar was not shown." }
+        Write-Output 'GUI_DISCONNECT_KEEP_CHAT_OK'
+        $reconnect.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($null -eq (Wait-UiaByName $root 'Sign-in form' 10)) {
+            throw "Sign in again did not return to the sign-in form."
+        }
+        Write-Output 'GUI_DISCONNECT_SIGNIN_OK'
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyProfileImage) {
+        Start-Sleep -Seconds 2
+        $nonce = Get-Date -Format 'HHmmss'
+        $imagePath = Join-Path $env:TEMP ("fopslop-oversized-profile-" + $nonce + '.png')
+        $bitmap = [System.Drawing.Bitmap]::new(1024, 768)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $graphics.Clear([System.Drawing.Color]::CornflowerBlue)
+        $graphics.Dispose()
+        $bitmap.Save($imagePath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bitmap.Dispose()
+        Write-Output ("GUI_PROFILE_IMAGE_FILE " + $imagePath)
+
+        $root = Get-UiaRoot $viewer
+        $profileButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'My profile'
+        if ($null -eq $profileButton) { throw "The My profile left-rail button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $profileButton.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        $profileButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $profileWindow = Wait-WindowTitle $viewer 'Profile' 20
+        if ($profileWindow -eq [IntPtr]::Zero) { throw "The profile window did not open for the image test." }
+        $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
+        Start-Sleep -Seconds 1
+
+        $uploadButton = $null
+        foreach ($button in $profileRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Button)))) {
+            if ($button.Current.Name.StartsWith('Upload picture', [System.StringComparison]::Ordinal)) {
+                $uploadButton = $button
+                break
+            }
+        }
+        if ($null -eq $uploadButton) { throw "The Upload picture button was not found." }
+        [GuiSmokeNative]::SetForegroundWindow($profileWindow) | Out-Null
+        $uploadButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Seconds 2
+        [System.Windows.Forms.SendKeys]::SendWait('%n')
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait($imagePath)
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+
+        $imageStatus = ''
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline -and $imageStatus.Length -eq 0) {
+            foreach ($element in $profileRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                if ($element.Current.Name -like 'Profile picture uploaded*') { $imageStatus = 'uploaded'; break }
+                if ($element.Current.Name -like 'Picture upload failed*') { $imageStatus = $element.Current.Name; break }
+            }
+            if ($imageStatus.Length -eq 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($imageStatus -eq '') { throw "The oversized profile image upload did not report a result." }
+        if ($imageStatus -ne 'uploaded') { throw $imageStatus }
+        Write-Output 'GUI_PROFILE_IMAGE_UPLOAD_OK'
+
+        $removeButton = Find-UiaByTypeAndName $profileRoot ([System.Windows.Automation.ControlType]::Button) 'Remove picture'
+        if ($null -ne $removeButton -and $removeButton.Current.IsEnabled) {
+            $removeButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Seconds 2
+        }
+        Remove-Item $imagePath -ErrorAction SilentlyContinue
+        Close-NativeWindow $profileWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyGroupModeration) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $groupsButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Open groups'
+        $groupsButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $peopleWindow = Wait-WindowTitle $viewer 'People and world' 20
+        if ($peopleWindow -eq [IntPtr]::Zero) { throw "The People and world window did not open." }
+        $peopleRoot = [System.Windows.Automation.AutomationElement]::FromHandle($peopleWindow)
+        $groupsTab = Wait-UiaByName $peopleRoot 'Groups panel' 10
+        $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $groupsList = Wait-UiaByName $peopleRoot 'Groups list' 10
+        $listItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $badCoders = $null
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $null -eq $badCoders) {
+            foreach ($item in $groupsList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)) {
+                if ($item.Current.Name.StartsWith('Bad Coders', [System.StringComparison]::Ordinal)) { $badCoders = $item; break }
+            }
+            if ($null -eq $badCoders) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $badCoders) { throw "Bad Coders was not found in the Groups list." }
+        $badCoders.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $badCoders.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $viewInfo = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $viewInfo) {
+            $viewInfo = Find-UiaMenuItemStartingWith $desktop 'View Info'
+            if ($null -eq $viewInfo) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $viewInfo) { throw "The group context menu did not expose View Info." }
+        $viewInfo.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $groupWindow = Wait-WindowTitle $viewer 'Group' 20
+        if ($groupWindow -eq [IntPtr]::Zero) { throw "The Group Info window did not open." }
+        $groupRoot = [System.Windows.Automation.AutomationElement]::FromHandle($groupWindow)
+        $membersTab = Wait-UiaByName $groupRoot 'Group members and roles tab' 10
+        $membersTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $membersList = Wait-UiaByName $groupRoot 'Group members' 10
+        $deadline = (Get-Date).AddSeconds(45)
+        $member = $null
+        while ((Get-Date) -lt $deadline -and $null -eq $member) {
+            foreach ($candidate in $membersList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)) {
+                if ($candidate.Current.Name -notlike '*owner*' -and $candidate.Current.Name -like '*nopbot*') { $member = $candidate; break }
+            }
+            if ($null -eq $member) {
+                foreach ($candidate in $membersList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)) {
+                    if ($candidate.Current.Name -notlike '*owner*') { $member = $candidate; break }
+                }
+            }
+            if ($null -eq $member) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $member) { throw "No non-owner group member was available for moderation checks." }
+        $member.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+        $rolesList = Wait-UiaByName $groupRoot 'Group roles' 10
+        $deadline = (Get-Date).AddSeconds(45)
+        $role = $null
+        while ((Get-Date) -lt $deadline -and $null -eq $role) {
+            $roleItems = $rolesList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
+            if ($roleItems.Count -gt 0) { $role = $roleItems[0] }
+            if ($null -eq $role) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $role) { throw "No group role was available for moderation checks." }
+        $role.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+
+        function Close-ModerationConfirm([string]$title) {
+            $confirmWindow = Wait-WindowTitle $viewer $title 10
+            if ($confirmWindow -eq [IntPtr]::Zero) { throw "The '$title' confirmation did not open." }
+            $confirmRoot = [System.Windows.Automation.AutomationElement]::FromHandle($confirmWindow)
+            $no = Find-UiaByTypeAndName $confirmRoot ([System.Windows.Automation.ControlType]::Button) 'No, cancel'
+            if ($null -eq $no) { throw "The '$title' No button was not found." }
+            $no.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 600
+        }
+
+        foreach ($action in @(
+            @('Assign role', 'Add role to member?'),
+            @('Remove role', 'Remove role from member?'),
+            @('Ban member', 'Ban group member?'),
+            @('Eject member', 'Eject group member?'))) {
+            $button = Find-UiaByTypeAndName $groupRoot ([System.Windows.Automation.ControlType]::Button) $action[0]
+            if ($null -eq $button) { throw "The '$($action[0])' button was not found." }
+            if ($button.Current.IsEnabled -eq $false) { throw "The '$($action[0])' button stayed disabled." }
+            $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Close-ModerationConfirm $action[1]
+        }
+        Write-Output 'GUI_GROUP_MODERATION_OK'
+        Close-NativeWindow $groupWindow
+        Close-NativeWindow $peopleWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyGroupNotice) {
+        Start-Sleep -Seconds 2
+        $fixtureArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-group-notice-fixture')
+        $fixture = Start-Process -FilePath 'dotnet' -ArgumentList $fixtureArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $fixtureLog -RedirectStandardError $fixtureErr
+        $fixtureReady = $null
+        $deadline = (Get-Date).AddSeconds(120)
+        while ((Get-Date) -lt $deadline -and $null -eq $fixtureReady) {
+            if ($fixture.HasExited) { throw "The group notice fixture exited before it was ready." }
+            if (Test-Path $fixtureLog) {
+                foreach ($line in (Get-Content $fixtureLog -ErrorAction SilentlyContinue)) {
+                    if ($line -like '*"code":"Ready"*') { $fixtureReady = $line | ConvertFrom-Json; break }
+                }
+            }
+            if ($null -eq $fixtureReady) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $fixtureReady) { throw "The group notice fixture did not become ready." }
+        Write-Output ("GUI_GROUP_NOTICE_FIXTURE_READY " + $fixtureReady.subject)
+
+        $root = Get-UiaRoot $viewer
+        $groupsButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Open groups'
+        $groupsButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $peopleWindow = Wait-WindowTitle $viewer 'People and world' 20
+        if ($peopleWindow -eq [IntPtr]::Zero) { throw "The People and world window did not open." }
+        $peopleRoot = [System.Windows.Automation.AutomationElement]::FromHandle($peopleWindow)
+        $groupsTab = Wait-UiaByName $peopleRoot 'Groups panel' 10
+        $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $groupsList = Wait-UiaByName $peopleRoot 'Groups list' 10
+        $listItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $badCoders = $null
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $null -eq $badCoders) {
+            foreach ($item in $groupsList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)) {
+                if ($item.Current.Name.StartsWith('Bad Coders', [System.StringComparison]::Ordinal)) { $badCoders = $item; break }
+            }
+            if ($null -eq $badCoders) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $badCoders) { throw "Bad Coders was not found in the Groups list." }
+        $badCoders.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $badCoders.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $viewInfo = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $viewInfo) {
+            $viewInfo = Find-UiaMenuItemStartingWith $desktop 'View Info'
+            if ($null -eq $viewInfo) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $viewInfo) { throw "The group context menu did not expose View Info." }
+        $viewInfo.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $groupWindow = Wait-WindowTitle $viewer 'Group' 20
+        if ($groupWindow -eq [IntPtr]::Zero) { throw "The Group Info window did not open." }
+        $groupRoot = [System.Windows.Automation.AutomationElement]::FromHandle($groupWindow)
+        $noticesTab = Wait-UiaByName $groupRoot 'Group notices tab' 10
+        $noticesTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $refreshNotices = Wait-UiaByName $groupRoot 'Refresh notices' 10
+        if ($null -eq $refreshNotices) { throw "The Refresh notices button was not found." }
+        $refreshNotices.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $noticeList = Wait-UiaByName $groupRoot 'Group notices' 10
+        if ($null -eq $noticeList) { throw "The group notices list was not found." }
+        $notice = $null
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline -and $null -eq $notice) {
+            foreach ($item in $noticeList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)) {
+                if ($item.Current.Name -like ('*' + $fixtureReady.subject + '*')) { $notice = $item; break }
+            }
+            if ($null -eq $notice) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $notice) { throw "The fixture notice did not appear in the group notices list." }
+        $notice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+
+        $offerWindow = Wait-WindowTitle $viewer 'Inventory offer' 30
+        if ($offerWindow -eq [IntPtr]::Zero) { throw "The notice attachment inventory offer did not appear." }
+        [GuiSmokeNative]::SetForegroundWindow($offerWindow) | Out-Null
+        Start-Sleep -Milliseconds 500
+        $officeRoot = [System.Windows.Automation.AutomationElement]::FromHandle($offerWindow)
+        $accept = $null
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $null -eq $accept) {
+            foreach ($scanRoot in @($officeRoot, $desktop)) {
+                foreach ($button in $scanRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                        (New-Object System.Windows.Automation.PropertyCondition(
+                            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                            [System.Windows.Automation.ControlType]::Button)))) {
+                    if ($button.Current.Name.StartsWith('Accept', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $accept = $button
+                        break
+                    }
+                }
+                if ($null -ne $accept) { break }
+            }
+            if ($null -eq $accept) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $accept) { throw "The inventory offer Accept button was not found." }
+        $accept.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $accepted = $false
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $accepted -eq $false) {
+            try {
+                foreach ($element in (Get-UiaRoot $viewer).FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if ($element.Current.Name -like '*Accepted the inventory offer*') { $accepted = $true; break }
+                }
+            }
+            catch { }
+            if ($accepted -eq $false) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($accepted -eq $false) { throw "The notice attachment offer was not accepted." }
+        Write-Output 'GUI_GROUP_NOTICE_ATTACHMENT_OK'
+        Close-NativeWindow $groupWindow
+        Close-NativeWindow $peopleWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
     # Let the roster, balance, parcel, and radar initialization finish before inspecting.
     Start-Sleep -Seconds 10
     $viewer.Refresh()
@@ -408,13 +1709,22 @@ try {
     $mainShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-main-' + $AccountIndex + '.png')
     Write-Output ("SCREENSHOT " + $mainShot)
 
+    foreach ($toolbarName in @('Open About Land', 'Play parcel music', 'Stop parcel music', 'Parcel music volume')) {
+        if ($null -eq (Find-UiaByName $root $toolbarName)) {
+            throw "The connected toolbar is missing '$toolbarName'."
+        }
+    }
+    Write-Output 'GUI_TOOLBAR_OK'
+
     foreach ($movementName in @(
         'Hold to turn left', 'Hold to move forward', 'Hold to turn right',
-        'Hold to move left', 'Hold to move backward', 'Hold to move right',
-        'Browse attachments')) {
+        'Hold to move left', 'Hold to move backward', 'Hold to move right')) {
         if ($null -eq (Wait-UiaByName $root $movementName 8)) {
             throw "The movement pad control '$movementName' was not found."
         }
+    }
+    if ($null -ne (Find-UiaByName $root 'Browse attachments')) {
+        throw "The movement pad still duplicates the Attachments shortcut."
     }
     Write-Output 'GUI_MOVEMENT_PAD_OK'
 
@@ -479,6 +1789,66 @@ try {
     if ($peopleWindow -eq [IntPtr]::Zero) { throw "The People and world window did not open." }
     $peopleRoot = [System.Windows.Automation.AutomationElement]::FromHandle($peopleWindow)
     if ($null -eq (Wait-UiaByName $peopleRoot 'Friends list' 15)) { throw "The friends list was not found in the People and world window." }
+    $groupsTab = Wait-UiaByName $peopleRoot 'Groups panel' 8
+    if ($null -eq $groupsTab) { throw "The Groups panel tab was not found." }
+    $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $groupsList = Wait-UiaByName $peopleRoot 'Groups list' 10
+    if ($null -eq $groupsList) { throw "The Groups list was not found." }
+    $groupItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    $groupItems = $groupsList.FindAll([System.Windows.Automation.TreeScope]::Children, $groupItemCondition)
+    if ($groupItems.Count -gt 0) {
+        $firstGroup = $groupItems[0]
+        $firstGroup.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $firstGroup.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $groupMenuCondition = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::MenuItem)),
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty,
+                'View Info')))
+        $groupMenu = $null
+        $deadline = (Get-Date).AddSeconds(6)
+        while ((Get-Date) -lt $deadline -and $null -eq $groupMenu) {
+            $groupMenu = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $groupMenuCondition)
+            if ($null -eq $groupMenu) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $groupMenu) { throw "The group context menu did not open." }
+        $groupMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $groupWindow = Wait-WindowTitle $viewer 'Group' 15
+        if ($groupWindow -eq [IntPtr]::Zero) { throw "The Group Info window did not open." }
+        $groupRoot = [System.Windows.Automation.AutomationElement]::FromHandle($groupWindow)
+        foreach ($groupTabName in @('Group general tab', 'Group members and roles tab', 'Group notices tab', 'Group land and money tab', 'Group experiences tab')) {
+            if ($null -eq (Wait-UiaByName $groupRoot $groupTabName 10)) {
+                throw "The Group Info window is missing '$groupTabName'."
+            }
+        }
+        $membersTab = Wait-UiaByName $groupRoot 'Group members and roles tab' 10
+        if ($null -eq $membersTab) { throw "The Group members and roles tab was not found." }
+        $membersTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $groupMembersList = Wait-UiaByName $groupRoot 'Group members' 10
+        if ($null -eq $groupMembersList) { throw "The group members list was not found." }
+        $groupMemberCount = 0
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline -and $groupMemberCount -le 0) {
+            $groupMemberItems = $groupMembersList.FindAll([System.Windows.Automation.TreeScope]::Children, $groupItemCondition)
+            $groupMemberCount = $groupMemberItems.Count
+            if ($groupMemberCount -le 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($groupMemberCount -le 0) { throw "The group members list did not auto-load." }
+        Write-Output ("GUI_GROUP_MEMBERS_OK " + $groupMemberCount)
+        Write-Output 'GUI_GROUP_INFO_OK'
+        Close-NativeWindow $groupWindow
+    }
+    else {
+        Write-Output 'GUI_GROUP_INFO_SKIPPED'
+    }
     Write-Output 'GUI_PEOPLE_OK'
     Close-NativeWindow $peopleWindow
 
@@ -515,6 +1885,20 @@ try {
         if ($null -eq $firstInventoryItem) { Start-Sleep -Milliseconds 500 }
     }
     if ($null -eq $firstInventoryItem) { throw "The inventory root folder did not expose an accessible name." }
+    $inventoryCount = 0
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline -and $inventoryCount -le 0) {
+        $treeItems = $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rootCondition)
+        foreach ($treeItem in $treeItems) {
+            if ($treeItem.Current.Name -match '^My Inventory, folder, \d+ subfolders, (\d+) items$') {
+                $inventoryCount = [int]$Matches[1]
+                if ($inventoryCount -gt 0) { break }
+            }
+        }
+        if ($inventoryCount -le 0) { Start-Sleep -Milliseconds 500 }
+    }
+    if ($inventoryCount -le 0) { throw "The My Inventory root did not report a recursive item count." }
+    Write-Output ("GUI_INVENTORY_COUNTS_OK " + $inventoryCount)
     Write-Output 'GUI_INVENTORY_OK'
 
     # Expand first-level folders until item rows are realized. Item rows should expose permission
@@ -808,6 +2192,22 @@ try {
 
     Start-Sleep -Milliseconds 800
     $root = Get-UiaRoot $viewer
+    $regionButton = Wait-UiaByName $root 'Open About Land' 10
+    if ($null -eq $regionButton) { throw "The About Land region button was not found." }
+    $regionButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $aboutLand = Wait-WindowTitle $viewer 'About Land' 20
+    if ($aboutLand -eq [IntPtr]::Zero) { throw "The About Land window did not open." }
+    $aboutRoot = [System.Windows.Automation.AutomationElement]::FromHandle($aboutLand)
+    foreach ($tabName in @('General land information', 'Covenant tab', 'Objects tab', 'Options tab', 'Media tab', 'Sound tab', 'Access tab', 'Experiences tab', 'Environment tab')) {
+        if ($null -eq (Wait-UiaByName $aboutRoot $tabName 15)) {
+            throw "The About Land window is missing the '$tabName' tab."
+        }
+    }
+    Write-Output 'GUI_ABOUT_LAND_OK'
+    Close-NativeWindow $aboutLand
+
+    Start-Sleep -Milliseconds 800
+    $root = Get-UiaRoot $viewer
     Invoke-Menu $root 'View' 'Map'
     $map = Wait-WindowTitle $viewer 'Map' 15
     if ($map -eq [IntPtr]::Zero) { throw "The map window did not open." }
@@ -821,6 +2221,26 @@ try {
     if ($null -eq (Wait-UiaByName $mapRoot 'Zoom 1 of 8' 5)) {
         throw "Zoom in did not move to the most detailed zoom level."
     }
+    $mapDotCount = 0
+    $dotElementCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+        'MapDotSummary')
+    $deadline = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $deadline -and $mapDotCount -le 0) {
+        try {
+            $dotElement = $mapRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dotElementCondition)
+            if ($null -ne $dotElement -and $dotElement.Current.Name -match '(\d+) anonymous resident dots') {
+                $mapDotCount = [int]$Matches[1]
+            }
+        }
+        catch {
+            $shot = Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-map-dots-failure.png'
+            throw ("The map dot summary could not be read: " + $_.Exception.Message + " Screenshot: " + $shot)
+        }
+        if ($mapDotCount -le 0) { Start-Sleep -Milliseconds 500 }
+    }
+    if ($mapDotCount -le 0) { throw "The world map did not report any anonymous resident dots." }
+    Write-Output ("GUI_MAP_DOTS_OK " + $mapDotCount)
     Write-Output 'GUI_MAP_OK'
     Save-Screenshot $map ('fopslop-live-map-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $map
@@ -1044,6 +2464,13 @@ try {
 }
 catch {
     Write-Output ("GUI_LIVE_SMOKE_FAILED " + $_.Exception.Message)
+    if ($null -ne $viewer -and -not $viewer.HasExited) {
+        try {
+            $failureShot = Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-failure.png'
+            Write-Output ("SCREENSHOT " + $failureShot)
+        }
+        catch { }
+    }
     if (Test-Path $viewerErr) {
         $tail = Get-Content $viewerErr -Tail 20
         if ($tail) { Write-Output ('VIEWER_STDERR ' + ($tail -join ' | ')) }
@@ -1051,6 +2478,9 @@ catch {
     exit 1
 }
 finally {
+    if ($null -ne $fixture -and -not $fixture.HasExited) {
+        try { $fixture.Kill() } catch { }
+    }
     if ($null -ne $watcher -and -not $watcher.HasExited) {
         try { $watcher.Kill() } catch { }
     }

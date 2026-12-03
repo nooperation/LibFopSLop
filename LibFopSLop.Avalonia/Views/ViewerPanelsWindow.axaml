@@ -65,22 +65,39 @@
             <TextBlock Text="Groups" Classes="heading" AutomationProperties.HeadingLevel="2" />
             <TextBlock Text="{Binding GroupsSummary}" Classes="muted" TextWrapping="Wrap" />
           </StackPanel>
-          <ListBox ItemsSource="{Binding Groups}"
+          <ListBox x:Name="GroupsList"
+                   ItemsSource="{Binding Groups}"
                    Classes="roster"
-                   AutomationProperties.Name="Groups list">
+                   ContextRequested="OnGroupsContextRequested"
+                   AutomationProperties.Name="Groups list"
+                   AutomationProperties.HelpText="Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:GroupViewModel">
-                <StackPanel Spacing="2">
-                  <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
-                  <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,0,0">
-                    <Button Classes="compact" Content="Chat" Command="{Binding OpenChatCommand}"
-                            AutomationProperties.Name="{Binding Name, StringFormat='Group chat for {0}'}" />
-                    <Button Classes="compact" Content="Info" Command="{Binding InfoCommand}"
-                            AutomationProperties.Name="{Binding Name, StringFormat='Group info for {0}'}" />
-                    <Button Classes="compact" Content="Notices" Command="{Binding NoticesCommand}"
-                            AutomationProperties.Name="{Binding Name, StringFormat='Notices for {0}'}" />
-                  </StackPanel>
-                </StackPanel>
+                <Grid ColumnDefinitions="42,*" Margin="0,2"
+                      AutomationProperties.Name="{Binding AccessibleName}">
+                  <Border Width="34" Height="34" CornerRadius="3" Background="#35506A"
+                          HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <Panel>
+                      <TextBlock Text="{Binding Initial}"
+                                 Foreground="#FFFFFF"
+                                 FontWeight="SemiBold"
+                                 FontSize="16"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 IsVisible="{Binding !HasInsignia}" />
+                      <Image Source="{Binding Insignia}"
+                             Stretch="UniformToFill"
+                             IsVisible="{Binding HasInsignia}"
+                             AutomationProperties.Name="{Binding InsigniaAlt}" />
+                    </Panel>
+                  </Border>
+                  <TextBlock Grid.Column="1"
+                             Text="{Binding DisplayName}"
+                             FontWeight="SemiBold"
+                             VerticalAlignment="Center"
+                             TextWrapping="Wrap"
+                             Margin="2,0,0,0" />
+                </Grid>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>

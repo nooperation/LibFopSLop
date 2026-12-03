@@ -59,6 +59,61 @@ namespace LibFopSLop.Client
             var rows = await _client.GetConnectedSession().RequestMapItemsAsync(regionHandle, itemType, cancellationToken).ConfigureAwait(false);
             return rows.Select(row => new MapItem(row.X, row.Y, row.Id, row.Extra, row.Extra2, row.Name)).ToArray();
         }
+        /// <summary>
+        /// Requests the agent-location layer for many regions at once and collects every reply that
+        /// arrives during <paramref name="window"/>. The protocol's MapItemReply identifies neither its
+        /// region nor its request, so replies are matched by item type and each dot's global X/Y is
+        /// enough to place it. This is how anonymous resident dots appear in regions the viewer has
+        /// never connected to.
+        /// </summary>
+        public async Task<IReadOnlyList<MapItem>> GetAgentLocationsAsync(
+            IReadOnlyList<ulong> regionHandles,
+            TimeSpan window,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(regionHandles);
+            if (regionHandles.Count == 0)
+            {
+                return [];
+            }
+
+            using var subscription = _client.Subscribe<MapItemsEvent>(capacity: 4096);
+            var session = _client.GetConnectedSession();
+            foreach (var handle in regionHandles.Distinct())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await session.SendMapItemRequestAsync(handle, MapItemType.AgentLocations, cancellationToken).ConfigureAwait(false);
+            }
+
+            var rows = new Dictionary<(uint X, uint Y, int Count), MapItem>();
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(window <= TimeSpan.Zero ? TimeSpan.FromSeconds(4) : window);
+            try
+            {
+                await foreach (var update in subscription.ReadAllAsync(deadline.Token).ConfigureAwait(false))
+                {
+                    if (update.ItemType != MapItemType.AgentLocations)
+                    {
+                        continue;
+                    }
+
+                    foreach (var item in update.Items)
+                    {
+                        if (item.Extra > 0)
+                        {
+                            rows[(item.X, item.Y, item.Extra)] = item;
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested == false)
+            {
+                // The collection window elapsed; whatever arrived is the answer.
+            }
+
+            return rows.Values.ToArray();
+        }
+
         /// <summary>Loads a world-map rectangle in region-width grid units through MapBlockRequest.</summary>
         public Task<IReadOnlyList<MapRegion>> GetRegionsAsync(ushort minX, ushort minY, ushort maxX, ushort maxY, CancellationToken cancellationToken = default)
         {

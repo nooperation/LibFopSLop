@@ -9,10 +9,25 @@ namespace LibFopSLop.Avalonia.Services
     {
         private WaveOutEvent? _output;
         private VorbisWaveReader? _reader;
+        private MediaFoundationReader? _streamReader;
+        private float _volume = 0.7f;
 
         public event EventHandler? PlaybackStopped;
 
         public bool IsPlaying => _output?.PlaybackState == PlaybackState.Playing;
+
+        public float Volume
+        {
+            get => _volume;
+            set
+            {
+                _volume = Math.Clamp(value, 0f, 1f);
+                if (_output is not null)
+                {
+                    _output.Volume = _volume;
+                }
+            }
+        }
 
         public static SoundInfo ReadInfo(byte[] bytes)
         {
@@ -55,12 +70,51 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Plays a parcel music stream on this computer. Media Foundation handles the MP3 and AAC
+        /// streams used by Second Life parcels; nothing is streamed into the region.
+        /// </summary>
+        public void PlayStream(string url)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(url);
+            Stop();
+            MediaFoundationReader? reader = null;
+            try
+            {
+                reader = new MediaFoundationReader(url);
+                var output = new WaveOutEvent { Volume = _volume };
+                output.Init(reader);
+                output.PlaybackStopped += (_, _) =>
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (ReferenceEquals(_output, output))
+                        {
+                            Stop();
+                            PlaybackStopped?.Invoke(this, EventArgs.Empty);
+                        }
+                    });
+                };
+                _streamReader = reader;
+                _output = output;
+                output.Play();
+            }
+            catch
+            {
+                reader?.Dispose();
+                Stop();
+                throw;
+            }
+        }
+
         public void Stop()
         {
             var output = _output;
             var reader = _reader;
+            var streamReader = _streamReader;
             _output = null;
             _reader = null;
+            _streamReader = null;
             if (output is not null)
             {
                 try { output.Stop(); } catch (Exception) { }
@@ -68,6 +122,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             reader?.Dispose();
+            streamReader?.Dispose();
         }
 
         public void Dispose()

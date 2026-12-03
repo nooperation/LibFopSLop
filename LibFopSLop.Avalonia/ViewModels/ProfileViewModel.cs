@@ -681,6 +681,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             GroupMembership = string.Empty;
             GroupEnrollment = string.Empty;
             GroupStatus = "Loading group information…";
+            _selectedGroupIsMember = false;
+            _selectedGroupOpenEnrollment = false;
+            RaiseGroupCommands();
             var client = _owner.Client;
             if (client is null)
             {
@@ -710,8 +713,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ? "No charter is shown."
                     : profile.Settings.Charter;
                 GroupStats = $"{profile.MemberCount:N0} members, {profile.RoleCount:N0} roles, L${profile.Balance:N0} balance.";
-                _selectedGroupIsMember = profile.Powers != 0
-                    || client.Groups.Memberships.Any(membership => membership.GroupId == group.GroupId);
+                // Membership comes from the agent's own group list. GroupProfileReply powers are a
+                // role mask and must not make Leave/Activate available for a group we only view.
+                _selectedGroupIsMember = client.Groups.Memberships.Any(membership => membership.GroupId == group.GroupId);
                 _selectedGroupOpenEnrollment = profile.Settings.OpenEnrollment;
                 _selectedGroupFee = profile.Settings.EnrollmentFee;
                 var title = string.IsNullOrWhiteSpace(profile.MemberTitle) ? "none" : profile.MemberTitle;
@@ -780,18 +784,42 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var pick = await client.Avatar.GetPickAsync(AgentId, pickItem.PickId, token).ConfigureAwait(true);
+                if (string.IsNullOrWhiteSpace(pick.SimName) && pick.ParcelId != Guid.Empty)
+                {
+                    try
+                    {
+                        var parcel = await client.Parcels.RequestParcelInfoAsync(pick.ParcelId, token).ConfigureAwait(true);
+                        if (string.IsNullOrWhiteSpace(parcel.SimName) == false)
+                        {
+                            pick = pick with { SimName = parcel.SimName };
+                        }
+                    }
+                    catch (Exception) when (token.IsCancellationRequested == false)
+                    {
+                        // The pick's own region name remains the fallback when the parcel lookup fails.
+                    }
+                }
+
                 _selectedPickData = pick;
                 PickDescription = pick.Description;
                 PickLocation = string.IsNullOrWhiteSpace(pick.SimName)
                     ? $"({pick.PositionX:0}, {pick.PositionY:0}, {pick.PositionZ:0})"
                     : $"{pick.SimName} ({pick.PositionX:0}, {pick.PositionY:0}, {pick.PositionZ:0})";
+                // The pick data is already usable at this point; a missing or broken snapshot
+                // must not leave the Teleport button disabled.
+                RaisePickCommands();
+                PickStatus = "Pick loaded.";
                 if (pick.SnapshotId != Guid.Empty)
                 {
-                    PickSnapshot = await _owner.Textures.GetTextureAsync(client, pick.SnapshotId, token).ConfigureAwait(true);
+                    try
+                    {
+                        PickSnapshot = await _owner.Textures.GetTextureAsync(client, pick.SnapshotId, token).ConfigureAwait(true);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        PickStatus = $"Pick loaded, but its snapshot could not be loaded: {ErrorText.Describe(exception)}";
+                    }
                 }
-
-                PickStatus = "Pick loaded.";
-                RaisePickCommands();
             }
             catch (OperationCanceledException)
             {

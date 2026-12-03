@@ -314,14 +314,14 @@ namespace LibFopSLop.Client
             }
         }
 
-        internal Task<WorldObjectSnapshot> RezInventoryWithinMutationAsync(SimInventoryItem item, InventoryObjectPlacement placement, bool removeItem, CancellationToken token)
+        internal Task<WorldObjectSnapshot> RezInventoryWithinMutationAsync(SimInventoryItem item, InventoryObjectPlacement placement, bool removeItem, CancellationToken token, bool verifyCreator = true)
         {
             var start = placement.RayStart ?? placement.Position + new Vector3(0, 0, 1);
             var bypass = placement.Placement == ObjectPlacement.SurfacePoint;
             var end = bypass == true ? placement.Position : 2 * placement.Position - start;
             return CreateCoreAsync("RezInventory", MessageId.RezObject, placement.RegionHandle, start, placement.Position,
                 agent => SimMessages.RezInventoryObject(agent.Agent, agent.Session, placement.GroupId, start, end, bypass, item, placement.RayTargetId, removeItem, placement.SelectOnRez),
-                item.CreatorId, item.ItemId, item.Name, token, requireCreateSelected: placement.SelectOnRez);
+                item.CreatorId, item.ItemId, item.Name, token, requireCreateSelected: placement.SelectOnRez, verifyCreator: verifyCreator);
         }
 
         /// <summary>Rezzes a task-inventory item, setting FromTaskID so the copy is saved back into the source object.</summary>
@@ -396,7 +396,8 @@ namespace LibFopSLop.Client
             Guid? inventoryItemId,
             string? expectedName,
             CancellationToken token,
-            bool requireCreateSelected = true)
+            bool requireCreateSelected = true,
+            bool verifyCreator = true)
         {
             var received = new TaskCompletionSource<WorldObjectSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
             Guid? createdId = null;
@@ -416,7 +417,8 @@ namespace LibFopSLop.Client
                 var observed = await received.Task.WaitAsync(s_timeout, time, token).ConfigureAwait(false);
                 createdId = observed.Id;
                 var properties = await GetPropertiesAsync(observed.Id, token).ConfigureAwait(false);
-                if (properties.OwnerId != agent.Agent || properties.CreatorId != (expectedCreator ?? agent.Agent))
+                if (properties.OwnerId != agent.Agent
+                    || (verifyCreator == true && properties.CreatorId != (expectedCreator ?? agent.Agent)))
                 {
                     throw new ObjectException("CreatedObjectOwnershipMismatch", observed.Id);
                 }

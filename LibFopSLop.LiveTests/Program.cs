@@ -80,6 +80,10 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "gui-peer-chat"] => (1, "gui-peer-chat"),
                 ["--feature", "inventory-skeleton"] => (1, "inventory-skeleton"),
                 ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
+                ["--feature", "gui-script-fixture"] => (1, "gui-script-fixture"),
+                ["--feature", "gui-group-notice-fixture"] => (1, "gui-group-notice-fixture"),
+                ["--feature", "cleanup-gui-fixtures"] => (2, "cleanup-gui-fixtures"),
+                ["--feature", "notecard-recovery"] => (1, "notecard-recovery"),
                 ["--feature", "chat-conference"] or ["--bots", "2", "--feature", "chat-conference"] => (2, "chat-conference"),
                 ["--feature", "object-hover-text"] or ["--bots", "2", "--feature", "object-hover-text"] => (2, "object-hover-text"),
                 ["--feature", "mute-chat"] or ["--bots", "2", "--feature", "mute-chat"] => (2, "mute-chat"),
@@ -118,6 +122,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "profile-picks-classifieds"] or ["--bots", "2", "--feature", "profile-picks-classifieds"] => (2, "profile-picks-classifieds"),
                 ["--feature", "environment-eep"] or ["--bots", "2", "--feature", "environment-eep"] => (2, "environment-eep"),
                 ["--feature", "group-account"] or ["--bots", "2", "--feature", "group-account"] => (2, "group-account"),
+                ["--feature", "group-notice-detail"] or ["--bots", "2", "--feature", "group-notice-detail"] => (2, "group-notice-detail"),
                 ["--feature", "object-media"] or ["--bots", "2", "--feature", "object-media"] => (2, "object-media"),
                 ["--feature", "pbr-material"] or ["--bots", "2", "--feature", "pbr-material"] => (2, "pbr-material"),
                 ["--feature", "teleport-remote"] or ["--bots", "2", "--feature", "teleport-remote"] => (2, "teleport-remote"),
@@ -195,7 +200,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -228,6 +233,11 @@ namespace LibFopSLop.LiveTests
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
+            }
+            else if (feature == "gui-script-fixture")
+            {
+                // The fixture owns the first account; the second account is only the dialog recipient.
+                profiles = [first];
             }
             if (second is not null
                 && string.Equals(SmokeCredentials.NormalizeAccountName(first.Username), SmokeCredentials.NormalizeAccountName(second.Username), StringComparison.OrdinalIgnoreCase) == true)
@@ -338,6 +348,14 @@ namespace LibFopSLop.LiveTests
                         _ => null,
                     };
                     await ObjectLifecycleChecks.RunAsync(clients[0], clients[1], firstPositions, token, experiment);
+                }
+                if (feature == "gui-script-fixture")
+                {
+                    await GuiScriptFixtureChecks.RunAsync(clients[0], second!.Username, token);
+                }
+                else if (feature == "gui-group-notice-fixture")
+                {
+                    await GuiGroupNoticeFixtureChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "simulator-features")
                 {
@@ -618,6 +636,18 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "group-account")
                 {
                     await GroupAccountChecks.RunAsync(clients[0], clients[1], firstMemberships, token);
+                }
+                else if (feature == "group-notice-detail")
+                {
+                    await GroupNoticeDetailChecks.RunAsync(clients[1], token);
+                }
+                else if (feature == "cleanup-gui-fixtures")
+                {
+                    await CleanupGuiFixturesChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "notecard-recovery")
+                {
+                    await NotecardRecoveryChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "environment-eep")
                 {

@@ -196,6 +196,23 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Adds a just-created item to the item index and to its folder's cached contents, so the new
+        /// row survives a cache-first folder reload before the server bumps the folder version.
+        /// </summary>
+        public void RememberItemInFolder(Guid folderId, InventoryItem item, InventorySource source)
+        {
+            lock (_gate)
+            {
+                ItemsFor(source)[item.Id] = item;
+                if (FoldersFor(source).TryGetValue(folderId, out var folder))
+                {
+                    folder.Items.RemoveAll(existing => existing.Id == item.Id);
+                    folder.Items.Add(ToCachedItem(item));
+                }
+            }
+        }
+
         public void Store(InventoryContents contents, InventorySource source)
         {
             ArgumentNullException.ThrowIfNull(contents);

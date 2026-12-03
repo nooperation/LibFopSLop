@@ -26,11 +26,21 @@ namespace LibFopSLop.Avalonia.Views
         {
             _owner = owner;
             _request = request;
-            Title = $"Script dialog from {request.ObjectName}";
-            HeadingText.Text = $"“{request.ObjectName}” asks";
-            SenderText.Text = $"Owned by {request.OwnerFirstName} {request.OwnerLastName}. Reply channel {request.Channel}.";
-            ExpiryText.Text = $"This prompt expires at {request.ExpiresAt.ToLocalTime():h:mm tt}.";
-            MessageText.Text = request.Message;
+            Title = request.ObjectName;
+            var ownerName = string.Join(
+                ' ',
+                new[] { request.OwnerFirstName, request.OwnerLastName }.Where(part => string.IsNullOrWhiteSpace(part) == false));
+            if (ownerName.Length == 0)
+            {
+                ownerName = "An object";
+            }
+
+            // The official script dialog draws the owner and object line above the script's message,
+            // in near-black text directly on the blue dialog surface.
+            MessageText.Text = $"{ownerName}'s '{request.ObjectName}'\n{request.Message}";
+            AutomationProperties.SetHelpText(
+                MessageText,
+                $"Owned by {ownerName}. Reply channel {request.Channel}. This prompt expires at {request.ExpiresAt.ToLocalTime():h:mm tt}.");
 
             var buttonIndex = 0;
             foreach (var label in request.Buttons)
@@ -45,9 +55,11 @@ namespace LibFopSLop.Avalonia.Views
                 var button = new Button
                 {
                     Content = label,
-                    Margin = new Thickness(0, 0, 8, 8),
-                    MinWidth = 90,
-                    Padding = new Thickness(12, 6),
+                    Width = 127,
+                    Height = 23,
+                    Margin = new Thickness(0, 0, 8, 4),
+                    FontSize = 13,
+                    Padding = new Thickness(4, 0),
                 };
                 AutomationProperties.SetName(button, $"Reply with {label}");
                 button.Click += async (_, _) =>
@@ -66,6 +78,9 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             TextAnswerPanel.IsVisible = request.IsTextBox;
+            SubmitButton.IsVisible = request.IsTextBox;
+            MuteButton.IsVisible = request.IsTextBox == false;
+            IgnoreButton.MinWidth = request.IsTextBox ? 70 : 52;
             MessageText.Focus();
         }
 

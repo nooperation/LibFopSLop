@@ -37,7 +37,11 @@ The main window puts the two things that matter most in the centre of the experi
   editing, friendship offers, and friend removal. The roster includes offline friends, not only
   friendships formed during the current session.
 - Groups with activation, chat, information, members, notices, notice sending, invitations, and
-  leaving.
+  leaving. People and world → Groups shows group pictures with a right-click menu for Activate, View
+  Info, Copy SLurl, Chat, Voice call, and Leave. Group Info has General, Members & Roles, Notices,
+  Land & L$, and Experiences sections, including automatically loaded members, role administration,
+  notice attachments delivered as inventory offers, the group account summary, and experience
+  profiles. Group member rows have the resident context menu.
 - Resident profiles with profile and first-life pictures decoded from SL textures, about text, first
   life, groups, picks, private notes, and a standard editor for your own profile. **My profile** is
   in the toolbar, the View menu, and Ctrl+Shift+P. Privacy saving skips a hide-age setting that the
@@ -47,7 +51,9 @@ The main window puts the two things that matter most in the centre of the experi
   profile button when the owner is known.
 - Profile Groups and Picks tabs with selectable lists and detail panes: group pictures, charters,
   membership, join/leave/chat/active actions, and pick snapshots, descriptions, locations, and
-  teleport. You can create, edit, and delete picks on your own profile.
+  teleport. Leave is enabled only for groups the account has joined, and a pick's Teleport becomes
+  available as soon as the pick data loads, even if its snapshot fails. You can create, edit, and
+  delete picks on your own profile.
 - Configurable resident names: legacy names, display names with the legacy username, or display
   names only. Display-name lookups resolve in the background without hiding the legacy fallback.
 - Profile pictures and first-life pictures can be uploaded from local images; oversized images are
@@ -59,7 +65,9 @@ The main window puts the two things that matter most in the centre of the experi
   and Collapse all, and right-click context menus for only the actions that apply: open, wear/add,
   wear/replace, attach, rez, rename, move, copy, offer, trash, outfit actions, and Properties.
   Empty loaded folders are hidden while filtering, and notecards and scripts remain read/write.
-  Folders receive an expander immediately, even before their items have loaded, so item-only
+  Folder rows report recursive subfolder and item totals, so the My Inventory and Library roots show
+  real counts. Newly created folders, notecards, and scripts are inserted immediately. Folders
+  receive an expander immediately, even before their items have loaded, so item-only
   folders no longer look empty until a manual refresh. Item rows show permission restrictions such
   as (No Copy), (No Transfer), and (No Modify), and the context menu can copy the item UUID or the
   asset UUID.
@@ -78,8 +86,13 @@ The main window puts the two things that matter most in the centre of the experi
   braces, larger embedded-item blocks, and damaged embedded-item records (the readable text is
   recovered, and saving is disabled when the embedded inventory cannot be preserved).
 - Pannable and zoomable world map using the Second Life map tile service, with region labels,
-  current-region inclusion, avatar dots, search, click-to-target, and teleport. Double-click either
-  the world map or the compact local map to teleport to that point.
+  current-region inclusion, avatar dots, search, click-to-target, and teleport. Anonymous green
+  resident dots are requested for every region in the loaded map block, including regions the
+  account has never entered, and the map reloads regions and dots after panning or zooming.
+  Double-click either the world map or the compact local map to teleport to that point.
+- Clickable toolbar region and position opens About Land with General, Covenant, Objects, Options,
+  Media, Sound, Access, Experiences, and Environment tabs. The L$ balance refreshes when clicked,
+  and the top-right parcel music controls play or stop the stream and change its volume.
 - Nearby people radar with profiles, IM, and a filter. A dedicated nearby-objects browser reads the
   full simulator snapshot and filters by distance, name, clickable, scripted, and sittable, with
   owner profiles and only the applicable touch/sit/take/pay actions. A separate attachments browser
@@ -97,6 +110,11 @@ The main window puts the two things that matter most in the centre of the experi
   confirmation, map, directory search, and the server mute list.
 - Script dialogs, per-permission script consent, simulator alerts, URL requests, and unsolicited
   offers each have an accessible window with explicit accept, decline, mute, or ignore actions.
+  Script text dialogs use the official viewer's azure surface with near-black text, wide reply
+  buttons, and small Block and Ignore buttons.
+- Unexpected disconnects show a **You have been disconnected** window. Keeping the chat open leaves
+  the transcript readable with a reconnect banner; sending and in-world actions stay disabled until
+  reconnecting.
 
 ## Accessibility
 
@@ -135,9 +153,12 @@ dotnet build LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
 dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
 ```
 
-Settings are stored in `%LOCALAPPDATA%\LibFopSLop\Viewer\settings.json`. Remembered passwords are
+Settings are stored in `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json`. Remembered passwords are
 protected with DPAPI for the current Windows user. Optional chat logs are written under
-`%LOCALAPPDATA%\LibFopSLop\Viewer\logs` unless another folder is chosen.
+`%LOCALAPPDATA%\LibFopSLop\viewer\<account>\logs` unless another folder is chosen.
+
+An alternate Second Life viewer source tree under `D:\libs` may be used as read-only reference for
+UI and protocol behaviour; see [docs/secondlife-reference.md](../docs/secondlife-reference.md).
 
 ## Live test harness
 
@@ -159,6 +180,16 @@ digest auto-login hook, and drives the real UI through Windows UI Automation. It
 ```powershell
 ./tools/gui-live-smoke.ps1
 ```
+
+Focused checks are available for features that need a fixture or repeated setup:
+`-OnlyScriptDialog` (a temporary scripted object sends a dialog and text box), `-OnlyInventoryCreate`,
+`-OnlyPickTeleport`, `-OnlyGroupLeave`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
+`-OnlyAboutLand`, `-OnlyLibraryActions`, `-OnlyLandmarkTeleport`, `-OnlyProfileLeave`,
+`-OnlyProfileImage`, and `-OnlyDisconnect`. The script-dialog and group-notice fixtures live in
+`LibFopSLop.LiveTests` (`gui-script-fixture` and `gui-group-notice-fixture`); they create their own
+objects or notices and clean up after the check where possible. The library live tests also expose
+`script-dialogs`, `script-permissions`, `group-notice-detail`, `cleanup-gui-fixtures`, and
+`notecard-recovery` for direct protocol checks.
 
 It prints status lines and saves screenshots to `%TEMP%\fopslop-live-*.png`. Credentials and the
 digest are never printed. The Debug-only auto-login hook is compiled out of Release builds; it is

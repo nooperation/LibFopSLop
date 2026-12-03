@@ -37,6 +37,8 @@
     <Menu DockPanel.Dock="Top" AutomationProperties.Name="Main menu">
       <MenuItem Header="_File">
         <MenuItem Header="_Disconnect" Command="{Binding DisconnectCommand}" InputGesture="Ctrl+D" />
+        <MenuItem Header="_Simulate disconnect (test)" Command="{Binding SimulateDisconnectCommand}"
+                  IsVisible="{Binding ShowTestDisconnect}" />
         <MenuItem Header="_Upload asset…" Command="{Binding ShowUploadCommand}" />
         <Separator />
         <MenuItem Header="E_xit" Command="{Binding ExitCommand}" />
@@ -68,22 +70,47 @@
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal" Spacing="6">
-            <TextBlock Text="Status:" Classes="muted" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding ConnectionStatus}" FontWeight="SemiBold" VerticalAlignment="Center" />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="6">
             <TextBlock Text="Avatar:" Classes="muted" VerticalAlignment="Center" />
             <TextBlock Text="{Binding SelfSummary}" VerticalAlignment="Center" />
           </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="6">
-            <TextBlock Text="Region:" Classes="muted" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center" />
-          </StackPanel>
-          <TextBlock Text="{Binding PositionText}" Classes="muted" VerticalAlignment="Center" />
-          <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" VerticalAlignment="Center"
-                     AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}'}" />
+          <Button Classes="compact"
+                  Click="OnRegionClick"
+                  ToolTip.Tip="Open About Land"
+                  AutomationProperties.Name="Open About Land"
+                  AutomationProperties.HelpText="Shows the parcel name, position, covenant, objects, access, media, and environment settings.">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Region:" Classes="muted" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding PositionText}" Classes="muted" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Button Classes="compact"
+                  Click="OnBalanceClick"
+                  ToolTip.Tip="Refresh balance"
+                  AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}. Activate to refresh.'}">
+            <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" />
+          </Button>
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      AutomationProperties.Name="Parcel music controls">
+            <Button Classes="compact" Content="▶" Click="OnPlayParcelMusicClick"
+                    ToolTip.Tip="Play parcel music"
+                    AutomationProperties.Name="Play parcel music"
+                    AutomationProperties.HelpText="Plays the current parcel's music stream on this computer." />
+            <Button Classes="compact" Content="■" Click="OnStopParcelMusicClick"
+                    ToolTip.Tip="Stop parcel music"
+                    AutomationProperties.Name="Stop parcel music" />
+            <TextBlock Text="Volume" Classes="muted" VerticalAlignment="Center" Margin="4,0,0,0" />
+            <Slider x:Name="ParcelVolumeSlider"
+                    Width="80"
+                    Minimum="0"
+                    Maximum="100"
+                    Value="70"
+                    VerticalAlignment="Center"
+                    ValueChanged="OnParcelVolumeChanged"
+                    AutomationProperties.Name="Parcel music volume" />
+          </StackPanel>
           <Button Classes="compact" Content="Find" Command="{Binding ShowTranscriptFindCommand}"
                   AutomationProperties.Name="Find in transcript"
                   AutomationProperties.HelpText="Shows the transcript find box. Press Control F." />
@@ -95,9 +122,24 @@
                   AutomationProperties.Name="Open my profile"
                   AutomationProperties.HelpText="Opens your own profile for editing." />
           <Button Classes="compact" Content="Preferences" Command="{Binding ShowPreferencesCommand}" />
-          <Button Classes="compact" Content="Disconnect" Command="{Binding DisconnectCommand}"
-                  IsVisible="{Binding IsConnected}" />
         </StackPanel>
+      </Grid>
+    </Border>
+
+    <Border DockPanel.Dock="Top"
+            IsVisible="{Binding ShowReconnectBar}"
+            Background="{DynamicResource ViewerPanelBackground}"
+            BorderBrush="{DynamicResource ViewerPanelBorder}"
+            BorderThickness="0,1,0,1"
+            Padding="10,6">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="You are disconnected. The transcript remains open so you can read the last messages."
+                   VerticalAlignment="Center"
+                   TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite" />
+        <Button Grid.Column="1" Classes="compact" Content="Sign in again"
+                Click="OnSignInAgainClick"
+                AutomationProperties.Name="Sign in again" />
       </Grid>
     </Border>
 
@@ -407,17 +449,6 @@
                 <TextBlock Text="Hold arrows to move or turn." Classes="muted" FontSize="11" />
                 <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite" />
-                <WrapPanel>
-                  <Button Classes="compact" Content="Objects…"
-                          Command="{Binding ShowObjectsCommand}"
-                          Margin="0,0,4,0"
-                          AutomationProperties.Name="Browse nearby objects"
-                          AutomationProperties.HelpText="Opens a filterable browser for every object in the region." />
-                  <Button Classes="compact" Content="Attachments…"
-                          Command="{Binding ShowAttachmentsCommand}"
-                          AutomationProperties.Name="Browse attachments"
-                          AutomationProperties.HelpText="Opens a browser of attachments worn by nearby avatars." />
-                </WrapPanel>
               </StackPanel>
             </Border>
 

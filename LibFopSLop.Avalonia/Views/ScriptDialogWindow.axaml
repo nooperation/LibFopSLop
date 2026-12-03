@@ -1,52 +1,101 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="LibFopSLop.Avalonia.Views.ScriptDialogWindow"
-        Width="660"
-        MinHeight="340"
+        Width="430"
+        MinHeight="200"
         SizeToContent="Height"
+        CanResize="False"
         WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource ViewerWindowBackground}"
+        Background="#45A8FF"
+        Foreground="#0D0D0D"
         AutomationProperties.Name="Script dialog">
-  <DockPanel Margin="24">
-    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
-      <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
-                 AutomationProperties.HeadingLevel="1" />
-      <TextBlock x:Name="SenderText" Classes="muted" TextWrapping="Wrap" />
-      <TextBlock x:Name="ExpiryText" Classes="muted" FontSize="12" />
-    </StackPanel>
+  <Window.Styles>
+    <Style Selector="Button">
+      <Setter Property="Background" Value="#3F6C94" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderBrush" Value="#9DBAD3" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="2" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Padding" Value="8,3" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#527FA8" />
+    </Style>
+    <Style Selector="Button:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#315577" />
+    </Style>
+  </Window.Styles>
 
-    <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,14,0,0">
-      <StackPanel x:Name="TextAnswerPanel" IsVisible="False" Spacing="6">
-        <TextBlock Text="Your answer" FontWeight="SemiBold" />
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBox x:Name="TextAnswer" MaxLength="250"
-                   AutomationProperties.Name="Text answer"
-                   AutomationProperties.HelpText="Up to 250 characters." />
-          <Button Grid.Column="1" Content="Submit" Click="OnSubmitClick" Margin="8,0,0,0" MinWidth="90"
-                  AutomationProperties.Name="Submit text answer" />
-        </Grid>
-      </StackPanel>
-      <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
-                 AutomationProperties.LiveSetting="Assertive" />
-      <WrapPanel x:Name="ButtonsPanel" Orientation="Horizontal" />
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-        <Button Content="Mute object" Click="OnMuteClick"
-                AutomationProperties.Name="Mute this object"
-                AutomationProperties.HelpText="Stops dialogs from this object." />
-        <Button Content="Ignore" Click="OnIgnoreClick"
-                AutomationProperties.Name="Ignore this dialog"
-                AutomationProperties.HelpText="Dismisses the dialog without replying." />
-      </StackPanel>
-    </StackPanel>
-
-    <Border Classes="panel" Padding="12" MinHeight="120">
+  <Grid Margin="10" RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+    <Border Grid.Row="0" Background="Transparent" MinHeight="70">
       <TextBox x:Name="MessageText"
                IsReadOnly="True"
                AcceptsReturn="True"
                TextWrapping="Wrap"
+               Foreground="#0D0D0D"
+               CaretBrush="#0D0D0D"
                Background="Transparent"
                BorderThickness="0"
+               Padding="0"
+               MinHeight="70"
                AutomationProperties.Name="Script dialog message" />
     </Border>
-  </DockPanel>
+
+    <StackPanel Grid.Row="1" x:Name="TextAnswerPanel" IsVisible="False" Spacing="6">
+      <TextBox x:Name="TextAnswer"
+               MaxLength="250"
+               Height="50"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               Background="#FFFFFF"
+               Foreground="#0D0D0D"
+               BorderBrush="#7A9DBB"
+               BorderThickness="1"
+               Padding="4"
+               AutomationProperties.Name="Text answer"
+               AutomationProperties.HelpText="Up to 250 characters. Press Submit to send this text to the object." />
+    </StackPanel>
+
+    <Grid Grid.Row="2" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+      <WrapPanel x:Name="ButtonsPanel" Grid.Row="0" Orientation="Horizontal" />
+
+      <DockPanel Grid.Row="1" LastChildFill="False">
+        <Button x:Name="SubmitButton"
+                DockPanel.Dock="Left"
+                Content="Submit"
+                Width="70"
+                Height="20"
+                FontSize="11"
+                IsVisible="False"
+                Click="OnSubmitClick"
+                AutomationProperties.Name="Submit text answer" />
+        <Button x:Name="IgnoreButton"
+                DockPanel.Dock="Right"
+                Content="Ignore"
+                Height="20"
+                MinWidth="52"
+                FontSize="11"
+                Margin="6,0,0,0"
+                Click="OnIgnoreClick"
+                AutomationProperties.Name="Ignore this dialog"
+                AutomationProperties.HelpText="Dismisses the dialog without replying." />
+        <Button x:Name="MuteButton"
+                DockPanel.Dock="Right"
+                Content="Block"
+                Height="20"
+                MinWidth="60"
+                FontSize="11"
+                Margin="6,0,0,0"
+                Click="OnMuteClick"
+                AutomationProperties.Name="Block this object"
+                AutomationProperties.HelpText="Stops dialogs from this object." />
+      </DockPanel>
+
+      <TextBlock x:Name="ErrorText" Grid.Row="2" Foreground="#7A1000" IsVisible="False" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Assertive" />
+    </Grid>
+  </Grid>
 </Window>
