@@ -155,9 +155,13 @@ namespace LibFopSLop.Avalonia.Views
             {
                 var viewer = new ImageViewerWindow(
                     $"Texture — {request.Name}",
-                    $"Texture {request.Name}",
+                    string.Empty,
                     $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}",
-                    itemId: request.ItemId);
+                    itemId: request.ItemId)
+                {
+                    OpenResidentProfile = _owner.RequestResidentProfile,
+                    BuildResidentMenu = (id, name) => ResidentMenu.Build(_owner, this, id, name),
+                };
                 viewer.Show(this);
                 await viewer.LoadAsync(async () =>
                 {
@@ -181,11 +185,30 @@ namespace LibFopSLop.Avalonia.Views
                     var bitmap = await _owner.Textures
                         .GetTextureAsync(client, textureId, _owner.SessionToken)
                         .ConfigureAwait(true);
+                    ImageViewerUploader? uploader = null;
+                    var comment = await _owner.Textures
+                        .GetCommentAsync(client, textureId, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    if (comment is not null)
+                    {
+                        string? uploaderName = null;
+                        if (comment.UploaderId != Guid.Empty)
+                        {
+                            var names = await _owner
+                                .ResolveResidentNamesAsync([comment.UploaderId], _owner.SessionToken)
+                                .ConfigureAwait(true);
+                            uploaderName = names.GetValueOrDefault(comment.UploaderId);
+                        }
+
+                        uploader = new ImageViewerUploader(comment.UploaderId, uploaderName, comment.UploadedAt);
+                    }
+
                     return new ImageViewerLoadResult(
                         bitmap,
                         textureId,
-                        Metadata: $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}{Environment.NewLine}Asset UUID: {textureId:D}",
-                        Error: bitmap is null ? "The texture could not be loaded." : null);
+                        Metadata: $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}",
+                        Error: bitmap is null ? "The texture could not be loaded." : null,
+                        Uploader: uploader);
                 });
             }
             catch (Exception exception)

@@ -221,12 +221,34 @@
               </ListBox.Styles>
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:ConversationViewModel">
-                  <Grid ColumnDefinitions="*,Auto" Margin="0,2">
-                    <StackPanel Spacing="1">
+                  <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
+                    <Border Width="30"
+                            Height="30"
+                            CornerRadius="15"
+                            Background="{Binding InitialBrush}"
+                            ClipToBounds="True"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center">
+                      <Grid>
+                        <TextBlock Text="{Binding Initial}"
+                                   IsVisible="{Binding HasNoAvatarImage}"
+                                   Foreground="White"
+                                   FontWeight="Bold"
+                                   FontSize="13"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   AutomationProperties.AccessibilityView="Raw" />
+                        <Image Source="{Binding AvatarImage}"
+                               IsVisible="{Binding HasAvatarImage}"
+                               Stretch="UniformToFill"
+                               AutomationProperties.Name="{Binding AvatarImageAlt}" />
+                      </Grid>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="1">
                       <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                       <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <Border Grid.Column="1"
+                    <Border Grid.Column="2"
                             IsVisible="{Binding HasUnread}"
                             Background="{DynamicResource ViewerAccent}"
                             CornerRadius="8"
@@ -302,9 +324,8 @@
                        MaxHeight="180"
                        Classes="roster condensed"
                        ContextRequested="OnChatParticipantsContextRequested"
-                       KeyDown="OnChatParticipantsKeyDown"
                        AutomationProperties.Name="Chat participants"
-                       AutomationProperties.HelpText="Click a participant to open their profile. Right-click for resident and group actions.">
+                       AutomationProperties.HelpText="Right-click a participant for resident actions.">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem">
                     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
@@ -314,10 +335,7 @@
                   <DataTemplate x:DataType="vm:ChatParticipantViewModel">
                     <TextBlock Text="{Binding DisplayName}"
                                TextTrimming="CharacterEllipsis"
-                               Cursor="Hand"
-                               Tapped="OnChatParticipantTapped"
-                               AutomationProperties.Name="{Binding AccessibleName}"
-                               AutomationProperties.HelpText="Click to open this resident's profile. Right-click for actions." />
+                               AutomationProperties.Name="{Binding AccessibleName}" />
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>

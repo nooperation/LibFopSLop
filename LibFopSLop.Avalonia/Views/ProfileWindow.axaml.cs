@@ -70,10 +70,10 @@ namespace LibFopSLop.Avalonia.Views
             {
                 OpenViewer(
                     "Profile picture",
-                    viewModel.AvatarImageAlt,
+                    string.Empty,
                     image,
                     viewModel.AvatarImageAssetId,
-                    $"Profile picture for {viewModel.DisplayName}. Uploader and upload date are not reported by the profile service.");
+                    string.Empty);
             }
         }
 
@@ -83,10 +83,10 @@ namespace LibFopSLop.Avalonia.Views
             {
                 OpenViewer(
                     "First Life picture",
-                    viewModel.FirstLifeImageAlt,
+                    string.Empty,
                     image,
                     viewModel.FirstLifeImageAssetId,
-                    $"First Life picture for {viewModel.DisplayName}. Uploader and upload date are not reported by the profile service.");
+                    string.Empty);
             }
         }
 
@@ -96,10 +96,10 @@ namespace LibFopSLop.Avalonia.Views
             {
                 OpenViewer(
                     $"Group picture — {viewModel.SelectedGroupName}",
-                    viewModel.SelectedGroupImageAlt,
+                    string.Empty,
                     image,
                     viewModel.SelectedGroupImageAssetId,
-                    $"Group picture for {viewModel.SelectedGroupName}, shown on the profile of {viewModel.DisplayName}. Uploader and upload date are not reported.",
+                    string.Empty,
                     offerProfile: false);
             }
         }
@@ -110,10 +110,10 @@ namespace LibFopSLop.Avalonia.Views
             {
                 OpenViewer(
                     $"Pick picture — {viewModel.SelectedPickName}",
-                    viewModel.PickSnapshotAlt,
+                    string.Empty,
                     image,
                     viewModel.PickSnapshotAssetId,
-                    $"Pick picture for {viewModel.SelectedPickName}, shown on the profile of {viewModel.DisplayName}. Uploader and upload date are not reported.");
+                    string.Empty);
             }
         }
 
@@ -132,14 +132,54 @@ namespace LibFopSLop.Avalonia.Views
 
             var agentId = _viewModel.AgentId;
             var name = _viewModel.DisplayName;
-            new ImageViewerWindow(
+            var viewer = new ImageViewerWindow(
                 title,
                 description,
                 image,
                 assetId,
                 metadata,
                 offerProfile ? name : null,
-                offerProfile ? () => _owner.RequestResidentProfile(agentId, name) : null).Show(this);
+                offerProfile ? () => _owner.RequestResidentProfile(agentId, name) : null)
+            {
+                OpenResidentProfile = _owner.RequestResidentProfile,
+                BuildResidentMenu = (id, residentName) => ResidentMenu.Build(_owner, this, id, residentName),
+            };
+            viewer.Show(this);
+            _ = ApplyUploaderAsync(viewer, assetId);
+        }
+
+        private async Task ApplyUploaderAsync(ImageViewerWindow viewer, Guid assetId)
+        {
+            if (assetId == Guid.Empty || _owner?.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var comment = await _owner.Textures
+                    .GetCommentAsync(client, assetId, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                if (comment is null)
+                {
+                    return;
+                }
+
+                string? uploaderName = null;
+                if (comment.UploaderId != Guid.Empty)
+                {
+                    var names = await _owner
+                        .ResolveResidentNamesAsync([comment.UploaderId], _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    uploaderName = names.GetValueOrDefault(comment.UploaderId);
+                }
+
+                viewer.SetUploader(new ImageViewerUploader(comment.UploaderId, uploaderName, comment.UploadedAt));
+            }
+            catch (Exception)
+            {
+                // The picture remains usable when the asset comment cannot be read.
+            }
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e)

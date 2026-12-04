@@ -1,6 +1,11 @@
 using System.Collections.ObjectModel;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -22,6 +27,17 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>One chat tab: the nearby channel, an IM, a group session, or a conference.</summary>
     public sealed class ConversationViewModel : ObservableObject
     {
+        private static readonly IBrush[] InitialBrushes =
+        [
+            new ImmutableSolidColorBrush(Color.Parse("#3D7DD8")),
+            new ImmutableSolidColorBrush(Color.Parse("#25935F")),
+            new ImmutableSolidColorBrush(Color.Parse("#B64E86")),
+            new ImmutableSolidColorBrush(Color.Parse("#8E6BC8")),
+            new ImmutableSolidColorBrush(Color.Parse("#2B8F98")),
+            new ImmutableSolidColorBrush(Color.Parse("#C0611F")),
+            new ImmutableSolidColorBrush(Color.Parse("#5E6B7A")),
+        ];
+
         private readonly DispatcherTimer _typingTimer;
         private string _title;
         private int _unreadCount;
@@ -32,6 +48,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _historyLoaded;
         private bool _historyLoading;
         private bool _isParticipantsVisible;
+        private Bitmap? _avatarImage;
+        private bool _avatarLoading;
+        private bool _avatarImageAttempted;
 
         public override string ToString() => AccessibleTabName;
 
@@ -55,6 +74,67 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Agent, group, or conference id. Empty for nearby chat.</summary>
         public Guid TargetId { get; }
+
+        public Bitmap? AvatarImage
+        {
+            get => _avatarImage;
+            private set
+            {
+                if (SetProperty(ref _avatarImage, value))
+                {
+                    OnPropertyChanged(nameof(HasAvatarImage));
+                    OnPropertyChanged(nameof(HasNoAvatarImage));
+                }
+            }
+        }
+
+        public bool HasAvatarImage => AvatarImage is not null;
+        public bool HasNoAvatarImage => AvatarImage is null;
+        public string Initial => string.IsNullOrWhiteSpace(Title) ? "?" : Title.Trim()[..1].ToUpperInvariant();
+        public IBrush InitialBrush => InitialBrushes[(TargetId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
+        public string AvatarImageAlt => $"Picture for {Title}";
+
+        /// <summary>Loads the group insignia or direct-message resident's profile picture.</summary>
+        public async Task EnsureAvatarImageAsync(
+            SecondLifeClient client,
+            TextureImageService textures,
+            CancellationToken token)
+        {
+            if (AvatarImage is not null || _avatarLoading || _avatarImageAttempted)
+            {
+                return;
+            }
+
+            _avatarLoading = true;
+            _avatarImageAttempted = true;
+            try
+            {
+                Guid imageId = Guid.Empty;
+                if (Kind == ConversationKind.Direct)
+                {
+                    var profile = await client.Avatar.GetAgentProfileAsync(TargetId, token).ConfigureAwait(true);
+                    imageId = profile.SlImageId;
+                }
+                else if (Kind == ConversationKind.Group)
+                {
+                    var profile = await client.Groups.GetProfileAsync(TargetId, token).ConfigureAwait(true);
+                    imageId = profile.Settings.InsigniaId;
+                }
+
+                if (imageId != Guid.Empty)
+                {
+                    AvatarImage = await textures.GetTextureAsync(client, imageId, token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception)
+            {
+                // The coloured initial remains when the image is unavailable.
+            }
+            finally
+            {
+                _avatarLoading = false;
+            }
+        }
 
         public ObservableCollection<ChatMessage> Messages { get; }
 
@@ -192,6 +272,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(KindDescription));
                     OnPropertyChanged(nameof(InputLabel));
                     OnPropertyChanged(nameof(EmptyState));
+                    OnPropertyChanged(nameof(Initial));
+                    OnPropertyChanged(nameof(AvatarImageAlt));
                 }
             }
         }

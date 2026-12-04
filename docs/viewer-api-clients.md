@@ -497,6 +497,8 @@ Source: `LibFopSLop.Client/InventoryClient.cs`, data types in `Inventory.cs`, `I
 `public enum InventoryItemChange { Added, Moved, Updated, LeftScope }` (`Client`).
 `InventorySkeleton(Guid RootId, IReadOnlyList<InventoryFolder> Folders)`.
 `InventoryFolder(Guid Id, Guid ParentId, string Name, int PreferredType, int? Version, Guid? ThumbnailId = null, bool Favorite = false)`.
+`TextureCommentParser.Parse(ReadOnlySpan<byte> texture)` reads the JPEG2000 COM marker used by the grid's texture uploader. The marker's `a=<uuid>&z=<yyyyMMddHHmmss>` comment yields `TextureComment(Guid UploaderId, DateTimeOffset? UploadedAt)`; it returns `null` when no uploader metadata is present.
+
 `InventoryItem(Guid Id, Guid ParentId, string Name, string Description, int? AssetType, int? InventoryType, int? Flags, Guid? ThumbnailId = null, bool Favorite = false)`.
 `InventoryLink(Guid Id, Guid ParentId, string Name, string Description, Guid TargetId, bool IsFolderLink, InventoryItem? Item, InventoryFolder? Folder)`.
 `InventoryContents(InventoryFolder Folder, IReadOnlyList<InventoryFolder> Folders, IReadOnlyList<InventoryItem> Items, IReadOnlyList<InventoryLink> Links)`.

@@ -104,9 +104,11 @@ available in the transcripts.
   "Historic message".
 - A **Show chat participants** toggle appears in the header bar for group and conference
   conversations. It opens a list of the current session participants, marking moderators and
-  text-muted participants. Participant names open the resident's profile when clicked or activated
-  with Enter/Space, expose the standard resident context menu, and add group Eject/Ban actions when
-  your group powers allow them. Group chats also show a **Group info** button in the header.
+  text-muted participants. Right-click a participant, or press Shift+F10, for the standard resident
+  context menu; group chats add Eject/Ban actions when your group powers allow them. Group chats
+  also show a **Group info** button in the header. The Chats list shows the group insignia or the
+  direct-message resident's profile picture in its row when available, with a coloured initial
+  fallback.
 - An optional Preferences setting announces residents entering and leaving the current region. The
   nearby transcript shows "Add player: Name entered the region." or "Remove player: Name left the
   region."; the name is a profile link.
@@ -437,6 +439,13 @@ startup as well as the main window. Screen readers are unaffected by the visual 
   elements have accessible names such as "Profile picture of", "Group picture of", and "Pick picture
   of". Object images and media textures are not displayed; sound previews and animation playback
   have their own windows, and landmarks open on the map.
+- Enlarged picture windows read uploader metadata embedded in the JPEG2000 comment and show
+  "Uploaded by <name> on <date>". The uploader name is a blue profile link with the standard resident
+  context menu; the raw asset UUID line is not shown.
+- The Nearby mini map omits anonymous map-service dots for the region you are currently in; named
+  nearby residents and anonymous dots in other regions remain. Script dialogs no longer push a red
+  assertive announcement into the status bar, but still appear in Nearby chat and as their dialog
+  window.
 - The graphical maps are visual companions. Every map action is available from the region list,
   nearby list, and coordinate fields, but the map picture itself has no per-dot UIA children.
 - Typing indicators are announced only when the corresponding preference is enabled.

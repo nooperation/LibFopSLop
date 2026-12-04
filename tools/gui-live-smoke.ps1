@@ -32,6 +32,7 @@ param(
     [switch]$OnlyGroupNotice,
     [switch]$OnlyGroupChat,
     [switch]$OnlyPresence,
+    [switch]$OnlyPictureInfo,
     [int]$AccountIndex = 0,
     [int]$TimeoutSeconds = 120
 )
@@ -617,6 +618,61 @@ try {
         Close-NativeWindow $groupInfoWindow
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-group-chat.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyPictureInfo) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $profileButton = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'My profile'
+        if ($null -eq $profileButton) { throw "The My profile button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $profileButton.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        $profileButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $profileWindow = Wait-WindowTitle $viewer 'Profile' 20
+        if ($profileWindow -eq [IntPtr]::Zero) { throw "The profile window did not open." }
+        $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
+        $imageButton = $null
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $null -eq $imageButton) {
+            foreach ($button in $profileRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    (New-Object System.Windows.Automation.PropertyCondition(
+                        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                        [System.Windows.Automation.ControlType]::Button)))) {
+                if ($button.Current.Name.StartsWith('Profile picture of', [System.StringComparison]::Ordinal)) {
+                    $imageButton = $button
+                    break
+                }
+            }
+            if ($null -eq $imageButton) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $imageButton) { throw "The profile picture button was not found." }
+        $imageButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $pictureWindow = Wait-WindowTitle $viewer 'Profile picture' 15
+        if ($pictureWindow -eq [IntPtr]::Zero) { throw "The picture viewer did not open." }
+        $pictureRoot = [System.Windows.Automation.AutomationElement]::FromHandle($pictureWindow)
+        $uploaderLine = $null
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline -and $null -eq $uploaderLine) {
+            foreach ($element in $pictureRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.Condition]::TrueCondition)) {
+                if ($element.Current.Name.StartsWith('Uploaded by', [System.StringComparison]::Ordinal)) {
+                    $uploaderLine = $element
+                    break
+                }
+                if ($element.Current.Name.StartsWith('Asset:', [System.StringComparison]::Ordinal)) {
+                    throw "The picture viewer still shows the asset UUID line: $($element.Current.Name)"
+                }
+            }
+            if ($null -eq $uploaderLine) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $uploaderLine) { throw "The picture viewer did not show uploader information." }
+        Write-Output ("GUI_PICTURE_UPLOADER_OK " + $uploaderLine.Current.Name)
+        Save-Screenshot $pictureWindow 'fopslop-live-picture-info.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Close-NativeWindow $pictureWindow
+        Close-NativeWindow $profileWindow
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }

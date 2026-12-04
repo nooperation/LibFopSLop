@@ -63,10 +63,20 @@ No open UI work items.
   invitation dialog and now also show the initial line in the conference transcript. Persisted
   direct-IM history is read oldest-first so it appears before live messages.
 - Group and conference chats now have a header bar above the transcript with the session name, a
-  Participants toggle, and a Group info button for group chats. Participant rows open the
-  resident's profile when clicked or activated with Enter/Space, expose the standard resident
-  context menu, and add Eject from group / Ban from group actions when the account has those
-  powers.
+  Participants toggle, and a Group info button for group chats. Participant rows expose the standard
+  resident context menu and add Eject from group / Ban from group actions when the account has those
+  powers; clicking a participant no longer opens a profile. The Chats list shows a group insignia or
+  resident profile picture in its row when available, with a coloured initial fallback.
+- Members & Roles now shows only the selected member's name above the role panels, without title
+  or last-login detail.
+- Image preview windows read the uploader and upload time embedded in the JPEG2000 COM marker and
+  show "Uploaded by <name> on <date>". The uploader name is a blue profile link with the standard
+  resident context menu. The raw asset UUID line and "Profile picture of …" description are gone.
+  The parser is `TextureCommentParser` in the client library, and the focused `-OnlyPictureInfo`
+  check verified a real profile picture's uploader and date.
+- The current region's anonymous map-service dots are omitted from the Nearby mini map; named
+  nearby residents and anonymous dots in other regions remain. Script dialogs no longer place a
+  persistent red assertive announcement in the status bar.
 - The Current Outfit correlation now includes attachments that are parented to the avatar in the
   observed scene even when AvatarAppearance omits them. The Senra fox tail reports object state
   0xC2 (Tail Tip, 44) and was previously missing because it was absent from the appearance list;
@@ -193,6 +203,9 @@ No open UI work items.
 - [ ] Run the focused `-OnlyPresence` check on each release. On 2026-12-04 it enabled the region
       presence option, verified the "Add player:" and "Remove player:" transcript lines from a peer
       login and logout, and restored the original setting.
+- [ ] Run the focused `-OnlyPictureInfo` check on each release. On 2026-12-04 it opened the
+      account's own profile picture, verified the uploader line and profile link, and confirmed the
+      asset UUID text was gone.
 - [ ] Run the live `outfit-links` and `inventory-attach` features on each release. On 2026-12-03
       the Current Outfit folder had 27 links and the simulator reported 4-5 self attachments with
       none of their object ids in the folder; correlating AttachItemID resolved the attached

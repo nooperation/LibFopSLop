@@ -229,6 +229,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var items = await client.Map
                     .GetAgentLocationsAsync(handles, TimeSpan.FromSeconds(3), _sessionLifetime.Token)
                     .ConfigureAwait(true);
+                var currentHandle = client.Regions.Current?.Handle ?? 0;
+                var selfGridX = currentHandle == 0 ? -1 : (int)((currentHandle >> 32) / 256);
+                var selfGridY = currentHandle == 0 ? -1 : (int)((currentHandle & 0xFFFF_FFFF) / 256);
                 var existing = MapDots
                     .Where(dot => dot.IsSelf == true || string.IsNullOrEmpty(dot.Name) == false)
                     .ToArray();
@@ -240,6 +243,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var dotGridX = (int)Math.Floor(x);
                     var dotGridY = (int)Math.Floor(y);
                     if (Math.Abs(dotGridX - gridX) > 1 || Math.Abs(dotGridY - gridY) > 1)
+                    {
+                        continue;
+                    }
+
+                    // The current region's population is already represented by the named nearby
+                    // avatars. Skip its anonymous map-service dots, including after a region change.
+                    if (dotGridX == selfGridX && dotGridY == selfGridY)
                     {
                         continue;
                     }

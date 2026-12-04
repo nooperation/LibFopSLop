@@ -15,27 +15,12 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public sealed class TextureImageService
     {
-        private readonly ConcurrentDictionary<Guid, Task<byte[]?>> _downloads = new();
+        private readonly ConcurrentDictionary<Guid, Task<TextureDownload?>> _downloads = new();
 
         public async Task<Bitmap?> GetTextureAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken)
         {
-            if (assetId == Guid.Empty)
-            {
-                return null;
-            }
-
-            var task = _downloads.GetOrAdd(assetId, id => DownloadAndDecodeAsync(client, id));
-            byte[]? png;
-            try
-            {
-                png = await task.WaitAsync(cancellationToken).ConfigureAwait(true);
-            }
-            catch (OperationCanceledException)
-            {
-                return null;
-            }
-
-            if (png is null || png.Length == 0)
+            var download = await GetDownloadAsync(client, assetId, cancellationToken).ConfigureAwait(true);
+            if (download?.Png is not { Length: > 0 } png)
             {
                 return null;
             }
@@ -45,6 +30,34 @@ namespace LibFopSLop.Avalonia.Services
                 using var stream = new MemoryStream(png, writable: false);
                 return new Bitmap(stream);
             });
+        }
+
+        /// <summary>Returns the uploader information embedded in a texture's JPEG2000 comment, if present.</summary>
+        public async Task<TextureComment?> GetCommentAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken)
+        {
+            var download = await GetDownloadAsync(client, assetId, cancellationToken).ConfigureAwait(true);
+            return download?.Comment;
+        }
+
+        private async Task<TextureDownload?> GetDownloadAsync(
+            SecondLifeClient client,
+            Guid assetId,
+            CancellationToken cancellationToken)
+        {
+            if (assetId == Guid.Empty)
+            {
+                return null;
+            }
+
+            var task = _downloads.GetOrAdd(assetId, id => DownloadAndDecodeAsync(client, id));
+            try
+            {
+                return await task.WaitAsync(cancellationToken).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Decodes Second Life's JPEG2000 texture format to PNG bytes. Public for decoder tests.</summary>
@@ -67,7 +80,7 @@ namespace LibFopSLop.Avalonia.Services
             return data?.ToArray();
         }
 
-        private static async Task<byte[]?> DownloadAndDecodeAsync(SecondLifeClient client, Guid assetId)
+        private static async Task<TextureDownload?> DownloadAndDecodeAsync(SecondLifeClient client, Guid assetId)
         {
             try
             {
@@ -78,7 +91,9 @@ namespace LibFopSLop.Avalonia.Services
                     return null;
                 }
 
-                return await Task.Run(() => DecodeTextureToPng(texture)).ConfigureAwait(false);
+                var comment = TextureCommentParser.Parse(texture);
+                var png = await Task.Run(() => DecodeTextureToPng(texture)).ConfigureAwait(false);
+                return new TextureDownload(png, comment);
             }
             catch (Exception exception)
             {
@@ -86,5 +101,7 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
         }
+
+        private sealed record TextureDownload(byte[]? Png, TextureComment? Comment);
     }
 }

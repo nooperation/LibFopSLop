@@ -426,6 +426,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             OnPropertyChanged(nameof(HasUnreadConversations));
             OnPropertyChanged(nameof(UnreadSummary));
+            if (_session.Client is { } client && conversation.Kind is ConversationKind.Direct or ConversationKind.Group)
+            {
+                _ = conversation.EnsureAvatarImageAsync(client, Textures, _sessionLifetime.Token);
+            }
         }
 
         private async Task ResolveGroupTitleAsync(ConversationViewModel conversation, Guid groupId)

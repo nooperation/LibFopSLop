@@ -1,5 +1,6 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
@@ -7,23 +8,35 @@ using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
+    /// <summary>Uploader information recovered from a picture asset's JPEG2000 comment.</summary>
+    public sealed record ImageViewerUploader(Guid AgentId, string? Name, DateTimeOffset? UploadedAt);
+
     /// <summary>The result of an asynchronous picture load; a null image reports an error.</summary>
     public sealed record ImageViewerLoadResult(
         Bitmap? Image,
         Guid AssetId,
         string? Metadata = null,
-        string? Error = null);
+        string? Error = null,
+        ImageViewerUploader? Uploader = null);
 
     public partial class ImageViewerWindow : Window
     {
         private Action? _viewProfile;
         private Guid _assetId;
         private Guid _itemId;
+        private Guid _uploaderId;
+        private string _uploaderName = string.Empty;
 
         public ImageViewerWindow()
         {
             InitializeComponent();
         }
+
+        /// <summary>Opens a resident profile from the uploader link.</summary>
+        public Action<Guid, string>? OpenResidentProfile { get; set; }
+
+        /// <summary>Builds the standard resident context menu for the uploader link.</summary>
+        public Func<Guid, string, ContextMenu>? BuildResidentMenu { get; set; }
 
         public ImageViewerWindow(
             string title,
@@ -54,7 +67,6 @@ namespace LibFopSLop.Avalonia.Views
         {
             Initialize(title, description, metadata, profileName, viewProfile, itemId);
             DimensionsText.Text = "Dimensions: loading…";
-            AssetText.Text = "Asset: loading…";
         }
 
         /// <summary>Loads the picture while the window is already showing its loading state.</summary>
@@ -74,6 +86,7 @@ namespace LibFopSLop.Avalonia.Views
                     MetadataText.Text = result.Metadata;
                 }
 
+                SetUploader(result.Uploader);
                 ApplyImage(result.Image, result.AssetId);
             }
             catch (Exception exception)
@@ -114,9 +127,6 @@ namespace LibFopSLop.Avalonia.Views
             LoadingPanel.IsVisible = false;
             AutomationProperties.SetName(ImageView, DescriptionText.Text ?? Title ?? "Picture");
             DimensionsText.Text = $"Dimensions: {image.PixelSize.Width} × {image.PixelSize.Height} pixels.";
-            AssetText.Text = assetId == Guid.Empty
-                ? "Asset: not reported."
-                : $"Asset: {assetId}";
         }
 
         private void ShowLoadError(string message)
@@ -124,6 +134,61 @@ namespace LibFopSLop.Avalonia.Views
             LoadingProgress.IsVisible = false;
             LoadingText.Text = $"Could not load the picture. {message}";
             AutomationProperties.SetName(LoadingPanel, "Picture loading failed");
+        }
+
+        /// <summary>Shows uploader and upload-date information recovered from the asset comment.</summary>
+        public void SetUploader(ImageViewerUploader? uploader)
+        {
+            _uploaderId = uploader?.AgentId ?? Guid.Empty;
+            _uploaderName = uploader?.Name ?? string.Empty;
+            var hasUploader = _uploaderId != Guid.Empty;
+            var uploadedAt = uploader?.UploadedAt;
+            var hasDate = uploadedAt is not null;
+            if (hasUploader == false && hasDate == false)
+            {
+                UploaderPanel.IsVisible = false;
+                return;
+            }
+
+            UploaderPrefix.Text = hasUploader ? "Uploaded by " : "Uploaded";
+            UploaderLink.Text = hasUploader
+                ? string.IsNullOrWhiteSpace(_uploaderName) ? "Unknown resident" : _uploaderName
+                : string.Empty;
+            UploaderLink.IsVisible = hasUploader;
+            AutomationProperties.SetName(
+                UploaderLink,
+                hasUploader ? $"Uploaded by {UploaderLink.Text}. Open profile." : string.Empty);
+            UploadDateText.Text = hasDate
+                ? $" on {uploadedAt!.Value.ToLocalTime():g}"
+                : string.Empty;
+            UploaderPanel.IsVisible = true;
+            AutomationProperties.SetName(
+                UploaderPanel,
+                $"{UploaderPrefix.Text}{UploaderLink.Text}{UploadDateText.Text}");
+        }
+
+        private void OnUploaderTapped(object? sender, TappedEventArgs e)
+        {
+            if (_uploaderId != Guid.Empty)
+            {
+                OpenResidentProfile?.Invoke(
+                    _uploaderId,
+                    string.IsNullOrWhiteSpace(_uploaderName) ? "Unknown resident" : _uploaderName);
+                e.Handled = true;
+            }
+        }
+
+        private void OnUploaderContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            if (_uploaderId == Guid.Empty || BuildResidentMenu is null)
+            {
+                return;
+            }
+
+            var name = string.IsNullOrWhiteSpace(_uploaderName) ? "Unknown resident" : _uploaderName;
+            var menu = BuildResidentMenu(_uploaderId, name);
+            menu.Open(UploaderLink);
+            e.Handled = true;
         }
 
         private async void OnCopyItemIdClick(object? sender, RoutedEventArgs e)

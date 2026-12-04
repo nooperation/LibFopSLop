@@ -447,10 +447,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             var text = $"Script dialog from \"{request.ObjectName}\" by {request.OwnerFirstName} {request.OwnerLastName}: {request.Message}"
                 + (string.IsNullOrEmpty(buttons) ? string.Empty : $" Buttons: {buttons}.");
             AddSystemMessage(text, ChatMessageKind.Notice);
-            Announcer.Announce(
-                $"Script dialog from {request.ObjectName}. {request.Message}"
-                + (string.IsNullOrEmpty(buttons) ? string.Empty : $" Buttons are {buttons}."),
-                AnnouncementPriority.Assertive);
             ScriptDialogReceived?.Invoke(this, request);
         }
 

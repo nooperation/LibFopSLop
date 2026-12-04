@@ -515,25 +515,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnChatParticipantTapped(object? sender, TappedEventArgs e)
-    {
-        if (sender is Control { DataContext: ChatParticipantViewModel participant })
-        {
-            _viewModel?.RequestResidentProfile(participant.AgentId, participant.Name);
-            e.Handled = true;
-        }
-    }
-
-    private void OnChatParticipantsKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key is Key.Enter or Key.Space
-            && sender is ListBox { SelectedItem: ChatParticipantViewModel participant })
-        {
-            _viewModel?.RequestResidentProfile(participant.AgentId, participant.Name);
-            e.Handled = true;
-        }
-    }
-
     private void OnChatParticipantsContextRequested(object? sender, ContextRequestedEventArgs e)
     {
         if (sender is not ListBox list

@@ -287,12 +287,53 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            new ImageViewerWindow(
+            var owner = _viewModel.Owner;
+            var viewer = new ImageViewerWindow(
                 $"Group picture — {_viewModel.GroupName}",
-                _viewModel.GroupImageAlt,
+                string.Empty,
                 image,
                 _viewModel.GroupImageAssetId,
-                $"Group picture for {_viewModel.GroupName}. Uploader and upload date are not reported by the group service.").Show(this);
+                string.Empty)
+            {
+                OpenResidentProfile = owner.RequestResidentProfile,
+                BuildResidentMenu = (id, name) => ResidentMenu.Build(owner, this, id, name),
+            };
+            viewer.Show(this);
+            _ = ApplyUploaderAsync(viewer, _viewModel.GroupImageAssetId, owner);
+        }
+
+        private async Task ApplyUploaderAsync(ImageViewerWindow viewer, Guid assetId, MainViewModel owner)
+        {
+            if (assetId == Guid.Empty || owner.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var comment = await owner.Textures
+                    .GetCommentAsync(client, assetId, owner.SessionToken)
+                    .ConfigureAwait(true);
+                if (comment is null)
+                {
+                    return;
+                }
+
+                string? uploaderName = null;
+                if (comment.UploaderId != Guid.Empty)
+                {
+                    var names = await owner
+                        .ResolveResidentNamesAsync([comment.UploaderId], owner.SessionToken)
+                        .ConfigureAwait(true);
+                    uploaderName = names.GetValueOrDefault(comment.UploaderId);
+                }
+
+                viewer.SetUploader(new ImageViewerUploader(comment.UploaderId, uploaderName, comment.UploadedAt));
+            }
+            catch (Exception)
+            {
+                // The picture remains usable when the asset comment cannot be read.
+            }
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e)

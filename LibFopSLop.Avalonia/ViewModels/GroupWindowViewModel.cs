@@ -546,7 +546,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool HasSelectedMember => SelectedMember is not null;
         public string SelectedMemberSummary => SelectedMember is not { } member
             ? "Select a member to manage their roles and see allowed abilities."
-            : $"{member.DisplayName}{(member.Title.Length > 0 ? $" — {member.Title}" : string.Empty)}. {member.StatusText}.";
+            : member.Name;
         public string MemberAbilitiesStatus => SelectedMember is null
             ? "Select a member."
             : MemberAbilities.Count == 0
