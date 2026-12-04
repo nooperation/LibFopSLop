@@ -31,6 +31,7 @@ param(
     [switch]$OnlyProfileImage,
     [switch]$OnlyGroupNotice,
     [switch]$OnlyGroupChat,
+    [switch]$OnlyPresence,
     [int]$AccountIndex = 0,
     [int]$TimeoutSeconds = 120
 )
@@ -607,8 +608,100 @@ try {
         }
         if ($participantRows -lt 2) { throw "The group chat participant list did not show both residents." }
         Write-Output ("GUI_GROUP_CHAT_PARTICIPANTS_OK " + $participantRows)
+        $groupInfoButton = Wait-UiaByName $root 'Open group info for this group chat' 10
+        if ($null -eq $groupInfoButton) { throw "The group chat group-info button was not found." }
+        $groupInfoButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $groupInfoWindow = Wait-WindowTitle $viewer 'Group' 15
+        if ($groupInfoWindow -eq [IntPtr]::Zero) { throw "The group chat group-info button did not open Group Info." }
+        Write-Output 'GUI_GROUP_CHAT_INFO_OK'
+        Close-NativeWindow $groupInfoWindow
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-group-chat.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyPresence) {
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'Preferences'
+        $preferences = Wait-WindowTitle $viewer 'Preferences' 15
+        if ($preferences -eq [IntPtr]::Zero) { throw "The preferences window did not open." }
+        $preferencesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($preferences)
+        $accessibilityTab = Wait-UiaByName $preferencesRoot 'Accessibility preferences' 10
+        if ($null -eq $accessibilityTab) { throw "The Accessibility preferences tab was not found." }
+        $accessibilityTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+        $presenceToggle = Wait-UiaByName $preferencesRoot 'Announce residents entering and leaving the region' 10
+        if ($null -eq $presenceToggle) { throw "The region-presence announcement option was not found." }
+        $toggle = $presenceToggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        $originalPresenceState = [string]$toggle.Current.ToggleState
+        if ($originalPresenceState -ne 'On') { $toggle.Toggle() }
+        $savePreferences = Wait-UiaByName $preferencesRoot 'Save preferences' 10
+        if ($null -eq $savePreferences) { throw "The Save preferences button was not found." }
+        $savePreferences.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 1200
+
+        Remove-Item $peerLog, $peerErr -ErrorAction SilentlyContinue
+        $peerArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-chat', '--location', $profile.Location)
+        $peer = Start-Process -FilePath 'dotnet' -ArgumentList $peerArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $peerLog -RedirectStandardError $peerErr
+        if (-not $peer.WaitForExit(120000)) { $peer.Kill(); throw "The presence peer process timed out." }
+        $peerText = if (Test-Path $peerLog) { Get-Content $peerLog -Raw } else { '' }
+        if ($peerText -notmatch '"code"\s*:\s*"Passed"') { throw "The presence peer chat live test did not pass." }
+
+        $root = Get-UiaRoot $viewer
+        $conversations = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Conversations'
+        if ($null -eq $conversations) { throw "The conversation list was not found." }
+        $conversationItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $nearbyRow = $null
+        foreach ($candidate in $conversations.FindAll([System.Windows.Automation.TreeScope]::Children, $conversationItemCondition)) {
+            if ($candidate.Current.Name.StartsWith('Nearby', [System.StringComparison]::OrdinalIgnoreCase)) {
+                $nearbyRow = $candidate
+                break
+            }
+        }
+        if ($null -eq $nearbyRow) { throw "The Nearby conversation row was not found." }
+        $nearbyRow.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 600
+
+        $hasAdd = $false
+        $hasRemove = $false
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and (-not $hasAdd -or -not $hasRemove)) {
+            $root = Get-UiaRoot $viewer
+            if ($null -ne (Find-VisibleTextContaining $root 'Add player:')) { $hasAdd = $true }
+            if ($null -ne (Find-VisibleTextContaining $root 'Remove player:')) { $hasRemove = $true }
+            if (-not $hasAdd -or -not $hasRemove) { Start-Sleep -Milliseconds 500 }
+        }
+        if (-not $hasAdd) { throw "The viewer did not announce the resident entering the region." }
+        if (-not $hasRemove) { throw "The viewer did not announce the resident leaving the region." }
+        Write-Output 'GUI_REGION_PRESENCE_OK'
+        Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-presence.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        if ($originalPresenceState -ne 'On') {
+            $root = Get-UiaRoot $viewer
+            Invoke-Menu $root 'View' 'Preferences'
+            $restorePreferences = Wait-WindowTitle $viewer 'Preferences' 15
+            if ($restorePreferences -ne [IntPtr]::Zero) {
+                $restoreRoot = [System.Windows.Automation.AutomationElement]::FromHandle($restorePreferences)
+                $restoreTab = Wait-UiaByName $restoreRoot 'Accessibility preferences' 10
+                if ($null -ne $restoreTab) {
+                    $restoreTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                    Start-Sleep -Milliseconds 500
+                }
+                $restoreToggle = Wait-UiaByName $restoreRoot 'Announce residents entering and leaving the region' 10
+                if ($null -ne $restoreToggle) {
+                    $restorePattern = $restoreToggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                    if ([string]$restorePattern.Current.ToggleState -eq 'On') { $restorePattern.Toggle() }
+                    $restoreSave = Wait-UiaByName $restoreRoot 'Save preferences' 10
+                    if ($null -ne $restoreSave) {
+                        $restoreSave.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    }
+                }
+            }
+        }
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }
@@ -2468,6 +2561,29 @@ try {
     if ($afterLocalMapHelp -eq $beforeLocalMapHelp) {
         throw "Dragging the local map did not change its centre: $afterLocalMapHelp"
     }
+    $panCentre = [regex]::Match($afterLocalMapHelp, 'Local map centre ([0-9]+(?:\.[0-9]+)?), ([0-9]+(?:\.[0-9]+)?)')
+    if (-not $panCentre.Success) { throw "The local map did not report its panned centre: $afterLocalMapHelp" }
+    $panGridX = [int][Math]::Floor([double]$panCentre.Groups[1].Value)
+    $panGridY = [int][Math]::Floor([double]$panCentre.Groups[2].Value)
+    $remoteDotsLoaded = $false
+    $remoteHelp = $afterLocalMapHelp
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        $remoteHelp = $localMapCenterButton.Current.HelpText
+        if ($remoteHelp -match 'Remote dots cover grid (\d+), (\d+)') {
+            $remoteGridX = [int]$Matches[1]
+            $remoteGridY = [int]$Matches[2]
+            if ($remoteGridX -eq $panGridX -and $remoteGridY -eq $panGridY) {
+                $remoteDotsLoaded = $true
+                break
+            }
+        }
+        Start-Sleep -Milliseconds 400
+    }
+    if (-not $remoteDotsLoaded) {
+        throw "The panned mini map did not fetch dots for grid ${panGridX},${panGridY}: $remoteHelp"
+    }
+    Write-Output ("GUI_LOCAL_MAP_REMOTE_DOTS_OK grid=" + $panGridX + "," + $panGridY)
     $localMapCenterButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 600
     $restoredLocalMapHelp = $localMapCenterButton.Current.HelpText
@@ -2606,6 +2722,14 @@ try {
         }
         if ($groupMemberCount -le 0) { throw "The group members list did not auto-load." }
         Write-Output ("GUI_GROUP_MEMBERS_OK " + $groupMemberCount)
+        $sortLastLogin = Wait-UiaByName $groupRoot 'Sort group members by last login' 10
+        if ($null -eq $sortLastLogin) { throw "The group member last-login sort header was not found." }
+        $sortLastLogin.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 800
+        if ($sortLastLogin.Current.HelpText -notlike '*descending*') {
+            throw "Clicking the last-login header did not apply descending sort: $($sortLastLogin.Current.HelpText)"
+        }
+        Write-Output 'GUI_GROUP_MEMBER_SORT_OK'
         Write-Output 'GUI_GROUP_INFO_OK'
         Close-NativeWindow $groupWindow
     }

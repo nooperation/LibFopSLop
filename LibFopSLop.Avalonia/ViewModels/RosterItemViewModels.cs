@@ -503,6 +503,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private System.Numerics.Vector3? _position;
         private double? _distance;
         private bool _isFriend;
+        private Bitmap? _avatarImage;
+        private bool _avatarLoading;
+        private bool _avatarImageAttempted;
 
         public RadarAvatarViewModel(MainViewModel owner, Guid agentId, string name)
         {
@@ -527,6 +530,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(FormattedName));
                     OnPropertyChanged(nameof(DisplayName));
                     OnPropertyChanged(nameof(AccessibleName));
+                    OnPropertyChanged(nameof(Initial));
+                    OnPropertyChanged(nameof(AvatarImageAlt));
                 }
             }
         }
@@ -537,6 +542,50 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string DisplayName => FormattedName;
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : Name.Trim()[..1].ToUpperInvariant();
         public IBrush InitialBrush => InitialBrushes[(AgentId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
+
+        public Bitmap? AvatarImage
+        {
+            get => _avatarImage;
+            private set
+            {
+                if (SetProperty(ref _avatarImage, value))
+                {
+                    OnPropertyChanged(nameof(HasAvatarImage));
+                    OnPropertyChanged(nameof(HasNoAvatarImage));
+                }
+            }
+        }
+
+        public bool HasAvatarImage => AvatarImage is not null;
+        public bool HasNoAvatarImage => AvatarImage is null;
+        public string AvatarImageAlt => $"Profile picture of {FormattedName}";
+
+        public async Task EnsureAvatarImageAsync(SecondLifeClient client, CancellationToken token)
+        {
+            if (AvatarImage is not null || _avatarLoading || _avatarImageAttempted)
+            {
+                return;
+            }
+
+            _avatarLoading = true;
+            _avatarImageAttempted = true;
+            try
+            {
+                var profile = await client.Avatar.GetAgentProfileAsync(AgentId, token).ConfigureAwait(true);
+                if (profile.SlImageId != Guid.Empty)
+                {
+                    AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                // The initial remains in place when a profile picture is unavailable.
+            }
+            finally
+            {
+                _avatarLoading = false;
+            }
+        }
 
         public string PositionText
         {

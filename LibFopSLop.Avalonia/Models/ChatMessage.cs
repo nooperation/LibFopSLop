@@ -17,6 +17,9 @@ namespace LibFopSLop.Avalonia.Models
         Server,
         Notice,
         Error,
+
+        /// <summary>A local region-presence line such as "Add player: Name entered the region".</summary>
+        Presence,
     }
 
     public enum ChatSenderKind
@@ -39,6 +42,7 @@ namespace LibFopSLop.Avalonia.Models
             string text,
             ChatMessageKind kind,
             bool isOwn,
+            bool isHistory,
             string? contextName,
             string timestampText,
             string contextPrefix,
@@ -56,6 +60,7 @@ namespace LibFopSLop.Avalonia.Models
             Text = text;
             Kind = kind;
             IsOwn = isOwn;
+            IsHistory = isHistory;
             ContextName = contextName;
             TimestampText = timestampText;
             ContextPrefix = contextPrefix;
@@ -76,6 +81,9 @@ namespace LibFopSLop.Avalonia.Models
         public string Text { get; }
         public ChatMessageKind Kind { get; }
         public bool IsOwn { get; }
+
+        /// <summary>True for messages loaded from persisted or session history rather than received live.</summary>
+        public bool IsHistory { get; }
         public string? ContextName { get; }
 
         /// <summary>The timestamp fragment shown before the sender, or empty when timestamps are off.</summary>
@@ -118,6 +126,7 @@ namespace LibFopSLop.Avalonia.Models
         private static readonly IBrush SystemAccent = new ImmutableSolidColorBrush(Color.Parse("#6B7280"));
         private static readonly IBrush ServerAccent = new ImmutableSolidColorBrush(Color.Parse("#B45309"));
         private static readonly IBrush NoticeAccent = new ImmutableSolidColorBrush(Color.Parse("#A07800"));
+        private static readonly IBrush PresenceAccent = new ImmutableSolidColorBrush(Color.Parse("#4B6B8A"));
         private static readonly IBrush ErrorAccent = new ImmutableSolidColorBrush(Color.Parse("#B83A2E"));
         private static readonly IBrush OwnBackground = new ImmutableSolidColorBrush(Color.Parse("#140F6CBD"));
         private static readonly IBrush SystemBackground = new ImmutableSolidColorBrush(Color.Parse("#12FFC107"));
@@ -134,6 +143,7 @@ namespace LibFopSLop.Avalonia.Models
             ChatMessageKind.System => SystemAccent,
             ChatMessageKind.Server => ServerAccent,
             ChatMessageKind.Notice => NoticeAccent,
+            ChatMessageKind.Presence => PresenceAccent,
             ChatMessageKind.Error => ErrorAccent,
             _ => NearbyAccent,
         };
@@ -167,7 +177,8 @@ namespace LibFopSLop.Avalonia.Models
             ViewerSettings settings,
             string? contextName = null,
             ChatSenderKind senderKind = ChatSenderKind.Agent,
-            Guid ownerId = default)
+            Guid ownerId = default,
+            bool isHistory = false)
         {
             var cleanText = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd();
             if (senderKind == ChatSenderKind.Agent
@@ -198,6 +209,10 @@ namespace LibFopSLop.Avalonia.Models
             var accessible = settings.ShowTimestamps
                 ? $"At {FormatSpokenTime(timestamp, settings)}, {SpokenPrefix(kind, senderLabel, senderKind, contextName)}{cleanText}"
                 : $"{SpokenPrefix(kind, senderLabel, senderKind, contextName)}{cleanText}";
+            if (isHistory == true)
+            {
+                accessible = "Historic message. " + accessible;
+            }
 
             return new ChatMessage(
                 timestamp,
@@ -209,6 +224,7 @@ namespace LibFopSLop.Avalonia.Models
                 cleanText,
                 kind,
                 isOwn,
+                isHistory,
                 contextName,
                 timestampText,
                 contextPrefix,
@@ -224,6 +240,7 @@ namespace LibFopSLop.Avalonia.Models
             {
                 ChatMessageKind.Group => $"[{Fallback(contextName, "Group")}] ",
                 ChatMessageKind.Conference => $"[{Fallback(contextName, "Conference")}] ",
+                ChatMessageKind.Presence => $"{Fallback(contextName, "Update")}: ",
                 _ => string.Empty,
             };
         }
@@ -246,6 +263,7 @@ namespace LibFopSLop.Avalonia.Models
                 ChatMessageKind.System => ":",
                 ChatMessageKind.Error => ":",
                 ChatMessageKind.Notice => senderKind == ChatSenderKind.System ? ":" : " sent a notice:",
+                ChatMessageKind.Presence => string.Empty,
                 ChatMessageKind.Whisper => " whispers:",
                 ChatMessageKind.Shout => " shouts:",
                 _ => ":",
@@ -278,6 +296,7 @@ namespace LibFopSLop.Avalonia.Models
                 ChatMessageKind.Notice => senderKind == ChatSenderKind.System
                     ? "notice: "
                     : $"{senderLabel} sent a notice: ",
+                ChatMessageKind.Presence => $"{Fallback(contextName, "Update")}: {senderLabel} ",
                 ChatMessageKind.Whisper => $"{senderLabel} whispered: ",
                 ChatMessageKind.Shout => $"{senderLabel} shouted: ",
                 ChatMessageKind.Direct => $"{senderLabel} sent an instant message: ",

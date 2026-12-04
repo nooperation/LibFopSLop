@@ -34,9 +34,13 @@ namespace LibFopSLop.LiveTests.Features
             {
                 kind = "outfit-links",
                 code = "ObservedAttachments",
+                selfAvatarLocalId = client.Avatar.LocalId,
                 observed = observed.Select(snapshot => new
                 {
                     snapshot.Id,
+                    snapshot.LocalId,
+                    snapshot.ParentLocalId,
+                    snapshot.Pcode,
                     snapshot.AttachmentItemId,
                     snapshot.AttachmentState,
                     inSelfAppearance = selfObjectIds.Contains(snapshot.Id),

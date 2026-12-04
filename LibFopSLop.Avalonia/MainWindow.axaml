@@ -113,12 +113,6 @@
                     ValueChanged="OnParcelVolumeChanged"
                     AutomationProperties.Name="Parcel music volume" />
           </StackPanel>
-          <ToggleButton Classes="compact"
-                        Content="{Binding SelectedConversation.ParticipantsButtonText}"
-                        IsChecked="{Binding SelectedConversation.IsParticipantsVisible, Mode=TwoWay}"
-                        IsVisible="{Binding SelectedConversation.HasParticipants}"
-                        AutomationProperties.Name="Show chat participants"
-                        AutomationProperties.HelpText="Shows the residents currently in this group chat or conference." />
           <Button Classes="compact" Content="Find" Command="{Binding ShowTranscriptFindCommand}"
                   AutomationProperties.Name="Find in transcript"
                   AutomationProperties.HelpText="Shows the transcript find box. Press Control F." />
@@ -250,8 +244,34 @@
 
         <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" />
 
-        <Grid Grid.Column="2" RowDefinitions="Auto,Auto,*,Auto" Margin="0,8,0,8">
+        <Grid Grid.Column="2" RowDefinitions="Auto,Auto,Auto,*,Auto" Margin="0,8,0,8">
           <Border Grid.Row="0"
+                  Classes="panel"
+                  IsVisible="{Binding SelectedConversation.HasChatHeader}"
+                  Padding="8,4"
+                  Margin="0,0,0,4"
+                  CornerRadius="6">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <TextBlock Text="{Binding SelectedConversation.Title}" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding SelectedConversation.KindDescription}" Classes="muted"
+                           FontSize="11" VerticalAlignment="Center" />
+              </StackPanel>
+              <ToggleButton Grid.Column="1" Classes="compact"
+                            Content="{Binding SelectedConversation.ParticipantsButtonText}"
+                            IsChecked="{Binding SelectedConversation.IsParticipantsVisible, Mode=TwoWay}"
+                            IsVisible="{Binding SelectedConversation.HasParticipants}"
+                            AutomationProperties.Name="Show chat participants"
+                            AutomationProperties.HelpText="Shows or hides the residents currently in this group chat or conference." />
+              <Button Grid.Column="2" Classes="compact" Content="Group info"
+                      IsVisible="{Binding SelectedConversation.IsGroupChat}"
+                      Click="OnChatGroupInfoClick"
+                      AutomationProperties.Name="Open group info for this group chat" />
+            </Grid>
+          </Border>
+
+          <Border Grid.Row="1"
                   Classes="panel"
                   IsVisible="{Binding IsTranscriptFindVisible}"
                   Padding="8"
@@ -271,7 +291,7 @@
             </Grid>
           </Border>
 
-          <Border Grid.Row="1"
+          <Border Grid.Row="2"
                   Classes="panel"
                   IsVisible="{Binding SelectedConversation.ShowParticipants}"
                   Padding="8"
@@ -281,7 +301,10 @@
               <ListBox ItemsSource="{Binding SelectedConversation.Participants}"
                        MaxHeight="180"
                        Classes="roster condensed"
-                       AutomationProperties.Name="Chat participants">
+                       ContextRequested="OnChatParticipantsContextRequested"
+                       KeyDown="OnChatParticipantsKeyDown"
+                       AutomationProperties.Name="Chat participants"
+                       AutomationProperties.HelpText="Click a participant to open their profile. Right-click for resident and group actions.">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem">
                     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
@@ -291,14 +314,17 @@
                   <DataTemplate x:DataType="vm:ChatParticipantViewModel">
                     <TextBlock Text="{Binding DisplayName}"
                                TextTrimming="CharacterEllipsis"
-                               AutomationProperties.Name="{Binding AccessibleName}" />
+                               Cursor="Hand"
+                               Tapped="OnChatParticipantTapped"
+                               AutomationProperties.Name="{Binding AccessibleName}"
+                               AutomationProperties.HelpText="Click to open this resident's profile. Right-click for actions." />
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
             </StackPanel>
           </Border>
 
-          <Grid Grid.Row="2" Background="{DynamicResource ViewerChatBackground}">
+          <Grid Grid.Row="3" Background="{DynamicResource ViewerChatBackground}">
             <ScrollViewer x:Name="TranscriptScroller"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
@@ -330,7 +356,7 @@
                        FontStyle="Italic" />
           </Grid>
 
-          <Border Grid.Row="3" Classes="panel" Padding="12" CornerRadius="0,0,8,8">
+          <Border Grid.Row="4" Classes="panel" Padding="12" CornerRadius="0,0,8,8">
             <StackPanel Spacing="6">
               <TextBlock Text="{Binding InputLabel}" FontWeight="SemiBold" AutomationProperties.Name="Message destination" />
               <Grid ColumnDefinitions="*,Auto">
@@ -429,82 +455,81 @@
                     Padding="8"
                     Margin="0,8,0,0"
                     AutomationProperties.Name="Movement controls">
-              <StackPanel Spacing="4">
-                <TextBlock Text="Movement" Classes="subheading" />
-                <TextBlock Text="{Binding MovementModeText}" Classes="muted" TextWrapping="Wrap" />
-                <StackPanel Margin="0,4,0,0" Spacing="4">
-                  <Grid ColumnDefinitions="Auto,Auto,Auto"
-                        RowDefinitions="Auto,Auto"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center">
-                    <controls:HoldButton Grid.Row="0" Grid.Column="0" Content="↺" Width="42" Height="38"
-                                         FontSize="18" Padding="0" Margin="2"
-                                         Movement="TurnLeft"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to turn left"
-                                         AutomationProperties.HelpText="Press and hold to keep turning left, then release to stop." />
-                    <controls:HoldButton Grid.Row="0" Grid.Column="1" Content="↑" Width="42" Height="38"
-                                         FontSize="18" Padding="0" Margin="2"
-                                         Movement="Forward"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to move forward"
-                                         AutomationProperties.HelpText="Press and hold to keep moving forward, then release to stop." />
-                    <controls:HoldButton Grid.Row="0" Grid.Column="2" Content="↻" Width="42" Height="38"
-                                         FontSize="18" Padding="0" Margin="2"
-                                         Movement="TurnRight"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to turn right"
-                                         AutomationProperties.HelpText="Press and hold to keep turning right, then release to stop." />
-                    <controls:HoldButton Grid.Row="1" Grid.Column="0" Content="←" Width="42" Height="38"
-                                         FontSize="18" Padding="0" Margin="2"
-                                         Movement="StrafeLeft"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to move left"
-                                         AutomationProperties.HelpText="Press and hold to keep moving left, then release to stop." />
-                    <controls:HoldButton Grid.Row="1" Grid.Column="1" Content="↓" Width="42" Height="38"
-                                         FontSize="18" Padding="0" Margin="2"
-                                         Movement="Backward"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to move backward"
-                                         AutomationProperties.HelpText="Press and hold to keep moving backward, then release to stop." />
-                    <controls:HoldButton Grid.Row="1" Grid.Column="2" Content="→" Width="42" Height="38"
-                                         FontSize="18" Padding="0" Margin="2"
-                                         Movement="StrafeRight"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to move right"
-                                         AutomationProperties.HelpText="Press and hold to keep moving right, then release to stop." />
-                  </Grid>
-                  <WrapPanel HorizontalAlignment="Center" Margin="0,4,0,0">
-                    <controls:HoldButton Content="▲ Up" Width="80" Height="32"
-                                         FontSize="12" Padding="0" Margin="2"
-                                         Movement="Up"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to move up"
-                                         AutomationProperties.HelpText="Hold to climb while flying, swim upward in water, or jump on land." />
-                    <controls:HoldButton Content="▼ Down" Width="80" Height="32"
-                                         FontSize="12" Padding="0" Margin="2"
-                                         Movement="Down"
-                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
-                                         AutomationProperties.Name="Hold to move down"
-                                         AutomationProperties.HelpText="Hold to descend while flying, swim downward in water, or crouch on land." />
-                  </WrapPanel>
-                </StackPanel>
-                <WrapPanel HorizontalAlignment="Center" Margin="0,4,0,0">
-                  <Button Classes="compact" Content="⇧ Jump" Command="{Binding JumpCommand}"
-                          Margin="0,0,4,4" MinWidth="76" />
-                  <Button Classes="compact" Content="✈ Fly" Command="{Binding FlyCommand}"
-                          Margin="0,0,4,4" MinWidth="76" />
-                  <Button Classes="compact" Content="» Run" Command="{Binding RunCommand}"
-                          Margin="0,0,4,4" MinWidth="76" />
-                  <Button Classes="compact" Content="● Stand" Command="{Binding StandCommand}"
-                          Margin="0,0,4,4" MinWidth="76" />
-                  <Button Classes="compact" Content="↓ Sit" Command="{Binding SitGroundCommand}"
-                          Margin="0,0,4,4" MinWidth="76"
-                          AutomationProperties.Name="Sit on the ground" />
-                </WrapPanel>
-                <TextBlock Text="Hold arrows to move or turn; hold Up/Down or Page Up/Page Down to climb and descend." Classes="muted" FontSize="11" TextWrapping="Wrap" />
-                <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" />
+              <StackPanel Spacing="3">
+                <Grid ColumnDefinitions="Auto,Auto,Auto,Auto"
+                      RowDefinitions="Auto,Auto"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center">
+                  <controls:HoldButton Grid.Row="0" Grid.Column="0" Content="↺" Width="36" Height="32"
+                                       FontSize="16" Padding="0" Margin="2"
+                                       Movement="TurnLeft"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to turn left"
+                                       AutomationProperties.HelpText="Press and hold to keep turning left, then release to stop." />
+                  <controls:HoldButton Grid.Row="0" Grid.Column="1" Content="↑" Width="36" Height="32"
+                                       FontSize="16" Padding="0" Margin="2"
+                                       Movement="Forward"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to move forward"
+                                       AutomationProperties.HelpText="Press and hold to keep moving forward, then release to stop." />
+                  <controls:HoldButton Grid.Row="0" Grid.Column="2" Content="↻" Width="36" Height="32"
+                                       FontSize="16" Padding="0" Margin="2"
+                                       Movement="TurnRight"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to turn right"
+                                       AutomationProperties.HelpText="Press and hold to keep turning right, then release to stop." />
+                  <controls:HoldButton Grid.Row="1" Grid.Column="0" Content="←" Width="36" Height="32"
+                                       FontSize="16" Padding="0" Margin="2"
+                                       Movement="StrafeLeft"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to move left"
+                                       AutomationProperties.HelpText="Press and hold to keep moving left, then release to stop." />
+                  <controls:HoldButton Grid.Row="1" Grid.Column="1" Content="↓" Width="36" Height="32"
+                                       FontSize="16" Padding="0" Margin="2"
+                                       Movement="Backward"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to move backward"
+                                       AutomationProperties.HelpText="Press and hold to keep moving backward, then release to stop." />
+                  <controls:HoldButton Grid.Row="1" Grid.Column="2" Content="→" Width="36" Height="32"
+                                       FontSize="16" Padding="0" Margin="2"
+                                       Movement="StrafeRight"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to move right"
+                                       AutomationProperties.HelpText="Press and hold to keep moving right, then release to stop." />
+                  <controls:HoldButton Grid.Row="0" Grid.Column="3" Content="▲" Width="36" Height="32"
+                                       FontSize="14" Padding="0" Margin="2"
+                                       Movement="Up"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to move up"
+                                       AutomationProperties.HelpText="Hold to climb while flying, swim upward in water, or jump on land." />
+                  <controls:HoldButton Grid.Row="1" Grid.Column="3" Content="▼" Width="36" Height="32"
+                                       FontSize="14" Padding="0" Margin="2"
+                                       Movement="Down"
+                                       HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                       AutomationProperties.Name="Hold to move down"
+                                       AutomationProperties.HelpText="Hold to descend while flying, swim downward in water, or crouch on land." />
+                </Grid>
+                <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="3">
+                  <Button Classes="compact" Content="Jump" Command="{Binding JumpCommand}"
+                          Padding="4,3" MinHeight="28" AutomationProperties.Name="Jump" />
+                  <ToggleButton Grid.Column="1" Classes="compact" Content="Fly"
+                                IsChecked="{Binding IsFlying, Mode=OneWay}"
+                                Command="{Binding FlyCommand}"
+                                Padding="4,3" MinHeight="28"
+                                AutomationProperties.Name="Fly"
+                                AutomationProperties.HelpText="Toggles flying. Checked while flying." />
+                  <ToggleButton Grid.Column="2" Classes="compact" Content="Run"
+                                IsChecked="{Binding IsRunning, Mode=OneWay}"
+                                Command="{Binding RunCommand}"
+                                Padding="4,3" MinHeight="28"
+                                AutomationProperties.Name="Run"
+                                AutomationProperties.HelpText="Toggles running. Checked while running." />
+                  <Button Grid.Column="3" Classes="compact"
+                          Content="{Binding SitStandText}"
+                          Command="{Binding SitStandCommand}"
+                          Padding="4,3" MinHeight="28"
+                          AutomationProperties.Name="{Binding SitStandAccessibleName}" />
+                </Grid>
               </StackPanel>
             </Border>
 
@@ -521,15 +546,24 @@
                             Height="38"
                             CornerRadius="19"
                             Background="{Binding InitialBrush}"
+                            ClipToBounds="True"
                             Margin="0,0,8,0"
-                            VerticalAlignment="Top">
-                      <TextBlock Text="{Binding Initial}"
-                                 Foreground="White"
-                                 FontWeight="Bold"
-                                 FontSize="16"
-                                 HorizontalAlignment="Center"
-                                 VerticalAlignment="Center"
-                                 AutomationProperties.AccessibilityView="Raw" />
+                            VerticalAlignment="Top"
+                            Loaded="OnNearbyAvatarLoaded">
+                      <Grid>
+                        <TextBlock Text="{Binding Initial}"
+                                   IsVisible="{Binding HasNoAvatarImage}"
+                                   Foreground="White"
+                                   FontWeight="Bold"
+                                   FontSize="16"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   AutomationProperties.AccessibilityView="Raw" />
+                        <Image Source="{Binding AvatarImage}"
+                               IsVisible="{Binding HasAvatarImage}"
+                               Stretch="UniformToFill"
+                               AutomationProperties.Name="{Binding AvatarImageAlt}" />
+                      </Grid>
                     </Border>
                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                       <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />

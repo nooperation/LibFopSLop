@@ -53,6 +53,7 @@ namespace LibFopSLop.Avalonia.Services
         public bool AnnounceSystemMessages { get; set; } = true;
         public bool AnnounceNotifications { get; set; } = true;
         public bool AnnounceOnlyWhenUnfocused { get; set; }
+        public bool AnnounceRegionPresence { get; set; }
         public bool AnnounceTypingIndicators { get; set; }
         public bool SelfVoicing { get; set; }
         public string SelfVoicingVoice { get; set; } = string.Empty;

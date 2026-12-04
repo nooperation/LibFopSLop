@@ -30,6 +30,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand RunCommand { get; private set; } = null!;
         public AsyncRelayCommand StandCommand { get; private set; } = null!;
         public AsyncRelayCommand SitGroundCommand { get; private set; } = null!;
+        public AsyncRelayCommand SitStandCommand { get; private set; } = null!;
         public AsyncRelayCommand LocalTeleportCommand { get; private set; } = null!;
         public AsyncRelayCommand RegionTeleportCommand { get; private set; } = null!;
         public AsyncRelayCommand HomeCommand { get; private set; } = null!;
@@ -41,6 +42,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string MovementModeText => $"{(IsFlying ? "Flying" : "Walking")}, {(IsRunning ? "running" : "not running")}{(IsSeated ? ", seated" : string.Empty)}.";
+
+        public string SitStandText => IsSeated == true ? "Stand" : "Sit";
+        public string SitStandAccessibleName => IsSeated == true ? "Stand up" : "Sit on the ground";
 
         public bool IsFlying
         {
@@ -74,6 +78,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _isSeated, value))
                 {
                     OnPropertyChanged(nameof(MovementModeText));
+                    OnPropertyChanged(nameof(SitStandText));
+                    OnPropertyChanged(nameof(SitStandAccessibleName));
                 }
             }
         }
@@ -115,6 +121,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RunCommand = new AsyncRelayCommand(ToggleRunAsync, () => IsConnected, ReportError);
             StandCommand = new AsyncRelayCommand(StandAsync, () => IsConnected, ReportError);
             SitGroundCommand = new AsyncRelayCommand(SitGroundAsync, () => IsConnected, ReportError);
+            SitStandCommand = new AsyncRelayCommand(ToggleSitStandAsync, () => IsConnected, ReportError);
             LocalTeleportCommand = new AsyncRelayCommand(LocalTeleportAsync, () => IsConnected, ReportError);
             RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected, ReportError);
             HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected, ReportError);
@@ -133,6 +140,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RunCommand.RaiseCanExecuteChanged();
             StandCommand.RaiseCanExecuteChanged();
             SitGroundCommand.RaiseCanExecuteChanged();
+            SitStandCommand.RaiseCanExecuteChanged();
             LocalTeleportCommand.RaiseCanExecuteChanged();
             RegionTeleportCommand.RaiseCanExecuteChanged();
             HomeCommand.RaiseCanExecuteChanged();
@@ -389,6 +397,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ReportError(exception);
             }
+        }
+
+        private Task ToggleSitStandAsync()
+        {
+            return IsSeated == true ? StandAsync() : SitGroundAsync();
         }
 
         public async Task TeleportToRegionPointAsync(string regionName, double x, double y, double z)

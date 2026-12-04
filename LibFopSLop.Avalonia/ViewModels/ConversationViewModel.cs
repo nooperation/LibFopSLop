@@ -67,6 +67,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasParticipants => Participants.Count > 0;
 
+        public bool HasChatHeader => Kind is ConversationKind.Group or ConversationKind.Conference;
+
+        public bool IsGroupChat => Kind == ConversationKind.Group;
+
         public string ParticipantsButtonText => $"Participants ({Participants.Count})";
 
         public bool IsParticipantsVisible

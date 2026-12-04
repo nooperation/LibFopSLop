@@ -288,15 +288,34 @@ public partial class MainWindow : Window
 
                 first = false;
                 var messageStart = transcript.Length;
+                var messageTextBrush = message.IsHistory
+                    ? mutedBrush
+                    : message.SenderKind == ChatSenderKind.Object ? objectBrush : normalBrush;
                 AddText(message.TimestampText, mutedBrush);
                 AddText(message.ContextPrefix, mutedBrush);
                 var senderStart = transcript.Length;
                 AddText(
                     message.SenderLabel,
-                    ChatSenderBrush(message, personBrush, objectBrush, systemBrush, lindenBrush, serverBrush, errorBrush));
+                    message.IsHistory
+                        ? mutedBrush
+                        : ChatSenderBrush(message, personBrush, objectBrush, systemBrush, lindenBrush, serverBrush, errorBrush));
                 var senderEnd = transcript.Length;
-                AddText($"{message.SenderSuffix} ", normalBrush);
-                AddText(message.MessageText, normalBrush);
+                const string objectMarker = " (object)";
+                if (message.SenderKind == ChatSenderKind.Object
+                    && message.SenderSuffix.StartsWith(objectMarker, StringComparison.Ordinal))
+                {
+                    // The object marker is part of the clickable sender target so a blank object
+                    // name still has a visible way to open the owner's profile.
+                    AddText(objectMarker, messageTextBrush);
+                    senderEnd = transcript.Length;
+                    AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush);
+                }
+                else
+                {
+                    AddText($"{message.SenderSuffix} ", messageTextBrush);
+                }
+
+                AddText(message.MessageText, messageTextBrush);
                 _transcriptSpans.Add(new ChatTranscriptSpan(messageStart, transcript.Length, senderStart, senderEnd, message));
             }
         }
@@ -477,6 +496,77 @@ public partial class MainWindow : Window
 
         menu.Items.Add(new Separator());
         menu.Items.Add(people);
+    }
+
+    private void OnNearbyAvatarLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: RadarAvatarViewModel avatar }
+            && _viewModel?.Client is { } client)
+        {
+            _ = avatar.EnsureAvatarImageAsync(client, _viewModel.SessionToken);
+        }
+    }
+
+    private void OnChatGroupInfoClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.SelectedConversation is { Kind: ConversationKind.Group } conversation)
+        {
+            _viewModel.RequestGroupInfo(conversation.TargetId, conversation.Title);
+        }
+    }
+
+    private void OnChatParticipantTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is Control { DataContext: ChatParticipantViewModel participant })
+        {
+            _viewModel?.RequestResidentProfile(participant.AgentId, participant.Name);
+            e.Handled = true;
+        }
+    }
+
+    private void OnChatParticipantsKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space
+            && sender is ListBox { SelectedItem: ChatParticipantViewModel participant })
+        {
+            _viewModel?.RequestResidentProfile(participant.AgentId, participant.Name);
+            e.Handled = true;
+        }
+    }
+
+    private void OnChatParticipantsContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not ListBox list
+            || e.Source is not Visual source
+            || source.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is not ChatParticipantViewModel participant
+            || _viewModel?.SelectedConversation is not { } conversation)
+        {
+            return;
+        }
+
+        var menu = new ContextMenu();
+        AddResidentActions(menu, participant.AgentId, participant.Name, isObject: false);
+        if (conversation.Kind == ConversationKind.Group && _viewModel is { } viewModel)
+        {
+            var groupId = conversation.TargetId;
+            if (viewModel.CanEjectGroupChatParticipant(groupId, participant.AgentId))
+            {
+                menu.Items.Add(new Separator());
+                menu.Items.Add(CreateMenuItem(
+                    "Eject from group…",
+                    () => RunInBackground(() => viewModel.EjectGroupChatParticipantAsync(groupId, participant.AgentId, participant.Name))));
+            }
+
+            if (viewModel.CanBanGroupChatParticipant(groupId, participant.AgentId))
+            {
+                menu.Items.Add(CreateMenuItem(
+                    "Ban from group…",
+                    () => RunInBackground(() => viewModel.BanGroupChatParticipantAsync(groupId, participant.AgentId, participant.Name))));
+            }
+        }
+
+        menu.Open(list);
+        e.Handled = true;
     }
 
     private void OnNearbyContextRequested(object? sender, ContextRequestedEventArgs e)

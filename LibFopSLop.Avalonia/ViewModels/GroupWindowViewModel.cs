@@ -7,6 +7,13 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
+    public enum GroupMemberSortColumn
+    {
+        Name,
+        Title,
+        LastLogin,
+    }
+
     public sealed class GroupMemberRow
     {
         public GroupMemberRow(Guid agentId, string name, string title, bool isOwner, string onlineStatus = "", ulong powers = 0)
@@ -29,6 +36,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string StatusText => IsOwner ? "Owner" : IsOnline ? "Online" : OnlineStatus.Length > 0 ? OnlineStatus : string.Empty;
         public string DisplayName => IsOwner ? $"{Name} (owner)" : Name;
         public string AccessibleName => $"{Name}{(IsOwner ? ", owner" : string.Empty)}{(Title.Length > 0 ? $", title {Title}" : string.Empty)}{(IsOwner == false && StatusText.Length > 0 ? $", {StatusText}" : string.Empty)}";
+
+        /// <summary>Online members sort ahead of dated rows when the last-login column is descending.</summary>
+        public long LastLoginSortKey => IsOnline
+            ? DateTimeOffset.MaxValue.UtcTicks
+            : DateTimeOffset.TryParse(OnlineStatus, out var parsed) ? parsed.UtcTicks : 0;
     }
 
     public sealed class GroupRoleRow
@@ -284,6 +296,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _membersStatus = string.Empty;
         private string _rolesStatus = string.Empty;
         private string _memberFilterText = string.Empty;
+        private GroupMemberSortColumn _memberSortColumn = GroupMemberSortColumn.Name;
+        private bool _memberSortDescending;
         private bool _isGeneralTabSelected = true;
         private bool _membersLoading;
         private bool _rolesLoading;
@@ -316,6 +330,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             EjectMemberCommand = new AsyncRelayCommand(EjectMemberAsync, () => CanEjectMember, ReportError);
             BanMemberCommand = new AsyncRelayCommand(() => SetMemberBannedAsync(banned: true), () => CanBanMember, ReportError);
             UnbanMemberCommand = new AsyncRelayCommand(() => SetMemberBannedAsync(banned: false), () => CanBanMember, ReportError);
+            SortMembersByNameCommand = new RelayCommand(() => SortMembersBy(GroupMemberSortColumn.Name));
+            SortMembersByTitleCommand = new RelayCommand(() => SortMembersBy(GroupMemberSortColumn.Title));
+            SortMembersByLastLoginCommand = new RelayCommand(() => SortMembersBy(GroupMemberSortColumn.LastLogin));
             LoadAccountCommand = new AsyncRelayCommand(LoadAccountAsync, () => IsMember && !IsBusy, ReportError);
             LoadExperiencesCommand = new AsyncRelayCommand(LoadExperiencesAsync, () => IsMember && !IsBusy, ReportError);
             ToggleNoticeAttachmentCommand = new RelayCommand(
@@ -465,6 +482,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public bool HasMemberFilter => MemberFilterText.Trim().Length > 0;
+
+        public string MemberNameHeader => $"Name{SortGlyph(GroupMemberSortColumn.Name)}";
+        public string MemberTitleHeader => $"Title{SortGlyph(GroupMemberSortColumn.Title)}";
+        public string MemberLastLoginHeader => $"Last login / status{SortGlyph(GroupMemberSortColumn.LastLogin)}";
+        public string MemberNameSortHelp => SortHelp(GroupMemberSortColumn.Name, "name");
+        public string MemberTitleSortHelp => SortHelp(GroupMemberSortColumn.Title, "title");
+        public string MemberLastLoginSortHelp => SortHelp(GroupMemberSortColumn.LastLogin, "last login or status");
 
         public string MemberFilterStatus => FilteredMembers.Count == Members.Count
             ? string.Empty
@@ -774,6 +798,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand EjectMemberCommand { get; }
         public AsyncRelayCommand BanMemberCommand { get; }
         public AsyncRelayCommand UnbanMemberCommand { get; }
+        public RelayCommand SortMembersByNameCommand { get; }
+        public RelayCommand SortMembersByTitleCommand { get; }
+        public RelayCommand SortMembersByLastLoginCommand { get; }
         public AsyncRelayCommand LoadAccountCommand { get; }
         public AsyncRelayCommand LoadExperiencesCommand { get; }
         public RelayCommand ToggleNoticeAttachmentCommand { get; }
@@ -1112,18 +1139,29 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ApplyMemberFilter()
         {
             var filter = MemberFilterText.Trim();
-            FilteredMembers.Clear();
-            foreach (var member in Members)
+            var matches = Members.Where(member =>
+                filter.Length == 0
+                || member.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                || member.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                || member.Title.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                || member.StatusText.Contains(filter, StringComparison.CurrentCultureIgnoreCase));
+            var comparer = StringComparer.CurrentCultureIgnoreCase;
+            var ordered = _memberSortColumn switch
             {
-                if (filter.Length > 0
-                    && member.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false
-                    && member.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false
-                    && member.Title.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false
-                    && member.StatusText.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false)
-                {
-                    continue;
-                }
+                GroupMemberSortColumn.Title => _memberSortDescending
+                    ? matches.OrderByDescending(member => member.Title, comparer).ThenBy(member => member.Name, comparer)
+                    : matches.OrderBy(member => member.Title, comparer).ThenBy(member => member.Name, comparer),
+                GroupMemberSortColumn.LastLogin => _memberSortDescending
+                    ? matches.OrderByDescending(member => member.LastLoginSortKey).ThenBy(member => member.Name, comparer)
+                    : matches.OrderBy(member => member.LastLoginSortKey).ThenBy(member => member.Name, comparer),
+                _ => _memberSortDescending
+                    ? matches.OrderByDescending(member => member.Name, comparer)
+                    : matches.OrderBy(member => member.Name, comparer),
+            };
 
+            FilteredMembers.Clear();
+            foreach (var member in ordered)
+            {
                 FilteredMembers.Add(member);
             }
 
@@ -1134,6 +1172,44 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             OnPropertyChanged(nameof(HasMemberFilter));
             OnPropertyChanged(nameof(MemberFilterStatus));
+        }
+
+        private void SortMembersBy(GroupMemberSortColumn column)
+        {
+            if (_memberSortColumn == column)
+            {
+                _memberSortDescending = !_memberSortDescending;
+            }
+            else
+            {
+                _memberSortColumn = column;
+                _memberSortDescending = column == GroupMemberSortColumn.LastLogin;
+            }
+
+            OnPropertyChanged(nameof(MemberNameHeader));
+            OnPropertyChanged(nameof(MemberTitleHeader));
+            OnPropertyChanged(nameof(MemberLastLoginHeader));
+            OnPropertyChanged(nameof(MemberNameSortHelp));
+            OnPropertyChanged(nameof(MemberTitleSortHelp));
+            OnPropertyChanged(nameof(MemberLastLoginSortHelp));
+            ApplyMemberFilter();
+        }
+
+        private string SortGlyph(GroupMemberSortColumn column)
+        {
+            return _memberSortColumn == column
+                ? _memberSortDescending ? " ▼" : " ▲"
+                : string.Empty;
+        }
+
+        private string SortHelp(GroupMemberSortColumn column, string label)
+        {
+            if (_memberSortColumn != column)
+            {
+                return $"Sorts the member table by {label}.";
+            }
+
+            return $"The member table is sorted by {label} {(_memberSortDescending ? "descending" : "ascending")}. Activate to reverse the order.";
         }
 
         private void RebuildMemberRolePanels()

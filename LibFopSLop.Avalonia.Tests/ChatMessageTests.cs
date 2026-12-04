@@ -134,6 +134,61 @@ public sealed class ChatMessageTests
     }
 
     [Fact]
+    public void PresenceMessagesNameTheResidentAfterTheAction()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.NewGuid(),
+            "Alex",
+            "entered the region.",
+            ChatMessageKind.Presence,
+            false,
+            PlainSettings,
+            contextName: "Add player");
+
+        Assert.Equal("Add player: Alex entered the region.", message.DisplayText);
+        Assert.Equal("Add player: Alex entered the region.", message.AccessibleText);
+    }
+
+    [Fact]
+    public void HistoryMessagesAreMarkedForMutedRenderingAndSpeech()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.NewGuid(),
+            "Alex",
+            "hello",
+            ChatMessageKind.Direct,
+            false,
+            PlainSettings,
+            isHistory: true);
+
+        Assert.True(message.IsHistory);
+        Assert.StartsWith("Historic message. ", message.AccessibleText);
+        Assert.Equal("Alex sent an instant message: hello", message.AccessibleText["Historic message. ".Length..]);
+    }
+
+    [Fact]
+    public void UnnamedObjectsKeepAnOwnerProfileLink()
+    {
+        var ownerId = Guid.NewGuid();
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.NewGuid(),
+            string.Empty,
+            "ping",
+            ChatMessageKind.Nearby,
+            false,
+            PlainSettings,
+            senderKind: ChatSenderKind.Object,
+            ownerId: ownerId);
+
+        Assert.Equal("Unnamed object (object): ping", message.DisplayText);
+        Assert.Equal(ownerId, message.ProfileAgentId);
+        Assert.True(message.IsSenderInteractive);
+    }
+
+    [Fact]
     public void ObjectCannotSpoofAResidentName()
     {
         var ownerId = Guid.NewGuid();

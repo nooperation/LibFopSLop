@@ -83,6 +83,9 @@
                       AutomationProperties.Name="Announce system messages" />
             <CheckBox Content="Announce notifications and offers" IsChecked="{Binding AnnounceNotifications}"
                       AutomationProperties.Name="Announce notifications" />
+            <CheckBox Content="Announce residents entering and leaving the region"
+                      IsChecked="{Binding AnnounceRegionPresence}"
+                      AutomationProperties.Name="Announce residents entering and leaving the region" />
             <CheckBox Content="Only announce when the viewer is not the active window" IsChecked="{Binding AnnounceOnlyWhenUnfocused}"
                       AutomationProperties.Name="Only announce when the viewer is inactive" />
             <CheckBox Content="Announce typing indicators" IsChecked="{Binding AnnounceTypingIndicators}"

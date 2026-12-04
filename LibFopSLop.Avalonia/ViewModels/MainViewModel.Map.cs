@@ -15,6 +15,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _localMapFollowsSelf = true;
         private IReadOnlyList<MapDot> _remoteMapDots = Array.Empty<MapDot>();
         private DateTimeOffset _remoteMapDotsFetchedAt;
+        private double _remoteMapDotsCenterX;
+        private double _remoteMapDotsCenterY;
         private ulong _remoteMapDotsRegionHandle;
         private bool _remoteMapDotsLoading;
 
@@ -57,6 +59,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _localMapRegionX, value))
                 {
                     OnPropertyChanged(nameof(LocalMapCenterHelp));
+                    RequestRemoteMapDotsForLocalMap();
                 }
             }
         }
@@ -69,16 +72,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _localMapRegionY, value))
                 {
                     OnPropertyChanged(nameof(LocalMapCenterHelp));
+                    RequestRemoteMapDotsForLocalMap();
                 }
             }
         }
 
         public string LocalMapCenterHelp =>
-            $"Pans the local map back to your avatar. Local map centre {LocalMapRegionX:0.0}, {LocalMapRegionY:0.0}.";
+            $"Pans the local map back to your avatar. Local map centre {LocalMapRegionX:0.0}, {LocalMapRegionY:0.0}. "
+            + $"Remote dots cover grid {(int)Math.Floor(_remoteMapDotsCenterX)}, {(int)Math.Floor(_remoteMapDotsCenterY)} ({_remoteMapDots.Count} dots).";
 
         private void InitializeLocalMap()
         {
             CenterLocalMapCommand = new RelayCommand(CenterLocalMap);
+        }
+
+        private void RequestRemoteMapDotsForLocalMap()
+        {
+            if (State != SessionState.Connected || _session.Client is not { } client
+                || (LocalMapRegionX <= 0 && LocalMapRegionY <= 0))
+            {
+                return;
+            }
+
+            _ = RefreshRemoteMapDotsAsync(client, LocalMapRegionX, LocalMapRegionY);
         }
 
         private void CenterLocalMap()
@@ -140,6 +156,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _remoteMapDotsRegionHandle = region.Handle;
                     _remoteMapDots = Array.Empty<MapDot>();
                     _remoteMapDotsFetchedAt = default;
+                    _remoteMapDotsCenterX = 0;
+                    _remoteMapDotsCenterY = 0;
                 }
 
                 foreach (var remote in _remoteMapDots)
@@ -152,7 +170,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 MapDots = dots;
-                _ = RefreshRemoteMapDotsAsync(client, region.Handle);
                 SelfMapRegionX = selfX;
                 SelfMapRegionY = selfY;
                 if (_localMapFollowsSelf == true)
@@ -160,6 +177,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     LocalMapRegionX = selfX;
                     LocalMapRegionY = selfY;
                 }
+
+                _ = RefreshRemoteMapDotsAsync(client, LocalMapRegionX, LocalMapRegionY);
 
                 MapLabels = [new MapLabel(Math.Floor(regionGridX), Math.Floor(regionGridY), region.Name)];
                 _ = MapOverlays.EnsureLoadedAsync(client, _sessionLifetime.Token);
@@ -171,13 +190,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
-        /// Adds the region's anonymous resident dots to the mini map, matching the world map's
-        /// zoomed-in people layer. Nearby avatars already carry names, so those positions win.
+        /// Adds anonymous resident dots around the panned mini-map centre. Nearby avatars already
+        /// carry names, so those positions win. Panning requests the 3x3 region block around the
+        /// new centre instead of leaving the original region's dots in place.
         /// </summary>
-        private async Task RefreshRemoteMapDotsAsync(SecondLifeClient client, ulong regionHandle)
+        private async Task RefreshRemoteMapDotsAsync(SecondLifeClient client, double centerX, double centerY)
         {
+            var now = DateTimeOffset.UtcNow;
+            var sameCenter = Math.Abs(centerX - _remoteMapDotsCenterX) < 0.75
+                && Math.Abs(centerY - _remoteMapDotsCenterY) < 0.75;
             if (_remoteMapDotsLoading
-                || DateTimeOffset.UtcNow - _remoteMapDotsFetchedAt < TimeSpan.FromSeconds(60))
+                || (sameCenter && now - _remoteMapDotsFetchedAt < TimeSpan.FromSeconds(60)))
             {
                 return;
             }
@@ -185,8 +208,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _remoteMapDotsLoading = true;
             try
             {
-                var gridX = (int)((regionHandle >> 32) / 256);
-                var gridY = (int)((regionHandle & 0xFFFF_FFFF) / 256);
+                var gridX = (int)Math.Floor(centerX);
+                var gridY = (int)Math.Floor(centerY);
                 var handles = new List<ulong>(9);
                 for (var offsetY = -1; offsetY <= 1; offsetY++)
                 {
@@ -206,7 +229,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var items = await client.Map
                     .GetAgentLocationsAsync(handles, TimeSpan.FromSeconds(3), _sessionLifetime.Token)
                     .ConfigureAwait(true);
-                var existing = MapDots;
+                var existing = MapDots
+                    .Where(dot => dot.IsSelf == true || string.IsNullOrEmpty(dot.Name) == false)
+                    .ToArray();
                 var dots = new List<MapDot>();
                 foreach (var item in items)
                 {
@@ -234,6 +259,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _remoteMapDots = dots;
                 _remoteMapDotsFetchedAt = DateTimeOffset.UtcNow;
+                _remoteMapDotsCenterX = centerX;
+                _remoteMapDotsCenterY = centerY;
+                OnPropertyChanged(nameof(LocalMapCenterHelp));
                 UpdateMapProjection();
             }
             catch (OperationCanceledException)
@@ -247,6 +275,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _remoteMapDotsLoading = false;
             }
+
+            if (Math.Abs(LocalMapRegionX - centerX) > 0.75 || Math.Abs(LocalMapRegionY - centerY) > 0.75)
+            {
+                _ = RefreshRemoteMapDotsAsync(client, LocalMapRegionX, LocalMapRegionY);
+            }
         }
 
         private void ClearMapProjection()
@@ -255,6 +288,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             MapLabels = Array.Empty<MapLabel>();
             _remoteMapDots = Array.Empty<MapDot>();
             _remoteMapDotsFetchedAt = default;
+            _remoteMapDotsCenterX = 0;
+            _remoteMapDotsCenterY = 0;
             _remoteMapDotsRegionHandle = 0;
             SelfMapRegionX = 0;
             SelfMapRegionY = 0;

@@ -62,17 +62,43 @@ No open UI work items.
   and the participant toggle lists the current session roster. Ad-hoc conferences still show the
   invitation dialog and now also show the initial line in the conference transcript. Persisted
   direct-IM history is read oldest-first so it appears before live messages.
+- Group and conference chats now have a header bar above the transcript with the session name, a
+  Participants toggle, and a Group info button for group chats. Participant rows open the
+  resident's profile when clicked or activated with Enter/Space, expose the standard resident
+  context menu, and add Eject from group / Ban from group actions when the account has those
+  powers.
+- The Current Outfit correlation now includes attachments that are parented to the avatar in the
+  observed scene even when AvatarAppearance omits them. The Senra fox tail reports object state
+  0xC2 (Tail Tip, 44) and was previously missing because it was absent from the appearance list;
+  the full smoke now reports `GUI_OUTFIT_ATTACHMENT_OK … attached to Tail Tip`.
+- Find original clears an active Find all links filter before revealing the base item, so the
+  original is no longer hidden by the link-only filter. Group member columns are clickable
+  sortable headers (name, title, last login/status) with ascending/descending arrows and
+  accessible sort help.
+- The nearby mini map fetches anonymous resident dots around its current panned centre instead of
+  only the avatar's region, so panning to a remote area shows that area's population.
+- Chat history loaded from persisted or session history is rendered muted and its accessible text
+  starts with "Historic message". Object message bodies use the object colour, and an object's
+  `(object)` marker is part of the clickable sender target, so an unnamed object still opens its
+  owner's profile. A new Preferences option announces residents entering
+  and leaving the region with an "Add player:" / "Remove player:" line whose name opens the
+  profile; the focused `-OnlyPresence` check enabled it, saw both lines from a peer login/logout,
+  and restored the setting.
+- Nearby people use profile pictures in their circular avatars when available and fall back to the
+  initial colour. The movement controls are now a compact two-row pad with forward/back, strafe,
+  turn, and hold Up/Down; Jump, Fly, Run, and a combined Sit/Stand control share one row, and the
+  status/help text is gone. Fly and Run are toggles.
 - Chat sender labels are colour-coded by source: residents, scripted objects, viewer/library
   system text, Lindens, and Second Life server messages. Message bodies keep the normal text
   colour, and the line text still names the message kind so the colour is supplementary.
 - The full GUI smoke passed on 2026-12-04 after the automation was changed to set the composer
   text through its ValuePattern and to focus the transcript before the keyboard menu check. The
-  focused `-OnlyGroupChat` check opened the Bad Coders tab from a session invitation, showed the
-  invitation line, and listed 3 participants. The live `group-chat` probe returned 6 history rows
-  containing its new message and reported 3 participants. The smoke avatar's scripted fox tail was
-  not attached on this login, so the tail-row check reports `GUI_OUTFIT_ATTACHMENT_SKIPPED`; the
-  live `outfit-links` probe still verified the self-attachment and AttachItemID correlation. All
-  other inventory, map, group, About Land, chat, and cache checks passed.
+  focused `-OnlyGroupChat` check opened the Bad Coders header from a session invitation, showed the
+  invitation line and participants list, and listed 3 participants. The live `group-chat` probe
+  returned 6 history rows containing its new message and reported 3 participants. The smoke avatar's
+  fox tail now resolves as `GUI_OUTFIT_ATTACHMENT_OK … attached to Tail Tip`; the compact movement
+  pad, nearby profile pictures, transcript history, and sender menu checks also passed. All other
+  inventory, map, group, About Land, chat, and cache checks passed.
 
 ## Recently completed UI verification (2026-12-03)
 
@@ -159,7 +185,14 @@ No open UI work items.
 - [ ] Run the live `group-chat` feature and the focused `-OnlyGroupChat` GUI check on each release.
       On 2026-12-04 the invitation used the group id as its session id, the 6 returned history rows
       contained the new message, 3 participants were reported, and the GUI opened the Bad Coders
-      tab with the invitation's first line.
+      header with the invitation's first line and the participant list.
+- [ ] Run the full GUI smoke on each release. On 2026-12-04 it verified the fox tail in Current
+      Outfit at Tail Tip, the compact movement pad, nearby profile pictures, transcript history,
+      sender menu, group member sorting, mini-map remote-dot fetching for a panned centre, map
+      layers, inventory, groups, About Land, and the inventory cache.
+- [ ] Run the focused `-OnlyPresence` check on each release. On 2026-12-04 it enabled the region
+      presence option, verified the "Add player:" and "Remove player:" transcript lines from a peer
+      login and logout, and restored the original setting.
 - [ ] Run the live `outfit-links` and `inventory-attach` features on each release. On 2026-12-03
       the Current Outfit folder had 27 links and the simulator reported 4-5 self attachments with
       none of their object ids in the folder; correlating AttachItemID resolved the attached

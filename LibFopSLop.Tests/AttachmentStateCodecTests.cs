@@ -24,4 +24,11 @@ public sealed class AttachmentStateCodecTests
         Assert.True(AttachmentStateCodec.IsAttachment(0x10));
         Assert.False(AttachmentStateCodec.IsAttachment(0x00));
     }
+
+    [Fact]
+    public void TailTipUsesPointFortyFourAfterDecoding()
+    {
+        // The smoke avatar's fox tail reports state 0xC2 (194), which decodes to Tail Tip (44).
+        Assert.Equal(AttachmentPoint.TailTip, AttachmentStateCodec.Decode(0xC2));
+    }
 }

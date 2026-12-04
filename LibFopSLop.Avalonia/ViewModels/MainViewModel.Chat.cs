@@ -101,7 +101,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             bool isOwn,
             bool updateTitleFromSender = false,
             ChatSenderKind senderKind = ChatSenderKind.Agent,
-            Guid ownerId = default)
+            Guid ownerId = default,
+            string? contextName = null)
         {
             var message = ChatMessage.Create(
                 DateTimeOffset.Now,
@@ -111,7 +112,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 kind,
                 isOwn,
                 _settings,
-                conversation.Title,
+                contextName ?? conversation.Title,
                 senderKind,
                 ownerId);
             var isActive = ReferenceEquals(conversation, SelectedConversation);
@@ -137,7 +138,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (_avatarMap.TryGetValue(agentId, out var avatar))
             {
-                return avatar.FormattedName;
+                var formatted = avatar.FormattedName;
+                if (string.IsNullOrWhiteSpace(formatted) == false && string.Equals(formatted, "Resolving name…", StringComparison.Ordinal) == false)
+                {
+                    return formatted;
+                }
             }
 
             return fallback;
@@ -149,7 +154,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 conversation.Kind == ConversationKind.Direct && conversation.TargetId == senderId);
             if (existing is not null)
             {
-                if (existing.Title == "Unknown resident" && !string.IsNullOrWhiteSpace(senderName))
+                if ((existing.Title == "Unknown resident" || existing.Title == "Resolving name…")
+                    && !string.IsNullOrWhiteSpace(senderName))
                 {
                     existing.Title = senderName;
                 }
@@ -287,7 +293,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ChatMessageKind.Direct,
                 isOwn,
                 _settings,
-                conversation.Title);
+                conversation.Title,
+                isHistory: true);
         }
 
         private ConversationViewModel? FindConversationForSession(Guid sessionId)
@@ -343,7 +350,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         kind,
                         isOwn,
                         _settings,
-                        conversation.Title);
+                        conversation.Title,
+                        isHistory: true);
                 })
                 .ToArray();
             conversation.PrependHistory(messages);
@@ -453,6 +461,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? ChatSenderKind.System
                 : chat.Source == ChatSource.Object ? ChatSenderKind.Object : ChatSenderKind.Agent;
             var ownerId = chat.Source == ChatSource.Object ? chat.OwnerId : Guid.Empty;
+            if (chat.Source == ChatSource.Object
+                && ownerId == Guid.Empty
+                && _objectMap.TryGetValue(chat.SourceId, out var chatObject))
+            {
+                ownerId = chatObject.OwnerId;
+            }
             var kind = isSystem
                 ? ChatMessageKind.Server
                 : chat.Kind switch

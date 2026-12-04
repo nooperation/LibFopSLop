@@ -14,6 +14,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _announceSystemMessages;
         private bool _announceNotifications;
         private bool _announceOnlyWhenUnfocused;
+        private bool _announceRegionPresence;
         private bool _announceTypingIndicators;
         private bool _selfVoicing;
         private int _voiceIndex;
@@ -42,6 +43,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _announceSystemMessages = settings.AnnounceSystemMessages;
             _announceNotifications = settings.AnnounceNotifications;
             _announceOnlyWhenUnfocused = settings.AnnounceOnlyWhenUnfocused;
+            _announceRegionPresence = settings.AnnounceRegionPresence;
             _announceTypingIndicators = settings.AnnounceTypingIndicators;
             _selfVoicing = settings.SelfVoicing;
             _rate = settings.SelfVoicingRate;
@@ -120,6 +122,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _announceOnlyWhenUnfocused;
             set => SetProperty(ref _announceOnlyWhenUnfocused, value);
+        }
+
+        public bool AnnounceRegionPresence
+        {
+            get => _announceRegionPresence;
+            set => SetProperty(ref _announceRegionPresence, value);
         }
 
         public bool AnnounceTypingIndicators
@@ -211,6 +219,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
             settings.AnnounceNotifications = AnnounceNotifications;
             settings.AnnounceOnlyWhenUnfocused = AnnounceOnlyWhenUnfocused;
+            settings.AnnounceRegionPresence = AnnounceRegionPresence;
             settings.AnnounceTypingIndicators = AnnounceTypingIndicators;
             settings.SelfVoicing = SelfVoicing;
             settings.SelfVoicingVoice = VoiceIndex <= 0 ? string.Empty : Voices[VoiceIndex];

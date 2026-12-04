@@ -210,7 +210,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CopyClipboardCommand = new RelayCommand(CopySelectionToClipboard, CanCopySelectionToClipboard);
             PasteCommand = new AsyncRelayCommand(() => PasteAsync(asLink: false), () => CanPaste, ReportError);
             PasteLinkCommand = new AsyncRelayCommand(() => PasteAsync(asLink: true), () => CanPasteAsLink, ReportError);
-            ClearLinkFilterCommand = new RelayCommand(ClearLinkFilter, () => IsLinkFilterActive);
+            ClearLinkFilterCommand = new RelayCommand(() => ClearLinkFilter(), () => IsLinkFilterActive);
             FindOriginalCommand = new AsyncRelayCommand(FindOriginalSelectedAsync, () => SelectedNode is { IsLink: true }, ReportError);
             FindAllLinksCommand = new AsyncRelayCommand(FindAllLinksSelectedAsync, () => SelectedNode is { IsPlaceholder: false, IsLoadMore: false }, ReportError);
             RezSelectedCommand = new AsyncRelayCommand(RezSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal or InventorySource.Library }, ReportError);
@@ -2031,7 +2031,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private async Task<IReadOnlyList<OutfitAttachmentInfo>> ResolveUnlinkedAttachmentsAsync(InventoryContents contents, CancellationToken token)
         {
             var client = _owner.Client;
-            if (client is null || client.Appearance.Self is not { } self)
+            if (client is null)
             {
                 return [];
             }
@@ -2039,23 +2039,37 @@ namespace LibFopSLop.Avalonia.ViewModels
             var knownItems = contents.Links.Select(link => link.TargetId)
                 .Concat(contents.Items.Select(item => item.Id))
                 .ToHashSet();
+            var selfLocalId = client.Avatar.LocalId;
+            var selfIds = client.Appearance.Self?.Attachments
+                .Select(attachment => attachment.ObjectId)
+                .ToHashSet()
+                ?? [];
+            var appearancePoints = client.Appearance.Self?.Attachments
+                .GroupBy(attachment => attachment.ObjectId)
+                .ToDictionary(group => group.Key, group => (AttachmentPoint)group.First().AttachmentPoint)
+                ?? [];
+            // AvatarAppearance can omit an attachment that is still parented to this avatar, such
+            // as a scripted or legacy object. The object update's parent local id and AttachItemID
+            // identify it as ours even when the appearance list does not.
             var observed = client.Objects.GetObserved()
-                .Where(snapshot => snapshot.AttachmentItemId != Guid.Empty)
+                .Where(snapshot => snapshot.AttachmentItemId != Guid.Empty
+                    && snapshot.AttachmentState is > 0
+                    && (selfIds.Contains(snapshot.Id)
+                        || (selfLocalId != 0 && snapshot.ParentLocalId == selfLocalId)))
                 .GroupBy(snapshot => snapshot.Id)
-                .ToDictionary(group => group.Key, group => group.First());
+                .Select(group => group.First())
+                .ToArray();
             var resolved = new List<OutfitAttachmentInfo>();
-            foreach (var attachment in self.Attachments)
+            foreach (var root in observed)
             {
-                if (observed.TryGetValue(attachment.ObjectId, out var root) == false
-                    || root.AttachmentItemId == Guid.Empty
-                    || knownItems.Add(root.AttachmentItemId) == false)
+                if (knownItems.Add(root.AttachmentItemId) == false)
                 {
                     continue;
                 }
 
                 var point = root.AttachmentState is { } state
                     ? AttachmentStateCodec.Decode(state)
-                    : (AttachmentPoint)attachment.AttachmentPoint;
+                    : appearancePoints.GetValueOrDefault(root.Id, AttachmentPoint.Default);
                 var item = FindCachedInventoryItem(root.AttachmentItemId);
                 if (item is null)
                 {
@@ -2312,6 +2326,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (link.IsLink == false || link.TargetId == Guid.Empty)
             {
                 return;
+            }
+
+            // A link-only filter hides the base item, so clear it before revealing the original.
+            if (IsLinkFilterActive == true)
+            {
+                ClearLinkFilter(announce: false);
             }
 
             var revealed = await RevealTargetAsync(link.Source, link.TargetId, link.IsFolderLink).ConfigureAwait(true);
@@ -2859,7 +2879,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             return node.IsVisible;
         }
 
-        private void ClearLinkFilter()
+        private void ClearLinkFilter(bool announce = true)
         {
             if (_linkFilterTargetId is null)
             {
@@ -2873,7 +2893,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             ApplyFilter();
             OnLinkFilterChanged();
             Status = "Showing the full inventory again.";
-            _owner.Announcer.Announce("Link filter cleared.", AnnouncementPriority.Polite);
+            if (announce == true)
+            {
+                _owner.Announcer.Announce("Link filter cleared.", AnnouncementPriority.Polite);
+            }
         }
 
         private void OnLinkFilterChanged()

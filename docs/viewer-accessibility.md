@@ -93,20 +93,28 @@ available in the transcripts.
 - Each line still names its speaker and message kind, and timestamps appear when enabled. Scripted
   objects are marked `(object)` so they cannot be mistaken for residents.
 - Sender labels are colour-coded by source: residents, scripted objects, viewer/library system
-  text, Lindens, and Second Life server messages. The message body keeps the normal text colour,
-  and the line text still states the kind, so the colour is supplementary rather than required.
+  text, Lindens, and Second Life server messages. Object message bodies also use the object colour;
+  other message bodies keep the normal text colour. The line text still states the kind, so colour
+  is supplementary rather than required.
 - Direct conversations load the newest persisted history page (at most 100 rows) before live
   messages, oldest first. Group-chat invitations open the group's conversation directly when group
   chat is enabled; the invitation's first line and the last 100 session-history rows are shown.
   Ad-hoc conferences keep their invitation dialog and also place the opening line in the
-  conference transcript.
-- A **Show chat participants** toggle appears for group and conference conversations. It opens a
-  list of the current session participants, marking moderators and text-muted participants. The
-  toggle's accessible name is "Show chat participants".
+  conference transcript. History rows are rendered muted, and their accessible text starts with
+  "Historic message".
+- A **Show chat participants** toggle appears in the header bar for group and conference
+  conversations. It opens a list of the current session participants, marking moderators and
+  text-muted participants. Participant names open the resident's profile when clicked or activated
+  with Enter/Space, expose the standard resident context menu, and add group Eject/Ban actions when
+  your group powers allow them. Group chats also show a **Group info** button in the header.
+- An optional Preferences setting announces residents entering and leaving the current region. The
+  nearby transcript shows "Add player: Name entered the region." or "Remove player: Name left the
+  region."; the name is a profile link.
 - Click a sender name, or use the transcript context menu (Shift+F10), to open that resident's
   profile or reach View profile, Send IM, Add friend, Teleport to, Offer teleport, Request teleport,
   Report abuse, Block, and Copy name/URL/mention URI. The context menu also has a **People in this
-  chat** submenu listing every interactive sender.
+  chat** submenu listing every interactive sender. For an unnamed object, the `(object)` marker is
+  part of the clickable sender target and opens the owner's profile.
 - Find is hidden until you press Ctrl+F or the toolbar Find button. The find field filters the
   visible messages; Escape clears it and returns focus to the composer.
 - The message box is labelled with its destination, for example "Message to nearby chat" or
@@ -152,9 +160,10 @@ requested in batches of 64 for the nearest 256 visible regions only at zoom 3 or
 text says when a cap is active. The anonymous dots include regions this account has never entered.
 The Nearby mini map shares the world-map layer settings and markers, shows the current region name,
 and merges anonymous resident dots for the current region and the surrounding 3×3 regions with the
-named nearby avatars. Panning the local map shows population in those remote regions, while the
-named nearby rows remain the accessible source for the avatars around you. The map picture itself
-is not required to use any map action.
+named nearby avatars. Panning the local map fetches the population around the new centre, so
+remote-region dots are available as you inspect another area; the named nearby rows remain the
+accessible source for the avatars around you. The map picture itself is not required to use any
+map action.
 
 ## Profiles, groups, and picks
 
@@ -203,15 +212,17 @@ owner name and the **Founded by** name are inline profile links, not buttons. Me
 shows raw power numbers.
 Members begin loading automatically. **Members & Roles** shows every member in one condensed,
 full-width, three-column table with a **Name**, **Title**, and **Last login / status** heading and
-the same columns on every row. It has no page limit and adds a name/title/status filter, Invite
-member…, Eject, Ban, Export members…, Reload roster, and Reload roles actions when your powers allow
-them. Member status and date text wraps instead of sitting under the scrollbar. Selecting a member
-fills two side-by-side panels: **Assigned roles (N)** checkboxes assign or remove that member's roles
-immediately, and **Allowed abilities (N)** lists the same roles' abilities as checked, read-only,
-human-readable names. Everyone and owner roles are fixed. Abilities come from roles rather than
-per-member overrides, so change the role checkboxes to adjust them. Invite accepts a resident name
-or UUID. Eject and Ban ask for confirmation. Export writes the loaded member list to CSV. Right-click
-a member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend, Offer
+the same columns on every row. Each heading is a button that sorts the table by that column; the
+current column shows an up or down arrow, and its accessible help text names the direction. The
+table has no page limit and adds a name/title/status filter, Invite member…, Eject, Ban, Export
+members…, Reload roster, and Reload roles actions when your powers allow them. Member status and
+date text wraps instead of sitting under the scrollbar. Selecting a member fills two side-by-side
+panels: **Assigned roles (N)** checkboxes assign or remove that member's roles immediately, and
+**Allowed abilities (N)** lists the same roles' abilities as checked, read-only, human-readable
+names. Everyone and owner roles are fixed. Abilities come from roles rather than per-member
+overrides, so change the role checkboxes to adjust them. Invite accepts a resident name or UUID.
+Eject and Ban ask for confirmation. Export writes the loaded member list to CSV. Right-click a
+member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend, Offer
 teleport, Pay, group moderation, and Copy name/UUID. **Notices** loads the history automatically
 when the tab opens, loads a selected notice's full text, and sends new notices after confirmation. A
 notice attachment never opens or accepts itself: Show attachment reveals the item name and type, and
@@ -283,8 +294,8 @@ has the same copy/paste actions as items. **Copy** puts an item or folder on the
 inventory clipboard; **Paste** creates a full copy (folders recurse, Library folders use the
 Library copy) and **Paste as link** creates an item or folder link in the selected folder. Link rows
 show a **Link** badge and a "Link to …" kind, **Find original** selects and expands the base item or
-folder, and **Find all links** switches the tree to a link-only filter with a Clear link filter
-action. The context menu also includes **Copy UUID**, **Copy asset UUID**, and a library item's
+folder and clears an active link-only filter first, and **Find all links** switches the tree to a
+link-only filter with a Clear link filter action. The context menu also includes **Copy UUID**, **Copy asset UUID**, and a library item's
 **Copy to My Inventory** action. Item
 properties open an editable form with name, description, IDs, sale information, and permission
 checkboxes for you and the next owner; unsupported permission edits are reported rather than shown
@@ -320,11 +331,11 @@ text.
 
 The Current Outfit tab lists every worn item and its kind, with a small kind glyph before the name to
 keep the list compact. Each row also says how the item is worn: the attachment point for an
-attachment, the clothing layer for a wearable, or that a gesture is active. Attachments reported by
-the simulator's AvatarAppearance are included even when the Current Outfit folder has no link for
-them; the viewer correlates the attachment object with its observed AttachItemID and marks the
-matching inventory row worn. An attachment whose point has not been reported says so instead of
-inventing one. A name filter and a type dropdown
+attachment, the clothing layer for a wearable, or that a gesture is active. Attachments parented to
+your avatar in the observed scene are included even when AvatarAppearance or the Current Outfit
+folder omits them; the viewer correlates each attachment object's parent and AttachItemID, which is
+why the Senra fox tail now appears at Tail Tip (44). An attachment whose point has not been reported
+says so instead of inventing one. A name filter and a type dropdown
 (attachments, clothing, body parts, gestures, or other) narrow the worn list without affecting the
 outfit itself; the filter status reports how many of the worn items are showing. Select a worn item
 to take it off, replace it with an item selected in the Inventory tab, or deactivate a gesture.
@@ -338,12 +349,20 @@ replace, and attach refreshes the outfit and the worn indicators.
 ## Nearby people and objects
 
 The right panel lists people currently observed in the region, sorted by the order the scene
-reported them, with distance in metres. The filter shows a live "showing X of Y" status and a Clear
-filter button while it is active. Rows have no Chat or Profile buttons; right-click a row, or focus
-it and press Shift+F10, for the same resident actions as the chat transcript:
+reported them, with distance in metres. Each row's circular avatar shows the resident's profile
+picture when one is available and falls back to the coloured initial. The filter shows a live
+"showing X of Y" status and a Clear filter button while it is active. Rows have no Chat or Profile
+buttons; right-click a row, or focus it and press Shift+F10, for the same resident actions as the
+chat transcript:
 
 - View profile, Send IM, Add friend, Teleport to, Offer teleport, and Request teleport.
 - Report abuse, Block, and Copy name, URL, or mention URI.
+
+The movement pad below the nearby list is intentionally compact: one two-row arrow/turn pad with
+hold-to-move Up and Down in its right column, then a single row with Jump, Fly, Run, and a combined
+Sit/Stand button. Fly and Run are toggles; the combined button changes label and accessible name
+with seated state. Movement mode and hold status are announced as events rather than shown as
+persistent text.
 
 Nearby objects open in a dedicated **Nearby objects** window (View → Nearby objects). It lists one
 compact row per root object with its name, distance, owner link, and a Touch button when touchable.

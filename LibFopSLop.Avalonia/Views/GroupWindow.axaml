@@ -185,9 +185,41 @@
                     ColumnDefinitions="2*,2*,1.6*"
                     Margin="0,0,18,4"
                     AutomationProperties.Name="Group member table headings">
-                <TextBlock Text="Name" Classes="muted" FontSize="11" FontWeight="SemiBold" />
-                <TextBlock Grid.Column="1" Text="Title" Classes="muted" FontSize="11" FontWeight="SemiBold" />
-                <TextBlock Grid.Column="2" Text="Last login / status" Classes="muted" FontSize="11" FontWeight="SemiBold" />
+                <Button Content="{Binding MemberNameHeader}"
+                        Command="{Binding SortMembersByNameCommand}"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Padding="0"
+                        FontSize="11"
+                        FontWeight="SemiBold"
+                        AutomationProperties.Name="Sort group members by name"
+                        AutomationProperties.HelpText="{Binding MemberNameSortHelp}" />
+                <Button Grid.Column="1"
+                        Content="{Binding MemberTitleHeader}"
+                        Command="{Binding SortMembersByTitleCommand}"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Padding="0"
+                        FontSize="11"
+                        FontWeight="SemiBold"
+                        AutomationProperties.Name="Sort group members by title"
+                        AutomationProperties.HelpText="{Binding MemberTitleSortHelp}" />
+                <Button Grid.Column="2"
+                        Content="{Binding MemberLastLoginHeader}"
+                        Command="{Binding SortMembersByLastLoginCommand}"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Padding="0"
+                        FontSize="11"
+                        FontWeight="SemiBold"
+                        AutomationProperties.Name="Sort group members by last login"
+                        AutomationProperties.HelpText="{Binding MemberLastLoginSortHelp}" />
               </Grid>
               <ListBox x:Name="MembersList"
                        ItemsSource="{Binding FilteredMembers}"

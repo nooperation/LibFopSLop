@@ -19,6 +19,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, SceneEntity> _avatarPositions = [];
         private readonly Dictionary<Guid, RadarObjectViewModel> _objectMap = [];
         private DateTimeOffset _lastRadarNameResolution = DateTimeOffset.MinValue;
+        private bool _avatarPresenceInitialized;
         private Guid _activeGroupId = Guid.Empty;
         private RadarObjectViewModel? _selectedRadarObject;
         private bool _rosterLoaded;
@@ -376,6 +377,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         _avatarMap.Add(entity.Id, avatar);
                         NearbyAvatars.Add(avatar);
                     }
+
+                    UpdateDirectConversationTitle(entity.Id, avatar, name);
                 }
 
                 // The main list keeps only the nearest objects so a region with thousands of prims
@@ -453,6 +456,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 NotifyRosterSummaries();
                 ResolveRadarNames(client);
                 ExpireTyping();
+                _avatarPresenceInitialized = true;
             }
             catch (InvalidOperationException)
             {
@@ -460,6 +464,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             catch (Exception exception)
             {
                 StatusDetail = $"Nearby list update failed: {ErrorText.Describe(exception)}";
+            }
+        }
+
+        private void UpdateDirectConversationTitle(Guid agentId, RadarAvatarViewModel avatar, string legacyName)
+        {
+            var conversation = Conversations.FirstOrDefault(candidate =>
+                candidate.Kind == ConversationKind.Direct && candidate.TargetId == agentId);
+            if (conversation is null
+                || (conversation.Title != "Unknown resident" && conversation.Title != "Resolving name…"))
+            {
+                return;
+            }
+
+            var resolved = avatar.FormattedName;
+            if (string.IsNullOrWhiteSpace(resolved) || resolved == "Resolving name…")
+            {
+                resolved = legacyName;
+            }
+
+            if (string.IsNullOrWhiteSpace(resolved) == false)
+            {
+                conversation.Title = resolved;
             }
         }
 
@@ -518,7 +544,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (changed.Change == SceneChange.Removed)
             {
-                _avatarPositions.Remove(changed.Entity.Id);
+                var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
                 if (_avatarMap.Remove(changed.Entity.Id, out var removed))
                 {
                     NearbyAvatars.Remove(removed);
@@ -526,12 +552,65 @@ namespace LibFopSLop.Avalonia.ViewModels
                     NotifyRosterSummaries();
                 }
 
+                if (wasTracked && _avatarPresenceInitialized == true && _settings.AnnounceRegionPresence == true)
+                {
+                    _ = AnnouncePresenceAsync(changed.Entity.Id, entering: false);
+                }
+
                 return;
             }
 
             if (changed.Entity.Position is not null)
             {
+                var isNew = _avatarPositions.ContainsKey(changed.Entity.Id) == false;
                 _avatarPositions[changed.Entity.Id] = changed.Entity;
+                if (isNew && _avatarPresenceInitialized == true && _settings.AnnounceRegionPresence == true)
+                {
+                    _ = AnnouncePresenceAsync(changed.Entity.Id, entering: true);
+                }
+            }
+        }
+
+        private async Task AnnouncePresenceAsync(Guid agentId, bool entering)
+        {
+            if (_settings.AnnounceRegionPresence == false || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            var name = client.Names.FindCachedAgentName(agentId)?.FullName;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                try
+                {
+                    var resolved = await ResolveResidentNamesAsync([agentId], _sessionLifetime.Token).ConfigureAwait(true);
+                    name = resolved.GetValueOrDefault(agentId);
+                }
+                catch (Exception)
+                {
+                    // The presence line still identifies the resident by UUID when names fail.
+                }
+            }
+
+            if (_settings.AnnounceRegionPresence == false)
+            {
+                return;
+            }
+
+            name = DisplayNameFor(agentId, string.IsNullOrWhiteSpace(name) ? "Resident" : name);
+            var action = entering == true ? "Add player" : "Remove player";
+            var message = AddMessageTo(
+                _nearbyConversation,
+                name,
+                agentId,
+                entering == true ? "entered the region." : "left the region.",
+                ChatMessageKind.Presence,
+                markUnread: false,
+                isOwn: false,
+                contextName: action);
+            if (_settings.AnnounceOnlyWhenUnfocused == false || IsWindowActive == false)
+            {
+                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
             }
         }
 
@@ -539,6 +618,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _avatarPositions.Clear();
             _avatarMap.Clear();
+            _avatarPresenceInitialized = false;
             NearbyAvatars.Clear();
             FilteredNearbyAvatars.Clear();
             FilteredNearbyObjects.Clear();
@@ -924,6 +1004,74 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Task ActivateGroupAsync(GroupViewModel group)
         {
             return ActivateGroupByIdAsync(group.GroupId, group.Name);
+        }
+
+        public bool CanEjectGroupChatParticipant(Guid groupId, Guid agentId)
+        {
+            return agentId != _selfId
+                && ((_groupMap.GetValueOrDefault(groupId)?.Powers ?? 0) & GroupPowerCatalog.MemberEject) != 0;
+        }
+
+        public bool CanBanGroupChatParticipant(Guid groupId, Guid agentId)
+        {
+            return agentId != _selfId
+                && ((_groupMap.GetValueOrDefault(groupId)?.Powers ?? 0) & GroupPowerCatalog.GroupBanAccess) != 0;
+        }
+
+        public async Task EjectGroupChatParticipantAsync(Guid groupId, Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var groupName = _groupMap.GetValueOrDefault(groupId)?.Name ?? "the group";
+            var confirmed = await ConfirmAsync(
+                "Eject group member?",
+                $"Remove {name} from {groupName}?").ConfigureAwait(true);
+            if (confirmed == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Groups.EjectMemberAsync(groupId, agentId, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Ejected {name} from {groupName}.", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task BanGroupChatParticipantAsync(Guid groupId, Guid agentId, string name)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var groupName = _groupMap.GetValueOrDefault(groupId)?.Name ?? "the group";
+            var confirmed = await ConfirmAsync(
+                "Ban group member?",
+                $"Ban {name} from {groupName}?").ConfigureAwait(true);
+            if (confirmed == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Groups.SetBanAsync(groupId, agentId, true, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Banned {name} from {groupName}.", ChatMessageKind.Notice);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
         }
 
         /// <summary>Clears the active group by activating the null group id, the viewer's None entry.</summary>
