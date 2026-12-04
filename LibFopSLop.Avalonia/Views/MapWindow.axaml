@@ -35,11 +35,18 @@
         <Button Classes="compact" Content="→" Command="{Binding PanRightCommand}" MinWidth="34" AutomationProperties.Name="Pan right" />
       </StackPanel>
       <TextBlock Text="{Binding Status}" Classes="muted"
+                 AutomationProperties.AutomationId="MapStatus"
                  AutomationProperties.LiveSetting="Polite" />
       <TextBlock Text="{Binding MapDotSummary}" Classes="muted" FontSize="12"
                  AutomationProperties.AutomationId="MapDotSummary"
                  AutomationProperties.Name="{Binding MapDotSummary}"
                  AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Text="{Binding MapLabelSummary}" Classes="muted" FontSize="12"
+                 AutomationProperties.AutomationId="MapLabelSummary"
+                 AutomationProperties.Name="{Binding MapLabelSummary}" />
+      <TextBlock Text="{Binding ViewportText}" Classes="muted" FontSize="12"
+                 AutomationProperties.AutomationId="MapViewportSummary"
+                 AutomationProperties.Name="{Binding ViewportText}" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />
@@ -66,8 +73,10 @@
     </StackPanel>
 
     <Grid ColumnDefinitions="*,260">
-      <Border Grid.Column="0" Classes="panel" ClipToBounds="True" Height="470">
+      <Border Grid.Column="0" Classes="panel" ClipToBounds="True" MinHeight="320">
         <controls:MapTileView x:Name="WorldMap"
+                              SizeChanged="OnWorldMapSizeChanged"
+                              AutomationProperties.AutomationId="MapSurface"
                               TileService="{Binding MapTiles}"
                               CenterRegionX="{Binding CenterRegionX, Mode=TwoWay}"
                               CenterRegionY="{Binding CenterRegionY, Mode=TwoWay}"
@@ -92,6 +101,7 @@
           <ListBox ItemsSource="{Binding Regions}"
                    SelectedItem="{Binding SelectedRegion, Mode=TwoWay}"
                    Classes="roster"
+                   AutomationProperties.AutomationId="MapRegionList"
                    AutomationProperties.Name="Map regions"
                    AutomationProperties.HelpText="Accessible list alternative to the visual map.">
             <ListBox.ItemTemplate>

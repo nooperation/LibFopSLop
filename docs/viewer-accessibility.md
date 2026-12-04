@@ -111,15 +111,19 @@ accessibly. The local map uses the same dot labels as the world map, showing eac
 name when it fits.
 
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
-and teleport coordinates. The region list is the complete accessible alternative: move through it
-with the arrow keys and read the name, grid coordinates, maturity, and agent count for each region.
-Selecting a region updates the teleport target. Double-clicking a point in the compact local map
-teleports within the current region; clicks outside the region are refused. The mouse wheel zooms in
-when scrolled up and out when scrolled down, matching the Windows convention. World-map dots use the
-official viewer's colours: green for other residents, yellow for friends, and purple for you. The
-anonymous green dots are requested for every region in the loaded map area, including regions this
-account has never entered, and the region block and its dots reload when the map is panned or
-zoomed. The map picture itself is not required to use any map action.
+and teleport coordinates. Maximizing the window enlarges the drawable map surface; the fixed-height
+map area is gone. The region list is the complete accessible alternative: move through it with the
+arrow keys and read the name, grid coordinates, maturity, and agent count for each region. It lists
+exactly the regions intersecting the current viewport. The map draws a name for every region in
+view, and its status lines report the loaded region, label, and anonymous-resident-dot counts.
+Region metadata is reused for ten minutes and resident dots for sixty seconds, so panning and
+zooming keep known labels and dots while only missing regions refresh. Selecting a region updates
+the teleport target. Double-clicking a point in the compact local map teleports within the current
+region; clicks outside the region are refused. The mouse wheel zooms in when scrolled up and out
+when scrolled down, matching the Windows convention. World-map dots use the official viewer's
+colours: green for other residents, yellow for friends, and purple for you. The anonymous green
+dots are requested for every visible region, including regions this account has never entered. The
+map picture itself is not required to use any map action.
 
 ## Profiles, groups, and picks
 
@@ -148,16 +152,19 @@ is available. There are no per-row buttons. Right-click a group, or focus it and
 official client but this viewer has no voice engine yet; choosing it announces that limitation and
 leaves group chat available.
 
-Group Info has five sections. **General** loads the group picture, owner, founder, description,
+Group Info has five sections in a higher-contrast card layout with an accent underline on the
+selected tab. **General** loads the group picture, owner, founder, selectable description text,
 membership, enrollment, your role title, and your own settings for notices, profile visibility, and
-weekly contribution. Members begin loading automatically, and the owner name is a button that opens
-the owner's profile. **Members & Roles** loads members and roles, supports keyboard selection, and
-provides Assign role, Remove role, Use as my title, Eject member, Ban member, and Remove ban after
-confirmation. Right-click a member, or press Shift+F10, for the resident menu: View profile, Send IM,
-Add friend, Offer teleport, Pay, group moderation, and Copy name/UUID. **Notices** lists notices,
-loads a selected notice's full text, refreshes the history, and sends new notices after confirmation.
-When a notice carries an attachment, opening it produces an inventory offer that can be accepted into
-My Inventory. **Land & L$** loads the group account summary (balance, credits, debits, taxes, fees,
+weekly contribution. My group settings is a compact bordered section rather than an expander. The
+owner name is an inline profile link, not a button. Members begin loading automatically.
+**Members & Roles** loads members and roles, supports keyboard selection, and provides Assign role,
+Remove role, Use as my title, Eject member, Ban member, and Remove ban after confirmation.
+Right-click a member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend,
+Offer teleport, Pay, group moderation, and Copy name/UUID. **Notices** loads the history
+automatically when the tab opens, loads a selected notice's full text, and sends new notices after
+confirmation. A notice attachment never opens or accepts itself: Show attachment reveals the item
+name and type, and Receive attachment opens the normal inventory offer for an explicit accept or
+decline. **Land & L$** loads the group account summary (balance, credits, debits, taxes, fees,
 non-exempt members, and tax dates) and shows any parcel in the current region owned by the group.
 **Experiences** loads the group's experiences and shows the selected experience's profile.
 
@@ -165,15 +172,20 @@ non-exempt members, and tax dates) and shows any parcel in the current region ow
 
 The region and position area in the toolbar is a button. Activating it opens About Land for the
 parcel under your avatar. The window has General, Covenant, Objects, Options, Media, Sound, Access,
-Experiences, and Environment tabs. General shows the parcel description, owner (a button that opens
-the owner's profile), area, local ID, sale price, claim date, and prim counts. Covenant shows the
-estate name and full covenant text. Objects lists the parcel's object owners and counts. Options
-reports the parcel flags. Media shows the media URL, type, description, size, autoscale, and loop
-settings. Sound shows the parcel music stream with Play and Stop buttons. Access lists allowed and
-banned residents and the parcel's access restrictions. Experiences lists the parcel's allowed and
-blocked experiences and shows the selected experience's profile. Environment shows the parcel's day
-cycle, day length, offset, and track count. The same parcel music controls are also in the toolbar,
-with Play, Stop, and a volume slider.
+Experiences, and Environment tabs. General shows the parcel description and details, with the owner
+as an inline blue profile link rather than a button or "Owned by" boilerplate. Covenant shows the
+estate name and full covenant text. Objects lists the parcel's object owners and counts.
+**Options** exposes the official administration set: edit terrain, fly, build and object entry for
+everyone or group, run scripts for everyone or group, safe/no-damage, no pushing, show in search,
+moderate content, cross-parcel avatar visibility, snapshot UUID, landing-point set/clear/teleport
+with its coordinates, and teleport routing. **Media** edits the type, home page, description,
+replacement texture UUID, auto-scale, size, and loop setting. **Sound** edits the music URL,
+parcel-local gesture and object sounds, avatar-sound audiences, voice enablement and locality, and
+MOAP restriction; playback stays in the main toolbar. Access lists allowed and banned residents and
+the parcel's access restrictions. Experiences lists the parcel's allowed and blocked experiences and
+shows the selected experience's profile. Environment shows the parcel's day cycle, day length,
+offset, and track count. The main toolbar's Play, Stop, and volume controls are disabled when the
+parcel has no music stream.
 
 The L$ balance in the toolbar is a button. Activating it asks the grid for the current balance and
 announces the result.
@@ -261,9 +273,10 @@ keeps only the nearest objects so busy regions stay responsive.
 
 The in-world **Object properties** window is shared by the objects and attachments browsers. It shows
 the object name and description, object and local IDs, owner and creator links, group, region,
-position, flags, click action, touch and sit text, sale, creation time, permissions, and attachment
-point. It provides the applicable Touch, Sit, Take, and Pay actions plus Copy object, owner, and
-attachment item UUID actions.
+position, click action, touch and sit text, sale, creation time, and attachment point. Object flags
+and the you/everyone/next-owner permission masks use the same checkbox presentation as inventory
+item properties instead of a plain text sentence. It provides the applicable Touch, Sit, Take, and
+Pay actions plus Copy object, owner, and attachment item UUID actions.
 
 The **Attachments** window (View → Attachments, or the Attachments shortcut under People and world)
 lists what nearby avatars are wearing. It resolves each
@@ -308,9 +321,11 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 - The group Land & L$ section shows the group account and only the group parcel in the region you
   are currently standing in. The grid service used here does not expose a complete cross-region
   parcel list.
-- The world map reloads regions and resident dots around the panned or zoomed view, but an
-  individual anonymous dot has no UIA child. The nearby list and region list remain the accessible
-  alternatives for people and places.
+- The world map reloads labels and resident dots for exactly the visible viewport, but an individual
+  anonymous dot or drawn region name has no UIA child. The nearby list and the Regions in view list
+  remain the accessible alternatives for people and places. At extremely far zoom levels the map
+  caps a single load to the central 4096 regions and says so in its status line; zoom in for the
+  complete visible area.
 - Password fields are ordinary UIA edit controls; some screen readers may echo typed characters.
   Type carefully if this matters to you.
 - Profile pictures, group insignias, and pick snapshots are decoded and displayed; the image
@@ -354,39 +369,45 @@ BadCoder "Beep" gesture ended with "Local sound preview finished."
 
 The current release adds UIA checks for the redesigned top toolbar: the region/position button opens
 About Land with its nine tabs, the balance is a button that refreshes, and parcel music controls are
-present. The smoke run also verifies that the movement panel no longer duplicates the Objects and
-Attachments shortcuts. The My Inventory root reported 3,867 recursive items. The Groups panel
-context menu opened Group Info with all five sections and automatically loaded 7 members. The world
-map reported 19 anonymous resident dots after requesting the whole loaded region block, so remote
-regions draw residents without a connection history. A real scripted object in Sandbox Island sent
-both a dialog and a text-box request to the running viewer; the azure panels, black text, wide reply
-buttons, white answer box, Submit/Ignore layout, and both reply paths were exercised through UIA.
-The live `script-dialogs` and `script-permissions` features also passed their protocol checks. The
-inventory creation check created a folder, notecard, and script through the real buttons and
-prompts: the root moved from 37 folders / 209 items to 38 / 211, the new folder reported its two
-items, and both editors opened. A profile pick created through the UI came back with an empty
-`simName`; the viewer resolved its region through the parcel and enabled Teleport. Group Info Leave
-was disabled for a group found through directory search that the account had not joined. The About
-Land content check loaded a live parcel with 181 characters of description, a 4,588-character
-covenant, parcel flags, media and music fields, both access lists, the experience list, and
-environment settings. Group Info loaded 4 members and 5 roles, the group account summary, and the
-experiences list through the real tabs and buttons. Library Body Parts and Objects were expanded in
-the inventory tree; Wear / Add, Attach…, and Rez in world all completed from the real context menus.
-The Library copy path exposed a missing creator on copied items; rez now falls back to the owner
-when the service omits the creator, and the created-object verification skips only that absent
-field. A personal landmark was selected through the inventory tree and teleported through the
-inventory context menu; the viewer completed the cross-region transition and reported arrival. The
-same menu was used with a stale Derpyland Square landmark whose region no longer exists. The grid
-rejected the teleport with `no_host`, and instead of showing that code the viewer announced that it
-could not find the destination region and that the landmark may no longer exist.
+present. The movement panel no longer duplicates the Objects and Attachments shortcuts. The world
+map now fills a maximized window: the focused `-OnlyMap` check measured the drawable surface grow to
+1412 by 713 pixels, matched 2 labels to the 2 visible regions at zoom 1 and 110 labels to 110
+regions at zoom 3, and loaded anonymous resident dots at both levels. Group Info's new card layout
+was exercised through its five tabs; the description is exposed as selectable text, My group
+settings is a compact bordered section, members load automatically, and the owner is an inline
+profile link. A live group notice loaded automatically when the Notices tab opened. Selecting the
+notice did not open an inventory offer; Show attachment revealed it, and Receive attachment opened
+the normal offer, which was accepted. About Land loaded a live parcel with 181 characters of
+description, a 4,588-character covenant, a blue inline owner link, editable media and sound fields,
+the full options matrix, landing-point controls, both access lists, the experience list, and
+environment settings. The in-world object properties window showed its flags and permission masks
+as checkbox grids consistent with inventory item properties.
+
+A real scripted object in Sandbox Island sent both a dialog and a text-box request to the running
+viewer; the azure panels, black text, wide reply buttons, white answer box, Submit/Ignore layout, and
+both reply paths were exercised through UIA. The live `script-dialogs` and `script-permissions`
+features also passed their protocol checks. The inventory creation check created a folder, notecard,
+and script through the real buttons and prompts: the root moved from 37 folders / 209 items to
+38 / 211, the new folder reported its two items, and both editors opened. A profile pick created
+through the UI came back with an empty `simName`; the viewer resolved its region through the parcel
+and enabled Teleport. Group Info Leave was disabled for a group found through directory search that
+the account had not joined. Group Info loaded its members, roles, account summary, and experiences
+through the real tabs and buttons. Library Body Parts and Objects were expanded in the inventory
+tree; Wear / Add, Attach…, and Rez in world all completed from the real context menus. The Library
+copy path exposed a missing creator on copied items; rez now falls back to the owner when the
+service omits the creator, and the created-object verification skips only that absent field. A
+personal landmark was selected through the inventory tree and teleported through the inventory
+context menu; the viewer completed the cross-region transition and reported arrival. The same menu
+was used with a stale Derpyland Square landmark whose region no longer exists. The grid rejected the
+teleport with `no_host`, and instead of showing that code the viewer announced that it could not
+find the destination region and that the landmark may no longer exist.
+
 The unexpected-disconnect window was exercised through a debug-only test hook: the notice appeared,
 Keep chat open preserved the transcript and reconnect bar, and Sign in again returned to the
 sign-in form. A resident profile opened through directory search selected a group the account had
 not joined; the profile Leave button was disabled. An oversized 1024×768 PNG was uploaded through
 the real file picker. The uploader requires power-of-two dimensions, so images are now scaled to a
 256 px maximum and padded to a square power-of-two canvas; the upload completed and the picture was
-removed afterwards. A live group notice with an attachment appeared in Group Info, its detail loaded,
-and the attachment arrived as an inventory offer that was accepted. Group moderation confirmation
-dialogs for assign/remove role, ban, and eject were exercised through the real buttons. At Palazzo
-Park, the parcel music stream started from the toolbar, the volume slider moved, and Stop reported
-that playback stopped.
+removed afterwards. Group moderation confirmation dialogs for assign/remove role, ban, and eject
+were exercised through the real buttons. At Palazzo Park, the parcel music stream started from the
+toolbar, the volume slider moved, and Stop reported that playback stopped.

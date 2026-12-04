@@ -111,8 +111,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _errorMessage = string.Empty;
         private bool _isBusy;
         private GroupNoticeRow? _selectedNotice;
+        private GroupNoticeEvent? _selectedNoticeDetail;
         private string _noticeDetailTitle = string.Empty;
         private string _noticeDetail = string.Empty;
+        private bool _hasNoticeAttachment;
+        private string _noticeAttachmentName = string.Empty;
+        private int _noticeAttachmentAssetType;
+        private Guid _noticeAttachmentTransactionId;
+        private bool _showNoticeAttachment;
         private string _noticeSubject = string.Empty;
         private string _noticeBody = string.Empty;
         private bool _isMember;
@@ -148,7 +154,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshCommand = new AsyncRelayCommand(LoadInfoAsync, () => !IsBusy, ReportError);
             LoadMembersCommand = new AsyncRelayCommand(() => LoadMembersAsync(500), () => !IsBusy, ReportError);
             LoadRolesCommand = new AsyncRelayCommand(LoadRolesAsync, () => !IsBusy, ReportError);
-            RequestNoticesCommand = new AsyncRelayCommand(RequestNoticesAsync, () => !IsBusy, ReportError);
+            RequestNoticesCommand = new AsyncRelayCommand(RequestNoticesAsync, () => _owner.Client is not null, ReportError);
             OpenChatCommand = new AsyncRelayCommand(() => _owner.OpenGroupChatByIdAsync(GroupId, GroupName));
             ActivateCommand = new AsyncRelayCommand(() => _owner.ActivateGroupByIdAsync(GroupId, GroupName), () => IsMember);
             LeaveCommand = new AsyncRelayCommand(() => _owner.LeaveGroupByIdAsync(GroupId, GroupName), () => IsMember);
@@ -163,6 +169,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             UnbanMemberCommand = new AsyncRelayCommand(() => SetMemberBannedAsync(banned: false), () => CanModerateMember, ReportError);
             LoadAccountCommand = new AsyncRelayCommand(LoadAccountAsync, () => IsMember && !IsBusy, ReportError);
             LoadExperiencesCommand = new AsyncRelayCommand(LoadExperiencesAsync, () => IsMember && !IsBusy, ReportError);
+            ToggleNoticeAttachmentCommand = new RelayCommand(
+                () => ShowNoticeAttachment = !ShowNoticeAttachment,
+                () => HasNoticeAttachment);
+            ReceiveNoticeAttachmentCommand = new RelayCommand(
+                ReceiveNoticeAttachment,
+                () => _selectedNoticeDetail is { AttachmentTransactionId: var transaction } && transaction != Guid.Empty);
             _owner.GroupNoticesUpdated += OnGroupNoticesUpdated;
             _owner.GroupNoticeDetailReceived += OnGroupNoticeDetailReceived;
         }
@@ -372,7 +384,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RefreshCommand.RaiseCanExecuteChanged();
                     LoadMembersCommand.RaiseCanExecuteChanged();
                     LoadRolesCommand.RaiseCanExecuteChanged();
-                    RequestNoticesCommand.RaiseCanExecuteChanged();
                     SaveSettingsCommand.RaiseCanExecuteChanged();
                     LoadAccountCommand.RaiseCanExecuteChanged();
                     LoadExperiencesCommand.RaiseCanExecuteChanged();
@@ -405,7 +416,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _selectedNotice;
             set
             {
-                if (SetProperty(ref _selectedNotice, value) && value is not null)
+                if (SetProperty(ref _selectedNotice, value) == false)
+                {
+                    return;
+                }
+
+                ResetNoticeAttachment(value?.Notice.HasAttachment == true);
+                if (value is not null)
                 {
                     _ = RequestNoticeDetailAsync(value);
                 }
@@ -415,14 +432,69 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string NoticeDetailTitle
         {
             get => _noticeDetailTitle;
-            private set => SetProperty(ref _noticeDetailTitle, value);
+            private set
+            {
+                if (SetProperty(ref _noticeDetailTitle, value))
+                {
+                    OnPropertyChanged(nameof(HasNoticeDetailTitle));
+                }
+            }
         }
+
+        public bool HasNoticeDetailTitle => NoticeDetailTitle.Length > 0;
 
         public string NoticeDetail
         {
             get => _noticeDetail;
             private set => SetProperty(ref _noticeDetail, value);
         }
+
+        public bool HasNoticeAttachment
+        {
+            get => _hasNoticeAttachment;
+            private set
+            {
+                if (SetProperty(ref _hasNoticeAttachment, value))
+                {
+                    OnPropertyChanged(nameof(NoticeAttachmentTypeText));
+                    OnPropertyChanged(nameof(NoticeAttachmentVisibilityText));
+                    ToggleNoticeAttachmentCommand.RaiseCanExecuteChanged();
+                    ReceiveNoticeAttachmentCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string NoticeAttachmentName
+        {
+            get => _noticeAttachmentName;
+            private set
+            {
+                if (SetProperty(ref _noticeAttachmentName, value))
+                {
+                    OnPropertyChanged(nameof(NoticeAttachmentTypeText));
+                }
+            }
+        }
+
+        public string NoticeAttachmentTypeText => HasNoticeAttachment == false
+            ? string.Empty
+            : string.IsNullOrWhiteSpace(NoticeAttachmentName) && _noticeAttachmentTransactionId == Guid.Empty
+                ? "Loading attachment details…"
+                : $"{(string.IsNullOrWhiteSpace(NoticeAttachmentName) ? "Attachment" : NoticeAttachmentName)} — {InventoryText.AssetKind(_noticeAttachmentAssetType, null)}";
+
+        public bool ShowNoticeAttachment
+        {
+            get => _showNoticeAttachment;
+            set
+            {
+                if (SetProperty(ref _showNoticeAttachment, value))
+                {
+                    OnPropertyChanged(nameof(NoticeAttachmentVisibilityText));
+                }
+            }
+        }
+
+        public string NoticeAttachmentVisibilityText => ShowNoticeAttachment ? "Hide attachment" : "Show attachment";
 
         public string NoticeSubject
         {
@@ -482,6 +554,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand UnbanMemberCommand { get; }
         public AsyncRelayCommand LoadAccountCommand { get; }
         public AsyncRelayCommand LoadExperiencesCommand { get; }
+        public RelayCommand ToggleNoticeAttachmentCommand { get; }
+        public RelayCommand ReceiveNoticeAttachmentCommand { get; }
 
         public async Task LoadInfoAsync()
         {
@@ -1044,6 +1118,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner.Announcer.Announce($"{Notices.Count} group notices loaded.", AnnouncementPriority.Polite);
         }
 
+        private void ResetNoticeAttachment(bool hasAttachment)
+        {
+            _selectedNoticeDetail = null;
+            _noticeAttachmentTransactionId = Guid.Empty;
+            _noticeAttachmentAssetType = 0;
+            NoticeAttachmentName = string.Empty;
+            ShowNoticeAttachment = false;
+            HasNoticeAttachment = hasAttachment;
+            OnPropertyChanged(nameof(NoticeAttachmentTypeText));
+            ReceiveNoticeAttachmentCommand.RaiseCanExecuteChanged();
+        }
+
+        private void ReceiveNoticeAttachment()
+        {
+            if (_selectedNoticeDetail is { } notice)
+            {
+                _owner.RequestGroupNoticeAttachmentOffer(notice);
+            }
+        }
+
         private async Task RequestNoticeDetailAsync(GroupNoticeRow row)
         {
             var client = _owner.Client;
@@ -1074,8 +1168,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            _selectedNoticeDetail = notice;
+            _noticeAttachmentAssetType = notice.AttachmentAssetType;
+            _noticeAttachmentTransactionId = notice.AttachmentTransactionId;
+            NoticeAttachmentName = notice.AttachmentName;
+            HasNoticeAttachment = notice.HasAttachment;
+            ShowNoticeAttachment = false;
+            OnPropertyChanged(nameof(NoticeAttachmentTypeText));
+            ReceiveNoticeAttachmentCommand.RaiseCanExecuteChanged();
             NoticeDetailTitle = $"{notice.Subject} — from {notice.SenderName}";
-            NoticeDetail = notice.Text + (notice.HasAttachment ? "\n\nThis notice has an attachment; an inventory offer may arrive separately." : string.Empty);
+            NoticeDetail = notice.Text;
             Status = "Notice loaded.";
             _owner.Announcer.Announce($"Notice {notice.Subject}. {notice.Text}", AnnouncementPriority.Polite);
         }

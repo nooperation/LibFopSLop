@@ -24,6 +24,7 @@ param(
     [switch]$OnlyLandmarkTeleport,
     [switch]$OnlyStaleLandmark,
     [string]$LandmarkName = 'Derpyland Square',
+    [switch]$OnlyMap,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
     [switch]$OnlyGroupModeration,
@@ -56,6 +57,7 @@ public static class GuiSmokeNative {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
@@ -260,6 +262,52 @@ function Find-TranscriptText($process, [string]$listName, [string]$text) {
         [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($element in $all) {
         if ($element.Current.Name -like ("*" + $text + "*")) { return $element }
+    }
+    return $null
+}
+
+function Find-UiaByAutomationId($root, [string]$automationId) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $automationId)
+    return $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Read-UiaTextElement($element, [string]$label) {
+    if ($null -eq $element) { return $null }
+    try {
+        $pattern = $element.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        $text = $pattern.DocumentRange.GetText(-1)
+        if ([string]::IsNullOrWhiteSpace($text) -eq $false) { return $text }
+    }
+    catch { }
+    try {
+        $value = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ([string]::IsNullOrWhiteSpace($value) -eq $false) { return $value }
+    }
+    catch { }
+    foreach ($child in $element.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($child.Current.ControlType.ProgrammaticName -eq 'ControlType.Text' -and
+            [string]::IsNullOrWhiteSpace($child.Current.Name) -eq $false -and
+            $child.Current.Name -ne $label) {
+            return $child.Current.Name
+        }
+    }
+    return $element.Current.Name
+}
+
+function Read-UiaTextByName($root, [string]$name, [int]$seconds = 10) {
+    return Read-UiaTextElement (Wait-UiaByName $root $name $seconds) $name
+}
+
+function Read-UiaTextById($root, [string]$automationId, [int]$seconds = 10) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $element = Find-UiaByAutomationId $root $automationId
+        if ($null -ne $element) {
+            $text = Read-UiaTextElement $element $automationId
+            if ([string]::IsNullOrWhiteSpace($text) -eq $false) { return $text }
+        }
+        Start-Sleep -Milliseconds 300
     }
     return $null
 }
@@ -798,11 +846,15 @@ try {
         }
 
         Select-AboutTab 'General land information'
-        $description = Read-AboutEdit 'Parcel description'
+        $description = Read-UiaTextById $aboutRoot 'ParcelDescription' 15
         if ([string]::IsNullOrWhiteSpace($description)) { throw "About Land General did not show a parcel description state." }
+        $ownerLink = Find-UiaByAutomationId $aboutRoot 'OwnerProfileLink'
+        if ($null -eq $ownerLink) { throw "About Land General did not expose the owner profile link." }
+        if ($ownerLink.Current.Name -like '*Owned by*') { throw "About Land still labels the owner as boilerplate instead of a plain profile link." }
+        Save-Screenshot $aboutWindow 'fopslop-live-about-land-general.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
 
         Select-AboutTab 'Covenant tab'
-        $covenant = Read-AboutEdit 'Estate covenant text'
+        $covenant = Read-UiaTextById $aboutRoot 'CovenantText' 15
         if ($null -eq $covenant) { throw "About Land Covenant did not expose covenant text." }
 
         Select-AboutTab 'Objects tab'
@@ -811,19 +863,44 @@ try {
         $objectOwnerCount = $objectOwners.FindAll([System.Windows.Automation.TreeScope]::Children, $aboutAllCondition).Count
 
         Select-AboutTab 'Options tab'
-        $optionsText = ''
-        foreach ($element in $aboutRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $aboutAllCondition)) {
-            if ($element.Current.Name -like 'Fly:*') { $optionsText = $element.Current.Name; break }
+        foreach ($optionName in @('Everyone can edit terrain', 'Everyone can fly', 'Everyone can build', 'Group can build',
+                'Everyone can run scripts', 'Group can run scripts', 'Safe no damage', 'No pushing',
+                'Show place in search', 'Moderate content', 'Avatars on other parcels can see and chat with avatars on this parcel',
+                'Parcel snapshot UUID', 'Set landing point to my position', 'Clear landing point',
+                'Teleport to landing point', 'Teleport routing')) {
+            if ($null -eq (Find-UiaByName $aboutRoot $optionName)) {
+                throw "About Land Options is missing '$optionName'."
+            }
         }
-        if ($optionsText.Length -eq 0) { throw "About Land Options did not show parcel flags." }
+        Save-Screenshot $aboutWindow 'fopslop-live-about-land-options.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
 
         Select-AboutTab 'Media tab'
-        $mediaUrl = Read-AboutEdit 'Parcel media URL'
-        if ($null -eq $mediaUrl) { throw "About Land Media did not expose the media URL field." }
+        $mediaType = Read-AboutEdit 'Parcel media type'
+        $mediaUrl = Read-AboutEdit 'Parcel media home page'
+        $mediaDescription = Read-AboutEdit 'Parcel media description'
+        $mediaTexture = Read-AboutEdit 'Parcel media replacement texture UUID'
+        $mediaWidth = Read-AboutEdit 'Parcel media width'
+        $mediaHeight = Read-AboutEdit 'Parcel media height'
+        if ($null -eq $mediaType -or $null -eq $mediaUrl -or $null -eq $mediaDescription -or
+            $null -eq $mediaTexture -or $null -eq $mediaWidth -or $null -eq $mediaHeight) {
+            throw "About Land Media did not expose every editable media field."
+        }
+        if ($null -eq (Find-UiaByName $aboutRoot 'Auto scale parcel media')) { throw "About Land Media is missing auto scale." }
+        if ($null -eq (Find-UiaByName $aboutRoot 'Loop parcel media')) { throw "About Land Media is missing loop." }
+        Save-Screenshot $aboutWindow 'fopslop-live-about-land-media.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
 
         Select-AboutTab 'Sound tab'
         $musicUrl = Read-AboutEdit 'Parcel music URL'
         if ($null -eq $musicUrl) { throw "About Land Sound did not expose the music URL field." }
+        foreach ($soundName in @('Restrict gesture and object sounds to this parcel', 'Allow avatar sounds from everyone',
+                'Allow avatar sounds from group members', 'Enable voice on this parcel',
+                'Restrict voice to this parcel', 'Restrict media on a prim to this parcel')) {
+            if ($null -eq (Find-UiaByName $aboutRoot $soundName)) {
+                throw "About Land Sound is missing '$soundName'."
+            }
+        }
+        if ($null -eq (Find-UiaByName $aboutRoot 'Save land changes')) { throw "About Land did not expose Save changes." }
+        Save-Screenshot $aboutWindow 'fopslop-live-about-land-sound.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
 
         Select-AboutTab 'Access tab'
         $allowed = Find-UiaByTypeAndName $aboutRoot ([System.Windows.Automation.ControlType]::List) 'Allowed residents'
@@ -835,11 +912,137 @@ try {
         if ($null -eq $experiences) { throw "About Land Experiences did not expose the experience list." }
 
         Select-AboutTab 'Environment tab'
-        $environment = Read-AboutEdit 'Parcel environment settings'
+        $environment = Read-UiaTextById $aboutRoot 'EnvironmentSummary' 15
         if ([string]::IsNullOrWhiteSpace($environment)) { throw "About Land Environment did not show environment settings." }
 
         Write-Output ("GUI_ABOUT_LAND_CONTENT_OK description=" + $description.Length + " covenant=" + $covenant.Length + " objectOwners=" + $objectOwnerCount + " media=" + $mediaUrl.Length + " music=" + $musicUrl.Length + " environment=" + $environment.Length)
+        Save-Screenshot $aboutWindow 'fopslop-live-about-land.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Close-NativeWindow $aboutWindow
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyMap) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'Map'
+        $map = Wait-WindowTitle $viewer 'Map' 20
+        if ($map -eq [IntPtr]::Zero) { throw "The world map window did not open." }
+        $mapRoot = [System.Windows.Automation.AutomationElement]::FromHandle($map)
+        $initialViewport = ''
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline) {
+            $initialViewport = Read-UiaTextById $mapRoot 'MapViewportSummary' 1
+            if ($initialViewport -match 'Map surface (\d+) by (\d+)') { break }
+            Start-Sleep -Milliseconds 300
+        }
+        if ($initialViewport -notmatch 'Map surface (\d+) by (\d+)') {
+            throw "The map did not report its drawable viewport size: $initialViewport"
+        }
+        $initialWidth = [int]$Matches[1]
+        $initialHeight = [int]$Matches[2]
+
+        [GuiSmokeNative]::ShowWindow($map, 3) | Out-Null
+        $maximizedWidth = $initialWidth
+        $maximizedHeight = $initialHeight
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and ($maximizedWidth -lt $initialWidth + 100 -or $maximizedHeight -lt $initialHeight + 100)) {
+            $maximizedViewport = Read-UiaTextById $mapRoot 'MapViewportSummary' 1
+            if ($maximizedViewport -match 'Map surface (\d+) by (\d+)') {
+                $maximizedWidth = [int]$Matches[1]
+                $maximizedHeight = [int]$Matches[2]
+            }
+            if ($maximizedWidth -lt $initialWidth + 100 -or $maximizedHeight -lt $initialHeight + 100) {
+                Start-Sleep -Milliseconds 300
+            }
+        }
+        if ($maximizedWidth -lt $initialWidth + 100 -or $maximizedHeight -lt $initialHeight + 100) {
+            throw "Maximizing the map window did not enlarge the map surface. Before ${initialWidth}x${initialHeight}, after ${maximizedWidth}x${maximizedHeight}."
+        }
+        Write-Output ("GUI_MAP_MAXIMIZE_OK width=" + $maximizedWidth + " height=" + $maximizedHeight)
+
+        $zoomIn = Wait-UiaByName $mapRoot 'Zoom in' 10
+        if ($null -eq $zoomIn) { throw "The map zoom-in button was not found." }
+        $zoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $dots = 0
+        $labels = 0
+        $deadline = (Get-Date).AddSeconds(35)
+        while ((Get-Date) -lt $deadline -and ($dots -le 0 -or $labels -le 0)) {
+            $dotText = Read-UiaTextById $mapRoot 'MapDotSummary' 1
+            if ($dotText -match '(\d+) anonymous resident dots') { $dots = [int]$Matches[1] }
+            $labelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
+            if ($labelText -match '(\d+) region names') { $labels = [int]$Matches[1] }
+            if ($dots -le 0 -or $labels -le 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($labels -le 0) { throw "The map did not draw region names for the visible regions." }
+        if ($dots -le 0) { throw "The map did not load anonymous resident dots for the visible regions." }
+
+        $statusText = ''
+        $regionsLoaded = 0
+        $matchedOnce = $false
+        $deadline = (Get-Date).AddSeconds(25)
+        while ((Get-Date) -lt $deadline) {
+            $statusText = Read-UiaTextById $mapRoot 'MapStatus' 1
+            $labelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
+            if ($null -ne $statusText -and $statusText -match '(\d+) regions loaded') {
+                $regionsLoaded = [int]$Matches[1]
+            }
+            if ($null -ne $labelText -and $labelText -match '(\d+) region names') {
+                $labels = [int]$Matches[1]
+            }
+            if ($regionsLoaded -gt 0 -and $labels -eq $regionsLoaded) {
+                if ($matchedOnce) { break }
+                $matchedOnce = $true
+            }
+            else {
+                $matchedOnce = $false
+            }
+            Start-Sleep -Milliseconds 700
+        }
+        if ($regionsLoaded -le 0) { throw "The map status did not report its loaded region count: $statusText" }
+        if ($labels -ne $regionsLoaded) {
+            throw "The map drew $labels region labels but loaded $regionsLoaded regions."
+        }
+        $regionList = Find-UiaByAutomationId $mapRoot 'MapRegionList'
+        if ($null -eq $regionList) { throw "The Regions in view list was not found." }
+        Write-Output ("GUI_MAP_LABELS_OK labels=" + $labels + " regions=" + $regionsLoaded)
+        Write-Output ("GUI_MAP_DOTS_OK " + $dots)
+
+        $zoomOut = Wait-UiaByName $mapRoot 'Zoom out' 10
+        if ($null -eq $zoomOut) { throw "The map zoom-out button was not found." }
+        $zoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $zoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($null -eq (Wait-UiaByName $mapRoot 'Zoom 3 of 8' 10)) { throw "Zoom out did not reach zoom level 3." }
+
+        $labels = 0
+        $regionsLoaded = 0
+        $matchedOnce = $false
+        $deadline = (Get-Date).AddSeconds(35)
+        while ((Get-Date) -lt $deadline) {
+            $statusText = Read-UiaTextById $mapRoot 'MapStatus' 1
+            $labelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
+            if ($null -ne $statusText -and $statusText -match '(\d+) regions loaded') {
+                $regionsLoaded = [int]$Matches[1]
+            }
+            if ($null -ne $labelText -and $labelText -match '(\d+) region names') {
+                $labels = [int]$Matches[1]
+            }
+            if ($regionsLoaded -gt 2 -and $labels -eq $regionsLoaded) {
+                if ($matchedOnce) { break }
+                $matchedOnce = $true
+            }
+            else {
+                $matchedOnce = $false
+            }
+            Start-Sleep -Milliseconds 700
+        }
+        if ($regionsLoaded -le 2 -or $labels -ne $regionsLoaded) {
+            throw "Zoomed-out map labels did not match its regions: labels=$labels regions=$regionsLoaded."
+        }
+        Write-Output ("GUI_MAP_ZOOM_LABELS_OK labels=" + $labels + " regions=" + $regionsLoaded)
+        Save-Screenshot $map 'fopslop-live-map-focused.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Close-NativeWindow $map
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }
@@ -900,6 +1103,10 @@ try {
         $groupWindow = Wait-WindowTitle $viewer 'Group' 20
         if ($groupWindow -eq [IntPtr]::Zero) { throw "The Group Info window did not open." }
         $groupRoot = [System.Windows.Automation.AutomationElement]::FromHandle($groupWindow)
+        $groupDescription = Read-UiaTextById $groupRoot 'GroupDescription' 30
+        if ([string]::IsNullOrWhiteSpace($groupDescription)) { throw "Group General did not show the description as readable text." }
+        if ($null -ne (Find-UiaEditByName $groupRoot 'Group description')) { throw "Group description is still presented as an editable-looking text box." }
+        if ($null -eq (Find-UiaByAutomationId $groupRoot 'MyGroupSettings')) { throw "The compact My group settings section was not found." }
         $membersTab = Wait-UiaByName $groupRoot 'Group members and roles tab' 10
         if ($null -eq $membersTab) { throw "The group members and roles tab was not found." }
         $membersTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -937,11 +1144,9 @@ try {
         $deadline = (Get-Date).AddSeconds(60)
         $accountText = ''
         while ((Get-Date) -lt $deadline -and $accountText.Length -eq 0) {
-            $accountEdit = Find-UiaEditByName $groupRoot 'Group account summary'
-            if ($null -ne $accountEdit) {
-                try { $accountText = $accountEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $accountText = '' }
-            }
-            if ($accountText -eq 'Loading the group account...' -or $accountText.Length -eq 0) {
+            $accountText = Read-UiaTextById $groupRoot 'GroupAccountSummary' 1
+            if ($null -eq $accountText) { $accountText = '' }
+            if ($accountText -like 'Loading the group account*' -or $accountText.Length -eq 0) {
                 $accountText = ''
                 Start-Sleep -Milliseconds 500
             }
@@ -959,6 +1164,7 @@ try {
         if ($null -eq $experiencesList) { throw "The group experiences list was not found." }
         Start-Sleep -Seconds 3
         Write-Output ("GUI_GROUP_INFO_SECTIONS_OK members=" + $memberCount + " roles=" + $roleCount)
+        Save-Screenshot $groupWindow 'fopslop-live-group-info.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Close-NativeWindow $groupWindow
         Close-NativeWindow $peopleWindow
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
@@ -1685,10 +1891,9 @@ try {
         $noticesTab = Wait-UiaByName $groupRoot 'Group notices tab' 10
         $noticesTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Start-Sleep -Milliseconds 500
-        $refreshNotices = Wait-UiaByName $groupRoot 'Refresh notices' 10
-        if ($null -eq $refreshNotices) { throw "The Refresh notices button was not found." }
-        $refreshNotices.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($null -eq (Wait-UiaByName $groupRoot 'Refresh notices' 10)) { throw "The Refresh notices button was not found." }
 
+        # The tab must load notices without pressing Refresh.
         $noticeList = Wait-UiaByName $groupRoot 'Group notices' 10
         if ($null -eq $noticeList) { throw "The group notices list was not found." }
         $notice = $null
@@ -1701,6 +1906,19 @@ try {
         }
         if ($null -eq $notice) { throw "The fixture notice did not appear in the group notices list." }
         $notice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+
+        $unexpectedOffer = Wait-WindowTitle $viewer 'Inventory offer' 2
+        if ($unexpectedOffer -ne [IntPtr]::Zero) {
+            Close-NativeWindow $unexpectedOffer
+            throw "Selecting the notice opened an inventory offer automatically."
+        }
+        $showAttachment = Wait-UiaByName $groupRoot 'Show attachment' 15
+        if ($null -eq $showAttachment) { throw "The Show attachment button did not appear." }
+        $showAttachment.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 500
+        $receiveAttachment = Wait-UiaByName $groupRoot 'Receive notice attachment' 10
+        if ($null -eq $receiveAttachment) { throw "The Receive attachment button did not appear." }
+        $receiveAttachment.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 
         $offerWindow = Wait-WindowTitle $viewer 'Inventory offer' 30
         if ($offerWindow -eq [IntPtr]::Zero) { throw "The notice attachment inventory offer did not appear." }
@@ -1763,6 +1981,28 @@ try {
         }
     }
     Write-Output 'GUI_TOOLBAR_OK'
+
+    $playParcelMusic = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Play parcel music'
+    $stopParcelMusic = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::Button) 'Stop parcel music'
+    if ($null -eq $playParcelMusic -or $null -eq $stopParcelMusic) { throw "The toolbar parcel music buttons were not found." }
+    $parcelMusicHelp = ''
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        $parcelMusicHelp = $playParcelMusic.Current.HelpText
+        if ($parcelMusicHelp -like '*Parcel music:*' -or $parcelMusicHelp -like '*no music stream*') { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($parcelMusicHelp -like '*no music stream*') {
+        if ($playParcelMusic.Current.IsEnabled -or $stopParcelMusic.Current.IsEnabled) {
+            throw "Parcel music buttons stayed enabled on a parcel with no stream."
+        }
+        Write-Output 'GUI_PARCEL_MUSIC_DISABLED_OK'
+    }
+    else {
+        if ($parcelMusicHelp -notlike '*Parcel music:*') { throw "The parcel music state was not exposed: $parcelMusicHelp" }
+        if ($playParcelMusic.Current.IsEnabled -eq $false) { throw "The parcel music Play button was disabled despite a stream." }
+        Write-Output 'GUI_PARCEL_MUSIC_ENABLED_OK'
+    }
 
     foreach ($movementName in @(
         'Hold to turn left', 'Hold to move forward', 'Hold to turn right',

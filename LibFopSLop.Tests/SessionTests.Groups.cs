@@ -289,7 +289,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task GroupNoticeAuxFormUsesTheGroupIdAndTextBucketAndRaisesAnOffer()
+        public async Task GroupNoticeAuxFormCarriesADeferredAttachmentOffer()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -297,10 +297,8 @@ namespace LibFopSLop.Tests
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var notices = client.Subscribe<GroupNoticeEvent>();
             using var requested = client.Subscribe<RequestedGroupNoticeEvent>();
-            using var offers = client.Subscribe<InventoryOfferEvent>();
             await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var requestedReader = requested.ReadAllAsync(token).GetAsyncEnumerator(token);
-            await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
             var group = Guid.Parse("00000000-0000-0000-0000-000000000042");
             var sender = Guid.NewGuid();
             try
@@ -313,16 +311,16 @@ namespace LibFopSLop.Tests
                 var received = await ExpectEventAsync<GroupNoticeEvent>(noticeReader, item => item.GroupId == group);
                 Assert.Equal(("Fixture Resident", "Subject", "Text", true),
                     (received.SenderName, received.Subject, received.Text, received.HasAttachment));
-                var offer = await ExpectEventAsync<InventoryOfferEvent>(offerReader, item => item.TransactionId == group);
-                Assert.Equal((InventoryOfferSource.GroupNotice, 6, (Guid?)null, "Gift"),
-                    (offer.Source, offer.AssetType, offer.ItemId, offer.Text));
+                Assert.Equal((group, 6, "Gift"),
+                    (received.AttachmentTransactionId, received.AttachmentAssetType, received.AttachmentName));
 
-                // A GroupNoticeRequested answer is delivered as the non-popup variant and still carries the offer.
+                // A GroupNoticeRequested answer carries the same deferred offer without opening it.
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105, SimMessages.InstantMessage(sender, Guid.Empty,
                     new SimInstantMessage(sender, GridFixture.Agent, group, InstantDialog.GroupNoticeRequested, "Fixture Resident", "Subject|Text", false),
                     bucket));
                 var requestedNotice = await ExpectEventAsync<RequestedGroupNoticeEvent>(requestedReader, item => item.Notice.GroupId == group);
                 Assert.True(requestedNotice.Notice.HasAttachment);
+                Assert.Equal(group, requestedNotice.Notice.AttachmentTransactionId);
             }
             finally
             {

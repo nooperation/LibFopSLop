@@ -12,6 +12,7 @@ namespace LibFopSLop.Avalonia.Views
     public partial class GroupWindow : Window
     {
         private readonly GroupWindowViewModel? _viewModel;
+        private bool _noticesRequested;
 
         public GroupWindow()
         {
@@ -31,9 +32,9 @@ namespace LibFopSLop.Avalonia.Views
                     _viewModel.RefreshCommand.Execute(null);
                 }
 
-                if (initialTab == 2 && _viewModel.RequestNoticesCommand.CanExecute(null))
+                if (initialTab == 2)
                 {
-                    _viewModel.RequestNoticesCommand.Execute(null);
+                    RequestNoticesOnce();
                 }
             };
             Closed += (_, _) => _viewModel.Detach();
@@ -54,13 +55,31 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (Tabs.SelectedIndex == 3 && _viewModel.LoadAccountCommand.CanExecute(null))
+            if (Tabs.SelectedIndex == 2)
+            {
+                RequestNoticesOnce();
+            }
+            else if (Tabs.SelectedIndex == 3 && _viewModel.LoadAccountCommand.CanExecute(null))
             {
                 _viewModel.LoadAccountCommand.Execute(null);
             }
             else if (Tabs.SelectedIndex == 4 && _viewModel.LoadExperiencesCommand.CanExecute(null))
             {
                 _viewModel.LoadExperiencesCommand.Execute(null);
+            }
+        }
+
+        private void RequestNoticesOnce()
+        {
+            if (_viewModel is null || _noticesRequested)
+            {
+                return;
+            }
+
+            if (_viewModel.RequestNoticesCommand.CanExecute(null))
+            {
+                _noticesRequested = true;
+                _viewModel.RequestNoticesCommand.Execute(null);
             }
         }
 

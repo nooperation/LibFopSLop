@@ -1,4 +1,7 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Numerics;
+using System.Text;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
@@ -63,69 +66,275 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed class AboutLandViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
+        private SimParcelProperties _parcel;
         private string _status = "Loading land information…";
         private string _errorMessage = string.Empty;
         private bool _isBusy;
         private string _ownerName = "Resolving…";
-        private string _ownerText = string.Empty;
         private string _covenantText = string.Empty;
         private string _estateName = string.Empty;
         private string _objectsSummary = "No objects are recorded for this parcel.";
         private string _accessSummary = "No access restrictions.";
         private string _environmentSummary = "Loading environment…";
+        private string _musicUrl = string.Empty;
+        private string _mediaHomePage = string.Empty;
+        private string _mediaType = string.Empty;
+        private string _mediaDescription = string.Empty;
+        private string _mediaTextureIdText = string.Empty;
+        private bool _mediaAutoScale;
+        private string _mediaWidthText = "0";
+        private string _mediaHeightText = "0";
+        private bool _mediaLoop;
+        private bool _soundLocal;
+        private bool _allowAnyAvatarSounds;
+        private bool _allowGroupAvatarSounds;
+        private bool _voiceEnabled;
+        private bool _voiceRestrictedToParcel;
+        private bool _obscureMoap;
+        private bool _allowTerraform;
+        private bool _allowFly;
+        private bool _allowBuildEveryone;
+        private bool _allowBuildGroup;
+        private bool _allowObjectEntryEveryone;
+        private bool _allowObjectEntryGroup;
+        private bool _allowScriptsEveryone;
+        private bool _allowScriptsGroup;
+        private bool _safe = true;
+        private bool _noPushing;
+        private bool _showInSearch;
+        private bool _moderateContent;
+        private bool _seeAvatars = true;
+        private string _snapshotIdText = string.Empty;
+        private int _landingTypeIndex = 1;
+        private Vector3 _landingLocation;
+        private Vector3 _landingLookAt;
         private LandExperienceRow? _selectedExperience;
 
         public AboutLandViewModel(MainViewModel owner, SimParcelProperties parcel)
         {
             _owner = owner;
-            Parcel = parcel;
+            _parcel = parcel;
             RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy, ReportError);
-            PlayMusicCommand = new RelayCommand(
-                () => PlayMusicRequested?.Invoke(this, EventArgs.Empty),
-                () => string.IsNullOrEmpty(Parcel.MusicUrl) == false);
-            StopMusicCommand = new RelayCommand(() => StopMusicRequested?.Invoke(this, EventArgs.Empty));
+            SaveCommand = new AsyncRelayCommand(SaveAsync, () => !IsBusy, ReportError);
+            SetLandingPointCommand = new AsyncRelayCommand(SetLandingPointAsync, () => !IsBusy, ReportError);
+            ClearLandingPointCommand = new AsyncRelayCommand(ClearLandingPointAsync, () => !IsBusy, ReportError);
+            TeleportToLandingPointCommand = new AsyncRelayCommand(TeleportToLandingPointAsync, () => !IsBusy && HasLandingPoint, ReportError);
+            ApplyParcel(parcel, notifyComputed: false);
         }
 
-        public SimParcelProperties Parcel { get; }
+        public SimParcelProperties Parcel => _parcel;
         public string WindowTitle => $"About Land — {ParcelName}";
-        public string ParcelName => string.IsNullOrWhiteSpace(Parcel.Name) ? "Unnamed parcel" : Parcel.Name;
-        public string Description => string.IsNullOrWhiteSpace(Parcel.Description) ? "No parcel description." : Parcel.Description;
+        public string ParcelName => string.IsNullOrWhiteSpace(_parcel.Name) ? "Unnamed parcel" : _parcel.Name;
+        public string Description => string.IsNullOrWhiteSpace(_parcel.Description) ? "No parcel description." : _parcel.Description;
         public string RegionName => _owner.RegionName;
         public string PositionText => _owner.PositionText;
-        public string AreaText => $"{Parcel.Area:N0} m²";
-        public string LocalIdText => Parcel.LocalId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        public string PrimText => $"{Parcel.TotalPrims:N0} prims in use of {Parcel.MaxPrims:N0}; {Parcel.OwnerPrims:N0} owned by the parcel owner, {Parcel.GroupPrims:N0} group, {Parcel.OtherPrims:N0} other. Prim bonus {Parcel.PrimBonus:0.##}.";
-        public string SaleText => Parcel.ForSale ? $"For sale for L${Parcel.SalePrice:N0}." : "Not for sale.";
-        public string ClaimDateText => Parcel.ClaimDate > 0
-            ? DateTimeOffset.FromUnixTimeSeconds(Parcel.ClaimDate).ToLocalTime().ToString("g")
+        public string AreaText => $"{_parcel.Area:N0} m²";
+        public string LocalIdText => _parcel.LocalId.ToString(CultureInfo.InvariantCulture);
+        public string PrimText => $"{_parcel.TotalPrims:N0} prims in use of {_parcel.MaxPrims:N0}; {_parcel.OwnerPrims:N0} owned by the parcel owner, {_parcel.GroupPrims:N0} group, {_parcel.OtherPrims:N0} other. Prim bonus {_parcel.PrimBonus:0.##}.";
+        public string SaleText => _parcel.ForSale ? $"For sale for L${_parcel.SalePrice:N0}." : "Not for sale.";
+        public string ClaimDateText => _parcel.ClaimDate > 0
+            ? DateTimeOffset.FromUnixTimeSeconds(_parcel.ClaimDate).ToLocalTime().ToString("g")
             : "Unknown";
-        public bool IsGroupOwned => Parcel.IsGroupOwned;
-        public Guid OwnerId => Parcel.OwnerId;
-        public Guid GroupId => Parcel.GroupId;
-        public string MusicUrl => Parcel.MusicUrl.Length == 0 ? "No music stream." : Parcel.MusicUrl;
-        public string MediaUrl => string.IsNullOrWhiteSpace(Parcel.MediaCurrentUrl) ? Parcel.MediaUrl : Parcel.MediaCurrentUrl!;
-        public string MediaType => Parcel.MediaType.Length == 0 ? "Unknown" : Parcel.MediaType;
-        public string MediaDescription => Parcel.MediaDescription.Length == 0 ? "No media description." : Parcel.MediaDescription;
-        public string MediaSizeText => $"{Parcel.MediaWidth} by {Parcel.MediaHeight}; auto scale {(Parcel.MediaAutoScale != 0 ? "on" : "off")}; loop {(Parcel.MediaLoop != 0 ? "on" : "off")}.";
-        public string SoundText => Parcel.SoundLocal
-            ? "Sounds in this parcel are heard only by people inside it."
-            : "Sounds are not restricted to this parcel.";
+        public bool IsGroupOwned => _parcel.IsGroupOwned;
+        public Guid OwnerId => _parcel.OwnerId;
+        public Guid GroupId => _parcel.GroupId;
         public string AccessText => BuildAccessText();
-        public string FlagsText => BuildFlagsText();
-        public string OptionsSummary => string.Join(Environment.NewLine, new[]
-        {
-            $"Fly: {Yes(Parcel.AllowsFly)}",
-            $"Create objects: {Yes(Parcel.AllowsCreateObjects)}",
-            $"Run other residents' scripts: {Yes(Parcel.AllowsOtherScripts)}",
-            $"Run group scripts: {Yes(Parcel.AllowsGroupScripts)}",
-            $"Create group objects: {Yes(Parcel.AllowsGroupObjects)}",
-            $"Voice chat: {Yes(Parcel.AllowsVoiceChat)}",
-            $"Terraform: {Yes(Parcel.AllowsTerraform)}",
-            $"Deed to group: {Yes(Parcel.AllowsDeedToGroup)}",
-            $"Push objects restricted: {Yes(Parcel.RestrictsPushObject)}",
-        });
         public string CovenantSummary => _estateName.Length == 0 ? "Estate covenant" : $"Estate covenant — {_estateName}";
         public string CovenantStatus => CovenantText.Length == 0 ? "This region does not publish a covenant." : string.Empty;
+
+        public IReadOnlyList<string> TeleportRoutingOptions { get; } =
+            ["Blocked", "Landing Point", "Anywhere"];
+
+        public string OwnerName
+        {
+            get => _ownerName;
+            private set => SetProperty(ref _ownerName, value);
+        }
+
+        public string MusicUrl
+        {
+            get => _musicUrl;
+            set => SetProperty(ref _musicUrl, value);
+        }
+
+        public string MediaHomePage
+        {
+            get => _mediaHomePage;
+            set => SetProperty(ref _mediaHomePage, value);
+        }
+
+        public string MediaType
+        {
+            get => _mediaType;
+            set => SetProperty(ref _mediaType, value);
+        }
+
+        public string MediaDescription
+        {
+            get => _mediaDescription;
+            set => SetProperty(ref _mediaDescription, value);
+        }
+
+        public string MediaTextureIdText
+        {
+            get => _mediaTextureIdText;
+            set => SetProperty(ref _mediaTextureIdText, value);
+        }
+
+        public bool MediaAutoScale
+        {
+            get => _mediaAutoScale;
+            set => SetProperty(ref _mediaAutoScale, value);
+        }
+
+        public string MediaWidthText
+        {
+            get => _mediaWidthText;
+            set => SetProperty(ref _mediaWidthText, value);
+        }
+
+        public string MediaHeightText
+        {
+            get => _mediaHeightText;
+            set => SetProperty(ref _mediaHeightText, value);
+        }
+
+        public bool MediaLoop
+        {
+            get => _mediaLoop;
+            set => SetProperty(ref _mediaLoop, value);
+        }
+
+        public bool SoundLocal
+        {
+            get => _soundLocal;
+            set => SetProperty(ref _soundLocal, value);
+        }
+
+        public bool AllowAnyAvatarSounds
+        {
+            get => _allowAnyAvatarSounds;
+            set => SetProperty(ref _allowAnyAvatarSounds, value);
+        }
+
+        public bool AllowGroupAvatarSounds
+        {
+            get => _allowGroupAvatarSounds;
+            set => SetProperty(ref _allowGroupAvatarSounds, value);
+        }
+
+        public bool VoiceEnabled
+        {
+            get => _voiceEnabled;
+            set => SetProperty(ref _voiceEnabled, value);
+        }
+
+        public bool VoiceRestrictedToParcel
+        {
+            get => _voiceRestrictedToParcel;
+            set => SetProperty(ref _voiceRestrictedToParcel, value);
+        }
+
+        public bool ObscureMoap
+        {
+            get => _obscureMoap;
+            set => SetProperty(ref _obscureMoap, value);
+        }
+
+        public bool AllowTerraform
+        {
+            get => _allowTerraform;
+            set => SetProperty(ref _allowTerraform, value);
+        }
+
+        public bool AllowFly
+        {
+            get => _allowFly;
+            set => SetProperty(ref _allowFly, value);
+        }
+
+        public bool AllowBuildEveryone
+        {
+            get => _allowBuildEveryone;
+            set => SetProperty(ref _allowBuildEveryone, value);
+        }
+
+        public bool AllowBuildGroup
+        {
+            get => _allowBuildGroup;
+            set => SetProperty(ref _allowBuildGroup, value);
+        }
+
+        public bool AllowObjectEntryEveryone
+        {
+            get => _allowObjectEntryEveryone;
+            set => SetProperty(ref _allowObjectEntryEveryone, value);
+        }
+
+        public bool AllowObjectEntryGroup
+        {
+            get => _allowObjectEntryGroup;
+            set => SetProperty(ref _allowObjectEntryGroup, value);
+        }
+
+        public bool AllowScriptsEveryone
+        {
+            get => _allowScriptsEveryone;
+            set => SetProperty(ref _allowScriptsEveryone, value);
+        }
+
+        public bool AllowScriptsGroup
+        {
+            get => _allowScriptsGroup;
+            set => SetProperty(ref _allowScriptsGroup, value);
+        }
+
+        public bool Safe
+        {
+            get => _safe;
+            set => SetProperty(ref _safe, value);
+        }
+
+        public bool NoPushing
+        {
+            get => _noPushing;
+            set => SetProperty(ref _noPushing, value);
+        }
+
+        public bool ShowInSearch
+        {
+            get => _showInSearch;
+            set => SetProperty(ref _showInSearch, value);
+        }
+
+        public bool ModerateContent
+        {
+            get => _moderateContent;
+            set => SetProperty(ref _moderateContent, value);
+        }
+
+        public bool SeeAvatars
+        {
+            get => _seeAvatars;
+            set => SetProperty(ref _seeAvatars, value);
+        }
+
+        public string SnapshotIdText
+        {
+            get => _snapshotIdText;
+            set => SetProperty(ref _snapshotIdText, value);
+        }
+
+        public int LandingTypeIndex
+        {
+            get => _landingTypeIndex;
+            set => SetProperty(ref _landingTypeIndex, Math.Clamp(value, 0, 2));
+        }
+
+        public bool HasLandingPoint => _landingLocation != Vector3.Zero;
+        public string LandingPointText => HasLandingPoint
+            ? $"{_landingLocation.X:0}, {_landingLocation.Y:0}, {_landingLocation.Z:0}"
+            : "None";
 
         public string CovenantText
         {
@@ -179,26 +388,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _isBusy, value))
                 {
                     RefreshCommand.RaiseCanExecuteChanged();
+                    SaveCommand.RaiseCanExecuteChanged();
+                    SetLandingPointCommand.RaiseCanExecuteChanged();
+                    ClearLandingPointCommand.RaiseCanExecuteChanged();
+                    TeleportToLandingPointCommand.RaiseCanExecuteChanged();
                 }
             }
-        }
-
-        public string OwnerName
-        {
-            get => _ownerName;
-            private set
-            {
-                if (SetProperty(ref _ownerName, value))
-                {
-                    OnPropertyChanged(nameof(OwnerText));
-                }
-            }
-        }
-
-        public string OwnerText
-        {
-            get => _ownerText;
-            private set => SetProperty(ref _ownerText, value);
         }
 
         public string ObjectsSummary
@@ -243,13 +438,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public ObservableCollection<LandExperienceRow> Experiences { get; } = [];
 
         public AsyncRelayCommand RefreshCommand { get; }
-        public RelayCommand PlayMusicCommand { get; }
-        public RelayCommand StopMusicCommand { get; }
+        public AsyncRelayCommand SaveCommand { get; }
+        public AsyncRelayCommand SetLandingPointCommand { get; }
+        public AsyncRelayCommand ClearLandingPointCommand { get; }
+        public AsyncRelayCommand TeleportToLandingPointCommand { get; }
 
         public event EventHandler<Guid>? ResidentProfileRequested;
         public event EventHandler<Guid>? GroupInfoRequested;
-        public event EventHandler? PlayMusicRequested;
-        public event EventHandler? StopMusicRequested;
 
         public async Task LoadAsync()
         {
@@ -263,10 +458,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             ErrorMessage = string.Empty;
             Status = "Loading land information…";
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            timeout.CancelAfter(TimeSpan.FromSeconds(35));
             var token = timeout.Token;
             try
             {
+                await LoadParcelAsync(client, token).ConfigureAwait(true);
                 await LoadOwnerAsync(client, token).ConfigureAwait(true);
                 await LoadCovenantAsync(client, token).ConfigureAwait(true);
                 await LoadObjectsAsync(client, token).ConfigureAwait(true);
@@ -291,13 +487,36 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void OpenOwner()
         {
-            if (Parcel.IsGroupOwned && Parcel.GroupId != Guid.Empty)
+            if (_parcel.IsGroupOwned && _parcel.GroupId != Guid.Empty)
             {
-                GroupInfoRequested?.Invoke(this, Parcel.GroupId);
+                GroupInfoRequested?.Invoke(this, _parcel.GroupId);
             }
-            else if (Parcel.OwnerId != Guid.Empty)
+            else if (_parcel.OwnerId != Guid.Empty)
             {
-                ResidentProfileRequested?.Invoke(this, Parcel.OwnerId);
+                ResidentProfileRequested?.Invoke(this, _parcel.OwnerId);
+            }
+        }
+
+        private async Task LoadParcelAsync(SecondLifeClient client, CancellationToken token)
+        {
+            if (_parcel.LocalId <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var refreshed = await client.Parcels
+                    .GetParcelByIdAsync(_parcel.LocalId, cancellationToken: token)
+                    .ConfigureAwait(true);
+                if (refreshed.LocalId == _parcel.LocalId)
+                {
+                    ApplyParcel(refreshed);
+                }
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                // Keep the parcel snapshot that opened the window when a refresh is unavailable.
             }
         }
 
@@ -305,29 +524,25 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                if (Parcel.IsGroupOwned && Parcel.GroupId != Guid.Empty)
+                if (_parcel.IsGroupOwned && _parcel.GroupId != Guid.Empty)
                 {
-                    var group = client.Names.FindCachedGroupName(Parcel.GroupId)
-                        ?? await client.Names.ResolveGroupNameAsync(Parcel.GroupId, token).ConfigureAwait(true);
+                    var group = client.Names.FindCachedGroupName(_parcel.GroupId)
+                        ?? await client.Names.ResolveGroupNameAsync(_parcel.GroupId, token).ConfigureAwait(true);
                     OwnerName = group.Name;
-                    OwnerText = $"Group owned by {group.Name}.";
                 }
-                else if (Parcel.OwnerId != Guid.Empty)
+                else if (_parcel.OwnerId != Guid.Empty)
                 {
-                    var name = await client.Names.ResolveAgentNameAsync(Parcel.OwnerId, token).ConfigureAwait(true);
+                    var name = await client.Names.ResolveAgentNameAsync(_parcel.OwnerId, token).ConfigureAwait(true);
                     OwnerName = name.FullName;
-                    OwnerText = $"Owned by {name.FullName}.";
                 }
                 else
                 {
                     OwnerName = "Nobody";
-                    OwnerText = "This parcel has no owner.";
                 }
             }
             catch (Exception) when (token.IsCancellationRequested == false)
             {
-                OwnerName = Parcel.OwnerId.ToString();
-                OwnerText = "The owner name could not be resolved.";
+                OwnerName = _parcel.OwnerId.ToString();
             }
         }
 
@@ -350,7 +565,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                var owners = await client.Parcels.GetObjectOwnersAsync(Parcel.LocalId, cancellationToken: token).ConfigureAwait(true);
+                var owners = await client.Parcels.GetObjectOwnersAsync(_parcel.LocalId, cancellationToken: token).ConfigureAwait(true);
                 ObjectOwners.Clear();
                 var names = await ResolveOwnerNamesAsync(client, owners, token).ConfigureAwait(true);
                 foreach (var owner in owners.OrderByDescending(entry => entry.Count))
@@ -420,8 +635,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                var access = await client.Parcels.GetAccessListAsync(Parcel.LocalId, ParcelAccessListKind.Access, cancellationToken: token).ConfigureAwait(true);
-                var banned = await client.Parcels.GetAccessListAsync(Parcel.LocalId, ParcelAccessListKind.Ban, cancellationToken: token).ConfigureAwait(true);
+                var access = await client.Parcels.GetAccessListAsync(_parcel.LocalId, ParcelAccessListKind.Access, cancellationToken: token).ConfigureAwait(true);
+                var banned = await client.Parcels.GetAccessListAsync(_parcel.LocalId, ParcelAccessListKind.Ban, cancellationToken: token).ConfigureAwait(true);
                 AllowedResidents.Clear();
                 BannedResidents.Clear();
                 var ids = access.Select(entry => entry.Id)
@@ -469,8 +684,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                var allowed = await client.Parcels.GetAccessListAsync(Parcel.LocalId, ParcelAccessListKind.AllowExperience, cancellationToken: token).ConfigureAwait(true);
-                var blocked = await client.Parcels.GetAccessListAsync(Parcel.LocalId, ParcelAccessListKind.BlockExperience, cancellationToken: token).ConfigureAwait(true);
+                var allowed = await client.Parcels.GetAccessListAsync(_parcel.LocalId, ParcelAccessListKind.AllowExperience, cancellationToken: token).ConfigureAwait(true);
+                var blocked = await client.Parcels.GetAccessListAsync(_parcel.LocalId, ParcelAccessListKind.BlockExperience, cancellationToken: token).ConfigureAwait(true);
                 var allowedIds = allowed.Select(entry => entry.Id).Where(id => id != Guid.Empty).Distinct().ToArray();
                 var blockedIds = blocked.Select(entry => entry.Id).Where(id => id != Guid.Empty).Distinct().ToArray();
                 var all = allowedIds.Concat(blockedIds).Distinct().ToArray();
@@ -512,7 +727,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                var environment = await client.Environment.GetParcelAsync(Parcel.LocalId, token).ConfigureAwait(true);
+                var environment = await client.Environment.GetParcelAsync(_parcel.LocalId, token).ConfigureAwait(true);
                 var names = environment.DayNames.Count > 0
                     ? string.Join(", ", environment.DayNames)
                     : environment.Name ?? "Default environment";
@@ -524,35 +739,232 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private async Task SaveAsync()
+        {
+            await SaveCoreAsync().ConfigureAwait(true);
+        }
+
+        private async Task<bool> SaveCoreAsync()
+        {
+            var client = _owner.Client;
+            if (client is null)
+            {
+                Status = "Sign in to Second Life first.";
+                return false;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            Status = "Saving land settings…";
+            try
+            {
+                var updated = BuildParcel();
+                await client.Parcels
+                    .UpdateParcelPropertiesAsync(updated, cancellationToken: _owner.SessionToken)
+                    .ConfigureAwait(true);
+                ApplyParcel(updated);
+                _owner.ApplyCurrentParcel(updated);
+                Status = "Land settings saved.";
+                _owner.Announcer.Announce("Land settings saved.", AnnouncementPriority.Polite);
+                return true;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                ReportError(exception);
+                Status = "Land settings could not be saved.";
+                return false;
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private async Task SetLandingPointAsync()
+        {
+            var client = _owner.Client;
+            if (client?.Avatar.Location is not { } location)
+            {
+                Status = "Your current position is not available yet.";
+                return;
+            }
+
+            _landingLocation = location.Position;
+            _landingLookAt = Vector3.UnitY;
+            OnPropertyChanged(nameof(HasLandingPoint));
+            OnPropertyChanged(nameof(LandingPointText));
+            TeleportToLandingPointCommand.RaiseCanExecuteChanged();
+            await SaveCoreAsync().ConfigureAwait(true);
+        }
+
+        private async Task ClearLandingPointAsync()
+        {
+            _landingLocation = Vector3.Zero;
+            _landingLookAt = Vector3.Zero;
+            OnPropertyChanged(nameof(HasLandingPoint));
+            OnPropertyChanged(nameof(LandingPointText));
+            TeleportToLandingPointCommand.RaiseCanExecuteChanged();
+            await SaveCoreAsync().ConfigureAwait(true);
+        }
+
+        private async Task TeleportToLandingPointAsync()
+        {
+            var client = _owner.Client;
+            if (client is null || HasLandingPoint == false)
+            {
+                return;
+            }
+
+            try
+            {
+                var lookAt = _landingLookAt == Vector3.Zero ? Vector3.UnitY : _landingLookAt;
+                await client.Movement
+                    .TeleportWithinRegionAsync(_landingLocation, lookAt, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                Status = "Teleported to the parcel landing point.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private SimParcelProperties BuildParcel()
+        {
+            ValidateText(MusicUrl, "Music URL", 255);
+            ValidateText(MediaHomePage, "Media home page", 255);
+            ValidateText(MediaType, "Media type", 255);
+            ValidateText(MediaDescription, "Media description", 255);
+            var textureId = ParseOptionalId(MediaTextureIdText, "Replacement texture");
+            var snapshotId = ParseOptionalId(SnapshotIdText, "Snapshot");
+            var width = ParseDimension(MediaWidthText, "Media width");
+            var height = ParseDimension(MediaHeightText, "Media height");
+            var flags = _parcel.ParcelFlags;
+            flags = WithFlag(flags, 0, AllowFly);
+            flags = WithFlag(flags, 1, AllowScriptsEveryone);
+            flags = WithFlag(flags, 4, AllowTerraform);
+            flags = WithFlag(flags, 5, Safe == false);
+            flags = WithFlag(flags, 6, AllowBuildEveryone);
+            flags = WithFlag(flags, 12, ShowInSearch);
+            flags = WithFlag(flags, 15, SoundLocal);
+            flags = WithFlag(flags, 18, ModerateContent);
+            flags = WithFlag(flags, 21, NoPushing);
+            flags = WithFlag(flags, 25, AllowScriptsEveryone || AllowScriptsGroup);
+            flags = WithFlag(flags, 26, AllowBuildEveryone || AllowBuildGroup);
+            flags = WithFlag(flags, 27, AllowObjectEntryEveryone);
+            flags = WithFlag(flags, 28, AllowObjectEntryEveryone || AllowObjectEntryGroup);
+            flags = WithFlag(flags, 29, VoiceEnabled);
+            flags = WithFlag(flags, 30, VoiceRestrictedToParcel == false);
+            return _parcel with
+            {
+                MusicUrl = MusicUrl.Trim(),
+                MediaUrl = MediaHomePage.Trim(),
+                MediaType = MediaType.Trim(),
+                MediaDescription = MediaDescription.Trim(),
+                MediaId = textureId,
+                MediaAutoScale = (byte)(MediaAutoScale ? 1 : 0),
+                MediaWidth = width,
+                MediaHeight = height,
+                MediaLoop = (byte)(MediaLoop ? 1 : 0),
+                ParcelFlags = flags,
+                SeeAvs = SeeAvatars,
+                AllowAnyAvSounds = AllowAnyAvatarSounds,
+                AllowGroupAvSounds = AllowAnyAvatarSounds || AllowGroupAvatarSounds,
+                ObscureMoap = ObscureMoap,
+                SnapshotId = snapshotId,
+                UserLocation = _landingLocation,
+                UserLookAt = _landingLookAt,
+                LandingType = (byte)LandingTypeIndex,
+            };
+        }
+
+        private void ApplyParcel(SimParcelProperties parcel, bool notifyComputed = true)
+        {
+            _parcel = parcel;
+            MusicUrl = parcel.MusicUrl;
+            MediaHomePage = parcel.MediaUrl;
+            MediaType = parcel.MediaType;
+            MediaDescription = parcel.MediaDescription;
+            MediaTextureIdText = parcel.MediaId == Guid.Empty ? string.Empty : parcel.MediaId.ToString("D");
+            MediaAutoScale = parcel.MediaAutoScale != 0;
+            MediaWidthText = parcel.MediaWidth.ToString(CultureInfo.InvariantCulture);
+            MediaHeightText = parcel.MediaHeight.ToString(CultureInfo.InvariantCulture);
+            MediaLoop = parcel.MediaLoop != 0;
+            SoundLocal = parcel.SoundLocal;
+            AllowAnyAvatarSounds = parcel.AllowAnyAvSounds ?? false;
+            AllowGroupAvatarSounds = parcel.AllowGroupAvSounds ?? false;
+            VoiceEnabled = parcel.AllowsVoiceChat;
+            VoiceRestrictedToParcel = parcel.UsesEstateVoiceChannel == false;
+            ObscureMoap = parcel.ObscureMoap;
+            AllowTerraform = parcel.AllowsTerraform;
+            AllowFly = parcel.AllowsFly;
+            AllowBuildEveryone = parcel.AllowsCreateObjects;
+            AllowBuildGroup = parcel.AllowsGroupObjects;
+            AllowObjectEntryEveryone = parcel.AllowsAllObjectEntry;
+            AllowObjectEntryGroup = parcel.AllowsGroupObjectEntry;
+            AllowScriptsEveryone = parcel.AllowsOtherScripts;
+            AllowScriptsGroup = parcel.AllowsGroupScripts;
+            Safe = parcel.AllowsDamage == false;
+            NoPushing = parcel.RestrictsPushObject;
+            ShowInSearch = parcel.ShowsInSearch;
+            ModerateContent = parcel.IsModeratePublish;
+            SeeAvatars = parcel.SeeAvs ?? true;
+            SnapshotIdText = parcel.SnapshotId == Guid.Empty ? string.Empty : parcel.SnapshotId.ToString("D");
+            _landingLocation = parcel.UserLocation;
+            _landingLookAt = parcel.UserLookAt;
+            LandingTypeIndex = parcel.LandingType;
+            if (notifyComputed == false)
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(WindowTitle));
+            OnPropertyChanged(nameof(ParcelName));
+            OnPropertyChanged(nameof(Description));
+            OnPropertyChanged(nameof(AreaText));
+            OnPropertyChanged(nameof(LocalIdText));
+            OnPropertyChanged(nameof(PrimText));
+            OnPropertyChanged(nameof(SaleText));
+            OnPropertyChanged(nameof(ClaimDateText));
+            OnPropertyChanged(nameof(IsGroupOwned));
+            OnPropertyChanged(nameof(OwnerId));
+            OnPropertyChanged(nameof(GroupId));
+            OnPropertyChanged(nameof(AccessText));
+            OnPropertyChanged(nameof(HasLandingPoint));
+            OnPropertyChanged(nameof(LandingPointText));
+            TeleportToLandingPointCommand.RaiseCanExecuteChanged();
+        }
+
         private string BuildAccessText()
         {
             var lines = new List<string>(5);
-            if (Parcel.DenyAnonymous)
+            if (_parcel.DenyAnonymous)
             {
                 lines.Add("Anonymous residents are denied.");
             }
 
-            if (Parcel.DenyIdentified)
+            if (_parcel.DenyIdentified)
             {
                 lines.Add("Residents without payment information are denied.");
             }
 
-            if (Parcel.DenyTransacted)
+            if (_parcel.DenyTransacted)
             {
                 lines.Add("Residents who have not transacted are denied.");
             }
 
-            if (Parcel.UsesAccessList)
+            if (_parcel.UsesAccessList)
             {
                 lines.Add("An access list is in use.");
             }
 
-            if (Parcel.UsesBanList)
+            if (_parcel.UsesBanList)
             {
                 lines.Add("A ban list is in use.");
             }
 
-            if (Parcel.UsesPassList)
+            if (_parcel.UsesPassList)
             {
                 lines.Add("Land passes are in use.");
             }
@@ -560,38 +972,43 @@ namespace LibFopSLop.Avalonia.ViewModels
             return lines.Count == 0 ? "No access restrictions." : string.Join(Environment.NewLine, lines);
         }
 
-        private string BuildFlagsText()
+        private static uint WithFlag(uint flags, int bit, bool value)
         {
-            var lines = new List<string>();
-            if (Parcel.ForSale)
-            {
-                lines.Add($"For sale for L${Parcel.SalePrice:N0}");
-            }
-
-            if (Parcel.AllowsVoiceChat)
-            {
-                lines.Add("Voice chat enabled");
-            }
-
-            if (Parcel.AllowsFly)
-            {
-                lines.Add("Flying enabled");
-            }
-
-            if (Parcel.AllowsCreateObjects)
-            {
-                lines.Add("Object creation enabled");
-            }
-
-            if (Parcel.SoundLocal)
-            {
-                lines.Add("Sound is parcel-local");
-            }
-
-            return lines.Count == 0 ? "No special parcel flags." : string.Join(Environment.NewLine, lines);
+            return value ? flags | (1u << bit) : flags & ~(1u << bit);
         }
 
-        private static string Yes(bool value) => value ? "yes" : "no";
+        private static int ParseDimension(string text, string label)
+        {
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) == false || value is < 0 or > 1024)
+            {
+                throw new InvalidOperationException($"{label} must be a number from 0 to 1024.");
+            }
+
+            return value;
+        }
+
+        private static Guid ParseOptionalId(string text, string label)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return Guid.Empty;
+            }
+
+            if (Guid.TryParseExact(text.Trim(), "D", out var id) == false || id == Guid.Empty)
+            {
+                throw new InvalidOperationException($"{label} must be a valid UUID or left empty.");
+            }
+
+            return id;
+        }
+
+        private static void ValidateText(string text, string label, int maximumBytes)
+        {
+            if (Encoding.UTF8.GetByteCount(text.Trim()) > maximumBytes)
+            {
+                throw new InvalidOperationException($"{label} must be at most {maximumBytes} bytes.");
+            }
+        }
 
         private void ReportError(Exception exception)
         {

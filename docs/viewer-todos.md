@@ -11,6 +11,9 @@ in the generated `coverage-todos.md`.
       The `notecard-recovery` live probe was added and currently reports
       `ReportedNotecardUnavailable` (the grid returns an unsuccessful HTTP status for the item id from
       the smoke account). The tolerant decoder and a session-level recovery test are in place.
+- [ ] Live-verify About Land Save changes on a smoke-account-owned parcel. The owned-places query
+      returns one empty place row for these accounts, so the option controls are verified live but
+      the end-to-end save is covered only by the existing ParcelPropertiesUpdate tests.
 
 ## Known capability gaps
 
@@ -31,3 +34,8 @@ in the generated `coverage-todos.md`.
 - [ ] Run the focused `-OnlyStaleLandmark` GUI check on each release. It selected the Derpyland
       Square landmark whose region no longer exists, received the grid's `no_host` failure, and
       announced that the destination may be unavailable or may no longer exist on 2026-12-03.
+- [ ] Run the focused `-OnlyMap`, `-OnlyGroupNotice`, and `-OnlyAboutLand` GUI checks on each release.
+      On 2026-12-03 the map filled a maximized window and matched labels to the 110 visible regions
+      at zoom 3; notices auto-loaded and did not open an offer until Receive attachment was chosen;
+      About Land exposed the owner link, editable media, sound, and options sections, and all nine
+      tabs.

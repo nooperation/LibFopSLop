@@ -9,6 +9,104 @@ namespace LibFopSLop.Client
         private const uint MapLayerFlag = 2;
         private const uint MapReturnNullSims = 0x00010000;
 
+        internal readonly record struct MapBlockRequestArea(ushort MinX, ushort MinY, ushort MaxX, ushort MaxY);
+
+        /// <summary>
+        /// Sends several MapBlockRequest rectangles and collects every reply until the simulator has
+        /// been quiet for a short interval. Replies carry no request id, so the caller must keep its
+        /// batches serialized; the region service serializes them with the same gate.
+        /// </summary>
+        internal async Task<IReadOnlyList<MapRegion>> GetMapBlocksAsync(
+            IReadOnlyList<MapBlockRequestArea> areas,
+            Func<EventSubscription<MapRegionsEvent>> subscribe,
+            CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(areas);
+            if (areas.Count == 0)
+            {
+                return [];
+            }
+
+            var context = GetRegionContext();
+            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _mapLookups.WaitAsync(regionStop.Token).ConfigureAwait(false);
+            try
+            {
+                using var regions = subscribe();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
+                try
+                {
+                    var login = _login!;
+                    foreach (var area in areas)
+                    {
+                        if (area.MinX > area.MaxX || area.MinY > area.MaxY)
+                        {
+                            throw new ArgumentOutOfRangeException(nameof(areas), "Each map block must have ordered bounds.");
+                        }
+
+                        await QueueObjectPacketAsync(
+                            MessageId.MapBlockRequest,
+                            SimMessages.MapBlockRequest(login.Agent, login.Session, MapLayerFlag, area.MinX, area.MinY, area.MaxX, area.MaxY),
+                            stop.Token).ConfigureAwait(false);
+                    }
+
+                    var collected = new Dictionary<ulong, MapRegion>();
+                    var receivedAny = false;
+                    while (true)
+                    {
+                        // The protocol has no completion marker. Return once the simulator stops
+                        // answering; the first reply gets a longer grace period than later gaps.
+                        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                        quiet.CancelAfter(receivedAny ? TimeSpan.FromMilliseconds(600) : TimeSpan.FromSeconds(5));
+                        MapRegionsEvent reply;
+                        try
+                        {
+                            reply = await regions.ReadAsync(quiet.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (stop.IsCancellationRequested == false)
+                        {
+                            break;
+                        }
+
+                        if (reply.AgentId != login.Agent || reply.Flags != MapLayerFlag)
+                        {
+                            continue;
+                        }
+
+                        receivedAny = true;
+                        foreach (var region in reply.Regions)
+                        {
+                            collected[region.RegionHandle] = new MapRegion(
+                                region.X,
+                                region.Y,
+                                region.Name,
+                                region.Access,
+                                region.Flags,
+                                region.WaterHeight,
+                                region.Agents,
+                                region.ImageId);
+                        }
+                    }
+
+                    if (receivedAny == false)
+                    {
+                        throw new MapException("MapBlockTimeout");
+                    }
+
+                    return collected.Values.ToArray();
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
+                {
+                    throw new MapException("MapBlockTimeout");
+                }
+            }
+            finally
+            {
+                _mapLookups.Release();
+            }
+        }
+
         /// <summary>Requests a world-map rectangle in region-width units with MapBlockRequest.</summary>
         public async Task<IReadOnlyList<MapRegion>> GetMapBlockAsync(ushort minX, ushort minY, ushort maxX, ushort maxY, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
         {

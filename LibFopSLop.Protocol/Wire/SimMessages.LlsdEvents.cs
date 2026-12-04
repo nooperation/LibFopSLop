@@ -180,6 +180,7 @@ namespace LibFopSLop.Protocol.Wire
                 AllowAnyAvSounds = hasNewParcelLimitData ? Bool(data, "AnyAVSounds") : null,
                 AllowGroupAvSounds = hasNewParcelLimitData ? Bool(data, "GroupAVSounds") : null,
                 HasNewParcelLimitData = hasNewParcelLimitData,
+                ObscureMoap = Bool(data, "ObscureMOAP") || Bool(data, "obscure_moap"),
             };
             return true;
         }

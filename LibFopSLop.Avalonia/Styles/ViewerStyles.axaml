@@ -9,6 +9,16 @@
     <Setter Property="FontSize" Value="14" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
+  <Style Selector="TextBlock.sectionTitle">
+    <Setter Property="FontSize" Value="15" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
+  </Style>
+  <Style Selector="TextBlock.readOnlyText">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="LineHeight" Value="20" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
   <Style Selector="TextBlock.muted">
     <Setter Property="Foreground" Value="{DynamicResource ViewerMutedForeground}" />
   </Style>
@@ -30,6 +40,43 @@
     <Setter Property="BorderBrush" Value="{DynamicResource ViewerPanelBorder}" />
     <Setter Property="BorderThickness" Value="0,0,0,1" />
     <Setter Property="Padding" Value="10,6" />
+  </Style>
+  <Style Selector="Border.section">
+    <Setter Property="Background" Value="{DynamicResource ViewerCardBackground}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerCardBorder}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="14" />
+  </Style>
+  <Style Selector="Border.attachment">
+    <Setter Property="Background" Value="{DynamicResource ViewerUnreadBackground}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerAccent}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="12" />
+  </Style>
+  <Style Selector="TabControl.viewerTabs">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="TabControl.viewerTabs TabItem">
+    <Setter Property="Padding" Value="14,8" />
+    <Setter Property="Margin" Value="0,0,4,0" />
+    <Setter Property="MinHeight" Value="36" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{DynamicResource ViewerMutedForeground}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0,0,0,2" />
+  </Style>
+  <Style Selector="TabControl.viewerTabs TabItem:pointerover">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
+    <Setter Property="Background" Value="{DynamicResource ViewerChatMineBackground}" />
+  </Style>
+  <Style Selector="TabControl.viewerTabs TabItem:selected">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerAccent}" />
+    <Setter Property="Background" Value="{DynamicResource ViewerUnreadBackground}" />
   </Style>
   <Style Selector="Button.compact">
     <Setter Property="Padding" Value="10,4" />
@@ -65,6 +112,12 @@
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
     <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="HyperlinkButton">
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="Button.chatSender:pointerover">
     <Setter Property="Background" Value="#1A0F6CBD" />

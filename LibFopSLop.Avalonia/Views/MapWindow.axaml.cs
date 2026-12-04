@@ -57,6 +57,11 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnWorldMapSizeChanged(object? sender, SizeChangedEventArgs e)
+        {
+            _viewModel?.SetViewportSize(e.NewSize.Width, e.NewSize.Height);
+        }
+
         private void OnCloseClick(object? sender, RoutedEventArgs e)
         {
             Close();

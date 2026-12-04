@@ -164,11 +164,16 @@ namespace LibFopSLop.Client
             return QueueGroupPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message, bucket), token);
         }
 
-        private void PublishInventoryOffer(SimInstantMessage message, byte assetType, Guid? item, string text)
+        private InventoryOfferEvent? PublishInventoryOffer(
+            SimInstantMessage message,
+            byte assetType,
+            Guid? item,
+            string text,
+            bool publishEvent = true)
         {
             if (message.Conversation == Guid.Empty || item == Guid.Empty || _inventoryOffers.Count >= 128)
             {
-                return;
+                return null;
             }
 
             var source = message.Dialog switch
@@ -177,10 +182,29 @@ namespace LibFopSLop.Client
                 InstantDialog.TaskInventoryOffered => InventoryOfferSource.Object,
                 _ => InventoryOfferSource.GroupNotice,
             };
-            if (_inventoryOffers.TryAdd(message.Conversation, new PendingInventoryOffer(message.Sender, source, item)))
+            if (_inventoryOffers.TryAdd(message.Conversation, new PendingInventoryOffer(message.Sender, source, item)) == false)
             {
-                _events.TryWrite(new InventoryOfferEvent(message.Sender, message.SenderName, message.Conversation, source, assetType, item, text));
+                // A requested notice can repeat the same transaction that arrived in the original
+                // notice. The attachment is still pending, so expose it without publishing a second
+                // generic offer or taking the slot twice.
+                if (source == InventoryOfferSource.GroupNotice
+                    && _inventoryOffers.TryGetValue(message.Conversation, out var existing)
+                    && existing.Source == InventoryOfferSource.GroupNotice
+                    && existing.Sender == message.Sender)
+                {
+                    return new InventoryOfferEvent(message.Sender, message.SenderName, message.Conversation, source, assetType, item, text);
+                }
+
+                return null;
             }
+
+            var offer = new InventoryOfferEvent(message.Sender, message.SenderName, message.Conversation, source, assetType, item, text);
+            if (publishEvent == true)
+            {
+                _events.TryWrite(offer);
+            }
+
+            return offer;
         }
 
         /// <summary>

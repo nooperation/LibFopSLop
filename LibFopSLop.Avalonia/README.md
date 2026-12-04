@@ -39,9 +39,13 @@ The main window puts the two things that matter most in the centre of the experi
 - Groups with activation, chat, information, members, notices, notice sending, invitations, and
   leaving. People and world → Groups shows group pictures with a right-click menu for Activate, View
   Info, Copy SLurl, Chat, Voice call, and Leave. Group Info has General, Members & Roles, Notices,
-  Land & L$, and Experiences sections, including automatically loaded members, role administration,
-  notice attachments delivered as inventory offers, the group account summary, and experience
-  profiles. Group member rows have the resident context menu.
+  Land & L$, and Experiences sections in a higher-contrast card layout with clear tab selection,
+  automatically loaded members, role administration, the group account summary, and experience
+  profiles. The description is selectable text rather than a read-only text box, My group settings
+  is a compact bordered section, and opening the Notices tab loads notices automatically. A notice
+  attachment stays available without accepting it: Show attachment reveals its name and type, and
+  Receive attachment opens the normal inventory offer. Group member rows have the resident context
+  menu.
 - Resident profiles with profile and first-life pictures decoded from SL textures, about text, first
   life, groups, picks, private notes, and a standard editor for your own profile. **My profile** is
   in the toolbar, the View menu, and Ctrl+Shift+P. Privacy saving skips a hide-age setting that the
@@ -74,7 +78,8 @@ The main window puts the two things that matter most in the centre of the experi
 - Item properties is an editable form rather than a text dump: name, description, item/asset UUIDs,
   creator, owner, creation date, sale information, and permission checkboxes for you and the next
   owner. Saving updates the item through AIS and polls the readback so a delayed permission update
-  is not reported as a failure.
+  is not reported as a failure. In-world object properties use the same checkbox presentation for
+  object flags and the you/everyone/next-owner permission masks.
 - Double-click an inventory item to open its kind-specific window: textures use the shared image
   viewer, sounds have in-world and local preview controls, gestures open an editor, animations have
   play/stop controls, landmarks open the world map with a marker, and other items open Properties.
@@ -86,13 +91,22 @@ The main window puts the two things that matter most in the centre of the experi
   braces, larger embedded-item blocks, and damaged embedded-item records (the readable text is
   recovered, and saving is disabled when the embedded inventory cannot be preserved).
 - Pannable and zoomable world map using the Second Life map tile service, with region labels,
-  current-region inclusion, avatar dots, search, click-to-target, and teleport. Anonymous green
-  resident dots are requested for every region in the loaded map block, including regions the
-  account has never entered, and the map reloads regions and dots after panning or zooming.
-  Double-click either the world map or the compact local map to teleport to that point.
+  current-region inclusion, avatar dots, search, click-to-target, and teleport. The map fills a
+  maximized window, loads exactly the regions intersecting the current viewport, and draws a label
+  for every region name in view. Region metadata is cached for ten minutes and anonymous resident
+  dots for sixty seconds, so panning and zooming keep known names and dots while only missing
+  regions refresh. Anonymous green resident dots are requested for every visible region, including
+  regions the account has never entered. Double-click either the world map or the compact local map
+  to teleport to that point.
 - Clickable toolbar region and position opens About Land with General, Covenant, Objects, Options,
-  Media, Sound, Access, Experiences, and Environment tabs. The L$ balance refreshes when clicked,
-  and the top-right parcel music controls play or stop the stream and change its volume.
+  Media, Sound, Access, Experiences, and Environment tabs. The owner is an inline profile link, and
+  the tabs expose the official viewer's parcel options: terrain, flight, build and script
+  permissions for everyone or the group, object entry, safe/no-push, search listing, maturity,
+  cross-parcel visibility, snapshot, landing point set/clear/teleport and routing. Media settings
+  include type, home page, description, replacement texture, auto-scale, size, and loop. Sound
+  settings include music URL, parcel-local gesture/object sounds, avatar sound audiences, voice, and
+  MOAP restriction. The L$ balance refreshes when clicked, and the top-right parcel music controls
+  play or stop the stream and change its volume; they are disabled when the parcel has no stream.
 - Nearby people radar with profiles, IM, and a filter. A dedicated nearby-objects browser reads the
   full simulator snapshot and filters by distance, name, clickable, scripted, and sittable, with
   owner profiles and only the applicable touch/sit/take/pay actions. A separate attachments browser
@@ -115,6 +129,14 @@ The main window puts the two things that matter most in the centre of the experi
 - Unexpected disconnects show a **You have been disconnected** window. Keeping the chat open leaves
   the transcript readable with a reconnect banner; sending and in-world actions stay disabled until
   reconnecting.
+
+## Dialog parity
+
+The official Second Life viewer dialogs are the baseline for option coverage. A new or changed
+dialog must include every option the corresponding official dialog offers; this viewer may add
+clearer hierarchy, larger targets, better keyboard flow, and text alternatives on top. If an option
+is blocked by the client library, extend LibFopSLop rather than dropping the option. About Land,
+Group Info, inventory/item properties, and in-world object properties follow this rule.
 
 ## Accessibility
 
@@ -184,13 +206,15 @@ digest auto-login hook, and drives the real UI through Windows UI Automation. It
 Focused checks are available for features that need a fixture or repeated setup:
 `-OnlyScriptDialog` (a temporary scripted object sends a dialog and text box), `-OnlyInventoryCreate`,
 `-OnlyPickTeleport`, `-OnlyGroupLeave`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
-`-OnlyAboutLand`, `-OnlyLibraryActions`, `-OnlyLandmarkTeleport`, `-OnlyStaleLandmark`,
-`-OnlyProfileLeave`, `-OnlyProfileImage`, and `-OnlyDisconnect`. `-OnlyStaleLandmark` expects the
-Derpyland Square landmark in the primary smoke account's Landmarks folder. The script-dialog and
-group-notice fixtures live in `LibFopSLop.LiveTests` (`gui-script-fixture` and
-`gui-group-notice-fixture`); they create their own objects or notices and clean up after the check
-where possible. The library live tests also expose `script-dialogs`, `script-permissions`,
-`group-notice-detail`, `cleanup-gui-fixtures`, and `notecard-recovery` for direct protocol checks.
+`-OnlyAboutLand`, `-OnlyMap`, `-OnlyLibraryActions`, `-OnlyLandmarkTeleport`, `-OnlyStaleLandmark`,
+`-OnlyProfileLeave`, `-OnlyProfileImage`, and `-OnlyDisconnect`. `-OnlyMap` maximizes the map,
+checks that the drawable surface grows, and verifies labels and resident dots at two zoom levels.
+`-OnlyStaleLandmark` expects the Derpyland Square landmark in the primary smoke account's Landmarks
+folder. The script-dialog and group-notice fixtures live in `LibFopSLop.LiveTests`
+(`gui-script-fixture` and `gui-group-notice-fixture`); they create their own objects or notices and
+clean up after the check where possible. The library live tests also expose `script-dialogs`,
+`script-permissions`, `group-notice-detail`, `cleanup-gui-fixtures`, and `notecard-recovery` for
+direct protocol checks.
 
 It prints status lines and saves screenshots to `%TEMP%\fopslop-live-*.png`. Credentials and the
 digest are never printed. The Debug-only auto-login hook is compiled out of Release builds; it is

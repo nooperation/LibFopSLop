@@ -91,6 +91,25 @@ namespace LibFopSLop.Avalonia.ViewModels
             ? $"{distance:0.#} m"
             : "Distance unknown";
         public string FlagsText => DescribeFlags();
+        public bool HasFlagData => _snapshot is not null;
+        public bool FlagScripted => HasObjectFlag(ObjectFlags.Scripted);
+        public bool FlagTouchable => HasObjectFlag(ObjectFlags.HandlesTouch);
+        public bool FlagTakesMoney => HasObjectFlag(ObjectFlags.TakesMoney);
+        public bool FlagOwnedByYou => HasObjectFlag(ObjectFlags.OwnedByYou);
+        public bool FlagGroupOwned => HasObjectFlag(ObjectFlags.GroupOwned);
+        public bool FlagTemporary => HasObjectFlag(ObjectFlags.Temporary);
+        public bool FlagPhantom => HasObjectFlag(ObjectFlags.Phantom);
+        public bool FlagPhysical => HasObjectFlag(ObjectFlags.Physics);
+        public bool HasPermissionData => _properties is not null;
+        public bool YouCanModify => HasPermission(_properties?.OwnerMask, ObjectPermissionBits.Modify);
+        public bool YouCanCopy => HasPermission(_properties?.OwnerMask, ObjectPermissionBits.Copy);
+        public bool YouCanTransfer => HasPermission(_properties?.OwnerMask, ObjectPermissionBits.Transfer);
+        public bool EveryoneCanModify => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Modify);
+        public bool EveryoneCanCopy => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Copy);
+        public bool EveryoneCanTransfer => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Transfer);
+        public bool NextOwnerCanModify => HasPermission(_properties?.NextOwnerMask, ObjectPermissionBits.Modify);
+        public bool NextOwnerCanCopy => HasPermission(_properties?.NextOwnerMask, ObjectPermissionBits.Copy);
+        public bool NextOwnerCanTransfer => HasPermission(_properties?.NextOwnerMask, ObjectPermissionBits.Transfer);
         public string ClickActionText => _snapshot?.ClickAction is { } action ? DescribeClickAction(action) : "Not reported";
         public string TouchText => _properties?.TouchName is { Length: > 0 } touch ? touch : "Not reported";
         public string SitText => _properties?.SitName is { Length: > 0 } sit ? sit : "Not reported";
@@ -253,6 +272,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             return Vector3.Distance(self.Position, position);
         }
 
+        private bool HasObjectFlag(ObjectFlags flag)
+        {
+            return _snapshot?.Flags.HasFlag(flag) == true;
+        }
+
+        private static bool HasPermission(uint? mask, ObjectPermissionBits permission)
+        {
+            return mask is { } value && (value & (uint)permission) != 0;
+        }
+
         private string DescribeFlags()
         {
             if (_snapshot is not { } snapshot)
@@ -343,6 +372,25 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(PositionText));
             OnPropertyChanged(nameof(DistanceText));
             OnPropertyChanged(nameof(FlagsText));
+            OnPropertyChanged(nameof(HasFlagData));
+            OnPropertyChanged(nameof(FlagScripted));
+            OnPropertyChanged(nameof(FlagTouchable));
+            OnPropertyChanged(nameof(FlagTakesMoney));
+            OnPropertyChanged(nameof(FlagOwnedByYou));
+            OnPropertyChanged(nameof(FlagGroupOwned));
+            OnPropertyChanged(nameof(FlagTemporary));
+            OnPropertyChanged(nameof(FlagPhantom));
+            OnPropertyChanged(nameof(FlagPhysical));
+            OnPropertyChanged(nameof(HasPermissionData));
+            OnPropertyChanged(nameof(YouCanModify));
+            OnPropertyChanged(nameof(YouCanCopy));
+            OnPropertyChanged(nameof(YouCanTransfer));
+            OnPropertyChanged(nameof(EveryoneCanModify));
+            OnPropertyChanged(nameof(EveryoneCanCopy));
+            OnPropertyChanged(nameof(EveryoneCanTransfer));
+            OnPropertyChanged(nameof(NextOwnerCanModify));
+            OnPropertyChanged(nameof(NextOwnerCanCopy));
+            OnPropertyChanged(nameof(NextOwnerCanTransfer));
             OnPropertyChanged(nameof(ClickActionText));
             OnPropertyChanged(nameof(TouchText));
             OnPropertyChanged(nameof(SitText));

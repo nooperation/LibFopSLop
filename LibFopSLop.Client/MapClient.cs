@@ -86,17 +86,34 @@ namespace LibFopSLop.Client
             }
 
             var rows = new Dictionary<(uint X, uint Y, int Count), MapItem>();
+            var maximum = window <= TimeSpan.Zero ? TimeSpan.FromSeconds(4) : window;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(window <= TimeSpan.Zero ? TimeSpan.FromSeconds(4) : window);
+            deadline.CancelAfter(maximum);
+            var receivedAny = false;
             try
             {
-                await foreach (var update in subscription.ReadAllAsync(deadline.Token).ConfigureAwait(false))
+                while (true)
                 {
+                    using var quiet = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                    // Region replies normally arrive in a burst. Stop after a short silence so the
+                    // map is not held for the whole window when every region has answered.
+                    quiet.CancelAfter(receivedAny ? TimeSpan.FromMilliseconds(900) : TimeSpan.FromSeconds(4));
+                    MapItemsEvent update;
+                    try
+                    {
+                        update = await subscription.ReadAsync(quiet.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested == false)
+                    {
+                        break;
+                    }
+
                     if (update.ItemType != MapItemType.AgentLocations)
                     {
                         continue;
                     }
 
+                    receivedAny = true;
                     foreach (var item in update.Items)
                     {
                         if (item.Extra > 0)
@@ -106,9 +123,9 @@ namespace LibFopSLop.Client
                     }
                 }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested == false)
+            finally
             {
-                // The collection window elapsed; whatever arrived is the answer.
+                deadline.Cancel();
             }
 
             return rows.Values.ToArray();
@@ -118,6 +135,32 @@ namespace LibFopSLop.Client
         public Task<IReadOnlyList<MapRegion>> GetRegionsAsync(ushort minX, ushort minY, ushort maxX, ushort maxY, CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetMapBlockAsync(minX, minY, maxX, maxY, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+        }
+
+        /// <summary>
+        /// Loads every region in a viewport-sized rectangle. The simulator enforces a 64-region
+        /// request limit, so the rectangle is split into 8 by 8 blocks and all replies are joined.
+        /// </summary>
+        public Task<IReadOnlyList<MapRegion>> GetRegionsInAreaAsync(ushort minX, ushort minY, ushort maxX, ushort maxY, CancellationToken cancellationToken = default)
+        {
+            if (minX > maxX || minY > maxY)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minX), "The minimum grid coordinate must not exceed the maximum.");
+            }
+
+            const int BlockSize = 8;
+            var areas = new List<ClientSession.MapBlockRequestArea>();
+            for (var y = (int)minY; y <= maxY; y += BlockSize)
+            {
+                var blockMaxY = (ushort)Math.Min(y + BlockSize - 1, maxY);
+                for (var x = (int)minX; x <= maxX; x += BlockSize)
+                {
+                    var blockMaxX = (ushort)Math.Min(x + BlockSize - 1, maxX);
+                    areas.Add(new ClientSession.MapBlockRequestArea((ushort)x, (ushort)y, blockMaxX, blockMaxY));
+                }
+            }
+
+            return _client.GetConnectedSession().GetMapBlocksAsync(areas, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
         }
 
         /// <summary>

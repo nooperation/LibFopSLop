@@ -363,12 +363,26 @@ namespace LibFopSLop.Client
             var separator = message.Text.IndexOf('|');
             var subject = separator >= 0 ? message.Text[..separator] : message.Text;
             var body = separator >= 0 ? message.Text[(separator + 1)..] : string.Empty;
-            var notice = new GroupNoticeEvent(group, message.SenderName, subject, body, attachment);
-            _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
+            InventoryOfferEvent? attachmentOffer = null;
             if (attachment == true)
             {
-                PublishInventoryOffer(message with { Dialog = InstantDialog.GroupNotice }, assetType, null, itemName);
+                // Group notice attachments stay pending until the reader chooses to receive them.
+                // The old generic inventory-offer notification made merely opening a notice accept it.
+                attachmentOffer = PublishInventoryOffer(
+                    message with { Dialog = InstantDialog.GroupNotice },
+                    assetType,
+                    null,
+                    itemName,
+                    publishEvent: false);
             }
+
+            var notice = new GroupNoticeEvent(group, message.SenderName, subject, body, attachment)
+            {
+                AttachmentTransactionId = attachmentOffer?.TransactionId ?? Guid.Empty,
+                AttachmentAssetType = assetType,
+                AttachmentName = itemName,
+            };
+            _events.TryWrite(message.Dialog == InstantDialog.GroupNoticeRequested ? new RequestedGroupNoticeEvent(notice) : notice);
         }
 
         public Task InviteToGroupAsync(Guid group, Guid invitee, Guid role, CancellationToken token)

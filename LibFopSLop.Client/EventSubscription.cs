@@ -19,6 +19,12 @@ namespace LibFopSLop.Client
             return _channel.Reader.ReadAllAsync(cancellationToken);
         }
 
+        /// <summary>Reads one event; a cancelled wait leaves queued events available to the next read.</summary>
+        public ValueTask<T> ReadAsync(CancellationToken cancellationToken = default)
+        {
+            return _channel.Reader.ReadAsync(cancellationToken);
+        }
+
         public void Dispose()
         {
             _unsubscribe();

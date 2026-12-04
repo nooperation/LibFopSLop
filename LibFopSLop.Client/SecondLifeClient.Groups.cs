@@ -20,7 +20,17 @@ namespace LibFopSLop.Client
 
     public sealed record GroupMembershipEndedEvent(Guid GroupId) : ClientEvent;
 
-    public sealed record GroupNoticeEvent(Guid GroupId, string SenderName, string Subject, string Text, bool HasAttachment) : ClientEvent;
+    public sealed record GroupNoticeEvent(Guid GroupId, string SenderName, string Subject, string Text, bool HasAttachment) : ClientEvent
+    {
+        /// <summary>Transaction id of the deferred attachment offer, or empty when none is pending.</summary>
+        public Guid AttachmentTransactionId { get; init; }
+
+        /// <summary>Asset type from the notice bucket for the deferred attachment.</summary>
+        public int AttachmentAssetType { get; init; }
+
+        /// <summary>Item name from the notice bucket for the deferred attachment.</summary>
+        public string AttachmentName { get; init; } = string.Empty;
+    }
 
     public sealed record GroupChatMessageEvent(Guid GroupId, Guid SenderId, string SenderName, string Text) : ClientEvent;
 

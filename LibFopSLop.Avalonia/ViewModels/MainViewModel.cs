@@ -375,7 +375,29 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Protocol.Wire.SimParcelProperties? CurrentParcel
         {
             get => _currentParcel;
-            private set => SetProperty(ref _currentParcel, value);
+            private set
+            {
+                if (SetProperty(ref _currentParcel, value))
+                {
+                    OnPropertyChanged(nameof(ParcelMusicText));
+                    OnPropertyChanged(nameof(HasParcelMusic));
+                }
+            }
+        }
+
+        public bool HasParcelMusic => CurrentParcel is { MusicUrl.Length: > 0 };
+
+        /// <summary>Applies an About Land save to the current parcel chip and music controls.</summary>
+        public void ApplyCurrentParcel(Protocol.Wire.SimParcelProperties parcel)
+        {
+            if (CurrentParcel is { } current && current.LocalId != parcel.LocalId)
+            {
+                return;
+            }
+
+            CurrentParcel = parcel;
+            ParcelName = string.IsNullOrWhiteSpace(parcel.Name) ? "Unnamed parcel" : parcel.Name;
+            ParcelSummary = $"{parcel.Area:N0} m²";
         }
 
         /// <summary>Re-reads the money balance from the grid, as the official balance chip does.</summary>
@@ -813,7 +835,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ParcelName = string.IsNullOrWhiteSpace(parcel.Name) ? "Unnamed parcel" : parcel.Name;
                 ParcelSummary = $"{parcel.Area:N0} m²";
                 CurrentParcel = parcel;
-                OnPropertyChanged(nameof(ParcelMusicText));
                 if (parcel.IsGroupOwned && parcel.GroupId != Guid.Empty)
                 {
                     _ = ResolveGroupOwnerAsync(client, parcel.GroupId, token);

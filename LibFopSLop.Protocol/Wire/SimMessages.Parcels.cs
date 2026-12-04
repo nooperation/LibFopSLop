@@ -45,6 +45,18 @@ namespace LibFopSLop.Protocol.Wire
         public bool AllowsGroupObjects => (ParcelFlags & (1u << 26)) != 0;
         public bool AllowsVoiceChat => (ParcelFlags & (1u << 29)) != 0;
         public bool RestrictsPushObject => (ParcelFlags & (1u << 21)) != 0;
+        /// <summary>PF_ALLOW_DAMAGE: damage combat is enabled, so Safe is off.</summary>
+        public bool AllowsDamage => (ParcelFlags & (1u << 5)) != 0;
+        /// <summary>PF_SHOW_DIRECTORY: the parcel can appear in search results.</summary>
+        public bool ShowsInSearch => (ParcelFlags & (1u << 12)) != 0;
+        /// <summary>PF_MATURE_PUBLISH: the parcel content is marked moderate.</summary>
+        public bool IsModeratePublish => (ParcelFlags & (1u << 18)) != 0;
+        /// <summary>PF_ALLOW_ALL_OBJECT_ENTRY: objects from other parcels may enter.</summary>
+        public bool AllowsAllObjectEntry => (ParcelFlags & (1u << 27)) != 0;
+        /// <summary>PF_ALLOW_GROUP_OBJECT_ENTRY: group objects may enter from other parcels.</summary>
+        public bool AllowsGroupObjectEntry => (ParcelFlags & (1u << 28)) != 0;
+        /// <summary>PF_USE_ESTATE_VOICE_CHAN: voice is not restricted to this parcel.</summary>
+        public bool UsesEstateVoiceChannel => (ParcelFlags & (1u << 30)) != 0;
         /// <summary>PF_SOUND_LOCAL: sounds inside this parcel are heard only by listeners in this parcel.</summary>
         public bool SoundLocal => (ParcelFlags & (1u << 15)) != 0;
 
@@ -95,6 +107,8 @@ namespace LibFopSLop.Protocol.Wire
         public bool? AllowGroupAvSounds { get; init; }
         /// <summary>True when SeeAVs, AnyAVSounds and GroupAVSounds all arrived (LLParcel::unpackMessage).</summary>
         public bool HasNewParcelLimitData { get; init; }
+        /// <summary>ParcelExtendedFlags: media on a prim is restricted to this parcel.</summary>
+        public bool ObscureMoap { get; init; }
 
         /// <summary>ParcelData.SnapSelection as sent by the simulator.</summary>
         public bool SnapSelection { get; init; }

@@ -23,6 +23,28 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string ScriptControlsStatus { get; private set; } = string.Empty;
 
+        /// <summary>
+        /// Shows the offer dialog for a group notice attachment only when the reader asks for it.
+        /// Opening the notice itself must never consume or accept its attachment.
+        /// </summary>
+        public void RequestGroupNoticeAttachmentOffer(GroupNoticeEvent notice)
+        {
+            if (notice.AttachmentTransactionId == Guid.Empty)
+            {
+                Announcer.Announce("The attachment is no longer available.", AnnouncementPriority.Assertive);
+                return;
+            }
+
+            InventoryOfferReceived?.Invoke(this, new InventoryOfferEvent(
+                Guid.Empty,
+                notice.SenderName,
+                notice.AttachmentTransactionId,
+                InventoryOfferSource.GroupNotice,
+                notice.AttachmentAssetType,
+                null,
+                string.IsNullOrWhiteSpace(notice.AttachmentName) ? notice.Subject : notice.AttachmentName));
+        }
+
         public async Task ReplyScriptDialogAsync(ScriptDialogRequest request, int buttonIndex)
         {
             var client = _session.Client;

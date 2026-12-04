@@ -4,185 +4,377 @@
         x:Class="LibFopSLop.Avalonia.Views.AboutLandWindow"
         x:DataType="vm:AboutLandViewModel"
         Title="{Binding WindowTitle}"
-        Width="820"
-        Height="740"
-        MinWidth="620"
-        MinHeight="500"
+        Width="900"
+        Height="800"
+        MinWidth="680"
+        MinHeight="540"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="About Land">
-  <DockPanel Margin="16">
-    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
-      <TextBlock Text="{Binding ParcelName}" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="{Binding RegionName}" Classes="muted" />
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBlock Text="Owner:" Classes="muted" VerticalAlignment="Center" />
-        <Button Classes="compact" Content="{Binding OwnerName}" Click="OnOwnerClick"
-                AutomationProperties.Name="{Binding OwnerName, StringFormat='Open owner {0}'}"
-                AutomationProperties.HelpText="Opens the owner's profile or group information." />
+  <DockPanel Margin="18">
+    <Border DockPanel.Dock="Top" Classes="section" Margin="0,0,0,12">
+      <StackPanel Spacing="4">
+        <TextBlock Text="{Binding ParcelName}" FontSize="24" FontWeight="SemiBold"
+                   TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
+        <WrapPanel Orientation="Horizontal">
+          <TextBlock Text="{Binding RegionName}" Classes="muted" Margin="0,0,16,0" />
+          <TextBlock Text="{Binding PositionText}" Classes="muted" />
+        </WrapPanel>
       </StackPanel>
-      <TextBlock Text="{Binding Status}" Classes="muted" AutomationProperties.LiveSetting="Polite" />
-      <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" Height="6"
-                   AutomationProperties.Name="Loading land information" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
-                 TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
-    </StackPanel>
+    </Border>
 
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
-      <Button Content="Refresh" Command="{Binding RefreshCommand}" />
-      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
-    </StackPanel>
+    <Border DockPanel.Dock="Bottom" Classes="section" Margin="0,12,0,0" Padding="12">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Status}" Classes="muted"
+                     AutomationProperties.LiveSetting="Polite" />
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" Height="6"
+                       AutomationProperties.Name="Loading land information" />
+          <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                     TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
+        </StackPanel>
+        <WrapPanel Grid.Column="1" Orientation="Horizontal"
+                   HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button Classes="compact" Content="Save changes" Command="{Binding SaveCommand}"
+                  Margin="0,0,6,4" AutomationProperties.Name="Save land changes" />
+          <Button Classes="compact" Content="Refresh" Command="{Binding RefreshCommand}"
+                  Margin="0,0,6,4" />
+          <Button Classes="compact" Content="Close" IsDefault="True" IsCancel="True"
+                  Click="OnCloseClick" MinWidth="90" Margin="0,0,0,4" />
+        </WrapPanel>
+      </Grid>
+    </Border>
 
-    <TabControl x:Name="Tabs" AutomationProperties.Name="Land sections">
+    <TabControl x:Name="Tabs" Classes="viewerTabs" AutomationProperties.Name="Land sections">
       <TabItem Header="General" AutomationProperties.Name="General land information">
         <ScrollViewer>
-          <StackPanel Margin="10" Spacing="8">
-            <TextBlock Text="Description" FontWeight="SemiBold" />
-            <TextBox Text="{Binding Description}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-                     MinHeight="90" AutomationProperties.Name="Parcel description" />
-            <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-              <TextBlock Text="Region" Classes="muted" />
-              <TextBlock Grid.Column="1" Text="{Binding RegionName}" />
-              <TextBlock Grid.Row="1" Text="Position" Classes="muted" />
-              <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding PositionText}" />
-              <TextBlock Grid.Row="2" Text="Area" Classes="muted" />
-              <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AreaText}" />
-              <TextBlock Grid.Row="3" Text="Parcel local ID" Classes="muted" />
-              <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding LocalIdText}" />
-              <TextBlock Grid.Row="4" Text="Owner" Classes="muted" />
-              <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding OwnerText}" TextWrapping="Wrap" />
-              <TextBlock Grid.Row="5" Text="Sale" Classes="muted" />
-              <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SaleText}" TextWrapping="Wrap" />
-              <TextBlock Grid.Row="6" Text="Claimed" Classes="muted" />
-              <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding ClaimDateText}" />
-            </Grid>
-            <TextBlock Text="Prims" FontWeight="SemiBold" />
-            <TextBlock Text="{Binding PrimText}" TextWrapping="Wrap" />
-          </StackPanel>
+          <Grid Margin="0,14,0,0" ColumnDefinitions="3*,2*" ColumnSpacing="14">
+            <StackPanel Spacing="12">
+              <Border Classes="section">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="About this parcel" Classes="sectionTitle" />
+                  <SelectableTextBlock Text="{Binding Description}" Classes="readOnlyText"
+                                       TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="ParcelDescription"
+                                       AutomationProperties.HelpText="Parcel description" />
+                </StackPanel>
+              </Border>
+              <Border Classes="section">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Parcel details" Classes="sectionTitle" />
+                  <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                    <TextBlock Text="Region" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Column="1" Text="{Binding RegionName}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="1" Text="Position" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding PositionText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="2" Text="Area" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AreaText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="3" Text="Parcel local ID" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding LocalIdText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,6" />
+                    <HyperlinkButton Grid.Row="4" Grid.Column="1"
+                                     Content="{Binding OwnerName}"
+                                     Click="OnOwnerClick"
+                                     HorizontalAlignment="Left"
+                                     Padding="0"
+                                     Margin="0,0,0,6"
+                                     AutomationProperties.AutomationId="OwnerProfileLink"
+                                     AutomationProperties.Name="{Binding OwnerName, StringFormat='Open owner {0}'}"
+                                     AutomationProperties.HelpText="Opens the owner's profile or group information." />
+                    <TextBlock Grid.Row="5" Text="Sale" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SaleText}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="6" Text="Claimed" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding ClaimDateText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="7" Text="Prims" Classes="muted" Margin="0,0,8,0" />
+                    <TextBlock Grid.Row="7" Grid.Column="1" Text="{Binding PrimText}" TextWrapping="Wrap" />
+                  </Grid>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Spacing="12">
+              <Border Classes="section">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Access" Classes="sectionTitle" />
+                  <TextBlock Text="{Binding AccessText}" Classes="readOnlyText" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding AccessSummary}" Classes="muted" TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </Grid>
         </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Covenant" AutomationProperties.Name="Covenant tab">
-        <Grid Margin="10" RowDefinitions="Auto,Auto,*">
-          <TextBlock Text="{Binding CovenantSummary}" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <Grid Margin="0,14,0,0" RowDefinitions="Auto,Auto,*" RowSpacing="8">
+          <TextBlock Text="{Binding CovenantSummary}" Classes="sectionTitle" />
           <TextBlock Grid.Row="1" Text="{Binding CovenantStatus}" Classes="muted" TextWrapping="Wrap" />
-          <TextBox Grid.Row="2" Text="{Binding CovenantText}" IsReadOnly="True" AcceptsReturn="True"
-                   TextWrapping="Wrap" AutomationProperties.Name="Estate covenant text" />
+          <Border Grid.Row="2" Classes="section">
+            <SelectableTextBlock Text="{Binding CovenantText}" Classes="readOnlyText"
+                                 TextWrapping="Wrap"
+                                 AutomationProperties.AutomationId="CovenantText"
+                                 AutomationProperties.HelpText="Estate covenant text" />
+          </Border>
         </Grid>
       </TabItem>
 
       <TabItem Header="Objects" AutomationProperties.Name="Objects tab">
-        <DockPanel Margin="10">
-          <TextBlock DockPanel.Dock="Top" Text="{Binding ObjectsSummary}" Classes="muted" TextWrapping="Wrap"
-                     Margin="0,0,0,8" />
-          <ListBox ItemsSource="{Binding ObjectOwners}" Classes="roster"
-                   AutomationProperties.Name="Object owners on this parcel">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:LandObjectOwnerRow">
-                <TextBlock Text="{Binding DisplayName}" AutomationProperties.Name="{Binding AccessibleName}" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
+        <Border Classes="section" Margin="0,14,0,0">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Text="{Binding ObjectsSummary}" Classes="muted"
+                       TextWrapping="Wrap" Margin="0,0,0,8" />
+            <ListBox ItemsSource="{Binding ObjectOwners}" Classes="roster"
+                     AutomationProperties.Name="Object owners on this parcel">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:LandObjectOwnerRow">
+                  <TextBlock Text="{Binding DisplayName}" AutomationProperties.Name="{Binding AccessibleName}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Border>
       </TabItem>
 
       <TabItem Header="Options" AutomationProperties.Name="Options tab">
         <ScrollViewer>
-          <StackPanel Margin="10" Spacing="8">
-            <TextBlock Text="Parcel options" FontWeight="SemiBold" />
-            <TextBlock Text="{Binding OptionsSummary}" TextWrapping="Wrap" />
-            <TextBlock Text="Flags" FontWeight="SemiBold" Margin="0,8,0,0" />
-            <TextBlock Text="{Binding FlagsText}" TextWrapping="Wrap" />
+          <StackPanel Margin="0,14,0,0" Spacing="12">
+            <Border Classes="section">
+              <StackPanel Spacing="10">
+                <TextBlock Text="Allow other Residents to:" Classes="sectionTitle" />
+                <Grid ColumnDefinitions="220,110,110" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+                  <TextBlock Text="Edit terrain" Classes="muted" VerticalAlignment="Center" />
+                  <CheckBox Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowTerraform, Mode=TwoWay}"
+                            AutomationProperties.Name="Everyone can edit terrain" />
+                  <TextBlock Grid.Row="1" Text="Fly" Classes="muted" VerticalAlignment="Center" />
+                  <CheckBox Grid.Row="1" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowFly, Mode=TwoWay}"
+                            AutomationProperties.Name="Everyone can fly" />
+                  <TextBlock Grid.Row="2" Text="Build" Classes="muted" VerticalAlignment="Center" />
+                  <CheckBox Grid.Row="2" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowBuildEveryone, Mode=TwoWay}"
+                            AutomationProperties.Name="Everyone can build" />
+                  <CheckBox Grid.Row="2" Grid.Column="2" Content="Group" IsChecked="{Binding AllowBuildGroup, Mode=TwoWay}"
+                            AutomationProperties.Name="Group can build" />
+                  <TextBlock Grid.Row="3" Text="Object entry" Classes="muted" VerticalAlignment="Center" />
+                  <CheckBox Grid.Row="3" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowObjectEntryEveryone, Mode=TwoWay}"
+                            AutomationProperties.Name="Everyone can move objects in" />
+                  <CheckBox Grid.Row="3" Grid.Column="2" Content="Group" IsChecked="{Binding AllowObjectEntryGroup, Mode=TwoWay}"
+                            AutomationProperties.Name="Group can move objects in" />
+                  <TextBlock Grid.Row="4" Text="Run scripts" Classes="muted" VerticalAlignment="Center" />
+                  <CheckBox Grid.Row="4" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowScriptsEveryone, Mode=TwoWay}"
+                            AutomationProperties.Name="Everyone can run scripts" />
+                  <CheckBox Grid.Row="4" Grid.Column="2" Content="Group" IsChecked="{Binding AllowScriptsGroup, Mode=TwoWay}"
+                            AutomationProperties.Name="Group can run scripts" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="section">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Safety and listing" Classes="sectionTitle" />
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox Content="Safe (no damage)" IsChecked="{Binding Safe, Mode=TwoWay}"
+                            Margin="0,0,22,6" AutomationProperties.Name="Safe no damage" />
+                  <CheckBox Content="No Pushing" IsChecked="{Binding NoPushing, Mode=TwoWay}"
+                            Margin="0,0,22,6" AutomationProperties.Name="No pushing" />
+                  <CheckBox Content="Moderate Content" IsChecked="{Binding ModerateContent, Mode=TwoWay}"
+                            Margin="0,0,22,6" AutomationProperties.Name="Moderate content" />
+                </WrapPanel>
+                <CheckBox Content="Show Place in Search (L$30/week)"
+                          IsChecked="{Binding ShowInSearch, Mode=TwoWay}"
+                          AutomationProperties.Name="Show place in search" />
+                <CheckBox Content="Avatars on other parcels can see and chat with avatars on this parcel"
+                          IsChecked="{Binding SeeAvatars, Mode=TwoWay}"
+                          AutomationProperties.Name="Avatars on other parcels can see and chat with avatars on this parcel" />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="section">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Snapshot and landing point" Classes="sectionTitle" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Snapshot UUID" VerticalAlignment="Center" />
+                  <TextBox Text="{Binding SnapshotIdText, Mode=TwoWay}" Width="330"
+                           AutomationProperties.Name="Parcel snapshot UUID" />
+                </StackPanel>
+                <TextBlock Text="{Binding LandingPointText, StringFormat='Landing point: {0}'}"
+                           AutomationProperties.Name="{Binding LandingPointText, StringFormat='Landing point {0}'}" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="compact" Content="Set to my position" Command="{Binding SetLandingPointCommand}"
+                          Margin="0,0,6,6" AutomationProperties.Name="Set landing point to my position" />
+                  <Button Classes="compact" Content="Clear" Command="{Binding ClearLandingPointCommand}"
+                          Margin="0,0,6,6" AutomationProperties.Name="Clear landing point" />
+                  <Button Classes="compact" Content="Teleport to landing point" Command="{Binding TeleportToLandingPointCommand}"
+                          Margin="0,0,6,6" AutomationProperties.Name="Teleport to landing point" />
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Teleport routing" VerticalAlignment="Center" />
+                  <ComboBox ItemsSource="{Binding TeleportRoutingOptions}"
+                            SelectedIndex="{Binding LandingTypeIndex, Mode=TwoWay}"
+                            MinWidth="160"
+                            AutomationProperties.Name="Teleport routing" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Media" AutomationProperties.Name="Media tab">
         <ScrollViewer>
-          <StackPanel Margin="10" Spacing="8">
-            <TextBlock Text="Media URL" FontWeight="SemiBold" />
-            <TextBox Text="{Binding MediaUrl}" IsReadOnly="True" TextWrapping="Wrap"
-                     AutomationProperties.Name="Parcel media URL" />
-            <TextBlock Text="{Binding MediaType}" Classes="muted" />
-            <TextBlock Text="{Binding MediaDescription}" TextWrapping="Wrap" />
-            <TextBlock Text="{Binding MediaSizeText}" Classes="muted" TextWrapping="Wrap" />
-          </StackPanel>
+          <Border Classes="section" Margin="0,14,0,0">
+            <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
+              <TextBlock Text="Media type" Classes="muted" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Text="{Binding MediaType, Mode=TwoWay}"
+                       AutomationProperties.Name="Parcel media type" />
+              <TextBlock Grid.Row="1" Text="Home page" Classes="muted" VerticalAlignment="Center" />
+              <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding MediaHomePage, Mode=TwoWay}"
+                       AutomationProperties.Name="Parcel media home page" />
+              <TextBlock Grid.Row="2" Text="Description" Classes="muted" VerticalAlignment="Center" />
+              <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding MediaDescription, Mode=TwoWay}"
+                       AutomationProperties.Name="Parcel media description" />
+              <TextBlock Grid.Row="3" Text="Replacement texture" Classes="muted" VerticalAlignment="Center" />
+              <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MediaTextureIdText, Mode=TwoWay}"
+                       AutomationProperties.Name="Parcel media replacement texture UUID" />
+              <TextBlock Grid.Row="4" Text="Auto scale" Classes="muted" VerticalAlignment="Center" />
+              <CheckBox Grid.Row="4" Grid.Column="1" Content="Scale the media to fit the parcel texture"
+                        IsChecked="{Binding MediaAutoScale, Mode=TwoWay}"
+                        AutomationProperties.Name="Auto scale parcel media" />
+              <TextBlock Grid.Row="5" Text="Size" Classes="muted" VerticalAlignment="Center" />
+              <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <TextBox Text="{Binding MediaWidthText, Mode=TwoWay}" Width="76"
+                         AutomationProperties.Name="Parcel media width" />
+                <TextBlock Text="by" VerticalAlignment="Center" />
+                <TextBox Text="{Binding MediaHeightText, Mode=TwoWay}" Width="76"
+                         AutomationProperties.Name="Parcel media height" />
+                <TextBlock Text="pixels; leave 0 for the default size." Classes="muted" VerticalAlignment="Center" />
+              </StackPanel>
+              <TextBlock Grid.Row="6" Text="Options" Classes="muted" VerticalAlignment="Center" />
+              <CheckBox Grid.Row="6" Grid.Column="1" Content="Loop"
+                        IsChecked="{Binding MediaLoop, Mode=TwoWay}"
+                        AutomationProperties.Name="Loop parcel media" />
+              <TextBlock Grid.Row="7" Grid.Column="1"
+                         Text="Objects using the replacement texture show this media after playback starts."
+                         Classes="muted" FontSize="12" TextWrapping="Wrap" />
+            </Grid>
+          </Border>
         </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Sound" AutomationProperties.Name="Sound tab">
         <ScrollViewer>
-          <StackPanel Margin="10" Spacing="8">
-            <TextBlock Text="Parcel music stream" FontWeight="SemiBold" />
-            <TextBox Text="{Binding MusicUrl}" IsReadOnly="True" TextWrapping="Wrap"
-                     AutomationProperties.Name="Parcel music URL" />
-            <TextBlock Text="{Binding SoundText}" TextWrapping="Wrap" />
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Button Content="Play parcel music" Command="{Binding PlayMusicCommand}"
-                      AutomationProperties.Name="Play parcel music" />
-              <Button Content="Stop" Command="{Binding StopMusicCommand}"
-                      AutomationProperties.Name="Stop parcel music" />
-            </StackPanel>
+          <StackPanel Margin="0,14,0,0" Spacing="12">
+            <Border Classes="section">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Parcel music stream" Classes="sectionTitle" />
+                <TextBox Text="{Binding MusicUrl, Mode=TwoWay}"
+                         AutomationProperties.Name="Parcel music URL" />
+                <TextBlock Text="The play and stop buttons in the main toolbar use this stream."
+                           Classes="muted" FontSize="12" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Classes="section">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Sound" Classes="sectionTitle" />
+                <CheckBox Content="Restrict gesture and object sounds to this parcel"
+                          IsChecked="{Binding SoundLocal, Mode=TwoWay}"
+                          AutomationProperties.Name="Restrict gesture and object sounds to this parcel" />
+                <TextBlock Text="Avatar sounds" FontWeight="SemiBold" Margin="0,4,0,0" />
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox Content="Everyone" IsChecked="{Binding AllowAnyAvatarSounds, Mode=TwoWay}"
+                            Margin="0,0,22,0" AutomationProperties.Name="Allow avatar sounds from everyone" />
+                  <CheckBox Content="Group" IsChecked="{Binding AllowGroupAvatarSounds, Mode=TwoWay}"
+                            AutomationProperties.Name="Allow avatar sounds from group members" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+            <Border Classes="section">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Voice" Classes="sectionTitle" />
+                <CheckBox Content="Enable Voice" IsChecked="{Binding VoiceEnabled, Mode=TwoWay}"
+                          AutomationProperties.Name="Enable voice on this parcel" />
+                <CheckBox Content="Restrict Voice to this parcel"
+                          IsChecked="{Binding VoiceRestrictedToParcel, Mode=TwoWay}"
+                          AutomationProperties.Name="Restrict voice to this parcel" />
+              </StackPanel>
+            </Border>
+            <Border Classes="section">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Media" Classes="sectionTitle" />
+                <CheckBox Content="Restrict media on a prim (MOAP) to this parcel"
+                          IsChecked="{Binding ObscureMoap, Mode=TwoWay}"
+                          AutomationProperties.Name="Restrict media on a prim to this parcel" />
+              </StackPanel>
+            </Border>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Access" AutomationProperties.Name="Access tab">
-        <Grid Margin="10" RowDefinitions="Auto,Auto,*,Auto,*">
-          <TextBlock Text="{Binding AccessText}" TextWrapping="Wrap" Margin="0,0,0,8" />
-          <TextBlock Grid.Row="1" Text="Allowed residents" FontWeight="SemiBold" Margin="0,0,0,4" />
-          <ListBox Grid.Row="2" ItemsSource="{Binding AllowedResidents}" Classes="roster"
-                   AutomationProperties.Name="Allowed residents">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:LandAccessRow">
-                <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <TextBlock Grid.Row="3" Text="Banned residents" FontWeight="SemiBold" Margin="0,8,0,4" />
-          <ListBox Grid.Row="4" ItemsSource="{Binding BannedResidents}" Classes="roster"
-                   AutomationProperties.Name="Banned residents">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:LandAccessRow">
-                <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+        <Grid Margin="0,14,0,0" RowDefinitions="Auto,Auto,*,Auto,*" RowSpacing="8">
+          <TextBlock Text="{Binding AccessText}" TextWrapping="Wrap" />
+          <TextBlock Grid.Row="1" Text="Allowed residents" Classes="sectionTitle" />
+          <Border Grid.Row="2" Classes="section">
+            <ListBox ItemsSource="{Binding AllowedResidents}" Classes="roster"
+                     AutomationProperties.Name="Allowed residents">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:LandAccessRow">
+                  <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+          <TextBlock Grid.Row="3" Text="Banned residents" Classes="sectionTitle" />
+          <Border Grid.Row="4" Classes="section">
+            <ListBox ItemsSource="{Binding BannedResidents}" Classes="roster"
+                     AutomationProperties.Name="Banned residents">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:LandAccessRow">
+                  <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
         </Grid>
       </TabItem>
 
       <TabItem Header="Experiences" AutomationProperties.Name="Experiences tab">
-        <Grid Margin="10" ColumnDefinitions="2*,3*" ColumnSpacing="10">
-          <ListBox ItemsSource="{Binding Experiences}"
-                   SelectedItem="{Binding SelectedExperience, Mode=TwoWay}"
-                   Classes="roster"
-                   AutomationProperties.Name="Parcel experiences">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:LandExperienceRow">
-                <StackPanel Spacing="1">
-                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                             AutomationProperties.Name="{Binding AccessibleName}" />
-                  <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
-                </StackPanel>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <Border Grid.Column="1" Classes="panel" Padding="10">
-            <TextBlock Text="{Binding SelectedExperienceSummary}" TextWrapping="Wrap"
-                       AutomationProperties.Name="Experience profile" />
+        <Grid Margin="0,14,0,0" ColumnDefinitions="2*,3*" ColumnSpacing="14">
+          <Border Classes="section">
+            <ListBox ItemsSource="{Binding Experiences}"
+                     SelectedItem="{Binding SelectedExperience, Mode=TwoWay}"
+                     Classes="roster"
+                     AutomationProperties.Name="Parcel experiences">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:LandExperienceRow">
+                  <StackPanel Spacing="1">
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                               AutomationProperties.Name="{Binding AccessibleName}" />
+                    <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+          <Border Grid.Column="1" Classes="section">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Experience profile" Classes="sectionTitle" />
+              <SelectableTextBlock Text="{Binding SelectedExperienceSummary}" Classes="readOnlyText"
+                                   TextWrapping="Wrap"
+                                   AutomationProperties.Name="Experience profile" />
+            </StackPanel>
           </Border>
         </Grid>
       </TabItem>
 
       <TabItem Header="Environment" AutomationProperties.Name="Environment tab">
-        <ScrollViewer>
-          <StackPanel Margin="10" Spacing="8">
-            <TextBlock Text="Parcel environment" FontWeight="SemiBold" />
-            <TextBox Text="{Binding EnvironmentSummary}" IsReadOnly="True" AcceptsReturn="True"
-                     TextWrapping="Wrap" MinHeight="140"
-                     AutomationProperties.Name="Parcel environment settings" />
+        <Border Classes="section" Margin="0,14,0,0">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Parcel environment" Classes="sectionTitle" />
+            <SelectableTextBlock Text="{Binding EnvironmentSummary}" Classes="readOnlyText"
+                                 TextWrapping="Wrap"
+                                 AutomationProperties.AutomationId="EnvironmentSummary"
+                                 AutomationProperties.HelpText="Parcel environment settings" />
           </StackPanel>
-        </ScrollViewer>
+        </Border>
       </TabItem>
     </TabControl>
   </DockPanel>

@@ -1030,7 +1030,7 @@ namespace LibFopSLop.Client
                 ["see_avs"] = new LlsdXml.Scalar<bool>(parcel.SeeAvs ?? true),
                 ["group_av_sounds"] = new LlsdXml.Scalar<bool>(parcel.AllowGroupAvSounds ?? true),
                 ["any_av_sounds"] = new LlsdXml.Scalar<bool>(parcel.AllowAnyAvSounds ?? true),
-                ["obscure_moap"] = new LlsdXml.Scalar<bool>(false),
+                ["obscure_moap"] = new LlsdXml.Scalar<bool>(parcel.ObscureMoap),
             });
         }
     }

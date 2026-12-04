@@ -170,7 +170,7 @@ namespace LibFopSLop.Avalonia.Controls
             var viewTop = centerY + Bounds.Height / (2 * scale);
 
             DrawTiles(context, service, zoom, scale, viewLeft, viewTop);
-            if (zoom <= 3)
+            if (zoom <= 4)
             {
                 DrawRegionGrid(context, scale, viewLeft, viewTop);
             }
@@ -254,29 +254,39 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DrawLabels(DrawingContext context, double scale, double viewLeft, double viewTop)
         {
-            if (ShowLabels == false || scale < 48 || Labels is null)
+            if (ShowLabels == false || scale < 28 || Labels is null)
             {
                 return;
             }
 
             foreach (var label in Labels)
             {
-                var x = (label.RegionX - viewLeft) * scale + 5;
-                var y = (viewTop - label.RegionY - 1) * scale + 5;
-                if (x < -200 || x > Bounds.Width + 200 || y < -40 || y > Bounds.Height + 40)
+                var cell = new Rect(
+                    (label.RegionX - viewLeft) * scale,
+                    (viewTop - label.RegionY - 1) * scale,
+                    scale,
+                    scale);
+                if (cell.Right < 0 || cell.Left > Bounds.Width || cell.Bottom < 0 || cell.Top > Bounds.Height)
                 {
                     continue;
                 }
 
-                var text = new FormattedText(
-                    label.Name,
-                    CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight,
-                    Typeface.Default,
-                    Math.Clamp(scale / 20, 10, 14),
-                    LabelForeground);
-                context.FillRectangle(LabelBackground, new Rect(x - 3, y - 1, text.Width + 6, text.Height + 2), 3);
-                context.DrawText(text, new Point(x, y));
+                // Every visible region gets its name. Clipping to the region cell keeps long names
+                // from hiding neighbouring region labels at tighter zoom levels.
+                using (context.PushClip(cell.Intersect(new Rect(Bounds.Size))))
+                {
+                    var text = new FormattedText(
+                        label.Name,
+                        CultureInfo.CurrentCulture,
+                        FlowDirection.LeftToRight,
+                        Typeface.Default,
+                        Math.Clamp(scale / 14, 9, 13),
+                        LabelForeground);
+                    var x = cell.X + 3;
+                    var y = cell.Y + 2;
+                    context.FillRectangle(LabelBackground, new Rect(x - 3, y - 1, text.Width + 6, text.Height + 2), 3);
+                    context.DrawText(text, new Point(x, y));
+                }
             }
         }
 

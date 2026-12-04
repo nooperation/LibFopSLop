@@ -33,8 +33,17 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>Region map browsing and teleporting.</summary>
     public sealed class MapViewModel : ObservableObject
     {
+        private const int MaximumVisibleRegions = 4096;
+        private const int MaximumDotRequestRegions = 512;
+        private const int MapGridMaximum = 2047;
+        private static readonly TimeSpan AgentDotLifetime = TimeSpan.FromSeconds(60);
+
         private readonly MainViewModel _owner;
+        private readonly MapRegionCache _regionCache = new();
+        private readonly Dictionary<ulong, CachedAgentDots> _agentDotCache = [];
         private MapRegionRow? _selectedRegion;
+        private double _viewportWidth = 800;
+        private double _viewportHeight = 470;
         private string _searchText = string.Empty;
         private string _status = "Loading map…";
         private string _errorMessage = string.Empty;
@@ -89,7 +98,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IReadOnlyList<MapLabel> MapLabels
         {
             get => _mapLabels;
-            private set => SetProperty(ref _mapLabels, value);
+            private set
+            {
+                if (SetProperty(ref _mapLabels, value))
+                {
+                    OnPropertyChanged(nameof(MapLabelSummary));
+                }
+            }
         }
 
         public double CenterRegionX
@@ -139,6 +154,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string MapSummary => $"{SelectedSummary} {ZoomText}. {MapDots.Count} dots, including {_agentLocationDots.Count} anonymous resident dots. Drag to pan or use the arrow buttons; use the mouse wheel or plus and minus to zoom.";
         public string MapDotSummary => $"{_agentLocationDots.Count} anonymous resident dots in the loaded regions.";
+        public string MapLabelSummary => $"{MapLabels.Count} region names in the current map view.";
+        public string ViewportText => $"Map surface {Math.Round(_viewportWidth)} by {Math.Round(_viewportHeight)} pixels.";
 
         public RelayCommand ZoomInCommand { get; }
         public RelayCommand ZoomOutCommand { get; }
@@ -305,6 +322,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(MapSummary));
         }
 
+        /// <summary>Updates the drawable viewport used to decide which regions should be loaded.</summary>
+        public void SetViewportSize(double width, double height)
+        {
+            if (double.IsFinite(width) == false || double.IsFinite(height) == false || width < 1 || height < 1)
+            {
+                return;
+            }
+
+            if (Math.Abs(_viewportWidth - width) < 1 && Math.Abs(_viewportHeight - height) < 1)
+            {
+                return;
+            }
+
+            _viewportWidth = width;
+            _viewportHeight = height;
+            OnPropertyChanged(nameof(ViewportText));
+            if (_owner.Client is not null)
+            {
+                ScheduleRegionReload();
+            }
+        }
+
         private void CenterOnSelf()
         {
             if (_owner.SelfMapRegionX <= 0 && _owner.SelfMapRegionY <= 0)
@@ -345,6 +384,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            _regionCache.Clear();
+            _agentDotCache.Clear();
             IsBusy = true;
             ErrorMessage = string.Empty;
             Status = "Loading nearby map regions…";
@@ -409,6 +450,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             catch (OperationCanceledException)
             {
             }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "The map could not be refreshed.";
+            }
             finally
             {
                 if (ReferenceEquals(_regionReloadCancellation, source))
@@ -421,8 +467,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
-        /// Loads the region block around the map centre, its labels, and the anonymous agent dots for
-        /// every loaded region, so remote regions show residents without connecting to them.
+        /// Loads the regions that are actually inside the drawable viewport, its labels, and the
+        /// anonymous agent dots for those regions. Region names stay visible from the cache while
+        /// the viewport's current blocks are refreshed.
         /// </summary>
         private async Task LoadRegionsAroundAsync(
             int gridX,
@@ -440,71 +487,69 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _loadingRegions = true;
             _regionReloadPending = false;
+            ErrorMessage = string.Empty;
             try
             {
-                var minX = (ushort)Math.Max(0, gridX - 6);
-                var minY = (ushort)Math.Max(0, gridY - 6);
-                var maxX = (ushort)Math.Min(ushort.MaxValue, gridX + 6);
-                var maxY = (ushort)Math.Min(ushort.MaxValue, gridY + 6);
-                var regions = (await client.Map.GetRegionsAsync(minX, minY, maxX, maxY, token).ConfigureAwait(true)).ToList();
-                if (selectName is { Length: > 0 } name
-                    && regions.Any(region => region.X == gridX && region.Y == gridY
-                        || string.Equals(region.Name, name, StringComparison.CurrentCultureIgnoreCase)) == false)
+                if (recenter == true)
                 {
+                    _suppressRegionReload = true;
                     try
                     {
-                        regions.Add(await client.Map.GetRegionAsync(name, token).ConfigureAwait(true));
+                        CenterRegionX = gridX + 0.5;
+                        CenterRegionY = gridY + 0.5;
                     }
-                    catch (Exception)
+                    finally
                     {
-                        // The square query still gives a useful map even when the current region lookup fails.
+                        _suppressRegionReload = false;
                     }
                 }
 
                 var previousSelectionX = SelectedRegion?.Region.X;
                 var previousSelectionY = SelectedRegion?.Region.Y;
-                Regions.Clear();
-                foreach (var region in regions.OrderBy(region => Math.Abs(region.X - gridX) + Math.Abs(region.Y - gridY)))
-                {
-                    Regions.Add(new MapRegionRow(region));
-                }
+                var bounds = GetVisibleRegionBounds();
+                var cached = _regionCache.GetVisible(bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY);
+                ApplyRegions(cached, gridX, gridY, selectName, previousSelectionX, previousSelectionY);
+                RebuildAgentLocationDots(cached);
 
-                MapLabels = Regions
-                    .Select(row => new MapLabel(row.Region.X, row.Region.Y, row.Name))
-                    .ToArray();
-                _suppressRegionReload = true;
-                try
+                var fetched = Array.Empty<MapRegion>();
+                if (token.IsCancellationRequested == false)
                 {
-                    if (recenter == true)
+                    try
                     {
-                        CenterRegionX = gridX + 0.5;
-                        CenterRegionY = gridY + 0.5;
+                        fetched = (await client.Map
+                                .GetRegionsInAreaAsync(
+                                    (ushort)bounds.MinX,
+                                    (ushort)bounds.MinY,
+                                    (ushort)bounds.MaxX,
+                                    (ushort)bounds.MaxY,
+                                    token)
+                                .ConfigureAwait(true))
+                            .Where(region => IsInside(region, bounds))
+                            .ToArray();
+                        _regionCache.Store(fetched);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException && token.IsCancellationRequested == false)
+                    {
+                        if (cached.Count == 0)
+                        {
+                            throw;
+                        }
+
+                        ErrorMessage = $"Some map regions could not be refreshed: {ErrorText.Describe(exception)}";
                     }
                 }
-                finally
-                {
-                    _suppressRegionReload = false;
-                }
-                var selected = selectName is { Length: > 0 }
-                    ? Regions.FirstOrDefault(row => string.Equals(row.Name, selectName, StringComparison.CurrentCultureIgnoreCase))
-                        ?? Regions.FirstOrDefault(row => row.Region.X == gridX && row.Region.Y == gridY)
-                    : Regions.FirstOrDefault(row => row.Region.X == previousSelectionX && row.Region.Y == previousSelectionY);
-                if (selected is not null)
-                {
-                    SelectedRegion = selected;
-                }
 
-                _agentLocationDots = Array.Empty<MapDot>();
-                RefreshMapDots();
-                var handles = Regions
-                    .Select(row => row.Region)
-                    .Where(region => region.Exists)
-                    .Select(region => region.RegionHandle)
-                    .Distinct()
+                var merged = cached
+                    .Concat(fetched)
+                    .Where(region => IsInside(region, bounds))
+                    .GroupBy(region => region.RegionHandle)
+                    .Select(group => group.Last())
                     .ToArray();
-                _ = LoadAgentLocationsAsync(handles, _owner.SessionToken);
-                Status = selectName is { Length: > 0 }
-                    ? $"{Regions.Count} regions loaded around {selectName}."
+                ApplyRegions(merged, gridX, gridY, selectName, previousSelectionX, previousSelectionY);
+                RebuildAgentLocationDots(merged);
+                _ = RefreshAgentLocationsAsync(merged, _owner.SessionToken);
+                Status = bounds.Limited
+                    ? $"Showing the central {bounds.MaxX - bounds.MinX + 1} by {bounds.MaxY - bounds.MinY + 1} regions. Zoom in to see the full area."
                     : $"{Regions.Count} regions loaded around grid {gridX}, {gridY}.";
                 if (announce == true)
                 {
@@ -521,15 +566,141 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private VisibleRegionBounds GetVisibleRegionBounds()
+        {
+            var scale = Math.Max(0.01, MapTileMath.PixelsPerRegion(ZoomLevel));
+            var halfWidth = _viewportWidth / (2 * scale);
+            var halfHeight = _viewportHeight / (2 * scale);
+            var minX = (int)Math.Floor(CenterRegionX - halfWidth);
+            var maxX = (int)Math.Ceiling(CenterRegionX + halfWidth) - 1;
+            var minY = (int)Math.Floor(CenterRegionY - halfHeight);
+            var maxY = (int)Math.Ceiling(CenterRegionY + halfHeight) - 1;
+            minX = Math.Clamp(minX, 0, MapGridMaximum);
+            maxX = Math.Clamp(maxX, 0, MapGridMaximum);
+            minY = Math.Clamp(minY, 0, MapGridMaximum);
+            maxY = Math.Clamp(maxY, 0, MapGridMaximum);
+            var width = Math.Max(1, maxX - minX + 1);
+            var height = Math.Max(1, maxY - minY + 1);
+            var limited = false;
+            if ((long)width * height > MaximumVisibleRegions)
+            {
+                limited = true;
+                var ratio = Math.Sqrt(MaximumVisibleRegions / (double)((long)width * height));
+                var limitedWidth = Math.Max(1, (int)Math.Floor(width * ratio));
+                var limitedHeight = Math.Max(1, (int)Math.Floor(height * ratio));
+                var centerX = (minX + maxX) / 2;
+                var centerY = (minY + maxY) / 2;
+                minX = Math.Clamp(centerX - limitedWidth / 2, 0, MapGridMaximum);
+                maxX = Math.Clamp(minX + limitedWidth - 1, 0, MapGridMaximum);
+                minY = Math.Clamp(centerY - limitedHeight / 2, 0, MapGridMaximum);
+                maxY = Math.Clamp(minY + limitedHeight - 1, 0, MapGridMaximum);
+            }
+
+            return new VisibleRegionBounds(minX, minY, maxX, maxY, limited);
+        }
+
+        private static bool IsInside(MapRegion region, VisibleRegionBounds bounds)
+        {
+            return region.X >= bounds.MinX && region.X <= bounds.MaxX
+                && region.Y >= bounds.MinY && region.Y <= bounds.MaxY;
+        }
+
+        private void ApplyRegions(
+            IReadOnlyList<MapRegion> regions,
+            int gridX,
+            int gridY,
+            string? selectName,
+            int? previousSelectionX,
+            int? previousSelectionY)
+        {
+            var ordered = regions
+                .OrderBy(region => Math.Abs(region.X - gridX) + Math.Abs(region.Y - gridY))
+                .ToArray();
+            Regions.Clear();
+            foreach (var region in ordered)
+            {
+                Regions.Add(new MapRegionRow(region));
+            }
+
+            MapLabels = Regions
+                .Select(row => new MapLabel(row.Region.X, row.Region.Y, row.Name))
+                .ToArray();
+            var selected = selectName is { Length: > 0 }
+                ? Regions.FirstOrDefault(row => string.Equals(row.Name, selectName, StringComparison.CurrentCultureIgnoreCase))
+                    ?? Regions.FirstOrDefault(row => row.Region.X == gridX && row.Region.Y == gridY)
+                : Regions.FirstOrDefault(row => row.Region.X == previousSelectionX && row.Region.Y == previousSelectionY);
+            if (selected is null && selectName is { Length: > 0 })
+            {
+                var fallback = new MapRegion(
+                    (ushort)Math.Clamp(gridX, 0, MapGridMaximum),
+                    (ushort)Math.Clamp(gridY, 0, MapGridMaximum),
+                    selectName,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Guid.Empty);
+                selected = new MapRegionRow(fallback);
+                Regions.Insert(0, selected);
+                MapLabels = MapLabels.Append(new MapLabel(fallback.X, fallback.Y, fallback.Name)).ToArray();
+            }
+
+            if (selected is not null)
+            {
+                SelectedRegion = selected;
+            }
+            else if (SelectedRegion is not null && Regions.Contains(SelectedRegion) == false)
+            {
+                SelectedRegion = null;
+            }
+        }
+
         /// <summary>
-        /// Requests the anonymous agent-location layer for every loaded map region. The reply carries
-        /// only global positions, so the dots are placed directly on the world map; nearby named dots
-        /// are skipped to avoid drawing a resident twice.
+        /// Rebuilds the anonymous dot set from the per-region cache. A pan or zoom therefore keeps
+        /// the dots that are already known until the missing regions answer.
         /// </summary>
-        private async Task LoadAgentLocationsAsync(IReadOnlyList<ulong> regionHandles, CancellationToken token)
+        private void RebuildAgentLocationDots(IReadOnlyList<MapRegion> regions)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var dots = new List<MapDot>();
+            foreach (var region in regions.Where(region => region.Exists))
+            {
+                if (_agentDotCache.TryGetValue(region.RegionHandle, out var cached) && cached.ExpiresAt > now)
+                {
+                    dots.AddRange(cached.Dots);
+                }
+            }
+
+            _agentLocationDots = dots
+                .GroupBy(dot => (Math.Round(dot.RegionX, 4), Math.Round(dot.RegionY, 4)))
+                .Select(group => group.First())
+                .ToArray();
+            RefreshMapDots();
+        }
+
+        /// <summary>
+        /// Requests anonymous resident dots only for visible regions that have no fresh cache entry.
+        /// </summary>
+        private async Task RefreshAgentLocationsAsync(IReadOnlyList<MapRegion> regions, CancellationToken token)
         {
             var client = _owner.Client;
-            if (client is null || regionHandles.Count == 0)
+            if (client is null)
+            {
+                return;
+            }
+
+            var visible = regions
+                .Where(region => region.Exists)
+                .OrderBy(region => Math.Abs(region.X - CenterRegionX) + Math.Abs(region.Y - CenterRegionY))
+                .Take(MaximumDotRequestRegions)
+                .ToArray();
+            var now = DateTimeOffset.UtcNow;
+            var missing = visible
+                .Where(region => _agentDotCache.TryGetValue(region.RegionHandle, out var cached) == false || cached.ExpiresAt <= now)
+                .Select(region => region.RegionHandle)
+                .Distinct()
+                .ToArray();
+            if (missing.Length == 0)
             {
                 return;
             }
@@ -542,7 +713,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 items = await client.Map
-                    .GetAgentLocationsAsync(regionHandles, TimeSpan.FromSeconds(6), source.Token)
+                    .GetAgentLocationsAsync(missing, TimeSpan.FromSeconds(8), source.Token)
                     .ConfigureAwait(true);
             }
             catch (OperationCanceledException)
@@ -570,7 +741,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var nearby = _owner.MapDots;
-            var dots = new List<MapDot>(items.Count);
+            var dotsByRegion = new Dictionary<(uint X, uint Y), List<MapDot>>();
             foreach (var item in items)
             {
                 var x = item.X / 256.0;
@@ -582,11 +753,32 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                dots.Add(new MapDot(x, y, string.Empty));
+                var key = ((uint)Math.Floor(x), (uint)Math.Floor(y));
+                if (dotsByRegion.TryGetValue(key, out var list) == false)
+                {
+                    list = [];
+                    dotsByRegion[key] = list;
+                }
+
+                list.Add(new MapDot(x, y, string.Empty));
             }
 
-            _agentLocationDots = dots;
-            RefreshMapDots();
+            var expires = now + AgentDotLifetime;
+            var requested = missing.ToHashSet();
+            foreach (var region in visible)
+            {
+                if (requested.Contains(region.RegionHandle) == false)
+                {
+                    continue;
+                }
+
+                var key = ((uint)region.X, (uint)region.Y);
+                _agentDotCache[region.RegionHandle] = new CachedAgentDots(
+                    expires,
+                    dotsByRegion.GetValueOrDefault(key) ?? []);
+            }
+
+            RebuildAgentLocationDots(regions);
         }
 
         private async Task FindRegionAsync()
@@ -603,6 +795,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var region = await client.Map.GetRegionAsync(SearchText.Trim(), _owner.SessionToken).ConfigureAwait(true);
+                _regionCache.Store([region]);
                 var existing = Regions.FirstOrDefault(row => row.Region.X == region.X && row.Region.Y == region.Y);
                 if (existing is null)
                 {
@@ -681,6 +874,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 IsBusy = false;
             }
         }
+
+        private readonly record struct VisibleRegionBounds(int MinX, int MinY, int MaxX, int MaxY, bool Limited);
+
+        private sealed record CachedAgentDots(DateTimeOffset ExpiresAt, IReadOnlyList<MapDot> Dots);
 
         private void ReportError(Exception exception)
         {

@@ -95,14 +95,17 @@
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       AutomationProperties.Name="Parcel music controls">
             <Button Classes="compact" Content="▶" Click="OnPlayParcelMusicClick"
+                    IsEnabled="{Binding HasParcelMusic}"
                     ToolTip.Tip="Play parcel music"
                     AutomationProperties.Name="Play parcel music"
-                    AutomationProperties.HelpText="Plays the current parcel's music stream on this computer." />
+                    AutomationProperties.HelpText="{Binding ParcelMusicText}" />
             <Button Classes="compact" Content="■" Click="OnStopParcelMusicClick"
+                    IsEnabled="{Binding HasParcelMusic}"
                     ToolTip.Tip="Stop parcel music"
                     AutomationProperties.Name="Stop parcel music" />
             <TextBlock Text="Volume" Classes="muted" VerticalAlignment="Center" Margin="4,0,0,0" />
             <Slider x:Name="ParcelVolumeSlider"
+                    IsEnabled="{Binding HasParcelMusic}"
                     Width="80"
                     Minimum="0"
                     Maximum="100"

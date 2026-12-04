@@ -305,7 +305,7 @@ Nested enum: `public enum GroupsClient.GroupRoleUpdateKind : byte { Data = 1, Po
 `ActiveGroupEvent` (`Client`): `(Guid GroupId)` + `string GroupTitle`, `ulong GroupPowers`, `string GroupName`.
 `GroupMembershipEvent` (`Client`): `(Guid GroupId, string Name)` + `Guid InsigniaId`, `ulong GroupPowers`, `bool AcceptNotices`, `int Contribution`, `bool? ListInProfile`.
 `GroupInvitationEvent` (`Client`): `(Guid GroupId, Guid InvitationId, Guid RoleId, string SenderName, string Text, int Fee)` + `Guid PendingId`, `bool IsOffline`.
-`GroupNoticeEvent` (`Client`): `(Guid GroupId, string SenderName, string Subject, string Text, bool HasAttachment)`.
+`GroupNoticeEvent` (`Client`): `(Guid GroupId, string SenderName, string Subject, string Text, bool HasAttachment)` with init-only `AttachmentTransactionId`, `AttachmentAssetType`, and `AttachmentName` for a deferred attachment offer. Opening a notice does not publish a generic `InventoryOfferEvent`; call `RespondToOfferAsync(AttachmentTransactionId, folder, ct)` when the reader chooses Receive.
 `GroupChatMessageEvent(Guid GroupId, Guid SenderId, string SenderName, string Text)`, `GroupNoticePageEvent(Guid GroupId, IReadOnlyList<GroupNoticeSummary> Notices)`, `RequestedGroupNoticeEvent(GroupNoticeEvent Notice)`, `GroupMembershipEndedEvent(Guid GroupId)`.
 
 Group money events (`Client`): `GroupAccountSummaryReceivedEvent(GroupAccountSummary Summary)`, `GroupAccountDetailsReceivedEvent(GroupAccountDetails Details)`, `GroupAccountTransactionsReceivedEvent(GroupAccountTransactions Transactions)`.

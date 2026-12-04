@@ -105,11 +105,64 @@
         </Border>
 
         <Border Classes="panel" Padding="10">
-          <StackPanel Spacing="4">
+          <StackPanel Spacing="10">
             <TextBlock Text="Flags" FontWeight="SemiBold" />
-            <SelectableTextBlock Text="{Binding FlagsText}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4">
+              <CheckBox Content="Scripted" IsChecked="{Binding FlagScripted, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Scripted" />
+              <CheckBox Grid.Column="1" Content="Touchable" IsChecked="{Binding FlagTouchable, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Touchable" />
+              <CheckBox Grid.Row="1" Content="Takes money" IsChecked="{Binding FlagTakesMoney, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Takes money" />
+              <CheckBox Grid.Row="1" Grid.Column="1" Content="Owned by you" IsChecked="{Binding FlagOwnedByYou, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Owned by you" />
+              <CheckBox Grid.Row="2" Content="Group-owned" IsChecked="{Binding FlagGroupOwned, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Group-owned" />
+              <CheckBox Grid.Row="2" Grid.Column="1" Content="Temporary" IsChecked="{Binding FlagTemporary, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Temporary" />
+              <CheckBox Grid.Row="3" Content="Phantom" IsChecked="{Binding FlagPhantom, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Phantom" />
+              <CheckBox Grid.Row="3" Grid.Column="1" Content="Physical" IsChecked="{Binding FlagPhysical, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False"
+                        AutomationProperties.Name="Physical" />
+            </Grid>
+
+            <TextBlock Text="Permissions" FontWeight="SemiBold" Margin="0,4,0,0" />
+            <Grid ColumnDefinitions="150,90,90,90" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4">
+              <TextBlock Text="Who" FontWeight="SemiBold" />
+              <TextBlock Grid.Column="1" Text="Modify" Classes="muted" />
+              <TextBlock Grid.Column="2" Text="Copy" Classes="muted" />
+              <TextBlock Grid.Column="3" Text="Transfer" Classes="muted" />
+              <TextBlock Grid.Row="1" Text="You" VerticalAlignment="Center" />
+              <CheckBox Grid.Row="1" Grid.Column="1" Content="Modify" IsChecked="{Binding YouCanModify, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="You can modify" />
+              <CheckBox Grid.Row="1" Grid.Column="2" Content="Copy" IsChecked="{Binding YouCanCopy, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="You can copy" />
+              <CheckBox Grid.Row="1" Grid.Column="3" Content="Transfer" IsChecked="{Binding YouCanTransfer, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="You can transfer" />
+              <TextBlock Grid.Row="2" Text="Everyone" VerticalAlignment="Center" />
+              <CheckBox Grid.Row="2" Grid.Column="1" Content="Modify" IsChecked="{Binding EveryoneCanModify, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Everyone can modify" />
+              <CheckBox Grid.Row="2" Grid.Column="2" Content="Copy" IsChecked="{Binding EveryoneCanCopy, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Everyone can copy" />
+              <CheckBox Grid.Row="2" Grid.Column="3" Content="Transfer" IsChecked="{Binding EveryoneCanTransfer, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Everyone can transfer" />
+              <TextBlock Grid.Row="3" Text="Next owner" VerticalAlignment="Center" />
+              <CheckBox Grid.Row="3" Grid.Column="1" Content="Modify" IsChecked="{Binding NextOwnerCanModify, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can modify" />
+              <CheckBox Grid.Row="3" Grid.Column="2" Content="Copy" IsChecked="{Binding NextOwnerCanCopy, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can copy" />
+              <CheckBox Grid.Row="3" Grid.Column="3" Content="Transfer" IsChecked="{Binding NextOwnerCanTransfer, Mode=OneWay}"
+                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can transfer" />
+            </Grid>
             <TextBlock Text="{Binding AttachmentText}" IsVisible="{Binding HasAttachmentText}" FontWeight="SemiBold" />
-            <TextBlock Text="{Binding PermissionsText}" Classes="muted" TextWrapping="Wrap" />
           </StackPanel>
         </Border>
       </StackPanel>
