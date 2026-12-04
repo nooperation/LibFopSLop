@@ -4,7 +4,12 @@ using System.Numerics;
 namespace LibFopSLop.Protocol.Wire
 {
     /// <summary>One AttachmentBlock row of an avatar appearance: the attached item and its attachment point.</summary>
-    public readonly record struct SimAvatarAttachment(Guid ItemId, byte AttachmentPoint);
+    /// <summary>One AvatarAppearance attachment row; the id is the attachment object's region UUID.</summary>
+    public readonly record struct SimAvatarAttachment(Guid ObjectId, byte AttachmentPoint)
+    {
+        /// <summary>Historical name for <see cref="ObjectId"/>; this is not an inventory item id.</summary>
+        public Guid ItemId => ObjectId;
+    }
 
     /// <summary>The agent's own appearance message: the simulator's record of the outfit and hover state.</summary>
     public readonly record struct SimSelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<SimAvatarAttachment> Attachments);
@@ -88,10 +93,10 @@ namespace LibFopSLop.Protocol.Wire
             var rows = new List<SimAvatarAttachment>(attachments.Length / AttachmentRowSize);
             for (var offset = 0; offset < attachments.Length; offset += AttachmentRowSize)
             {
-                var itemId = ReadGuid(attachments[offset..]);
-                if (itemId != Guid.Empty)
+                var objectId = ReadGuid(attachments[offset..]);
+                if (objectId != Guid.Empty)
                 {
-                    rows.Add(new SimAvatarAttachment(itemId, attachments[offset + GuidSize]));
+                    rows.Add(new SimAvatarAttachment(objectId, attachments[offset + GuidSize]));
                 }
             }
 

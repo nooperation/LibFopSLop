@@ -24,7 +24,7 @@ namespace LibFopSLop.Tests
                 var main = await ExpectEventAsync(reader, (AvatarAppearanceReceivedEvent item) => item.AvatarId == peer);
                 Assert.Equal((1, 7), (main.Appearance.AppearanceVersion, main.Appearance.CofVersion));
                 var row = Assert.Single(main.Appearance.Attachments);
-                Assert.Equal((attachment, (byte)5), (row.ItemId, row.AttachmentPoint));
+                Assert.Equal((attachment, (byte)5), (row.ObjectId, row.AttachmentPoint));
 
                 var neighborPeer = Guid.NewGuid();
                 grid.Simulator.Send(MessageId.EnableSimulator, 106, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));

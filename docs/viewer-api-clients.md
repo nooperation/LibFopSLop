@@ -811,7 +811,7 @@ Source: `LibFopSLop.Client/AppearanceClient.cs`, `AppearanceEvents.cs`, `OutfitC
 `AttachmentPoint` (`Client`, byte enum): `Default=0, Chest=1, Skull=2, LeftShoulder=3, RightShoulder=4, LeftHand=5, RightHand=6, LeftFoot=7, RightFoot=8, Spine=9, Pelvis=10, Mouth=11, Chin=12, LeftEar=13, RightEar=14, LeftEyeball=15, RightEyeball=16, Nose=17, RightUpperArm=18, RightForearm=19, LeftUpperArm=20, LeftForearm=21, RightHip=22, RightUpperLeg=23, RightLowerLeg=24, LeftHip=25, LeftUpperLeg=26, LeftLowerLeg=27, Stomach=28, LeftPec=29, RightPec=30, HudCenter2=31, HudTopRight=32, HudTop=33, HudTopLeft=34, HudCenter=35, HudBottomLeft=36, HudBottom=37, HudBottomRight=38, Neck=39, AvatarCenter=40`.
 
 `public enum OutfitFolderMode { Replace, Add }` (`Client`).
-`SelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<AvatarAttachment> Attachments)`; `AvatarAttachment(Guid ItemId, byte AttachmentPoint)`.
+`SelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<AvatarAttachment> Attachments)`; `AvatarAttachment(Guid ObjectId, byte AttachmentPoint)`. `ObjectId` is the attachment object's UUID; use the object's `AttachItemID` name-value to find the inventory item. The historical `ItemId` property is an alias.
 `OutfitChangeResult(InventoryContents CurrentOutfit, bool LinksChanged, OutfitInitializationStage? BakeStage, int SimulatorRequestsQueued = 0)`.
 `SavedOutfitResult(InventoryContents SavedOutfit, OutfitChangeResult CurrentOutfit)`.
 `LoginGesture(Guid ItemId, Guid AssetId)` (`Http`).

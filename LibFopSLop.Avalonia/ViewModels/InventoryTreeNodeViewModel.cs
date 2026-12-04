@@ -625,7 +625,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             string name,
             string kindText,
             InventoryItem? item,
-            string wornDetail = "")
+            string wornDetail = "",
+            Guid attachmentObjectId = default)
         {
             LinkId = linkId;
             ItemId = itemId;
@@ -633,10 +634,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             KindText = kindText;
             Item = item;
             WornDetail = wornDetail;
+            AttachmentObjectId = attachmentObjectId;
         }
 
         public Guid LinkId { get; }
         public Guid ItemId { get; }
+        public Guid AttachmentObjectId { get; }
+        public bool IsDetachOnlyAttachment => AttachmentObjectId != Guid.Empty;
         public string Name { get; }
         public string KindText { get; }
         public string WornDetail { get; }

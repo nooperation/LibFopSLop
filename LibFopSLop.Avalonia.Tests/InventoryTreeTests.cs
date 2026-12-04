@@ -103,6 +103,26 @@ public sealed class InventoryTreeTests
     }
 
     [Fact]
+    public void WornAttachmentMarksTheInventoryItemRow()
+    {
+        var item = CreateItem(Guid.NewGuid(), "Senra Jamie - anthro - fox - tail - red");
+        var node = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            item,
+            InventorySource.Personal,
+            isLink: false,
+            Guid.Empty);
+
+        node.RefreshWornState(
+            new HashSet<Guid> { item.Id },
+            new Dictionary<Guid, string> { [item.Id] = "attached to Tail Base" });
+
+        Assert.True(node.IsWorn);
+        Assert.Contains("attached to Tail Base", node.WornText);
+        Assert.Contains("attached to Tail Base", node.AccessibleName);
+    }
+
+    [Fact]
     public void ItemPermissionTagsReportMissingCopyTransferAndModify()
     {
         var item = new InventoryItem(

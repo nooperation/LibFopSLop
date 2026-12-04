@@ -136,6 +136,13 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         public const int ItemPageSize = 200;
 
+        private sealed record OutfitAttachmentInfo(
+            Guid ObjectId,
+            Guid ItemId,
+            string Name,
+            AttachmentPoint Point,
+            InventoryItem? Item);
+
         private readonly MainViewModel _owner;
         private readonly HashSet<Guid> _wornItemIds = [];
         private readonly Dictionary<Guid, string> _wornDetails = [];
@@ -273,7 +280,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             PreferredType: 47,
         };
 
-        public bool CanReplaceWithSelectedItem => SelectedOutfitEntry is not null
+        public bool CanReplaceWithSelectedItem => SelectedOutfitEntry is { IsDetachOnlyAttachment: false }
             && SelectedNode is { IsItem: true, IsLink: false, IsFolderLink: false, Source: InventorySource.Personal };
 
         private InventoryTreeNodeViewModel? SelectedFolderForCreate => SelectedNode switch
@@ -1779,7 +1786,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_owner.Client is null)
             {
-                ApplyOutfitContents(contents);
+                ApplyOutfitContents(contents, []);
                 return;
             }
 
@@ -1788,10 +1795,117 @@ namespace LibFopSLop.Avalonia.ViewModels
                 InventorySource.Personal,
                 _owner.SessionToken,
                 maximumDetails: 200).ConfigureAwait(true);
-            ApplyOutfitContents(contents with { Links = links });
+            var resolved = contents with { Links = links };
+            var attachments = await ResolveUnlinkedAttachmentsAsync(resolved, _owner.SessionToken).ConfigureAwait(true);
+            ApplyOutfitContents(resolved, attachments);
         }
 
-        private void ApplyOutfitContents(InventoryContents contents)
+        /// <summary>
+        /// The simulator's AvatarAppearance attachment rows carry attachment object UUIDs, while the
+        /// Current Outfit folder does not always contain links for script-attached or legacy objects.
+        /// Correlate those object UUIDs with each object's AttachItemID name-value so the attached
+        /// inventory item and its tree row are marked worn.
+        /// </summary>
+        private async Task<IReadOnlyList<OutfitAttachmentInfo>> ResolveUnlinkedAttachmentsAsync(InventoryContents contents, CancellationToken token)
+        {
+            var client = _owner.Client;
+            if (client is null || client.Appearance.Self is not { } self)
+            {
+                return [];
+            }
+
+            var knownItems = contents.Links.Select(link => link.TargetId)
+                .Concat(contents.Items.Select(item => item.Id))
+                .ToHashSet();
+            var observed = client.Objects.GetObserved()
+                .Where(snapshot => snapshot.AttachmentItemId != Guid.Empty)
+                .GroupBy(snapshot => snapshot.Id)
+                .ToDictionary(group => group.Key, group => group.First());
+            var resolved = new List<OutfitAttachmentInfo>();
+            foreach (var attachment in self.Attachments)
+            {
+                if (observed.TryGetValue(attachment.ObjectId, out var root) == false
+                    || root.AttachmentItemId == Guid.Empty
+                    || knownItems.Add(root.AttachmentItemId) == false)
+                {
+                    continue;
+                }
+
+                var point = root.AttachmentState is { } state
+                    ? AttachmentStateCodec.Decode(state)
+                    : (AttachmentPoint)attachment.AttachmentPoint;
+                var item = FindCachedInventoryItem(root.AttachmentItemId);
+                if (item is null)
+                {
+                    item = await FetchAttachmentItemAsync(client, root.AttachmentItemId, token).ConfigureAwait(true);
+                }
+
+                var name = item?.Name;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    name = root.Properties?.Name ?? root.Text;
+                }
+
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    try
+                    {
+                        var properties = await client.Objects
+                            .GetPropertiesAsync(root.Id, token)
+                            .ConfigureAwait(true);
+                        name = properties.Name;
+                    }
+                    catch (Exception) when (token.IsCancellationRequested == false)
+                    {
+                        // The item name above and the fallback below still identify the attachment.
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    name = "Unnamed attachment";
+                }
+
+                resolved.Add(new OutfitAttachmentInfo(root.Id, root.AttachmentItemId, name, point, item));
+            }
+
+            return resolved;
+        }
+
+        private InventoryItem? FindCachedInventoryItem(Guid itemId)
+        {
+            if (_owner.InventoryCache.TryGetItem(InventorySource.Personal, itemId, out var personal))
+            {
+                return personal;
+            }
+
+            return _owner.InventoryCache.TryGetItem(InventorySource.Library, itemId, out var library) ? library : null;
+        }
+
+        private async Task<InventoryItem?> FetchAttachmentItemAsync(SecondLifeClient client, Guid itemId, CancellationToken token)
+        {
+            foreach (var source in new[] { InventorySource.Personal, InventorySource.Library })
+            {
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                    var details = await client.Inventory
+                        .FetchItemDetailsAsync(itemId, source, timeout.Token)
+                        .ConfigureAwait(true);
+                    _owner.InventoryCache.RememberItem(details.Item, source);
+                    return details.Item;
+                }
+                catch (Exception) when (token.IsCancellationRequested == false)
+                {
+                    // A Current Outfit refresh must still complete when one attachment item cannot be read.
+                }
+            }
+
+            return null;
+        }
+
+        private void ApplyOutfitContents(InventoryContents contents, IReadOnlyList<OutfitAttachmentInfo> unlinkedAttachments)
         {
             CurrentOutfit.Clear();
             SelectedOutfitEntry = null;
@@ -1834,6 +1948,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            foreach (var attachment in unlinkedAttachments)
+            {
+                if (_wornItemIds.Add(attachment.ItemId) == false)
+                {
+                    continue;
+                }
+
+                var kind = attachment.Item is not null
+                    ? InventoryText.AssetKind(attachment.Item.AssetType, attachment.Item.InventoryType)
+                    : "Attachment";
+                var wornDetail = $"attached to {InventoryText.AttachmentPointName(attachment.Point)}";
+                CurrentOutfit.Add(new OutfitEntryViewModel(
+                    attachment.ItemId,
+                    attachment.ItemId,
+                    attachment.Name,
+                    kind,
+                    attachment.Item,
+                    wornDetail,
+                    attachment.ObjectId));
+                _wornDetails[attachment.ItemId] = wornDetail;
+            }
+
             foreach (var root in Roots)
             {
                 root.RefreshWornState(_wornItemIds, _wornDetails);
@@ -1857,15 +1993,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_owner.Client is { } client)
             {
-                if (client.Appearance.Self is { } self)
-                {
-                    var attachment = self.Attachments.FirstOrDefault(candidate => candidate.ItemId == itemId);
-                    if (attachment is not null)
-                    {
-                        return $"attached to {InventoryText.AttachmentPointName((AttachmentPoint)attachment.AttachmentPoint)}";
-                    }
-                }
-
                 var observed = client.Objects.GetObserved()
                     .FirstOrDefault(candidate => candidate.AttachmentItemId == itemId && candidate.AttachmentState is > 0);
                 if (observed?.AttachmentState is { } state)
@@ -2066,6 +2193,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private static async Task WaitForAttachmentRemovalAsync(SecondLifeClient client, Guid objectId, CancellationToken token)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            while (client.Appearance.Self is { } self
+                && self.Attachments.Any(attachment => attachment.ObjectId == objectId))
+            {
+                try
+                {
+                    await Task.Delay(100, timeout.Token).ConfigureAwait(true);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+
         private async Task TakeOffOutfitAsync()
         {
             if (_owner.Client is not { } client || SelectedOutfitEntry is not { } entry)
@@ -2075,6 +2220,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                if (entry.AttachmentObjectId != Guid.Empty)
+                {
+                    await client.Objects
+                        .DetachAttachmentsAsync([entry.AttachmentObjectId], _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    await WaitForAttachmentRemovalAsync(client, entry.AttachmentObjectId, _owner.SessionToken).ConfigureAwait(true);
+                    await RefreshOutfitAsync().ConfigureAwait(true);
+                    Status = $"Detached {entry.Name}.";
+                    _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                    return;
+                }
+
                 var result = await client.Appearance.RemoveItemAsync(entry.LinkId, _owner.SessionToken).ConfigureAwait(true);
                 await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
                 Status = $"Took off {entry.Name}.";
@@ -2089,7 +2246,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private async Task ReplaceOutfitAsync()
         {
             if (_owner.Client is not { } client
-                || SelectedOutfitEntry is not { } entry
+                || SelectedOutfitEntry is not { IsDetachOnlyAttachment: false } entry
                 || SelectedNode is not { IsItem: true, IsLink: false } item)
             {
                 return;

@@ -2508,31 +2508,6 @@ try {
     Write-Output ("GUI_INVENTORY_COUNTS_OK " + $inventoryCount)
     Write-Output 'GUI_INVENTORY_OK'
 
-    # Current Outfit has a name filter and a type filter like the inventory tree.
-    $outfitTab = Wait-UiaByName $inventoryRoot 'Current outfit' 10
-    if ($null -eq $outfitTab) { throw "The Current outfit tab was not found." }
-    $outfitTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Start-Sleep -Milliseconds 500
-    $outfitFilter = Find-UiaEditByName $inventoryRoot 'Filter worn items'
-    if ($null -eq $outfitFilter) { throw "The Current Outfit name filter was not found." }
-    if ($null -eq (Wait-UiaByName $inventoryRoot 'Current outfit type filter' 10)) {
-        throw "The Current Outfit type filter was not found."
-    }
-    if ($null -eq (Wait-UiaByName $inventoryRoot 'Worn items' 10)) {
-        throw "The Current Outfit worn-items list was not found."
-    }
-    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('zzz-no-such-worn-item')
-    Start-Sleep -Milliseconds 500
-    if ($outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'zzz-no-such-worn-item') {
-        throw "The Current Outfit filter did not accept input."
-    }
-    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
-    $inventoryTab = Wait-UiaByName $inventoryRoot 'Inventory tree' 10
-    if ($null -ne $inventoryTab) {
-        $inventoryTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    }
-    Write-Output 'GUI_OUTFIT_FILTER_OK'
-
     # Expand first-level folders until item rows are realized. Item rows should expose permission
     # tags, and every item's context menu has Copy UUID.
     $taggedItem = $null
@@ -2670,6 +2645,53 @@ try {
     Write-Output 'GUI_ITEM_PROPERTIES_OK'
     Save-Screenshot $propertiesWindow ('fopslop-live-properties-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $propertiesWindow
+
+    # Current Outfit has a name filter and a type filter like the inventory tree.
+    $outfitTab = Wait-UiaByName $inventoryRoot 'Current outfit' 10
+    if ($null -eq $outfitTab) { throw "The Current outfit tab was not found." }
+    $outfitTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 500
+    $outfitFilter = Find-UiaEditByName $inventoryRoot 'Filter worn items'
+    if ($null -eq $outfitFilter) { throw "The Current Outfit name filter was not found." }
+    if ($null -eq (Wait-UiaByName $inventoryRoot 'Current outfit type filter' 10)) {
+        throw "The Current Outfit type filter was not found."
+    }
+    $wornItems = Wait-UiaByName $inventoryRoot 'Worn items' 10
+    if ($null -eq $wornItems) { throw "The Current Outfit worn-items list was not found." }
+    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('zzz-no-such-worn-item')
+    Start-Sleep -Milliseconds 500
+    if ($outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'zzz-no-such-worn-item') {
+        throw "The Current Outfit filter did not accept input."
+    }
+    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fox - tail')
+    $wornItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    $tailEntry = $null
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline -and $null -eq $tailEntry) {
+        foreach ($wornItem in $wornItems.FindAll([System.Windows.Automation.TreeScope]::Children, $wornItemCondition)) {
+            if ($wornItem.Current.Name -like '*anthro - fox - tail*') {
+                $tailEntry = $wornItem
+                break
+            }
+        }
+        if ($null -eq $tailEntry) { Start-Sleep -Milliseconds 500 }
+    }
+    if ($null -eq $tailEntry) {
+        throw "The attached fox tail was not shown in Current Outfit."
+    }
+    if ($tailEntry.Current.Name -notlike '*attached to*') {
+        throw "The attached fox tail did not report its attachment point: $($tailEntry.Current.Name)"
+    }
+    Write-Output ("GUI_OUTFIT_ATTACHMENT_OK " + $tailEntry.Current.Name)
+    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $inventoryTab = Wait-UiaByName $inventoryRoot 'Inventory tree' 10
+    if ($null -ne $inventoryTab) {
+        $inventoryTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    Start-Sleep -Milliseconds 500
+    Write-Output 'GUI_OUTFIT_FILTER_OK'
 
     Save-Screenshot $inventory ('fopslop-live-inventory-' + $AccountIndex + '.png') | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
     Close-NativeWindow $inventory

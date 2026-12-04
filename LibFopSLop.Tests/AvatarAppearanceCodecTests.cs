@@ -20,7 +20,7 @@ namespace LibFopSLop.Tests
             Assert.Equal(0x0000_002Au, appearance.Flags);
             Assert.Equal(new Vector3(0, 0, 0.75f), appearance.HoverHeight);
             var attachment = Assert.Single(appearance.Attachments);
-            Assert.Equal(s_attachment, attachment.ItemId);
+            Assert.Equal(s_attachment, attachment.ObjectId);
             Assert.Equal(5, attachment.AttachmentPoint);
         }
 

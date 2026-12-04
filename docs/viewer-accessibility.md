@@ -272,8 +272,11 @@ text.
 
 The Current Outfit tab lists every worn item and its kind, with a small kind glyph before the name to
 keep the list compact. Each row also says how the item is worn: the attachment point for an
-attachment, the clothing layer for a wearable, or that a gesture is active. An attachment whose
-point has not been reported says so instead of inventing one. A name filter and a type dropdown
+attachment, the clothing layer for a wearable, or that a gesture is active. Attachments reported by
+the simulator's AvatarAppearance are included even when the Current Outfit folder has no link for
+them; the viewer correlates the attachment object with its observed AttachItemID and marks the
+matching inventory row worn. An attachment whose point has not been reported says so instead of
+inventing one. A name filter and a type dropdown
 (attachments, clothing, body parts, gestures, or other) narrow the worn list without affecting the
 outfit itself; the filter status reports how many of the worn items are showing. Select a worn item
 to take it off, replace it with an item selected in the Inventory tab, or deactivate a gesture.
@@ -403,8 +406,10 @@ present. The movement panel no longer duplicates the Objects and Attachments sho
 exposes hold-down Up and Down controls beside the planar pad. The full smoke dragged the local
 nearby map and confirmed its centre changed, then used the Center control to restore the avatar
 centre. The Current Outfit tab exposes the name filter and outfit type
-dropdown, and the full smoke typed and cleared a filter value. Group Info exposes the founder link
-next to the owner link. The world
+dropdown, and the full smoke typed and cleared a filter value. It also found the attached
+“Senra Jamie - anthro - fox - tail - red” even though the Current Outfit folder had no link for it,
+with the resolved attachment point shown as “attached to spine”. Group Info exposes the founder
+link next to the owner link. The world
 map now fills a maximized window: the focused `-OnlyMap` check measured the drawable surface grow
 when maximized, matched 2 labels to the 2 visible regions at zoom 1 and 86 labels to 86 regions at
 zoom 3, then reached zoom 8 of 8. At full zoom-out the details section reported the central

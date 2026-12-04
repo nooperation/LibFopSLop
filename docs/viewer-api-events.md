@@ -217,7 +217,7 @@ Other group operations are request/response tasks on `GroupsClient` (no dedicate
 
 ## 9. Appearance, outfit, animation, movement and seating
 
-- **`SelfAppearanceReceivedEvent(SelfAppearance Appearance)`** — accepted **self** `AvatarAppearance`: `AppearanceVersion`, `CofVersion`, `Flags`, `HoverHeight?`, `Attachments` (`AvatarAttachment(Guid ItemId, byte AttachmentPoint)`).
+- **`SelfAppearanceReceivedEvent(SelfAppearance Appearance)`** — accepted **self** `AvatarAppearance`: `AppearanceVersion`, `CofVersion`, `Flags`, `HoverHeight?`, `Attachments` (`AvatarAttachment(Guid ObjectId, byte AttachmentPoint)`). `ObjectId` is the attachment object UUID; correlate it with the object's `AttachItemID` name-value for the inventory item. `ItemId` is a historical alias.
 - **`AvatarAppearanceReceivedEvent(Guid AvatarId, SimSelfAppearance Appearance)`** — a **non-self** avatar's appearance (texture list, visual params, hover height, attachments). Uses the protocol-level `SimSelfAppearance`, not `SelfAppearance`.
 - **`WearNewClothingArrivedEvent(IReadOnlyList<Guid> ItemIds)`** — wearable rows arrived while the caller requested the viewer's wear-new-clothing behavior.
 - **`OutfitInitializationEvent(OutfitInitializationStage Stage, int? CofVersion = null, GridErrorCode? ErrorCode = null, string? Message = null)`** — progress/failure of the self-outfit initialization and bake sequence.
@@ -674,7 +674,11 @@ public sealed record ObjectTextureTransformOverride(IReadOnlyList<double> Offset
 
 ```csharp
 // LibFopSLop.Client
-public sealed record AvatarAttachment(Guid ItemId, byte AttachmentPoint);
+public sealed record AvatarAttachment(Guid ObjectId, byte AttachmentPoint)
+{
+    // Historical alias; the appearance id is the attachment object, not an inventory item.
+    public Guid ItemId => ObjectId;
+}
 public sealed record SelfAppearance(int AppearanceVersion, int CofVersion, uint Flags,
     Vector3? HoverHeight, IReadOnlyList<AvatarAttachment> Attachments);
 public sealed record AvatarAnimationSignal(Guid Id, int Sequence, Guid? SourceObjectId);

@@ -31,6 +31,11 @@ No open UI work items.
   rights change settles.
 - Current Outfit has a name filter and an outfit type filter (attachments, clothing, body parts,
   gestures, other). The full GUI smoke opens the tab and exercises both controls.
+- Current Outfit also includes self attachments that are present in AvatarAppearance but missing
+  from the Current Outfit folder links, by correlating each attachment object with its observed
+  AttachItemID. Those inventory items are marked worn in the tree. The live smoke verifies the
+  attached “Senra Jamie - anthro - fox - tail - red” appears in Current Outfit with its attachment
+  point. Detach-only entries take off through ObjectDetach.
 - The world map hides region names and resident dots beyond zoom level 3, keeps the statistics in
   a collapsed Map details section, draws a red target circle on a single click, and loads infohub,
   land-for-sale, general/moderate/adult event icons with layer checkboxes. `-OnlyMap` verified the
@@ -80,6 +85,10 @@ No open UI work items.
       16 land-for-sale rows, 7 general events, and 7 moderate events; the adult land and adult
       event layer requests timed out. The viewer keeps those filters available and shows adult
       icons when the grid answers.
+- [ ] Run the live `outfit-links` feature on each release. On 2026-12-03 the Current Outfit folder
+      had 27 links and the simulator reported 4-5 self attachments with none of their object ids in
+      the folder; correlating AttachItemID resolved the attached “Senra Jamie - anthro - fox -
+      tail - red” item.
 - [ ] Run the focused `-OnlyMap`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
       `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-03 the map
       filled a maximized window, matched labels to 110 visible regions at zoom 3, and reached

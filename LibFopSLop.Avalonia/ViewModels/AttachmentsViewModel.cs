@@ -770,7 +770,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (root.AttachmentItemId != Guid.Empty
                 && client.Appearance.Self is { } selfAppearance
-                && selfAppearance.Attachments.Any(attachment => attachment.ItemId == root.AttachmentItemId))
+                && selfAppearance.Attachments.Any(attachment => attachment.ObjectId == root.Id))
             {
                 return _owner.SelfId;
             }
