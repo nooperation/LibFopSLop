@@ -18,6 +18,7 @@
       <Grid ColumnDefinitions="*,Auto,Auto">
         <TextBox Text="{Binding SearchText, Mode=TwoWay}"
                  PlaceholderText="Region name"
+                 KeyDown="OnSearchKeyDown"
                  AutomationProperties.Name="Region name to find" />
         <Button Grid.Column="1" Content="Find" Command="{Binding FindCommand}" Margin="8,0,0,0" MinWidth="80" />
         <Button Grid.Column="2" Content="Refresh nearby" Command="{Binding RefreshCommand}" Margin="8,0,0,0" />

@@ -345,7 +345,15 @@ namespace LibFopSLop.Client
                     controls |= Fly;
                 }
 
-                var forward = new Vector3(MathF.Cos(_yaw) * MathF.Cos(_pitch), MathF.Sin(_yaw) * MathF.Cos(_pitch), MathF.Sin(_pitch));
+                // Flight follows the horizontal heading. The simulator applies the camera pitch to
+                // AT_POS/AT_NEG while flying, which makes forward/back move mostly vertically when
+                // the last look direction was pitched up or down. Up/Down are the flight altitude
+                // controls in this viewer, so keep the flight movement axes level.
+                var movementPitch = _flying == true ? 0f : _pitch;
+                var forward = new Vector3(
+                    MathF.Cos(_yaw) * MathF.Cos(movementPitch),
+                    MathF.Sin(_yaw) * MathF.Cos(movementPitch),
+                    MathF.Sin(movementPitch));
                 var now = session.Now;
                 if (_flying == false && (_heldControls & MovementControls.Up) != 0)
                 {

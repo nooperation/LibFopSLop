@@ -65,6 +65,32 @@ namespace LibFopSLop.Client
             return _groupChats.GetValueOrDefault(group);
         }
 
+        /// <summary>Sends a group-chat session leave and removes the local session state.</summary>
+        public async Task LeaveGroupChatAsync(Guid group, CancellationToken token)
+        {
+            var session = GetGroupChatSessionId(group);
+            if (session == Guid.Empty)
+            {
+                return;
+            }
+
+            try
+            {
+                await QueueGroupInstantAsync(
+                    session,
+                    session,
+                    InstantDialog.SessionLeave,
+                    _accountName,
+                    string.Empty,
+                    token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _groupChats.TryRemove(group, out _);
+                ClearChatSessionParticipants(session);
+            }
+        }
+
         public async Task LeaveGroupAsync(Guid group, CancellationToken token)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(GetRegionContext().Token, token);

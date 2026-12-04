@@ -124,6 +124,9 @@ available in the transcripts.
 - Slash commands are text commands. Type `/help` for the list, or see the README.
 - A new IM does not steal focus. Its chat row includes the unread count, and Ctrl+U jumps to the next
   unread conversation.
+- Right-click a conversation row, or focus it and press Shift+F10, to **Leave group chat**,
+  **Leave conference**, or **Close chat**. Leaving sends the matching session leave and removes the
+  tab; Nearby chat has no close action.
 
 ## Local map and world map
 
@@ -134,7 +137,8 @@ information accessibly. The local map uses the same dot labels as the world map,
 avatar's name when it fits.
 
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
-layer filters, and teleport coordinates. Maximizing the window enlarges the drawable map surface;
+layer filters, and teleport coordinates. Type a region name and press Enter, or activate **Find**,
+to centre the map on that region. Maximizing the window enlarges the drawable map surface;
 the fixed-height map area is gone. The former **Map details** expander is removed; a compact status
 line shows the current load state, and its accessible help text carries the loaded-region, label,
 dot, viewport, and marker counts for screen-reader users. The region list is the complete accessible
@@ -352,8 +356,10 @@ replace, and attach refreshes the outfit and the worn indicators.
 
 The right panel lists people currently observed in the region, sorted by the order the scene
 reported them, with distance in metres. Each row's circular avatar shows the resident's profile
-picture when one is available and falls back to the coloured initial. The filter shows a live
-"showing X of Y" status and a Clear filter button while it is active. Rows have no Chat or Profile
+picture when one is available and falls back to the coloured initial. Seated residents use their
+seat object's world position instead of the parent-relative 0,0 position, so their row and map dot
+stay at the seat. The filter shows a live "showing X of Y" status and a Clear filter button while
+it is active. Rows have no Chat or Profile
 buttons; right-click a row, or focus it and press Shift+F10, for the same resident actions as the
 chat transcript:
 
@@ -364,7 +370,7 @@ The movement pad below the nearby list is intentionally compact: one two-row arr
 hold-to-move Up and Down in its right column, then a single row with Jump, Fly, Run, and a combined
 Sit/Stand button. Fly and Run are toggles; the combined button changes label and accessible name
 with seated state. Movement mode and hold status are announced as events rather than shown as
-persistent text.
+persistent text. While flying, forward and backward use level flight axes; use Up/Down for altitude.
 
 Nearby objects open in a dedicated **Nearby objects** window (View → Nearby objects). It lists one
 compact row per root object with its name, distance, owner link, and a Touch button when touchable.

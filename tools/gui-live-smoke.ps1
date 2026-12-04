@@ -618,6 +618,54 @@ try {
         Close-NativeWindow $groupInfoWindow
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-group-chat.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+
+        $root = Get-UiaRoot $viewer
+        $conversations = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Conversations'
+        if ($null -eq $conversations) { throw "The conversation list was not found for the leave check." }
+        $conversationItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $groupRow = $null
+        foreach ($candidate in $conversations.FindAll([System.Windows.Automation.TreeScope]::Children, $conversationItemCondition)) {
+            if ($candidate.Current.Name.StartsWith($sent.groupName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $groupRow = $candidate
+                break
+            }
+        }
+        if ($null -eq $groupRow) { throw "The group chat conversation row was not found for the leave check." }
+        $groupRow.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        try { $groupRow.SetFocus() } catch { }
+        [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $leaveItem = $null
+        $deadline = (Get-Date).AddSeconds(8)
+        while ((Get-Date) -lt $deadline -and $null -eq $leaveItem) {
+            $leaveCondition = New-Object System.Windows.Automation.AndCondition(
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::MenuItem)),
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty,
+                    'Leave group chat')))
+            $leaveItem = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $leaveCondition)
+            if ($null -eq $leaveItem) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $leaveItem) { throw "The group chat Leave menu item did not open." }
+        $leaveItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        $conversations = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Conversations'
+        $stillOpen = $false
+        foreach ($candidate in $conversations.FindAll([System.Windows.Automation.TreeScope]::Children, $conversationItemCondition)) {
+            if ($candidate.Current.Name.StartsWith($sent.groupName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $stillOpen = $true
+                break
+            }
+        }
+        if ($stillOpen) { throw "The group chat conversation stayed open after Leave group chat." }
+        Write-Output 'GUI_GROUP_CHAT_LEAVE_OK'
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }
@@ -1481,7 +1529,10 @@ try {
         Start-Sleep -Milliseconds 300
         $mapFind = Find-UiaByTypeAndName $mapRoot ([System.Windows.Automation.ControlType]::Button) 'Find'
         if ($null -eq $mapFind) { throw "The map Find button was not found." }
-        $mapFind.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        [GuiSmokeNative]::SetForegroundWindow($map) | Out-Null
+        try { $mapSearch.SetFocus() } catch { }
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
         $ahernFound = $false
         $deadline = (Get-Date).AddSeconds(20)
         while ((Get-Date) -lt $deadline) {

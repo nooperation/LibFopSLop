@@ -345,6 +345,13 @@ namespace LibFopSLop.Client
             return _client.Chat.QueueChat(text, NearbyChatKind.Normal, groupId, true, cancellationToken);
         }
 
+        /// <summary>Leaves the open group-chat session and clears its local participant state.</summary>
+        public Task LeaveChatAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return GetConnectedSession().LeaveGroupChatAsync(groupId, cancellationToken);
+        }
+
         public Task<IReadOnlyList<GroupMember>> GetMembersAsync(Guid groupId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);

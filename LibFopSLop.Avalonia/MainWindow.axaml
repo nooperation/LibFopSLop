@@ -212,8 +212,10 @@
             <ListBox ItemsSource="{Binding Conversations}"
                      SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
                      Classes="roster"
+                     x:Name="ConversationList"
+                     ContextRequested="OnConversationContextRequested"
                      AutomationProperties.Name="Conversations"
-                     AutomationProperties.HelpText="Select the chat or instant message conversation to show in the main window.">
+                     AutomationProperties.HelpText="Select the chat or instant message conversation to show in the main window. Right-click a conversation to close or leave it.">
               <ListBox.Styles>
                 <Style Selector="ListBoxItem">
                   <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleTabName}" />

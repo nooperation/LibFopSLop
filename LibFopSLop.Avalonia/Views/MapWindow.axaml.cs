@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.ViewModels;
@@ -37,6 +38,20 @@ namespace LibFopSLop.Avalonia.Views
         public Task FocusLandmarkAsync(LandmarkTarget target)
         {
             return _viewModel?.FocusLandmarkAsync(target) ?? Task.CompletedTask;
+        }
+
+        private void OnSearchKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter || _viewModel is null)
+            {
+                return;
+            }
+
+            if (_viewModel.FindCommand.CanExecute(null) == true)
+            {
+                _viewModel.FindCommand.Execute(null);
+                e.Handled = true;
+            }
         }
 
         private void OnRegionClicked(object? sender, LibFopSLop.Avalonia.Models.MapRegionClickedEventArgs e)

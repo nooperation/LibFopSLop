@@ -261,6 +261,7 @@ Source: `LibFopSLop.Client/GroupsClient.cs`
 | `public Task StartChatAsync(Guid groupId, CancellationToken cancellationToken = default)` | Starts group chat session. |
 | `public Guid? GetChatSessionId(Guid groupId)` | Session id for an open group chat, or `null` when no session is open. A group-chat session invitation uses the group id as its conference/session id. |
 | `public Task SendChatAsync(Guid groupId, string text, CancellationToken cancellationToken = default)` | Sends to an open group chat; throws `GroupException("GroupChatNotOpen")` otherwise. |
+| `public Task LeaveChatAsync(Guid groupId, CancellationToken cancellationToken = default)` | Sends a group-chat session leave and clears its local participant state. |
 
 ## Members, roles, bans, money
 

@@ -69,6 +69,18 @@ No open UI work items.
   resident profile picture in its row when available, with a coloured initial fallback.
 - Members & Roles now shows only the selected member's name above the role panels, without title
   or last-login detail.
+- The Chats list has a context menu: **Leave group chat** sends a group-chat session leave and
+  closes the tab, **Leave conference** leaves the conference and closes it, and **Close chat**
+  closes a direct-message tab. Nearby chat has no close menu. The focused `-OnlyGroupChat` check
+  invoked Leave group chat and verified the conversation disappeared.
+- Pressing Enter in the world map's region-name field now starts Find. The focused `-OnlyMap`
+  check uses Enter to find Ahern (grid 997,1002) and shows the four infohubs around the corner.
+- Forward and backward movement while flying now use level flight axes instead of the last look
+  pitch, which could make AT_POS/AT_NEG move mostly vertically. The live `flight-movement` probe
+  at Ahern flies forward and backward and reports nonzero distances.
+- Seated avatars are projected from their seat object's world transform (including nested linkset
+  parents) instead of using the parent-relative 0,0 position, so the nearby list and map keep them
+  at their actual location.
 - Image preview windows read the uploader and upload time embedded in the JPEG2000 COM marker and
   show "Uploaded by <name> on <date>". The uploader name is a blue profile link with the standard
   resident context menu. The raw asset UUID line and "Profile picture of …" description are gone.
@@ -194,8 +206,11 @@ No open UI work items.
       viewer keeps those filters available and shows adult icons when the grid answers.
 - [ ] Run the live `group-chat` feature and the focused `-OnlyGroupChat` GUI check on each release.
       On 2026-12-04 the invitation used the group id as its session id, the 6 returned history rows
-      contained the new message, 3 participants were reported, and the GUI opened the Bad Coders
-      header with the invitation's first line and the participant list.
+      contained the new message, 3 participants were reported, the GUI opened the Bad Coders
+      header with the invitation's first line and the participant list, and Leave group chat closed
+      the tab.
+- [ ] Run the live `flight-movement` feature on each release. On 2026-12-04 it teleported to Ahern,
+      flew upward, and measured nonzero forward and backward movement with level flight axes.
 - [ ] Run the full GUI smoke on each release. On 2026-12-04 it verified the fox tail in Current
       Outfit at Tail Tip, the compact movement pad, nearby profile pictures, transcript history,
       sender menu, group member sorting, mini-map remote-dot fetching for a panned centre, map
@@ -221,9 +236,9 @@ No open UI work items.
       `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-04 the map
       filled a maximized window, matched labels to 110 visible regions at zoom 3, reached zoom 8
       with the 1,024-region load cap, hidden region names/resident dots, 4 fallback infohub, 16
-      land-for-sale, and 8 event markers, working layer filters, and a red click target; the Ahern
-      search then centred grid 997,1002 and showed the four infohubs around the shared corner;
-      Group Info showed all members, role/ability checkboxes, and a founder profile link; notices
-      auto-loaded and did not open an offer until Receive attachment was chosen; script and offer
-      text was selectable rather than editable; About Land exposed the owner link, permission-gated
-      media/sound/options sections, and all nine tabs.
+      land-for-sale, and 8 event markers, working layer filters, and a red click target; pressing
+      Enter in the region search centred grid 997,1002 and showed the four infohubs around the
+      shared corner; Group Info showed all members, role/ability checkboxes, and a founder profile
+      link; notices auto-loaded and did not open an offer until Receive attachment was chosen;
+      script and offer text was selectable rather than editable; About Land exposed the owner link,
+      permission-gated media/sound/options sections, and all nine tabs.

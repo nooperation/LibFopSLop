@@ -124,6 +124,84 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public event EventHandler<ConversationViewModel>? ScrollToLatest;
 
+        /// <summary>
+        /// Leaves a group chat or conference and closes its conversation tab. Direct messages
+        /// simply close their tab; Nearby chat cannot be closed.
+        /// </summary>
+        public async Task LeaveConversationAsync(ConversationViewModel conversation)
+        {
+            if (conversation.Kind == ConversationKind.Nearby)
+            {
+                return;
+            }
+
+            var client = _session.Client;
+            try
+            {
+                if (client is not null)
+                {
+                    if (conversation.Kind == ConversationKind.Group)
+                    {
+                        await client.Groups
+                            .LeaveChatAsync(conversation.TargetId, _sessionLifetime.Token)
+                            .ConfigureAwait(true);
+                    }
+                    else if (conversation.Kind == ConversationKind.Conference)
+                    {
+                        await client.Chat
+                            .LeaveConferenceAsync(conversation.TargetId, _sessionLifetime.Token)
+                            .ConfigureAwait(true);
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                // A conference that already ended on the server has no session left to leave;
+                // close its tab instead of blocking the action.
+                if (exception is not ConferenceException { Code: "ConferenceNotJoined" })
+                {
+                    AddSystemMessage(
+                        $"Could not leave {conversation.Title}: {ErrorText.Describe(exception)}",
+                        ChatMessageKind.Error);
+                    return;
+                }
+            }
+
+            if (conversation.Kind == ConversationKind.Group)
+            {
+                foreach (var pair in _groupChatSessionIds
+                    .Where(pair => pair.Value == conversation.TargetId)
+                    .Select(pair => pair.Key)
+                    .ToArray())
+                {
+                    _groupChatSessionIds.Remove(pair);
+                }
+            }
+            else if (conversation.Kind == ConversationKind.Conference)
+            {
+                _conferenceTitles.Remove(conversation.TargetId);
+            }
+
+            var label = conversation.Kind switch
+            {
+                ConversationKind.Group => "Group chat",
+                ConversationKind.Conference => "Conference",
+                _ => "Chat",
+            };
+            if (Conversations.Remove(conversation) == true)
+            {
+                conversation.PropertyChanged -= OnConversationPropertyChanged;
+                if (ReferenceEquals(SelectedConversation, conversation))
+                {
+                    SelectedConversation = _nearbyConversation;
+                }
+
+                OnPropertyChanged(nameof(HasUnreadConversations));
+                OnPropertyChanged(nameof(UnreadSummary));
+                Announcer.Announce($"{label} closed.", AnnouncementPriority.Polite);
+            }
+        }
+
         public string DisplayNameFor(Guid agentId, string fallback)
         {
             if (agentId == _selfId && SelfName.Length > 0)

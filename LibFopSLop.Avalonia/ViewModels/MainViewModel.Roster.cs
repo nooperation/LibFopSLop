@@ -562,8 +562,24 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (changed.Entity.Position is not null)
             {
-                var isNew = _avatarPositions.ContainsKey(changed.Entity.Id) == false;
-                _avatarPositions[changed.Entity.Id] = changed.Entity;
+                var entity = changed.Entity;
+                if (entity.ParentLocalId != 0)
+                {
+                    if (_session.Client is { } client
+                        && ScenePositionResolver.ResolveSeatedAvatarPosition(entity, client.Objects.GetObserved()) is { } seatedPosition)
+                    {
+                        entity = entity with { Position = seatedPosition };
+                    }
+                    else if (_avatarPositions.TryGetValue(entity.Id, out var previous)
+                        && previous.Position is { } previousPosition)
+                    {
+                        // Keep the last standing position when the seat cannot be resolved.
+                        entity = entity with { Position = previousPosition };
+                    }
+                }
+
+                var isNew = _avatarPositions.ContainsKey(entity.Id) == false;
+                _avatarPositions[entity.Id] = entity;
                 if (isNew && _avatarPresenceInitialized == true && _settings.AnnounceRegionPresence == true)
                 {
                     _ = AnnouncePresenceAsync(changed.Entity.Id, entering: true);

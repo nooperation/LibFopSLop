@@ -507,6 +507,31 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnConversationContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not ListBox list
+            || e.Source is not Visual source
+            || source.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is not ConversationViewModel conversation
+            || _viewModel is null
+            || conversation.Kind == ConversationKind.Nearby)
+        {
+            return;
+        }
+
+        var label = conversation.Kind switch
+        {
+            ConversationKind.Group => "Leave group chat",
+            ConversationKind.Conference => "Leave conference",
+            _ => "Close chat",
+        };
+        var menu = new ContextMenu();
+        menu.Items.Add(CreateMenuItem(
+            label,
+            () => RunInBackground(() => _viewModel.LeaveConversationAsync(conversation))));
+        menu.Open(list);
+        e.Handled = true;
+    }
+
     private void OnChatGroupInfoClick(object? sender, RoutedEventArgs e)
     {
         if (_viewModel?.SelectedConversation is { Kind: ConversationKind.Group } conversation)
