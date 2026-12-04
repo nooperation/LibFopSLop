@@ -98,6 +98,13 @@
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
   </Style>
+  <Style Selector="ListBox.condensed ListBoxItem">
+    <Setter Property="Padding" Value="5,1" />
+    <Setter Property="MinHeight" Value="20" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+  </Style>
   <Style Selector="TextBlock.chatText">
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>

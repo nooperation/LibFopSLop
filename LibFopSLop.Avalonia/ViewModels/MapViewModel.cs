@@ -33,8 +33,9 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>Region map browsing and teleporting.</summary>
     public sealed class MapViewModel : ObservableObject
     {
-        private const int MaximumVisibleRegions = 4096;
-        private const int MaximumDotRequestRegions = 512;
+        private const int MaximumVisibleRegions = 1024;
+        private const int MaximumDotRequestRegions = 256;
+        private const int AgentDotBatchSize = 64;
         private const int MapGridMaximum = 2047;
         private static readonly TimeSpan AgentDotLifetime = TimeSpan.FromSeconds(60);
 
@@ -65,6 +66,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _loadingRegions;
         private bool _regionReloadPending;
         private bool _suppressRegionReload;
+        private bool _agentDotLimitHit;
         private CancellationTokenSource? _agentLocationCancellation;
 
         public MapViewModel(MainViewModel owner)
@@ -153,7 +155,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string ZoomText => $"Zoom {ZoomLevel} of {MapTileMath.MaximumZoom}";
 
         public string MapSummary => $"{SelectedSummary} {ZoomText}. {MapDots.Count} dots, including {_agentLocationDots.Count} anonymous resident dots. Drag to pan or use the arrow buttons; use the mouse wheel or plus and minus to zoom.";
-        public string MapDotSummary => $"{_agentLocationDots.Count} anonymous resident dots in the loaded regions.";
+        public string MapDotSummary => _agentDotLimitHit
+            ? $"{_agentLocationDots.Count} anonymous resident dots in the nearest {MaximumDotRequestRegions} visible regions. Zoom in for more."
+            : $"{_agentLocationDots.Count} anonymous resident dots in the loaded regions.";
         public string MapLabelSummary => $"{MapLabels.Count} region names in the current map view.";
         public string ViewportText => $"Map surface {Math.Round(_viewportWidth)} by {Math.Round(_viewportHeight)} pixels.";
 
@@ -680,6 +684,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// Requests anonymous resident dots only for visible regions that have no fresh cache entry.
+        /// At far zoom levels the nearest regions are fetched in small batches; the rest are skipped
+        /// and the summary explains the limit instead of flooding the grid with requests.
         /// </summary>
         private async Task RefreshAgentLocationsAsync(IReadOnlyList<MapRegion> regions, CancellationToken token)
         {
@@ -689,11 +695,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var visible = regions
+            var allVisible = regions
                 .Where(region => region.Exists)
                 .OrderBy(region => Math.Abs(region.X - CenterRegionX) + Math.Abs(region.Y - CenterRegionY))
-                .Take(MaximumDotRequestRegions)
                 .ToArray();
+            var limitHit = allVisible.Length > MaximumDotRequestRegions;
+            if (_agentDotLimitHit != limitHit)
+            {
+                _agentDotLimitHit = limitHit;
+                OnPropertyChanged(nameof(MapDotSummary));
+            }
+
+            var visible = allVisible.Take(MaximumDotRequestRegions).ToArray();
             var now = DateTimeOffset.UtcNow;
             var missing = visible
                 .Where(region => _agentDotCache.TryGetValue(region.RegionHandle, out var cached) == false || cached.ExpiresAt <= now)
@@ -709,21 +722,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             _agentLocationCancellation?.Cancel();
             var source = CancellationTokenSource.CreateLinkedTokenSource(token);
             _agentLocationCancellation = source;
-            IReadOnlyList<MapItem> items;
             try
             {
-                items = await client.Map
-                    .GetAgentLocationsAsync(missing, TimeSpan.FromSeconds(8), source.Token)
-                    .ConfigureAwait(true);
+                foreach (var batch in missing.Chunk(AgentDotBatchSize))
+                {
+                    var items = await client.Map
+                        .GetAgentLocationsAsync(batch, TimeSpan.FromSeconds(4), source.Token)
+                        .ConfigureAwait(true);
+                    if (token.IsCancellationRequested || version != Volatile.Read(ref _agentLocationLoadVersion))
+                    {
+                        return;
+                    }
+
+                    ApplyAgentLocations(visible, batch, items);
+                    RebuildAgentLocationDots(regions);
+                }
             }
             catch (OperationCanceledException)
             {
-                return;
             }
             catch (Exception)
             {
                 // Agent locations are an optional overlay; other map data still loads without them.
-                return;
             }
             finally
             {
@@ -734,12 +754,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 source.Dispose();
             }
+        }
 
-            if (token.IsCancellationRequested || version != Volatile.Read(ref _agentLocationLoadVersion))
-            {
-                return;
-            }
-
+        private void ApplyAgentLocations(
+            IReadOnlyList<MapRegion> visible,
+            IReadOnlyList<ulong> batch,
+            IReadOnlyList<MapItem> items)
+        {
             var nearby = _owner.MapDots;
             var dotsByRegion = new Dictionary<(uint X, uint Y), List<MapDot>>();
             foreach (var item in items)
@@ -763,8 +784,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 list.Add(new MapDot(x, y, string.Empty));
             }
 
-            var expires = now + AgentDotLifetime;
-            var requested = missing.ToHashSet();
+            var expires = DateTimeOffset.UtcNow + AgentDotLifetime;
+            var requested = batch.ToHashSet();
             foreach (var region in visible)
             {
                 if (requested.Contains(region.RegionHandle) == false)
@@ -777,8 +798,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                     expires,
                     dotsByRegion.GetValueOrDefault(key) ?? []);
             }
-
-            RebuildAgentLocationDots(regions);
         }
 
         private async Task FindRegionAsync()

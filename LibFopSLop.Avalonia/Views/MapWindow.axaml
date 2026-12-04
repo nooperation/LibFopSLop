@@ -49,6 +49,7 @@
                  AutomationProperties.Name="{Binding ViewportText}" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
+                 AutomationProperties.AutomationId="MapError"
                  AutomationProperties.LiveSetting="Assertive" />
     </StackPanel>
 

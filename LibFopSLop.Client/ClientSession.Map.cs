@@ -49,6 +49,8 @@ namespace LibFopSLop.Client
                             MessageId.MapBlockRequest,
                             SimMessages.MapBlockRequest(login.Agent, login.Session, MapLayerFlag, area.MinX, area.MinY, area.MaxX, area.MaxY),
                             stop.Token).ConfigureAwait(false);
+                        // Keep large zoomed-out views from bursting the simulator's map queue.
+                        await Task.Delay(TimeSpan.FromMilliseconds(20), stop.Token).ConfigureAwait(false);
                     }
 
                     var collected = new Dictionary<ulong, MapRegion>();

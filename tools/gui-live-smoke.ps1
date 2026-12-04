@@ -496,8 +496,24 @@ try {
         $dialogWindow = Wait-WindowTitle $viewer $fixtureName 60
         if ($dialogWindow -eq [IntPtr]::Zero) { throw "The script dialog window did not open." }
         $dialogRoot = [System.Windows.Automation.AutomationElement]::FromHandle($dialogWindow)
-        $dialogMessage = Find-UiaEditByName $dialogRoot 'Script dialog message'
+        $dialogMessage = $null
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $null -eq $dialogMessage) {
+            $dialogMessage = Find-UiaByAutomationId $dialogRoot 'ScriptDialogMessage'
+            if ($null -eq $dialogMessage) { Start-Sleep -Milliseconds 300 }
+        }
         if ($null -eq $dialogMessage) { throw "The script dialog message control was not found." }
+        if ($dialogMessage.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit') {
+            throw "The script dialog message is still presented as an editable text box."
+        }
+        $dialogMessageText = Read-UiaTextElement $dialogMessage 'ScriptDialogMessage'
+        if ([string]::IsNullOrWhiteSpace($dialogMessageText)) {
+            throw "The script dialog message text could not be read as selectable text."
+        }
+        if ($null -ne (Find-UiaEditByName $dialogRoot 'Script dialog message')) {
+            throw "The script dialog message still exposes a duplicate editable text box."
+        }
+        Write-Output 'GUI_SCRIPT_DIALOG_SELECTABLE_OK'
         $chooseButton = Wait-UiaByName $dialogRoot 'Reply with Choose' 10
         if ($null -eq $chooseButton) { throw "The script dialog reply buttons were not found." }
         if ($null -eq (Wait-UiaByName $dialogRoot 'Reply with Skip' 5)) {
@@ -1041,6 +1057,46 @@ try {
             throw "Zoomed-out map labels did not match its regions: labels=$labels regions=$regionsLoaded."
         }
         Write-Output ("GUI_MAP_ZOOM_LABELS_OK labels=" + $labels + " regions=" + $regionsLoaded)
+
+        # Zoom fully out. The region and resident-dot requests must stay bounded, the map must
+        # keep drawing the nearest regions, and no map refresh error may appear.
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $null -eq (Find-UiaByName $mapRoot 'Zoom 8 of 8')) {
+            if ($zoomOut.Current.IsEnabled) {
+                $zoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }
+            Start-Sleep -Milliseconds 350
+        }
+        if ($null -eq (Find-UiaByName $mapRoot 'Zoom 8 of 8')) { throw "Zoom out did not reach zoom level 8." }
+        $deadline = (Get-Date).AddSeconds(90)
+        $limitStatus = ''
+        $limitLabels = 0
+        $limitDots = ''
+        while ((Get-Date) -lt $deadline) {
+            $limitStatus = Read-UiaTextById $mapRoot 'MapStatus' 1
+            $limitLabelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
+            $limitDots = Read-UiaTextById $mapRoot 'MapDotSummary' 1
+            if ($null -ne $limitLabelText -and $limitLabelText -match '(\d+) region names') {
+                $limitLabels = [int]$Matches[1]
+            }
+            if ($null -ne $limitStatus -and $limitStatus -like 'Showing the central*' -and
+                $limitLabels -gt 0 -and $limitDots -like '*nearest 256 visible regions*') {
+                break
+            }
+            Start-Sleep -Milliseconds 700
+        }
+        if ($limitStatus -notlike 'Showing the central*') {
+            throw "The fully zoomed-out map did not report its region limit: $limitStatus"
+        }
+        if ($limitLabels -le 0 -or $limitLabels -gt 1024) {
+            throw "The fully zoomed-out map drew an unexpected number of region names: $limitLabels"
+        }
+        if ($limitDots -notlike '*nearest 256 visible regions*') {
+            throw "The fully zoomed-out map did not report its resident-dot limit: $limitDots"
+        }
+        $mapError = Find-UiaByAutomationId $mapRoot 'MapError'
+        if ($null -ne $mapError) { throw "The fully zoomed-out map reported an error: $($mapError.Current.Name)" }
+        Write-Output ("GUI_MAP_ZOOM_LIMIT_OK labels=" + $limitLabels)
         Save-Screenshot $map 'fopslop-live-map-focused.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Close-NativeWindow $map
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
@@ -1121,18 +1177,48 @@ try {
         }
         if ($memberCount -eq 0) { throw "The group members list did not auto-load." }
 
-        $loadRoles = Wait-UiaByName $groupRoot 'Load roles' 10
-        if ($null -eq $loadRoles) { throw "The Load roles button was not found." }
-        $loadRoles.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $rolesList = Wait-UiaByName $groupRoot 'Group roles' 10
-        if ($null -eq $rolesList) { throw "The group roles list was not found." }
-        $deadline = (Get-Date).AddSeconds(45)
-        $roleCount = 0
-        while ((Get-Date) -lt $deadline -and $roleCount -eq 0) {
-            $roleCount = $rolesList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition).Count
-            if ($roleCount -eq 0) { Start-Sleep -Milliseconds 500 }
+        $reloadRoles = Wait-UiaByName $groupRoot 'Reload roles' 10
+        if ($null -eq $reloadRoles) { throw "The Reload roles button was not found." }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline -and $reloadRoles.Current.IsEnabled -eq $false) { Start-Sleep -Milliseconds 300 }
+        if ($reloadRoles.Current.IsEnabled) {
+            $reloadRoles.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
-        if ($roleCount -eq 0) { throw "The group roles list did not load." }
+        $memberItems = $membersList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
+        if ($memberItems.Count -eq 0) { throw "The group members list was empty after loading." }
+        $memberItems[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+        $assignedRoles = $null
+        $abilities = $null
+        $roleCheckCount = 0
+        $abilityCheckCount = 0
+        $checkBoxCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::CheckBox)
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline -and $roleCheckCount -eq 0) {
+            $assignedRoles = Find-UiaByAutomationId $groupRoot 'AssignedRolesList'
+            $abilities = Find-UiaByAutomationId $groupRoot 'MemberAbilitiesList'
+            if ($null -ne $assignedRoles) {
+                $roleCheckCount = $assignedRoles.FindAll([System.Windows.Automation.TreeScope]::Descendants, $checkBoxCondition).Count
+            }
+            if ($null -ne $abilities) {
+                $abilityCheckCount = $abilities.FindAll([System.Windows.Automation.TreeScope]::Descendants, $checkBoxCondition).Count
+            }
+            if ($roleCheckCount -eq 0) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($roleCheckCount -eq 0) { throw "The selected member did not show any assigned-role checkboxes." }
+        if ($abilityCheckCount -eq 0) { throw "The selected member did not show any human-readable ability checkboxes." }
+        $rawPowerText = $null
+        foreach ($textElement in $groupRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Text)))) {
+            if ($textElement.Current.Name -match 'powers?\s*[:=]?\s*\d{4,}') { $rawPowerText = $textElement.Current.Name; break }
+        }
+        if ($null -ne $rawPowerText) { throw "Raw group powers were shown: $rawPowerText" }
+        $roleCount = $roleCheckCount
+        Save-Screenshot $groupWindow 'fopslop-live-group-members.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
 
         $landTab = Wait-UiaByName $groupRoot 'Group land and money tab' 10
         $landTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -1792,17 +1878,24 @@ try {
         if ($null -eq $member) { throw "No non-owner group member was available for moderation checks." }
         $member.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Start-Sleep -Milliseconds 800
-        $rolesList = Wait-UiaByName $groupRoot 'Group roles' 10
+        $checkBoxCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::CheckBox)
         $deadline = (Get-Date).AddSeconds(45)
-        $role = $null
-        while ((Get-Date) -lt $deadline -and $null -eq $role) {
-            $roleItems = $rolesList.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
-            if ($roleItems.Count -gt 0) { $role = $roleItems[0] }
-            if ($null -eq $role) { Start-Sleep -Milliseconds 500 }
+        $roleCheckCount = 0
+        while ((Get-Date) -lt $deadline -and $roleCheckCount -eq 0) {
+            $assignedRoles = Find-UiaByAutomationId $groupRoot 'AssignedRolesList'
+            if ($null -ne $assignedRoles) {
+                $roleCheckCount = $assignedRoles.FindAll([System.Windows.Automation.TreeScope]::Descendants, $checkBoxCondition).Count
+            }
+            if ($roleCheckCount -eq 0) { Start-Sleep -Milliseconds 500 }
         }
-        if ($null -eq $role) { throw "No group role was available for moderation checks." }
-        $role.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        Start-Sleep -Milliseconds 800
+        if ($roleCheckCount -eq 0) { throw "No group role checkboxes were available for moderation checks." }
+        $enabledRoleCount = 0
+        foreach ($roleCheck in $assignedRoles.FindAll([System.Windows.Automation.TreeScope]::Descendants, $checkBoxCondition)) {
+            if ($roleCheck.Current.IsEnabled) { $enabledRoleCount++ }
+        }
+        if ($enabledRoleCount -eq 0) { throw "The selected member did not expose any changeable role checkboxes." }
 
         function Close-ModerationConfirm([string]$title) {
             $confirmWindow = Wait-WindowTitle $viewer $title 10
@@ -1815,16 +1908,15 @@ try {
         }
 
         foreach ($action in @(
-            @('Assign role', 'Add role to member?'),
-            @('Remove role', 'Remove role from member?'),
-            @('Ban member', 'Ban group member?'),
-            @('Eject member', 'Eject group member?'))) {
+            @('Ban group member', 'Ban group member?'),
+            @('Eject group member', 'Eject group member?'))) {
             $button = Find-UiaByTypeAndName $groupRoot ([System.Windows.Automation.ControlType]::Button) $action[0]
             if ($null -eq $button) { throw "The '$($action[0])' button was not found." }
             if ($button.Current.IsEnabled -eq $false) { throw "The '$($action[0])' button stayed disabled." }
             $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             Close-ModerationConfirm $action[1]
         }
+        Write-Output ("GUI_GROUP_ROLE_CHECKBOXES_OK " + $roleCheckCount)
         Write-Output 'GUI_GROUP_MODERATION_OK'
         Close-NativeWindow $groupWindow
         Close-NativeWindow $peopleWindow
@@ -1925,6 +2017,24 @@ try {
         [GuiSmokeNative]::SetForegroundWindow($offerWindow) | Out-Null
         Start-Sleep -Milliseconds 500
         $officeRoot = [System.Windows.Automation.AutomationElement]::FromHandle($offerWindow)
+        $offerMessage = $null
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and $null -eq $offerMessage) {
+            $offerMessage = Find-UiaByAutomationId $officeRoot 'OfferDetails'
+            if ($null -eq $offerMessage) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $offerMessage) { throw "The offer details text control was not found." }
+        if ($offerMessage.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit') {
+            throw "Offer details are still presented as an editable text box."
+        }
+        $offerMessageText = Read-UiaTextElement $offerMessage 'OfferDetails'
+        if ([string]::IsNullOrWhiteSpace($offerMessageText)) {
+            throw "The offer details could not be read as selectable text."
+        }
+        if ($null -ne (Find-UiaEditByName $officeRoot 'Notification details')) {
+            throw "The offer details still expose a duplicate editable text box."
+        }
+        Write-Output 'GUI_OFFER_SELECTABLE_TEXT_OK'
         $accept = $null
         $deadline = (Get-Date).AddSeconds(20)
         while ((Get-Date) -lt $deadline -and $null -eq $accept) {
@@ -2076,7 +2186,74 @@ try {
     $peopleWindow = Wait-WindowTitle $viewer 'People and world' 15
     if ($peopleWindow -eq [IntPtr]::Zero) { throw "The People and world window did not open." }
     $peopleRoot = [System.Windows.Automation.AutomationElement]::FromHandle($peopleWindow)
-    if ($null -eq (Wait-UiaByName $peopleRoot 'Friends list' 15)) { throw "The friends list was not found in the People and world window." }
+    $friendsList = Wait-UiaByName $peopleRoot 'Friends list' 15
+    if ($null -eq $friendsList) { throw "The friends list was not found in the People and world window." }
+    if ($null -ne (Find-UiaByName $peopleRoot 'World panel')) { throw "The removed World tab is still present." }
+    if ($null -ne (Find-UiaByTypeAndName $peopleRoot ([System.Windows.Automation.ControlType]::Button) 'World')) {
+        throw "The removed World left-rail button is still present."
+    }
+
+    $friendItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    $friendItem = $null
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and $null -eq $friendItem) {
+        $friendItems = $friendsList.FindAll([System.Windows.Automation.TreeScope]::Children, $friendItemCondition)
+        if ($friendItems.Count -gt 0) { $friendItem = $friendItems[0] }
+        if ($null -eq $friendItem) { Start-Sleep -Milliseconds 400 }
+    }
+    if ($null -eq $friendItem) { throw "The friends list was empty." }
+    $friendCheckBoxCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::CheckBox)
+    $friendRights = $friendItem.FindAll([System.Windows.Automation.TreeScope]::Descendants, $friendCheckBoxCondition)
+    if ($friendRights.Count -ne 3) {
+        throw "A friend row should have three inline rights checkboxes, found $($friendRights.Count)."
+    }
+    foreach ($rightsName in @('can see when I am online', 'can see my map location', 'can modify my objects')) {
+        $matchingRight = $null
+        foreach ($candidate in $friendRights) {
+            if ($candidate.Current.Name -like "*$rightsName*") { $matchingRight = $candidate; break }
+        }
+        if ($null -eq $matchingRight) { throw "The friend rights checkbox '$rightsName' was not found." }
+    }
+    if ($null -ne (Find-UiaByName $peopleRoot 'Rights')) { throw "The old Rights button is still present." }
+    $rightToggle = $friendRights[0].GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $initialRightState = $rightToggle.Current.ToggleState
+    $rightToggle.Toggle()
+    Start-Sleep -Milliseconds 700
+    if ($rightToggle.Current.ToggleState -eq $initialRightState) {
+        throw "The inline friend right did not update immediately when toggled."
+    }
+    $rightToggle.Toggle()
+    Start-Sleep -Milliseconds 700
+    if ($rightToggle.Current.ToggleState -ne $initialRightState) {
+        throw "The inline friend right did not restore after the second toggle."
+    }
+    Write-Output 'GUI_FRIENDS_RIGHTS_TOGGLE_OK'
+    $friendItem.SetFocus()
+    Start-Sleep -Milliseconds 400
+    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    $friendMenuItem = $null
+    $deadline = (Get-Date).AddSeconds(6)
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $friendMenuCondition = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::MenuItem)),
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            'View profile')))
+    while ((Get-Date) -lt $deadline -and $null -eq $friendMenuItem) {
+        $friendMenuItem = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $friendMenuCondition)
+        if ($null -eq $friendMenuItem) { Start-Sleep -Milliseconds 300 }
+    }
+    if ($null -eq $friendMenuItem) { throw "The friend right-click menu did not open." }
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Save-Screenshot $peopleWindow 'fopslop-live-people.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+    Write-Output 'GUI_FRIENDS_INLINE_RIGHTS_OK'
+
     $groupsTab = Wait-UiaByName $peopleRoot 'Groups panel' 8
     if ($null -eq $groupsTab) { throw "The Groups panel tab was not found." }
     $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -2587,16 +2764,19 @@ try {
         Write-Output 'GUI_OUTBOUND_CHAT_OK'
 
         $root = Get-UiaRoot $viewer
-        $copyButton = Find-UiaByName $root 'Copy transcript'
-        if ($null -eq $copyButton) { throw "The copy transcript button was not found." }
-        $copyButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($null -ne (Find-UiaByName $root 'Copy transcript')) {
+            throw "The removed Copy transcript button is still visible."
+        }
+        [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+        Start-Sleep -Milliseconds 300
+        [System.Windows.Forms.SendKeys]::SendWait('^+c')
         Start-Sleep -Milliseconds 800
         $clipboardText = Get-Clipboard -Raw
         if ($null -eq $clipboardText -or $clipboardText -notlike ("*" + $outboundLine + "*")) {
             $shot = Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-own-echo-failure.png'
             throw "The viewer transcript did not include its own outgoing message. Screenshot: $shot"
         }
-        Write-Output 'GUI_COPY_TRANSCRIPT_OK'
+        Write-Output 'GUI_TRANSCRIPT_COPY_SHORTCUT_OK'
 
         # Message bodies must be mouse-selectable and copyable, not just whole-transcript copies.
         Set-Clipboard -Value ' ' -ErrorAction SilentlyContinue

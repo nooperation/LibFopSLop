@@ -46,7 +46,6 @@
       <MenuItem Header="_View">
         <MenuItem Header="Focus _message box" Command="{Binding FocusComposerCommand}" InputGesture="F8" />
         <MenuItem Header="_Next unread conversation" Command="{Binding NextUnreadCommand}" InputGesture="Ctrl+U" />
-        <MenuItem Header="Copy _transcript" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
         <MenuItem Header="_Inventory browser" Command="{Binding ShowInventoryCommand}" InputGesture="Ctrl+I" />
         <MenuItem Header="Nearby _objects" Command="{Binding ShowObjectsCommand}" />
         <MenuItem Header="A_ttachments" Command="{Binding ShowAttachmentsCommand}" />
@@ -119,8 +118,6 @@
                   AutomationProperties.HelpText="Shows the transcript find box. Press Control F." />
           <Button Classes="compact" Content="Next unread" Command="{Binding NextUnreadCommand}"
                   AutomationProperties.HelpText="Selects the next conversation with unread messages." />
-          <Button Classes="compact" Content="Copy transcript" Command="{Binding CopyTranscriptCommand}"
-                  AutomationProperties.HelpText="Copies every message in the selected conversation to the clipboard." />
           <Button Classes="compact" Content="My profile" Command="{Binding ShowSelfProfileCommand}"
                   AutomationProperties.Name="Open my profile"
                   AutomationProperties.HelpText="Opens your own profile for editing." />
@@ -196,22 +193,20 @@
                         AutomationProperties.Name="Open friends" />
                 <Button Grid.Column="1" Classes="compact" Content="Groups" Click="OnGroupsClick" Margin="0,0,0,4"
                         AutomationProperties.Name="Open groups" />
-                <Button Grid.Row="1" Classes="compact" Content="World" Click="OnWorldClick" Margin="0,0,4,4"
-                        AutomationProperties.Name="Open world information" />
-                <Button Grid.Row="1" Grid.Column="1" Classes="compact" Content="Inventory"
-                        Command="{Binding ShowInventoryCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="2" Classes="compact" Content="Map"
-                        Command="{Binding ShowMapCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="2" Grid.Column="1" Classes="compact" Content="Objects"
-                        Command="{Binding ShowObjectsCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="3" Classes="compact" Content="My profile"
-                        Command="{Binding ShowSelfProfileCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="3" Grid.Column="1" Classes="compact" Content="Preferences"
-                        Command="{Binding ShowPreferencesCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="4" Classes="compact" Content="Attachments"
-                        Command="{Binding ShowAttachmentsCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="4" Grid.Column="1" Classes="compact" Content="Mute list"
-                        Command="{Binding ShowMutesCommand}" Margin="0,0,0,4" />
+                <Button Grid.Row="1" Classes="compact" Content="Inventory"
+                        Command="{Binding ShowInventoryCommand}" Margin="0,0,4,4" />
+                <Button Grid.Row="1" Grid.Column="1" Classes="compact" Content="Map"
+                        Command="{Binding ShowMapCommand}" Margin="0,0,0,4" />
+                <Button Grid.Row="2" Classes="compact" Content="Objects"
+                        Command="{Binding ShowObjectsCommand}" Margin="0,0,4,4" />
+                <Button Grid.Row="2" Grid.Column="1" Classes="compact" Content="My profile"
+                        Command="{Binding ShowSelfProfileCommand}" Margin="0,0,0,4" />
+                <Button Grid.Row="3" Classes="compact" Content="Preferences"
+                        Command="{Binding ShowPreferencesCommand}" Margin="0,0,4,4" />
+                <Button Grid.Row="3" Grid.Column="1" Classes="compact" Content="Attachments"
+                        Command="{Binding ShowAttachmentsCommand}" Margin="0,0,0,4" />
+                <Button Grid.Row="4" Classes="compact" Content="Mute list"
+                        Command="{Binding ShowMutesCommand}" Margin="0,0,4,4" />
               </Grid>
             </StackPanel>
             <ListBox ItemsSource="{Binding Conversations}"

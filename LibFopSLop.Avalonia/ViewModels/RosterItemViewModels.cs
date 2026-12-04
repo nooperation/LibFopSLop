@@ -3,6 +3,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -18,6 +19,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private uint _rightsFrom;
         private string _locationText = string.Empty;
         private bool _isTracked;
+        private Bitmap? _avatarImage;
+        private bool _avatarLoading;
+        private int _rightsUpdateVersion;
 
         public FriendViewModel(MainViewModel owner, Guid agentId, string name, bool online, uint rightsTo, uint rightsFrom)
         {
@@ -31,7 +35,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             ProfileCommand = new RelayCommand(() => _owner.RequestResidentProfile(AgentId, Name));
             TrackCommand = new AsyncRelayCommand(() => _owner.TrackFriendAsync(this));
             TerminateCommand = new AsyncRelayCommand(() => _owner.TerminateFriendshipAsync(this));
-            RightsCommand = new RelayCommand(() => _owner.RequestFriendRights(this));
         }
 
         public Guid AgentId { get; }
@@ -46,6 +49,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(FormattedName));
                     OnPropertyChanged(nameof(DisplayName));
                     OnPropertyChanged(nameof(AccessibleName));
+                    OnPropertyChanged(nameof(AvatarImageAlt));
+                    OnPropertyChanged(nameof(Initial));
                 }
             }
         }
@@ -67,6 +72,48 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string FormattedName => _owner.FormatResidentName(Name, _username, _displayName);
         public string DisplayName => Online ? FormattedName : $"{FormattedName} (offline)";
         public string StatusText => Online ? "Online" : "Offline";
+        public string Initial => string.IsNullOrWhiteSpace(FormattedName) ? "?" : FormattedName.Trim()[..1].ToUpperInvariant();
+
+        public Bitmap? AvatarImage
+        {
+            get => _avatarImage;
+            private set
+            {
+                if (SetProperty(ref _avatarImage, value))
+                {
+                    OnPropertyChanged(nameof(HasAvatarImage));
+                }
+            }
+        }
+
+        public bool HasAvatarImage => AvatarImage is not null;
+        public string AvatarImageAlt => $"Profile picture of {FormattedName}";
+
+        public async Task EnsureAvatarImageAsync(SecondLifeClient client, CancellationToken token)
+        {
+            if (AvatarImage is not null || _avatarLoading)
+            {
+                return;
+            }
+
+            _avatarLoading = true;
+            try
+            {
+                var profile = await client.Avatar.GetAgentProfileAsync(AgentId, token).ConfigureAwait(true);
+                if (profile.SlImageId != Guid.Empty)
+                {
+                    AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                // The initial remains in place when a profile picture is unavailable.
+            }
+            finally
+            {
+                _avatarLoading = false;
+            }
+        }
 
         public uint RightsTo
         {
@@ -76,6 +123,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _rightsTo, value))
                 {
                     OnPropertyChanged(nameof(RightsText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                    OnPropertyChanged(nameof(CanSeeOnline));
+                    OnPropertyChanged(nameof(CanSeeMap));
+                    OnPropertyChanged(nameof(CanModifyObjects));
                 }
             }
         }
@@ -84,6 +135,63 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _rightsFrom;
             private set => SetProperty(ref _rightsFrom, value);
+        }
+
+        public bool CanSeeOnline
+        {
+            get => (RightsTo & 1) != 0;
+            set
+            {
+                if (value != CanSeeOnline)
+                {
+                    _ = ChangeRightsAsync(value ? RightsTo | 1 : RightsTo & ~1u);
+                }
+            }
+        }
+
+        public bool CanSeeMap
+        {
+            get => (RightsTo & 2) != 0;
+            set
+            {
+                if (value != CanSeeMap)
+                {
+                    _ = ChangeRightsAsync(value ? RightsTo | 2 : RightsTo & ~2u);
+                }
+            }
+        }
+
+        public bool CanModifyObjects
+        {
+            get => (RightsTo & 4) != 0;
+            set
+            {
+                if (value != CanModifyObjects)
+                {
+                    _ = ChangeRightsAsync(value ? RightsTo | 4 : RightsTo & ~4u);
+                }
+            }
+        }
+
+        private async Task ChangeRightsAsync(uint mask)
+        {
+            var previous = RightsTo;
+            var version = Interlocked.Increment(ref _rightsUpdateVersion);
+            RightsTo = mask;
+            var saved = false;
+            try
+            {
+                saved = await _owner.GrantFriendRightsAsync(this, mask).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                // The session ended while the update was in flight; fall back below.
+            }
+
+            if (saved == false && version == Volatile.Read(ref _rightsUpdateVersion))
+            {
+                RightsTo = previous;
+            }
         }
 
         public string RightsText
@@ -121,13 +229,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _isTracked, value);
         }
 
-        public string AccessibleName => $"{FormattedName}, {StatusText}{(LocationText.Length > 0 ? $", {LocationText}" : string.Empty)}";
+        public string AccessibleName => $"{FormattedName}, {StatusText}, {RightsText}{(LocationText.Length > 0 ? $", {LocationText}" : string.Empty)}";
 
         public RelayCommand InstantMessageCommand { get; }
         public RelayCommand ProfileCommand { get; }
         public AsyncRelayCommand TrackCommand { get; }
         public AsyncRelayCommand TerminateCommand { get; }
-        public RelayCommand RightsCommand { get; }
 
         public void UpdateName(string name)
         {
@@ -144,6 +251,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(FormattedName));
             OnPropertyChanged(nameof(DisplayName));
             OnPropertyChanged(nameof(AccessibleName));
+            OnPropertyChanged(nameof(AvatarImageAlt));
+            OnPropertyChanged(nameof(Initial));
         }
 
         public void RefreshNameFormat()
@@ -151,6 +260,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(FormattedName));
             OnPropertyChanged(nameof(DisplayName));
             OnPropertyChanged(nameof(AccessibleName));
+            OnPropertyChanged(nameof(AvatarImageAlt));
+            OnPropertyChanged(nameof(Initial));
         }
 
         public void UpdatePresence(bool online)

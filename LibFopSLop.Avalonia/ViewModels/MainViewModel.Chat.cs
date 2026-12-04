@@ -1128,7 +1128,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task<(Guid Id, string Name)?> ResolveResidentAsync(string query)
+        internal async Task<(Guid Id, string Name)?> ResolveResidentAsync(string query)
         {
             var client = _session.Client;
             if (client is null || string.IsNullOrWhiteSpace(query))

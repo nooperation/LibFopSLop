@@ -1,8 +1,10 @@
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -167,6 +169,104 @@ namespace LibFopSLop.Avalonia.Views
                     $"Could not copy the text: {exception.Message}",
                     AnnouncementPriority.Assertive);
             }
+        }
+
+        private async void OnInviteMemberClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            var value = await new TextPromptWindow(
+                "Invite group member",
+                "Resident name or UUID").ShowDialog<string?>(this);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            var query = value.Trim();
+            if (Guid.TryParse(query, out var invitee) && invitee != Guid.Empty)
+            {
+                await _viewModel.InviteMemberAsync(invitee);
+                return;
+            }
+
+            var resident = await _viewModel.Owner.ResolveResidentAsync(query);
+            if (resident is not { } target)
+            {
+                _viewModel.Owner.Announcer.Announce(
+                    $"No resident named {query} was found.",
+                    AnnouncementPriority.Assertive);
+                return;
+            }
+
+            await _viewModel.InviteMemberAsync(target.Id, target.Name);
+        }
+
+        private async void OnExportMembersClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            var fileName = string.Concat(
+                _viewModel.GroupName.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                fileName = "group";
+            }
+
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Export group members",
+                SuggestedFileName = $"{fileName}-members.csv",
+                FileTypeChoices =
+                [
+                    new FilePickerFileType("CSV file")
+                    {
+                        Patterns = ["*.csv"],
+                        MimeTypes = ["text/csv"],
+                    },
+                ],
+            });
+            if (file is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await using var stream = await file.OpenWriteAsync();
+                await using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+                await writer.WriteLineAsync("Name,UUID,Title,Owner,Status");
+                foreach (var member in _viewModel.Members)
+                {
+                    await writer.WriteLineAsync(string.Join(',',
+                        EscapeCsv(member.Name),
+                        EscapeCsv(member.AgentId.ToString("D")),
+                        EscapeCsv(member.Title),
+                        member.IsOwner ? "yes" : "no",
+                        EscapeCsv(member.StatusText)));
+                }
+
+                _viewModel.Owner.Announcer.Announce(
+                    $"Exported {_viewModel.Members.Count} group members.",
+                    AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                _viewModel.Owner.Announcer.Announce(
+                    $"The member list could not be exported: {ErrorText.Describe(exception)}",
+                    AnnouncementPriority.Assertive);
+            }
+        }
+
+        private static string EscapeCsv(string value)
+        {
+            return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
         }
 
         private void OnGroupImageClick(object? sender, RoutedEventArgs e)

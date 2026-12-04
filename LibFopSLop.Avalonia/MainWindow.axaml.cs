@@ -79,7 +79,6 @@ public partial class MainWindow : Window
         viewModel.ExitRequested += (_, _) => Close();
         viewModel.ResidentProfileRequested += OnResidentProfileRequested;
         viewModel.ObjectPropertiesRequested += OnObjectPropertiesRequested;
-        viewModel.FriendRightsRequested += OnFriendRightsRequested;
         viewModel.InventoryRequested += OnInventoryRequested;
         viewModel.MapRequested += OnMapRequested;
         viewModel.MapFocusRequested += OnMapFocusRequested;
@@ -262,7 +261,7 @@ public partial class MainWindow : Window
             {
                 if (!first)
                 {
-                    AddText("\n\n");
+                    AddText("\n");
                 }
 
                 first = false;
@@ -670,8 +669,6 @@ public partial class MainWindow : Window
 
     private void OnGroupsClick(object? sender, RoutedEventArgs e) => ShowViewerPanels(1);
 
-    private void OnWorldClick(object? sender, RoutedEventArgs e) => ShowViewerPanels(2);
-
     private void ShowViewerPanels(int tab)
     {
         if (_viewModel is null)
@@ -979,20 +976,6 @@ public partial class MainWindow : Window
         _objectPropertiesWindows[request.ObjectId] = window;
         window.Closed += (_, _) => _objectPropertiesWindows.Remove(request.ObjectId);
         window.Show(this);
-    }
-
-    private void OnFriendRightsRequested(object? sender, FriendViewModel friend)
-    {
-        if (_viewModel is null)
-        {
-            return;
-        }
-
-        Dispatcher.UIThread.Post(() =>
-        {
-            var window = new FriendRightsWindow(_viewModel, friend);
-            window.ShowDialog(this);
-        }, DispatcherPriority.Background);
     }
 
     private void OnInventoryRequested(object? sender, EventArgs e)

@@ -4,6 +4,31 @@ Only open, blocked, or recurring work is listed here. Completed work is removed 
 history; use git history for the implementation record. Protocol and live-test coverage TODOs remain
 in the generated `coverage-todos.md`.
 
+## Current UI work
+
+No open UI work items.
+
+## Recently completed UI verification (2026-12-03)
+
+- World-map region loads are capped at the central 1,024 visible regions, anonymous-dot requests
+  are limited to the nearest 256 regions in batches of 64 with a short inter-request pause, and map
+  block requests are spaced. `-OnlyMap` reached zoom 8 of 8 without a refresh error and reported
+  the cap and dot limit.
+- Notification and script-dialog details use selectable text instead of read-only text boxes.
+  `-OnlyScriptDialog` and `-OnlyGroupNotice` verified both surfaces through UIA.
+- The visible Copy transcript toolbar button and menu item are gone; Ctrl+Shift+C still copies the
+  whole conversation and the full GUI smoke verifies the shortcut.
+- The main transcript uses single line spacing instead of blank lines between messages.
+- Group Info → Members & Roles loads every member with condensed rows, offers invite/eject/ban/CSV
+  export, and fills side-by-side Assigned roles and Allowed abilities panels from the selected
+  member. Raw power numbers are gone from both Members & Roles and General. `-OnlyGroupInfo` and
+  `-OnlyGroupModeration` passed with 4 members and 9 role checkboxes.
+- The World tab and left-rail World button are removed from People and world.
+- People and world uses the card layout, friend profile icons, three inline friend-rights
+  checkboxes that update immediately, and a right-click friend menu. The full GUI smoke verified
+  the layout, row menu, absence of the World tab, and that toggling a right changed its state
+  immediately and a second toggle restored it.
+
 ## Open verification
 
 - [ ] Verify the exact reported notecard "~Furry~ Sim Info Feb 2019"
@@ -17,6 +42,9 @@ in the generated `coverage-todos.md`.
 
 ## Known capability gaps
 
+- Group abilities are defined per role, not per member. The selected member's Allowed abilities
+  panel therefore shows the union granted by their assigned roles as read-only checkboxes; toggling
+  a role checkbox changes the abilities. The group protocol has no per-member ability override.
 - Group voice calls are not implemented; the Groups menu lists Voice call for parity and announces
   that group chat remains available.
 - The group Land & L$ section cannot enumerate every group-owned parcel across the grid with the
@@ -34,8 +62,11 @@ in the generated `coverage-todos.md`.
 - [ ] Run the focused `-OnlyStaleLandmark` GUI check on each release. It selected the Derpyland
       Square landmark whose region no longer exists, received the grid's `no_host` failure, and
       announced that the destination may be unavailable or may no longer exist on 2026-12-03.
-- [ ] Run the focused `-OnlyMap`, `-OnlyGroupNotice`, and `-OnlyAboutLand` GUI checks on each release.
-      On 2026-12-03 the map filled a maximized window and matched labels to the 110 visible regions
-      at zoom 3; notices auto-loaded and did not open an offer until Receive attachment was chosen;
+- [ ] Run the focused `-OnlyMap`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
+      `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-03 the map
+      filled a maximized window, matched labels to 110 visible regions at zoom 3, and reached
+      zoom 8 with the 1,024-region load cap and 256-region dot limit; Group Info showed all
+      members and role/ability checkboxes; notices auto-loaded and did not open an offer until
+      Receive attachment was chosen; script and offer text was selectable rather than editable;
       About Land exposed the owner link, editable media, sound, and options sections, and all nine
       tabs.

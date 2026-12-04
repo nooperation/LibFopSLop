@@ -124,7 +124,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public event EventHandler<ProfileRequest>? ResidentProfileRequested;
         public event EventHandler<ObjectPropertiesRequest>? ObjectPropertiesRequested;
-        public event EventHandler<FriendViewModel>? FriendRightsRequested;
         public event EventHandler<GroupRequest>? GroupInfoRequested;
         public event EventHandler<GroupRequest>? GroupNoticesRequested;
         public event EventHandler<PayRequest>? PayRequested;
@@ -697,11 +696,65 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce($"Instant messages with {conversation.Title}.", AnnouncementPriority.Polite);
         }
 
-        public void RequestFriendRights(FriendViewModel friend)
+        /// <summary>Grants the mask immediately from the inline friend-rights checkboxes.</summary>
+        public async Task<bool> GrantFriendRightsAsync(FriendViewModel friend, uint mask)
         {
-            if (IsConnected == true)
+            var client = _session.Client;
+            if (client is null || IsConnected == false)
             {
-                FriendRightsRequested?.Invoke(this, friend);
+                return false;
+            }
+
+            try
+            {
+                await client.Friends.GrantRightsAsync(friend.AgentId, (int)mask, _sessionLifetime.Token).ConfigureAwait(true);
+                friend.UpdateRights(mask, friend.RightsFrom);
+                Announcer.Announce($"Rights for {friend.Name} updated.", AnnouncementPriority.Polite);
+                return true;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                Announcer.Announce(
+                    $"Rights for {friend.Name} could not be updated: {ErrorText.Describe(exception)}",
+                    AnnouncementPriority.Assertive);
+                return false;
+            }
+        }
+
+        private int _friendImagesLoading;
+
+        /// <summary>Loads friend profile pictures for the People window without blocking the roster.</summary>
+        public async Task LoadFriendImagesAsync(CancellationToken token = default)
+        {
+            var client = _session.Client;
+            if (client is null || Interlocked.Exchange(ref _friendImagesLoading, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                using var gate = new SemaphoreSlim(3);
+                var friends = Friends.ToArray();
+                await Task.WhenAll(friends.Select(async friend =>
+                {
+                    await gate.WaitAsync(token).ConfigureAwait(true);
+                    try
+                    {
+                        await friend.EnsureAvatarImageAsync(client, token).ConfigureAwait(true);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                })).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _friendImagesLoading, 0);
             }
         }
 

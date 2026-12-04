@@ -22,7 +22,7 @@ it, or select text with the keyboard or mouse and copy it.
    balance that refreshes from the grid, parcel music Play/Stop and volume controls, and window
    actions. Connection status and the Disconnect button are not shown here; File → Disconnect
    (Ctrl+D) still signs out.
-3. Left rail: the Chats list, then the People and world menu (Friends, Groups, World, Inventory, Map,
+3. Left rail: the Chats list, then the People and world menu (Friends, Groups, Inventory, Map,
    Objects, My profile, Preferences, Attachments, Mute list).
 4. Centre conversation area: the selected conversation name on the chat list row, one large
    transcript, the find box when requested, the typing indicator, and the message box.
@@ -121,9 +121,11 @@ zooming keep known labels and dots while only missing regions refresh. Selecting
 the teleport target. Double-clicking a point in the compact local map teleports within the current
 region; clicks outside the region are refused. The mouse wheel zooms in when scrolled up and out
 when scrolled down, matching the Windows convention. World-map dots use the official viewer's
-colours: green for other residents, yellow for friends, and purple for you. The anonymous green
-dots are requested for every visible region, including regions this account has never entered. The
-map picture itself is not required to use any map action.
+colours: green for other residents, yellow for friends, and purple for you. At far zoom levels a
+single load is capped to the central 1,024 regions, and anonymous green dots are requested in
+batches of 64 for the nearest 256 visible regions only; the status and dot lines say when a cap is
+active. The anonymous dots include regions this account has never entered. The map picture itself
+is not required to use any map action.
 
 ## Profiles, groups, and picks
 
@@ -152,21 +154,36 @@ is available. There are no per-row buttons. Right-click a group, or focus it and
 official client but this viewer has no voice engine yet; choosing it announces that limitation and
 leaves group chat available.
 
+People and world → Friends shows one row per friend with a profile picture or initial, the friend's
+name and online state, and three inline checkboxes: **Online**, **Map**, and **Modify**. Toggling a
+checkbox grants or removes that right immediately; a failed update restores the previous state. Each
+row's accessible name and each checkbox's accessible name identify the friend and the right. There
+are no per-row Chat or Profile buttons: right-click a friend, or focus a row and press Shift+F10,
+for View profile, Send IM, Offer teleport, Pay, Track on map, Copy name/UUID, and Remove friend. The
+separate Rights window and the former World tab are gone.
+
 Group Info has five sections in a higher-contrast card layout with an accent underline on the
 selected tab. **General** loads the group picture, owner, founder, selectable description text,
 membership, enrollment, your role title, and your own settings for notices, profile visibility, and
 weekly contribution. My group settings is a compact bordered section rather than an expander. The
-owner name is an inline profile link, not a button. Members begin loading automatically.
-**Members & Roles** loads members and roles, supports keyboard selection, and provides Assign role,
-Remove role, Use as my title, Eject member, Ban member, and Remove ban after confirmation.
-Right-click a member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend,
-Offer teleport, Pay, group moderation, and Copy name/UUID. **Notices** loads the history
-automatically when the tab opens, loads a selected notice's full text, and sends new notices after
-confirmation. A notice attachment never opens or accepts itself: Show attachment reveals the item
-name and type, and Receive attachment opens the normal inventory offer for an explicit accept or
-decline. **Land & L$** loads the group account summary (balance, credits, debits, taxes, fees,
-non-exempt members, and tax dates) and shows any parcel in the current region owned by the group.
-**Experiences** loads the group's experiences and shows the selected experience's profile.
+owner name is an inline profile link, not a button. Membership text never shows raw power numbers.
+Members begin loading automatically. **Members & Roles** shows every member in one condensed,
+full-width list with no page limit, plus Invite member…, Eject, Ban, Export members…, Reload
+roster, and Reload roles actions when your powers allow them. Selecting a member fills two
+side-by-side panels: **Assigned roles** checkboxes assign or remove that member's roles immediately,
+and **Allowed abilities** lists the same roles' abilities as checked, read-only, human-readable
+names. Everyone
+and owner roles are fixed. Abilities come from roles rather than per-member overrides, so change the
+role checkboxes to adjust them. Invite accepts a resident name or UUID. Eject and Ban ask for
+confirmation. Export writes the loaded member list to CSV. Right-click a member, or press Shift+F10,
+for the resident menu: View profile, Send IM, Add friend, Offer teleport, Pay, group moderation, and
+Copy name/UUID. **Notices** loads the history automatically when the tab opens, loads a selected
+notice's full text, and sends new notices after confirmation. A notice attachment never opens or
+accepts itself: Show attachment reveals the item name and type, and Receive attachment opens the
+normal inventory offer for an explicit accept or decline. **Land & L$** loads the group account
+summary (balance, credits, debits, taxes, fees, non-exempt members, and tax dates) and shows any
+parcel in the current region owned by the group. **Experiences** loads the group's experiences and
+shows the selected experience's profile.
 
 ## About Land
 
@@ -298,7 +315,8 @@ the shared object properties window. The objects browser no longer duplicates th
   Nothing is granted by default. Choosing "Allow checked permissions" grants only the checked
   permissions. Closing the dialog or choosing Deny sends a denial. Mute stops further prompts.
 - Script dialogs, offers, and teleport requests have explicit buttons; closing an offer counts as
-  declining. Destructive confirmations focus No by default.
+  declining. Offer and notification details are selectable text, not a read-only text box that
+  looks editable. Destructive confirmations focus No by default.
 - Simulator alerts are shown as a modal message with a single OK action.
 
 ## Low vision
@@ -321,11 +339,11 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 - The group Land & L$ section shows the group account and only the group parcel in the region you
   are currently standing in. The grid service used here does not expose a complete cross-region
   parcel list.
-- The world map reloads labels and resident dots for exactly the visible viewport, but an individual
+- The world map reloads labels and resident dots for the visible viewport, but an individual
   anonymous dot or drawn region name has no UIA child. The nearby list and the Regions in view list
   remain the accessible alternatives for people and places. At extremely far zoom levels the map
-  caps a single load to the central 4096 regions and says so in its status line; zoom in for the
-  complete visible area.
+  caps a single load to the central 1,024 regions and requests dots only for the nearest 256 of
+  them; its status and dot lines say so. Zoom in for the complete visible area.
 - Password fields are ordinary UIA edit controls; some screen readers may echo typed characters.
   Type carefully if this matters to you.
 - Profile pictures, group insignias, and pick snapshots are decoded and displayed; the image
@@ -372,16 +390,23 @@ About Land with its nine tabs, the balance is a button that refreshes, and parce
 present. The movement panel no longer duplicates the Objects and Attachments shortcuts. The world
 map now fills a maximized window: the focused `-OnlyMap` check measured the drawable surface grow to
 1412 by 713 pixels, matched 2 labels to the 2 visible regions at zoom 1 and 110 labels to 110
-regions at zoom 3, and loaded anonymous resident dots at both levels. Group Info's new card layout
-was exercised through its five tabs; the description is exposed as selectable text, My group
-settings is a compact bordered section, members load automatically, and the owner is an inline
-profile link. A live group notice loaded automatically when the Notices tab opened. Selecting the
-notice did not open an inventory offer; Show attachment revealed it, and Receive attachment opened
-the normal offer, which was accepted. About Land loaded a live parcel with 181 characters of
-description, a 4,588-character covenant, a blue inline owner link, editable media and sound fields,
-the full options matrix, landing-point controls, both access lists, the experience list, and
-environment settings. The in-world object properties window showed its flags and permission masks
-as checkbox grids consistent with inventory item properties.
+regions at zoom 3, then reached zoom 8 of 8. At full zoom-out it reported the central 1,024-region
+load cap, drew 420 region names, requested dots only for the nearest 256 regions, and showed no map
+refresh error. Group Info's card layout was exercised through its five tabs; the description is
+exposed as selectable text, My group settings is a compact bordered section, members load
+automatically, and the owner is an inline profile link. Members & Roles showed all 4 members in a
+condensed list, 9 assigned-role checkboxes for the selected member, human-readable allowed-ability
+checkboxes, and invite/export/reload actions; Group moderation opened the Ban and Eject
+confirmations and left the remove action untaken. People and world's friend row exposed three
+inline rights checkboxes; toggling one changed its state immediately and a second toggle restored
+it, and the standard friend context menu opened with View profile. A live group notice loaded
+automatically when the Notices tab opened. Selecting the notice did not open an inventory offer; Show attachment revealed
+it, and Receive attachment opened the normal offer, which was accepted. The offer details and the
+script dialog text were selectable text rather than read-only text boxes. About Land loaded a live
+parcel with 181 characters of description, a 4,588-character covenant, a blue inline owner link,
+editable media and sound fields, the full options matrix, landing-point controls, both access
+lists, the experience list, and environment settings. The in-world object properties window showed
+its flags and permission masks as checkbox grids consistent with inventory item properties.
 
 A real scripted object in Sandbox Island sent both a dialog and a text-box request to the running
 viewer; the azure panels, black text, wide reply buttons, white answer box, Submit/Ignore layout, and
@@ -408,6 +433,7 @@ sign-in form. A resident profile opened through directory search selected a grou
 not joined; the profile Leave button was disabled. An oversized 1024×768 PNG was uploaded through
 the real file picker. The uploader requires power-of-two dimensions, so images are now scaled to a
 256 px maximum and padded to a square power-of-two canvas; the upload completed and the picture was
-removed afterwards. Group moderation confirmation dialogs for assign/remove role, ban, and eject
-were exercised through the real buttons. At Palazzo Park, the parcel music stream started from the
-toolbar, the volume slider moved, and Stop reported that playback stopped.
+removed afterwards. Group moderation confirmation dialogs for ban and eject were exercised through
+the real buttons after confirming that the selected member exposed changeable role checkboxes. At
+Palazzo Park, the parcel music stream started from the toolbar, the volume slider moved, and Stop
+reported that playback stopped.

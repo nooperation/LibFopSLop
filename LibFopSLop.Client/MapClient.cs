@@ -79,9 +79,18 @@ namespace LibFopSLop.Client
 
             using var subscription = _client.Subscribe<MapItemsEvent>(capacity: 4096);
             var session = _client.GetConnectedSession();
+            var first = true;
             foreach (var handle in regionHandles.Distinct())
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (first == false)
+                {
+                    // The map item queue answers one region at a time. A short pause between
+                    // requests keeps a large zoomed-out viewport from bursting the simulator.
+                    await Task.Delay(TimeSpan.FromMilliseconds(15), cancellationToken).ConfigureAwait(false);
+                }
+
+                first = false;
                 await session.SendMapItemRequestAsync(handle, MapItemType.AgentLocations, cancellationToken).ConfigureAwait(false);
             }
 

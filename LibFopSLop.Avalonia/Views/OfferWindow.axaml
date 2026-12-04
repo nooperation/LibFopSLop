@@ -22,15 +22,15 @@
     </StackPanel>
 
     <Border Classes="panel" Padding="12" Margin="0,0,0,4">
-      <TextBox x:Name="MessageText"
-               IsReadOnly="True"
-               AcceptsReturn="True"
-               TextWrapping="Wrap"
-               Background="Transparent"
-               BorderThickness="0"
-               MinHeight="90"
-               AutomationProperties.Name="Notification details"
-               AutomationProperties.HelpText="The full text of the offer or notification." />
+      <ScrollViewer MaxHeight="340">
+        <SelectableTextBlock x:Name="MessageText"
+                             TextWrapping="Wrap"
+                             MinHeight="90"
+                             Focusable="True"
+                             AutomationProperties.AutomationId="OfferDetails"
+                             AutomationProperties.Name="Notification details"
+                             AutomationProperties.HelpText="The full text of the offer or notification. Selectable; not editable." />
+      </ScrollViewer>
     </Border>
   </DockPanel>
 </Window>

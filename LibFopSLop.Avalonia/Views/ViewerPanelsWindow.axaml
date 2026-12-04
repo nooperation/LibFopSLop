@@ -4,169 +4,145 @@
         x:Class="LibFopSLop.Avalonia.Views.ViewerPanelsWindow"
         x:DataType="vm:MainViewModel"
         Title="People and world"
-        Width="780"
-        Height="760"
-        MinWidth="620"
-        MinHeight="480"
+        Width="920"
+        Height="780"
+        MinWidth="700"
+        MinHeight="520"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="People and world">
-  <DockPanel Margin="16">
-    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
-      <TextBlock Text="People and world" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="{Binding StatusDetail}" Classes="muted" TextWrapping="Wrap" />
-    </StackPanel>
-    <TabControl x:Name="Tabs" AutomationProperties.Name="People and world panels">
-      <TabControl.Styles>
-        <Style Selector="TabItem">
-          <Setter Property="FontSize" Value="12" />
-          <Setter Property="Padding" Value="8,4" />
-          <Setter Property="MinHeight" Value="28" />
-        </Style>
-      </TabControl.Styles>
+  <DockPanel Margin="18">
+    <Border DockPanel.Dock="Top" Classes="section" Margin="0,0,0,12">
+      <StackPanel Spacing="4">
+        <TextBlock Text="People and world" FontSize="24" FontWeight="SemiBold"
+                   AutomationProperties.HeadingLevel="1" />
+        <TextBlock Text="{Binding StatusDetail}" Classes="muted" TextWrapping="Wrap" />
+      </StackPanel>
+    </Border>
+
+    <TabControl x:Name="Tabs" Classes="viewerTabs"
+                SelectionChanged="OnTabSelectionChanged"
+                AutomationProperties.Name="People and world panels">
       <TabItem Header="Friends" AutomationProperties.Name="Friends panel">
-        <DockPanel Margin="8">
-          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
-            <TextBlock Text="Friends" Classes="heading" AutomationProperties.HeadingLevel="2" />
-            <TextBlock Text="{Binding FriendsSummary}" Classes="muted" TextWrapping="Wrap" />
-            <Button Classes="compact" Content="Add friend…" Command="{Binding AddFriendCommand}"
-                    HorizontalAlignment="Left"
-                    AutomationProperties.Name="Add friend by name" />
-          </StackPanel>
-          <ListBox ItemsSource="{Binding Friends}"
-                   Classes="roster"
-                   AutomationProperties.Name="Friends list"
-                   AutomationProperties.HelpText="Press the chat button to open an instant message conversation.">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:FriendViewModel">
-                <Grid ColumnDefinitions="*,Auto">
-                  <StackPanel Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                    <Button Classes="compact" Content="Chat" Command="{Binding InstantMessageCommand}"
-                            AutomationProperties.Name="{Binding Name, StringFormat='Chat with {0}'}" />
-                    <Button Classes="compact" Content="Profile" Command="{Binding ProfileCommand}"
-                            AutomationProperties.Name="{Binding Name, StringFormat='Profile of {0}'}" />
-                    <Button Classes="compact" Content="Rights" Command="{Binding RightsCommand}"
-                            AutomationProperties.Name="{Binding Name, StringFormat='Friend rights for {0}'}" />
-                  </StackPanel>
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
+        <Grid Margin="0,14,0,0" RowDefinitions="Auto,*" RowSpacing="12">
+          <Border Classes="section">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <StackPanel Spacing="3">
+                <TextBlock Text="Friends" Classes="sectionTitle" AutomationProperties.HeadingLevel="2" />
+                <TextBlock Text="{Binding FriendsSummary}" Classes="muted" TextWrapping="Wrap" />
+                <TextBlock Text="Toggle a right to grant or remove it immediately." Classes="muted"
+                           FontSize="11" TextWrapping="Wrap" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="compact" Content="Add friend…"
+                      Command="{Binding AddFriendCommand}" VerticalAlignment="Center"
+                      AutomationProperties.Name="Add friend by name" />
+            </Grid>
+          </Border>
+
+          <Border Grid.Row="1" Classes="section">
+            <DockPanel>
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="44,*,72,72,72" Margin="0,0,0,4">
+                <TextBlock Grid.Column="1" Text="Friend" Classes="muted" FontSize="11" />
+                <TextBlock Grid.Column="2" Text="Online" Classes="muted" FontSize="11"
+                           HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="3" Text="Map" Classes="muted" FontSize="11"
+                           HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="4" Text="Modify" Classes="muted" FontSize="11"
+                           HorizontalAlignment="Center" />
+              </Grid>
+              <ListBox x:Name="FriendsList"
+                       ItemsSource="{Binding Friends}"
+                       Classes="roster"
+                       ContextRequested="OnFriendsContextRequested"
+                       AutomationProperties.Name="Friends list"
+                       AutomationProperties.HelpText="Friend rows include immediate rights checkboxes. Right-click, or press Shift+F10, for profile, message, teleport, pay, track, and remove actions.">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:FriendViewModel">
+                    <Grid ColumnDefinitions="44,*,72,72,72" ColumnSpacing="2"
+                          AutomationProperties.Name="{Binding AccessibleName}">
+                      <Border Width="32" Height="32" CornerRadius="4" Background="#35506A"
+                              HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Panel>
+                          <TextBlock Text="{Binding Initial}"
+                                     Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="15"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="{Binding !HasAvatarImage}" />
+                          <Image Source="{Binding AvatarImage}"
+                                 Stretch="UniformToFill"
+                                 IsVisible="{Binding HasAvatarImage}"
+                                 AutomationProperties.Name="{Binding AvatarImageAlt}" />
+                        </Panel>
+                      </Border>
+                      <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="11" />
+                      </StackPanel>
+                      <CheckBox Grid.Column="2" IsChecked="{Binding CanSeeOnline, Mode=TwoWay}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding FormattedName, StringFormat='{}Friend {0} can see when I am online'}"
+                                AutomationProperties.HelpText="Grants or removes the right to see when you are online." />
+                      <CheckBox Grid.Column="3" IsChecked="{Binding CanSeeMap, Mode=TwoWay}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding FormattedName, StringFormat='{}Friend {0} can see my map location'}"
+                                AutomationProperties.HelpText="Grants or removes the right to see your location on the map." />
+                      <CheckBox Grid.Column="4" IsChecked="{Binding CanModifyObjects, Mode=TwoWay}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                AutomationProperties.Name="{Binding FormattedName, StringFormat='{}Friend {0} can modify my objects'}"
+                                AutomationProperties.HelpText="Grants or removes the right to modify your objects." />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
+          </Border>
+        </Grid>
       </TabItem>
 
       <TabItem Header="Groups" AutomationProperties.Name="Groups panel">
-        <DockPanel Margin="8">
-          <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
-            <TextBlock Text="Groups" Classes="heading" AutomationProperties.HeadingLevel="2" />
-            <TextBlock Text="{Binding GroupsSummary}" Classes="muted" TextWrapping="Wrap" />
-          </StackPanel>
-          <ListBox x:Name="GroupsList"
-                   ItemsSource="{Binding Groups}"
-                   Classes="roster"
-                   ContextRequested="OnGroupsContextRequested"
-                   AutomationProperties.Name="Groups list"
-                   AutomationProperties.HelpText="Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:GroupViewModel">
-                <Grid ColumnDefinitions="42,*" Margin="0,2"
-                      AutomationProperties.Name="{Binding AccessibleName}">
-                  <Border Width="34" Height="34" CornerRadius="3" Background="#35506A"
-                          HorizontalAlignment="Left" VerticalAlignment="Center">
-                    <Panel>
-                      <TextBlock Text="{Binding Initial}"
-                                 Foreground="#FFFFFF"
-                                 FontWeight="SemiBold"
-                                 FontSize="16"
-                                 HorizontalAlignment="Center"
-                                 VerticalAlignment="Center"
-                                 IsVisible="{Binding !HasInsignia}" />
-                      <Image Source="{Binding Insignia}"
-                             Stretch="UniformToFill"
-                             IsVisible="{Binding HasInsignia}"
-                             AutomationProperties.Name="{Binding InsigniaAlt}" />
-                    </Panel>
-                  </Border>
-                  <TextBlock Grid.Column="1"
-                             Text="{Binding DisplayName}"
-                             FontWeight="SemiBold"
-                             VerticalAlignment="Center"
-                             TextWrapping="Wrap"
-                             Margin="2,0,0,0" />
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-        </DockPanel>
-      </TabItem>
-
-      <TabItem Header="World" AutomationProperties.Name="World panel">
-        <ScrollViewer>
-          <StackPanel Margin="8" Spacing="8">
-            <TextBlock Text="World" Classes="heading" AutomationProperties.HeadingLevel="2" />
-            <TextBlock Text="{Binding RegionName}" FontWeight="SemiBold"
-                       AutomationProperties.Name="{Binding RegionName, StringFormat='Region {0}'}" />
-            <TextBlock Text="{Binding ParcelSummaryText}" TextWrapping="Wrap"
-                       AutomationProperties.Name="{Binding ParcelSummaryText, StringFormat='Parcel: {0}'}" />
-            <TextBlock Text="{Binding PositionText}" Classes="muted"
-                       AutomationProperties.Name="{Binding PositionText, StringFormat='Position {0}'}" />
-            <TextBlock Text="{Binding WorldTimeText}" Classes="muted"
-                       AutomationProperties.Name="{Binding WorldTimeText, StringFormat='World time {0}'}" />
-            <Separator />
-            <TextBlock Text="Selected object" Classes="subheading" />
-            <StackPanel Spacing="4" IsVisible="{Binding HasSelectedRadarObject}">
-              <TextBlock Text="{Binding SelectedRadarObject.DisplayName}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding SelectedRadarObject.Description}" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding SelectedRadarObject.DistanceText}" Classes="muted" />
-              <WrapPanel Orientation="Horizontal">
-                <Button Classes="compact" Content="Touch" Command="{Binding SelectedRadarObject.TouchCommand}" Margin="0,0,6,6" />
-                <Button Classes="compact" Content="Sit" Command="{Binding SelectedRadarObject.SitCommand}" Margin="0,0,6,6" />
-                <Button Classes="compact" Content="Pay" Command="{Binding SelectedRadarObject.PayCommand}" Margin="0,0,6,6" />
-                <Button Classes="compact" Content="Take" Command="{Binding SelectedRadarObject.TakeCommand}" Margin="0,0,6,6" />
-              </WrapPanel>
+        <Grid Margin="0,14,0,0" RowDefinitions="Auto,*" RowSpacing="12">
+          <Border Classes="section">
+            <StackPanel Spacing="3">
+              <TextBlock Text="Groups" Classes="sectionTitle" AutomationProperties.HeadingLevel="2" />
+              <TextBlock Text="{Binding GroupsSummary}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
-            <Separator />
-            <TextBlock Text="Movement controls are in the main window's nearby panel." Classes="muted" TextWrapping="Wrap" />
-
-            <TextBlock Text="Local teleport (current region)" Classes="subheading" />
-            <WrapPanel Orientation="Horizontal">
-              <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0" />
-              <TextBox Text="{Binding LocalX, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
-                       AutomationProperties.Name="Local teleport X" />
-              <TextBlock Text="Y" VerticalAlignment="Center" Margin="0,0,4,0" />
-              <TextBox Text="{Binding LocalY, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
-                       AutomationProperties.Name="Local teleport Y" />
-              <TextBlock Text="Z" VerticalAlignment="Center" Margin="0,0,4,0" />
-              <TextBox Text="{Binding LocalZ, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
-                       AutomationProperties.Name="Local teleport Z" />
-              <Button Classes="compact" Content="Teleport" Command="{Binding LocalTeleportCommand}"
-                      AutomationProperties.Name="Teleport within the region" />
-            </WrapPanel>
-
-            <TextBlock Text="Teleport to a region" Classes="subheading" />
-            <TextBlock Text="Enter a region name, or Region/X/Y/Z, for example Sandbox Island/128/128/25."
-                       Classes="muted" TextWrapping="Wrap" />
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBox Text="{Binding TeleportDestination, Mode=TwoWay}"
-                       AutomationProperties.Name="Region teleport destination"
-                       AutomationProperties.HelpText="Region name, or region name followed by X, Y, and Z coordinates." />
-              <Button Grid.Column="1" Classes="compact" Content="Teleport" Margin="8,0,0,0"
-                      Command="{Binding RegionTeleportCommand}" />
-            </Grid>
-            <Button Classes="compact" Content="Go home" Command="{Binding HomeCommand}"
-                    AutomationProperties.Name="Teleport home" />
-
-            <Separator />
-            <TextBlock Text="Diagnostics" Classes="subheading" />
-            <TextBlock Text="{Binding SimStatsText}" TextWrapping="Wrap" Classes="muted" />
-            <TextBlock Text="{Binding RegionEconomyText}" TextWrapping="Wrap" Classes="muted" />
-            <TextBlock Text="{Binding ScriptControlsStatus}" TextWrapping="Wrap" Classes="muted" />
-          </StackPanel>
-        </ScrollViewer>
+          </Border>
+          <Border Grid.Row="1" Classes="section">
+            <ListBox x:Name="GroupsList"
+                     ItemsSource="{Binding Groups}"
+                     Classes="roster"
+                     ContextRequested="OnGroupsContextRequested"
+                     AutomationProperties.Name="Groups list"
+                     AutomationProperties.HelpText="Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:GroupViewModel">
+                  <Grid ColumnDefinitions="42,*" Margin="0,2"
+                        AutomationProperties.Name="{Binding AccessibleName}">
+                    <Border Width="34" Height="34" CornerRadius="3" Background="#35506A"
+                            HorizontalAlignment="Left" VerticalAlignment="Center">
+                      <Panel>
+                        <TextBlock Text="{Binding Initial}"
+                                   Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="16"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   IsVisible="{Binding !HasInsignia}" />
+                        <Image Source="{Binding Insignia}"
+                               Stretch="UniformToFill"
+                               IsVisible="{Binding HasInsignia}"
+                               AutomationProperties.Name="{Binding InsigniaAlt}" />
+                      </Panel>
+                    </Border>
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding DisplayName}"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap"
+                               Margin="2,0,0,0" />
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+        </Grid>
       </TabItem>
     </TabControl>
   </DockPanel>

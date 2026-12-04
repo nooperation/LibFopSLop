@@ -143,77 +143,108 @@
       </TabItem>
 
       <TabItem Header="Members &amp; Roles" AutomationProperties.Name="Group members and roles tab">
-        <Grid Margin="0,14,0,0" ColumnDefinitions="3*,2*" ColumnSpacing="14">
+        <Grid Margin="0,14,0,0" RowDefinitions="3*,2*" RowSpacing="12">
           <Border Classes="section">
             <DockPanel>
-              <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="0,0,0,8">
-                <Button Content="Load members" Command="{Binding LoadMembersCommand}"
-                        AutomationProperties.HelpText="Loads up to the first 500 group members." />
-                <TextBlock Grid.Column="1" Text="{Binding MembersStatus}" Classes="muted"
-                           VerticalAlignment="Center" TextWrapping="Wrap" />
-              </Grid>
+              <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                <Button Classes="compact" Content="Invite member…" Click="OnInviteMemberClick"
+                        IsEnabled="{Binding CanInviteMember}" Margin="0,0,6,6"
+                        AutomationProperties.Name="Invite group member"
+                        AutomationProperties.HelpText="Invites a resident by UUID when you have the group invite ability." />
+                <Button Classes="compact" Content="Eject" Command="{Binding EjectMemberCommand}" Margin="0,0,6,6"
+                        AutomationProperties.Name="Eject group member" />
+                <Button Classes="compact" Content="Ban" Command="{Binding BanMemberCommand}" Margin="0,0,6,6"
+                        AutomationProperties.Name="Ban group member" />
+                <Button Classes="compact" Content="Export members…" Click="OnExportMembersClick" Margin="0,0,6,6"
+                        AutomationProperties.Name="Export group members" />
+                <Button Classes="compact" Content="Reload roster" Command="{Binding LoadMembersCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="Reload roles" Command="{Binding LoadRolesCommand}" Margin="0,0,6,6" />
+                <TextBlock Text="{Binding MembersStatus}" Classes="muted" VerticalAlignment="Center"
+                           TextWrapping="Wrap" Margin="4,0,0,6" />
+              </WrapPanel>
               <ListBox x:Name="MembersList"
                        ItemsSource="{Binding Members}"
                        SelectedItem="{Binding SelectedMember, Mode=TwoWay}"
-                       Classes="roster"
+                       Classes="roster condensed"
                        ContextRequested="OnMemberContextRequested"
                        AutomationProperties.Name="Group members"
-                       AutomationProperties.HelpText="Right-click a member, or press Shift+F10, for profile, instant message, friend, teleport, pay, and moderation actions.">
+                       AutomationProperties.HelpText="All group members. Right-click a member, or press Shift+F10, for profile, instant message, friend, teleport, pay, role, and moderation actions.">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:GroupMemberRow">
-                    <StackPanel Spacing="1">
-                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
-                                 AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
-                      <TextBlock Text="{Binding Title}" Classes="muted" FontSize="12" />
-                    </StackPanel>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"
+                          AutomationProperties.Name="{Binding AccessibleName}">
+                      <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Title}" Classes="muted" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="muted" FontSize="11" />
+                    </Grid>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
             </DockPanel>
           </Border>
 
-          <Border Grid.Column="1" Classes="section">
-            <Grid RowDefinitions="Auto,*,Auto">
-              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="0,0,0,8">
-                <Button Content="Load roles" Command="{Binding LoadRolesCommand}" />
-                <TextBlock Grid.Column="1" Text="{Binding RolesStatus}" Classes="muted"
-                           VerticalAlignment="Center" TextWrapping="Wrap" />
-              </Grid>
-              <ListBox Grid.Row="1"
-                       ItemsSource="{Binding Roles}"
-                       SelectedItem="{Binding SelectedRole, Mode=TwoWay}"
-                       Classes="roster"
-                       AutomationProperties.Name="Group roles">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:GroupRoleRow">
-                    <StackPanel Spacing="1">
-                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
-                                 AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="{Binding Title}" Classes="muted" FontSize="12" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-              <StackPanel Grid.Row="2" Spacing="8" Margin="0,10,0,0">
-                <TextBlock Text="{Binding SelectedRolePowersText}" Classes="muted" TextWrapping="Wrap" />
-                <TextBlock Text="{Binding SelectedMemberPowersText}" Classes="muted" TextWrapping="Wrap" />
-                <WrapPanel Orientation="Horizontal">
-                  <Button Classes="compact" Content="Assign role" Command="{Binding AssignRoleCommand}" Margin="0,0,6,6"
-                          AutomationProperties.HelpText="Adds the selected role to the selected member." />
-                  <Button Classes="compact" Content="Remove role" Command="{Binding RemoveRoleCommand}" Margin="0,0,6,6"
-                          AutomationProperties.HelpText="Removes the selected role from the selected member." />
-                  <Button Classes="compact" Content="Use as my title" Command="{Binding SelectTitleCommand}" Margin="0,0,6,6"
-                          AutomationProperties.HelpText="Selects the selected role's title for your group name." />
-                </WrapPanel>
-                <WrapPanel Orientation="Horizontal">
-                  <Button Classes="compact" Content="Eject member" Command="{Binding EjectMemberCommand}" Margin="0,0,6,6" />
-                  <Button Classes="compact" Content="Ban member" Command="{Binding BanMemberCommand}" Margin="0,0,6,6" />
-                  <Button Classes="compact" Content="Remove ban" Command="{Binding UnbanMemberCommand}" Margin="0,0,6,6" />
-                </WrapPanel>
-              </StackPanel>
-            </Grid>
-          </Border>
+          <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="12">
+            <Border Classes="section">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,0,0,6">
+                  <TextBlock Text="Assigned roles" Classes="sectionTitle" />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="{Binding SelectedMemberSummary}" Classes="muted"
+                               TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding RoleAssignmentsStatus}" Classes="muted" FontSize="11"
+                               VerticalAlignment="Center" />
+                  </StackPanel>
+                </StackPanel>
+                <ScrollViewer>
+                  <ItemsControl ItemsSource="{Binding AssignedRoles}"
+                                AutomationProperties.AutomationId="AssignedRolesList"
+                                AutomationProperties.Name="Assigned roles">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:GroupRoleAssignmentRow">
+                        <CheckBox Content="{Binding Name}"
+                                  IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                  IsEnabled="{Binding IsEnabled}"
+                                  Margin="0,1"
+                                  AutomationProperties.Name="{Binding AccessibleName}" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </DockPanel>
+            </Border>
+
+            <Border Grid.Column="1" Classes="section">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,0,0,6">
+                  <TextBlock Text="Allowed abilities" Classes="sectionTitle" />
+                  <TextBlock Text="{Binding MemberAbilitiesStatus}" Classes="muted" TextWrapping="Wrap" />
+                  <TextBlock Text="Abilities come from the checked roles. Change the role checkboxes to add or remove them; the group protocol has no per-member ability override."
+                             Classes="muted" FontSize="11" TextWrapping="Wrap" />
+                </StackPanel>
+                <ScrollViewer>
+                  <ItemsControl ItemsSource="{Binding MemberAbilities}"
+                                AutomationProperties.AutomationId="MemberAbilitiesList"
+                                AutomationProperties.Name="Allowed abilities">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:GroupAbilityRow">
+                        <CheckBox Content="{Binding Name}"
+                                  IsChecked="True"
+                                  IsEnabled="False"
+                                  Focusable="False"
+                                  Margin="0,1"
+                                  AutomationProperties.Name="{Binding AccessibleName}"
+                                  AutomationProperties.HelpText="Granted by an assigned role and cannot be changed per member." />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </DockPanel>
+            </Border>
+          </Grid>
         </Grid>
       </TabItem>
 
