@@ -362,19 +362,28 @@
                     Height="220"
                     Margin="0,0,0,8"
                     AutomationProperties.Name="Local map">
-              <controls:MapTileView Height="220"
-                                    HorizontalAlignment="Stretch"
-                                    TileService="{Binding MapTiles}"
-                                    CenterRegionX="{Binding SelfMapRegionX}"
-                                    CenterRegionY="{Binding SelfMapRegionY}"
-                                    Zoom="1"
-                                    Dots="{Binding MapDots}"
-                                    ShowDots="True"
-                                    ShowLabels="True"
-                                    IsInteractive="False"
-                                    RegionDoubleTapped="OnLocalMapDoubleTapped"
-                                    AutomationProperties.Name="Local map showing you and nearby avatars"
-                                    AutomationProperties.HelpText="Double-click a point to teleport there within the region." />
+              <Grid Height="220">
+                <controls:MapTileView Height="220"
+                                      HorizontalAlignment="Stretch"
+                                      TileService="{Binding MapTiles}"
+                                      CenterRegionX="{Binding LocalMapRegionX, Mode=TwoWay}"
+                                      CenterRegionY="{Binding LocalMapRegionY, Mode=TwoWay}"
+                                      Zoom="1"
+                                      Dots="{Binding MapDots}"
+                                      ShowDots="True"
+                                      ShowLabels="True"
+                                      IsInteractive="True"
+                                      Panned="OnLocalMapPanned"
+                                      RegionDoubleTapped="OnLocalMapDoubleTapped"
+                                      AutomationProperties.Name="Local map showing you and nearby avatars"
+                                      AutomationProperties.HelpText="Drag to pan the nearby map. Double-click a point to teleport there within the region." />
+                <Button Classes="compact" Content="Center"
+                        Command="{Binding CenterLocalMapCommand}"
+                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Margin="6" Padding="6,2"
+                        AutomationProperties.Name="Center local map on me"
+                        AutomationProperties.HelpText="{Binding LocalMapCenterHelp}" />
+              </Grid>
             </Border>
 
             <Border DockPanel.Dock="Bottom"
@@ -388,7 +397,7 @@
               <StackPanel Spacing="4">
                 <TextBlock Text="Movement" Classes="subheading" />
                 <TextBlock Text="{Binding MovementModeText}" Classes="muted" TextWrapping="Wrap" />
-                <Grid Margin="0,4,0,0">
+                <StackPanel Margin="0,4,0,0" Spacing="4">
                   <Grid ColumnDefinitions="Auto,Auto,Auto"
                         RowDefinitions="Auto,Auto"
                         HorizontalAlignment="Center"
@@ -430,7 +439,21 @@
                                          AutomationProperties.Name="Hold to move right"
                                          AutomationProperties.HelpText="Press and hold to keep moving right, then release to stop." />
                   </Grid>
-                </Grid>
+                  <WrapPanel HorizontalAlignment="Center" Margin="0,4,0,0">
+                    <controls:HoldButton Content="▲ Up" Width="80" Height="32"
+                                         FontSize="12" Padding="0" Margin="2"
+                                         Movement="Up"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to move up"
+                                         AutomationProperties.HelpText="Hold to climb while flying, swim upward in water, or jump on land." />
+                    <controls:HoldButton Content="▼ Down" Width="80" Height="32"
+                                         FontSize="12" Padding="0" Margin="2"
+                                         Movement="Down"
+                                         HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
+                                         AutomationProperties.Name="Hold to move down"
+                                         AutomationProperties.HelpText="Hold to descend while flying, swim downward in water, or crouch on land." />
+                  </WrapPanel>
+                </StackPanel>
                 <WrapPanel HorizontalAlignment="Center" Margin="0,4,0,0">
                   <Button Classes="compact" Content="⇧ Jump" Command="{Binding JumpCommand}"
                           Margin="0,0,4,4" MinWidth="76" />
@@ -444,7 +467,7 @@
                           Margin="0,0,4,4" MinWidth="76"
                           AutomationProperties.Name="Sit on the ground" />
                 </WrapPanel>
-                <TextBlock Text="Hold arrows to move or turn." Classes="muted" FontSize="11" />
+                <TextBlock Text="Hold arrows to move or turn; hold Up/Down or Page Up/Page Down to climb and descend." Classes="muted" FontSize="11" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding MovementStatus}" Classes="muted" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite" />
               </StackPanel>

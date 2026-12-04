@@ -10,8 +10,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         private IReadOnlyList<MapLabel> _mapLabels = Array.Empty<MapLabel>();
         private double _selfMapRegionX;
         private double _selfMapRegionY;
+        private double _localMapRegionX;
+        private double _localMapRegionY;
+        private bool _localMapFollowsSelf = true;
 
         public MapTileService MapTiles { get; } = new();
+        public RelayCommand CenterLocalMapCommand { get; private set; } = null!;
 
         public IReadOnlyList<MapDot> MapDots
         {
@@ -35,6 +39,51 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _selfMapRegionY;
             private set => SetProperty(ref _selfMapRegionY, value);
+        }
+
+        public double LocalMapRegionX
+        {
+            get => _localMapRegionX;
+            set
+            {
+                if (SetProperty(ref _localMapRegionX, value))
+                {
+                    OnPropertyChanged(nameof(LocalMapCenterHelp));
+                }
+            }
+        }
+
+        public double LocalMapRegionY
+        {
+            get => _localMapRegionY;
+            set
+            {
+                if (SetProperty(ref _localMapRegionY, value))
+                {
+                    OnPropertyChanged(nameof(LocalMapCenterHelp));
+                }
+            }
+        }
+
+        public string LocalMapCenterHelp =>
+            $"Pans the local map back to your avatar. Local map centre {LocalMapRegionX:0.0}, {LocalMapRegionY:0.0}.";
+
+        private void InitializeLocalMap()
+        {
+            CenterLocalMapCommand = new RelayCommand(CenterLocalMap);
+        }
+
+        private void CenterLocalMap()
+        {
+            _localMapFollowsSelf = true;
+            LocalMapRegionX = SelfMapRegionX;
+            LocalMapRegionY = SelfMapRegionY;
+        }
+
+        /// <summary>Stops the local map from recentring on the avatar after the user pans it.</summary>
+        public void StopLocalMapFollowingSelf()
+        {
+            _localMapFollowsSelf = false;
         }
 
         private void UpdateMapProjection()
@@ -81,6 +130,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 MapDots = dots;
                 SelfMapRegionX = selfX;
                 SelfMapRegionY = selfY;
+                if (_localMapFollowsSelf == true)
+                {
+                    LocalMapRegionX = selfX;
+                    LocalMapRegionY = selfY;
+                }
+
                 MapLabels = [new MapLabel(Math.Floor(regionGridX), Math.Floor(regionGridY), region.Name)];
             }
             catch (InvalidOperationException)
@@ -95,6 +150,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             MapLabels = Array.Empty<MapLabel>();
             SelfMapRegionX = 0;
             SelfMapRegionY = 0;
+            _localMapFollowsSelf = true;
+            LocalMapRegionX = 0;
+            LocalMapRegionY = 0;
         }
     }
 }

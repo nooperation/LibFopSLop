@@ -1,0 +1,49 @@
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia.Tests;
+
+public sealed class OutfitEntryTests
+{
+    [Theory]
+    [InlineData(5, 5, true, false, false, false)]
+    [InlineData(13, 13, false, true, false, false)]
+    [InlineData(18, 18, false, true, false, false)]
+    [InlineData(6, 6, false, false, true, false)]
+    [InlineData(21, 21, false, false, false, true)]
+    [InlineData(7, 7, false, false, false, false)]
+    public void WornItemsExposeTheirOutfitCategory(
+        int assetType,
+        int inventoryType,
+        bool clothing,
+        bool bodyPart,
+        bool attachment,
+        bool gesture)
+    {
+        var item = new InventoryItem(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "Worn item",
+            string.Empty,
+            assetType,
+            inventoryType,
+            Flags: 0);
+        var entry = new OutfitEntryViewModel(item.Id, item.Id, item.Name, "Worn item", item);
+
+        Assert.Equal(clothing, entry.IsClothing);
+        Assert.Equal(bodyPart, entry.IsBodyPart);
+        Assert.Equal(attachment, entry.IsAttachment);
+        Assert.Equal(gesture, entry.IsGesture);
+    }
+
+    [Fact]
+    public void UnresolvedFolderLinksBelongToNoTypedOutfitCategory()
+    {
+        var entry = new OutfitEntryViewModel(Guid.NewGuid(), Guid.NewGuid(), "Folder link", "Folder link", item: null);
+
+        Assert.False(entry.IsClothing);
+        Assert.False(entry.IsBodyPart);
+        Assert.False(entry.IsAttachment);
+        Assert.False(entry.IsGesture);
+    }
+}

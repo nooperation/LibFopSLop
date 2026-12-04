@@ -42,6 +42,8 @@ public partial class MainWindow : Window
     private ConversationViewModel? _renderedConversation;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
+    private bool _pageUpHeld;
+    private bool _pageDownHeld;
 
     private sealed record ChatTranscriptSpan(
         int Start,
@@ -53,6 +55,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -713,6 +717,56 @@ public partial class MainWindow : Window
     {
         _viewModel?.SetWindowActive(false);
         _viewModel?.ReleaseMovementHolds();
+        _pageUpHeld = false;
+        _pageDownHeld = false;
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.PageUp or Key.PageDown) || e.Source is TextBox or SelectableTextBlock or ComboBox)
+        {
+            return;
+        }
+
+        if (e.Key == Key.PageUp)
+        {
+            if (_pageUpHeld == false)
+            {
+                _pageUpHeld = true;
+                _viewModel?.BeginMovementHold(MovementControls.Up);
+            }
+        }
+        else if (_pageDownHeld == false)
+        {
+            _pageDownHeld = true;
+            _viewModel?.BeginMovementHold(MovementControls.Down);
+        }
+
+        e.Handled = true;
+    }
+
+    private void OnWindowKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.PageUp)
+        {
+            if (_pageUpHeld == true)
+            {
+                _pageUpHeld = false;
+                _viewModel?.EndMovementHold(MovementControls.Up);
+            }
+
+            e.Handled = true;
+        }
+        else if (e.Key == Key.PageDown)
+        {
+            if (_pageDownHeld == true)
+            {
+                _pageDownHeld = false;
+                _viewModel?.EndMovementHold(MovementControls.Down);
+            }
+
+            e.Handled = true;
+        }
     }
 
     private void OnMovementHoldStarted(object? sender, EventArgs e)
@@ -938,6 +992,11 @@ public partial class MainWindow : Window
         {
             window.CloseBecauseClosedOnServer();
         }
+    }
+
+    private void OnLocalMapPanned(object? sender, EventArgs e)
+    {
+        _viewModel?.StopLocalMapFollowingSelf();
     }
 
     private async void OnLocalMapDoubleTapped(object? sender, LibFopSLop.Avalonia.Models.MapRegionClickedEventArgs e)

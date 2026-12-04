@@ -44,7 +44,15 @@
                              AutomationProperties.Name="{Binding OwnerName, StringFormat='Open group owner {0}'}"
                              AutomationProperties.HelpText="Opens the owner's profile." />
           </StackPanel>
-          <TextBlock Text="{Binding FounderText}" Classes="muted" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding HasFounder}">
+            <TextBlock Text="Founded by" Classes="muted" VerticalAlignment="Center" />
+            <HyperlinkButton Content="{Binding FounderName}" Click="OnFounderClick"
+                             HorizontalAlignment="Left" Padding="0"
+                             AutomationProperties.Name="{Binding FounderName, StringFormat='Open group founder {0}'}"
+                             AutomationProperties.HelpText="Opens the founder's profile." />
+          </StackPanel>
+          <TextBlock Text="{Binding FounderText}" Classes="muted" TextWrapping="Wrap"
+                     IsVisible="{Binding !HasFounder}" />
           <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
         </StackPanel>
       </Grid>

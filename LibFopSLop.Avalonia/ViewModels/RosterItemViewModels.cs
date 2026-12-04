@@ -22,6 +22,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private Bitmap? _avatarImage;
         private bool _avatarLoading;
         private int _rightsUpdateVersion;
+        private uint? _pendingRightsTo;
+        private DateTimeOffset _pendingRightsUntil;
 
         public FriendViewModel(MainViewModel owner, Guid agentId, string name, bool online, uint rightsTo, uint rightsFrom)
         {
@@ -178,6 +180,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var previous = RightsTo;
             var version = Interlocked.Increment(ref _rightsUpdateVersion);
             RightsTo = mask;
+            MarkRightsPending(mask);
             var saved = false;
             try
             {
@@ -190,6 +193,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (saved == false && version == Volatile.Read(ref _rightsUpdateVersion))
             {
+                CancelPendingRights();
                 RightsTo = previous;
             }
         }
@@ -269,10 +273,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             Online = online;
         }
 
+        /// <summary>Applies a server roster snapshot, ignoring a stale value while a local change settles.</summary>
         public void UpdateRights(uint rightsTo, uint rightsFrom)
         {
+            if (_pendingRightsTo is { } pending)
+            {
+                if (rightsTo == pending)
+                {
+                    _pendingRightsTo = null;
+                }
+                else if (DateTimeOffset.UtcNow < _pendingRightsUntil)
+                {
+                    RightsFrom = rightsFrom;
+                    return;
+                }
+                else
+                {
+                    _pendingRightsTo = null;
+                }
+            }
+
             RightsTo = rightsTo;
             RightsFrom = rightsFrom;
+        }
+
+        private void MarkRightsPending(uint rightsTo)
+        {
+            _pendingRightsTo = rightsTo;
+            _pendingRightsUntil = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        }
+
+        private void CancelPendingRights()
+        {
+            _pendingRightsTo = null;
         }
 
         public void UpdateLocation(string text, bool tracked)

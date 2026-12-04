@@ -110,6 +110,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             InitializeGroupRosterSync();
 
             InitializeMovementCommands();
+            InitializeLocalMap();
         }
 
         public AnnouncementService Announcer { get; }

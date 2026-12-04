@@ -34,19 +34,52 @@
         <Button Classes="compact" Content="↓" Command="{Binding PanDownCommand}" MinWidth="34" AutomationProperties.Name="Pan down" />
         <Button Classes="compact" Content="→" Command="{Binding PanRightCommand}" MinWidth="34" AutomationProperties.Name="Pan right" />
       </StackPanel>
-      <TextBlock Text="{Binding Status}" Classes="muted"
-                 AutomationProperties.AutomationId="MapStatus"
-                 AutomationProperties.LiveSetting="Polite" />
-      <TextBlock Text="{Binding MapDotSummary}" Classes="muted" FontSize="12"
-                 AutomationProperties.AutomationId="MapDotSummary"
-                 AutomationProperties.Name="{Binding MapDotSummary}"
-                 AutomationProperties.LiveSetting="Polite" />
-      <TextBlock Text="{Binding MapLabelSummary}" Classes="muted" FontSize="12"
-                 AutomationProperties.AutomationId="MapLabelSummary"
-                 AutomationProperties.Name="{Binding MapLabelSummary}" />
-      <TextBlock Text="{Binding ViewportText}" Classes="muted" FontSize="12"
-                 AutomationProperties.AutomationId="MapViewportSummary"
-                 AutomationProperties.Name="{Binding ViewportText}" />
+      <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
+        <TextBlock Text="Layers" Classes="muted" VerticalAlignment="Center" Margin="0,0,10,0" />
+        <CheckBox Content="Infohubs" IsChecked="{Binding ShowInfohubs, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show infohubs"
+                  AutomationProperties.HelpText="Shows infohub markers on the map." />
+        <CheckBox Content="Land for sale" IsChecked="{Binding ShowLandForSale, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show land for sale"
+                  AutomationProperties.HelpText="Shows land-for-sale markers on the map." />
+        <TextBlock Text="Events" Classes="muted" VerticalAlignment="Center" Margin="0,0,10,0" />
+        <CheckBox Content="General" IsChecked="{Binding ShowGeneralEvents, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show general events"
+                  AutomationProperties.HelpText="Shows general-rated event markers." />
+        <CheckBox Content="Moderate" IsChecked="{Binding ShowModerateEvents, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show moderate events"
+                  AutomationProperties.HelpText="Shows moderate-rated event markers." />
+        <CheckBox Content="Adult" IsChecked="{Binding ShowAdultEvents, Mode=TwoWay}"
+                  AutomationProperties.Name="Show adult events"
+                  AutomationProperties.HelpText="Shows adult-rated event markers." />
+      </WrapPanel>
+      <Expander Header="Map details" AutomationProperties.Name="Map details">
+        <StackPanel Spacing="4" Margin="0,4,0,0">
+          <TextBlock Text="{Binding Status}" Classes="muted"
+                     AutomationProperties.AutomationId="MapStatus"
+                     AutomationProperties.LiveSetting="Polite" />
+          <TextBlock Text="{Binding MapDotSummary}" Classes="muted" FontSize="12"
+                     AutomationProperties.AutomationId="MapDotSummary"
+                     AutomationProperties.Name="{Binding MapDotSummary}"
+                     AutomationProperties.LiveSetting="Polite" />
+          <TextBlock Text="{Binding MapLabelSummary}" Classes="muted" FontSize="12"
+                     AutomationProperties.AutomationId="MapLabelSummary"
+                     AutomationProperties.Name="{Binding MapLabelSummary}" />
+          <TextBlock Text="{Binding ViewportText}" Classes="muted" FontSize="12"
+                     AutomationProperties.AutomationId="MapViewportSummary"
+                     AutomationProperties.Name="{Binding ViewportText}" />
+          <TextBlock Text="{Binding MapMarkerSummary}" Classes="muted" FontSize="12"
+                     AutomationProperties.AutomationId="MapMarkerSummary"
+                     AutomationProperties.Name="{Binding MapMarkerSummary}" />
+          <TextBlock Text="{Binding MapSummary}" TextWrapping="Wrap"
+                     AutomationProperties.Name="{Binding MapSummary}"
+                     AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+      </Expander>
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.AutomationId="MapError"
@@ -54,9 +87,6 @@
     </StackPanel>
 
     <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" Spacing="8">
-      <TextBlock Text="{Binding MapSummary}" TextWrapping="Wrap"
-                 AutomationProperties.Name="{Binding MapSummary}"
-                 AutomationProperties.LiveSetting="Polite" />
       <WrapPanel Orientation="Horizontal">
         <TextBlock Text="X" VerticalAlignment="Center" Margin="0,0,4,0" />
         <TextBox Text="{Binding TargetX, Mode=TwoWay}" Width="70" Margin="0,0,8,0"
@@ -84,13 +114,16 @@
                               Zoom="{Binding ZoomLevel, Mode=TwoWay}"
                               Dots="{Binding MapDots}"
                               Labels="{Binding MapLabels}"
+                              Markers="{Binding MapMarkers}"
+                              TargetMarkerX="{Binding TargetMarkerX}"
+                              TargetMarkerY="{Binding TargetMarkerY}"
                               ShowDots="True"
                               ShowLabels="True"
                               IsInteractive="True"
                               RegionClicked="OnRegionClicked"
                               RegionDoubleTapped="OnRegionDoubleTapped"
                               AutomationProperties.Name="Interactive world map. Drag to pan, use the wheel to zoom, and click to choose a destination."
-                              AutomationProperties.HelpText="Click to choose a destination, or double-click to teleport there." />
+                              AutomationProperties.HelpText="Click to place the red destination marker, or double-click to teleport there. Drag to pan; use the wheel to zoom." />
       </Border>
 
       <Border Grid.Column="1" Classes="panel" Margin="10,0,0,0">

@@ -44,6 +44,15 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<bool> IsInteractiveProperty =
             AvaloniaProperty.Register<MapTileView, bool>(nameof(IsInteractive), true);
 
+        public static readonly StyledProperty<IReadOnlyList<MapMarker>?> MarkersProperty =
+            AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapMarker>?>(nameof(Markers), Array.Empty<MapMarker>());
+
+        public static readonly StyledProperty<double> TargetMarkerXProperty =
+            AvaloniaProperty.Register<MapTileView, double>(nameof(TargetMarkerX), double.NaN);
+
+        public static readonly StyledProperty<double> TargetMarkerYProperty =
+            AvaloniaProperty.Register<MapTileView, double>(nameof(TargetMarkerY), double.NaN);
+
         private static readonly IBrush OceanBrush = new ImmutableSolidColorBrush(Color.Parse("#0A1824"));
         private static readonly IBrush PlaceholderBrush = new ImmutableSolidColorBrush(Color.Parse("#102433"));
         private static readonly IBrush GridBrush = new ImmutableSolidColorBrush(Color.Parse("#22FFFFFF"));
@@ -58,10 +67,21 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly IBrush ShadowBrush = new ImmutableSolidColorBrush(Color.Parse("#80000000"));
         private static readonly Pen SelfPen = new(new ImmutableSolidColorBrush(Colors.White), 2);
         private static readonly Pen OtherPen = new(new ImmutableSolidColorBrush(Color.Parse("#CC000000")), 1.5);
+        private static readonly IBrush InfohubBrush = new ImmutableSolidColorBrush(Color.Parse("#2D9CDB"));
+        private static readonly IBrush LandSaleBrush = new ImmutableSolidColorBrush(Color.Parse("#F2C94C"));
+        private static readonly IBrush GeneralEventBrush = new ImmutableSolidColorBrush(Color.Parse("#27AE60"));
+        private static readonly IBrush ModerateEventBrush = new ImmutableSolidColorBrush(Color.Parse("#F2994A"));
+        private static readonly IBrush AdultEventBrush = new ImmutableSolidColorBrush(Color.Parse("#BB6BD9"));
+        private static readonly IBrush MarkerGlyphBrush = new ImmutableSolidColorBrush(Colors.White);
+        private static readonly IBrush MarkerDarkGlyphBrush = new ImmutableSolidColorBrush(Color.Parse("#202020"));
+        private static readonly IBrush TargetBrush = new ImmutableSolidColorBrush(Color.Parse("#FF2D2D"));
+        private static readonly Pen TargetOuterPen = new(new ImmutableSolidColorBrush(Colors.White), 4);
+        private static readonly Pen TargetPen = new(TargetBrush, 3);
 
         private readonly Dictionary<(int Zoom, int X, int Y), Bitmap?> _tileCache = [];
         private readonly HashSet<(int Zoom, int X, int Y)> _requestedTiles = [];
         private bool _dragging;
+        private bool _dragPanned;
         private Point _dragStart;
         private Point _lastPointer;
         private double _dragStartCenterX;
@@ -83,7 +103,10 @@ namespace LibFopSLop.Avalonia.Controls
                 DotsProperty,
                 LabelsProperty,
                 ShowLabelsProperty,
-                ShowDotsProperty);
+                ShowDotsProperty,
+                MarkersProperty,
+                TargetMarkerXProperty,
+                TargetMarkerYProperty);
         }
 
         public MapTileService? TileService
@@ -140,8 +163,27 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(IsInteractiveProperty, value);
         }
 
+        public IReadOnlyList<MapMarker>? Markers
+        {
+            get => GetValue(MarkersProperty);
+            set => SetValue(MarkersProperty, value);
+        }
+
+        public double TargetMarkerX
+        {
+            get => GetValue(TargetMarkerXProperty);
+            set => SetValue(TargetMarkerXProperty, value);
+        }
+
+        public double TargetMarkerY
+        {
+            get => GetValue(TargetMarkerYProperty);
+            set => SetValue(TargetMarkerYProperty, value);
+        }
+
         public event EventHandler<MapRegionClickedEventArgs>? RegionClicked;
         public event EventHandler<MapRegionClickedEventArgs>? RegionDoubleTapped;
+        public event EventHandler? Panned;
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
@@ -180,6 +222,9 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 DrawDots(context, scale, viewLeft, viewTop);
             }
+
+            DrawMarkers(context, scale, viewLeft, viewTop);
+            DrawTargetMarker(context, scale, viewLeft, viewTop);
         }
 
         private void DrawTiles(DrawingContext context, MapTileService? service, int zoom, double scale, double viewLeft, double viewTop)
@@ -347,6 +392,68 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        private void DrawMarkers(DrawingContext context, double scale, double viewLeft, double viewTop)
+        {
+            if (Markers is null)
+            {
+                return;
+            }
+
+            foreach (var marker in Markers)
+            {
+                var x = (marker.RegionX - viewLeft) * scale;
+                var y = (viewTop - marker.RegionY) * scale;
+                if (x < -20 || x > Bounds.Width + 20 || y < -20 || y > Bounds.Height + 20)
+                {
+                    continue;
+                }
+
+                var (brush, glyph, glyphBrush) = marker.Kind switch
+                {
+                    MapMarkerKind.Infohub => (InfohubBrush, "i", MarkerGlyphBrush),
+                    MapMarkerKind.LandForSale => (LandSaleBrush, "$", MarkerDarkGlyphBrush),
+                    MapMarkerKind.GeneralEvent => (GeneralEventBrush, "E", MarkerGlyphBrush),
+                    MapMarkerKind.ModerateEvent => (ModerateEventBrush, "E", MarkerGlyphBrush),
+                    MapMarkerKind.AdultEvent => (AdultEventBrush, "E", MarkerGlyphBrush),
+                    _ => (OtherBrush, "?", MarkerGlyphBrush),
+                };
+                var center = new Point(x, y);
+                context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), 8, 8);
+                context.DrawEllipse(brush, OtherPen, center, 6, 6);
+                var text = new FormattedText(
+                    glyph,
+                    CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight,
+                    Typeface.Default,
+                    9,
+                    glyphBrush);
+                context.DrawText(text, new Point(x - text.Width / 2, y - text.Height / 2));
+            }
+        }
+
+        private void DrawTargetMarker(DrawingContext context, double scale, double viewLeft, double viewTop)
+        {
+            if (double.IsFinite(TargetMarkerX) == false
+                || double.IsFinite(TargetMarkerY) == false
+                || TargetMarkerX < 0
+                || TargetMarkerY < 0)
+            {
+                return;
+            }
+
+            var x = (TargetMarkerX - viewLeft) * scale;
+            var y = (viewTop - TargetMarkerY) * scale;
+            if (x < -20 || x > Bounds.Width + 20 || y < -20 || y > Bounds.Height + 20)
+            {
+                return;
+            }
+
+            var center = new Point(x, y);
+            context.DrawEllipse(null, TargetOuterPen, center, 10, 10);
+            context.DrawEllipse(null, TargetPen, center, 10, 10);
+            context.DrawEllipse(TargetBrush, null, center, 2, 2);
+        }
+
         private bool TryFindLabelOrigin(
             FormattedText text,
             double dotX,
@@ -398,6 +505,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             Focus();
             _dragging = true;
+            _dragPanned = false;
             _dragStart = point.Position;
             _lastPointer = point.Position;
             _dragStartCenterX = CenterRegionX;
@@ -415,6 +523,13 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var point = e.GetCurrentPoint(this);
+            if (_dragPanned == false
+                && Math.Abs(point.Position.X - _dragStart.X) + Math.Abs(point.Position.Y - _dragStart.Y) >= 6)
+            {
+                _dragPanned = true;
+                Panned?.Invoke(this, EventArgs.Empty);
+            }
+
             var scale = MapTileMath.PixelsPerRegion(Zoom);
             var deltaX = (point.Position.X - _lastPointer.X) / scale;
             var deltaY = (point.Position.Y - _lastPointer.Y) / scale;

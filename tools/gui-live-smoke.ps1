@@ -312,6 +312,24 @@ function Read-UiaTextById($root, [string]$automationId, [int]$seconds = 10) {
     return $null
 }
 
+function Expand-UiaSection($root, [string]$name) {
+    $section = Wait-UiaByName $root $name 10
+    if ($null -eq $section) { return $false }
+    try {
+        $section.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Milliseconds 300
+        return $true
+    }
+    catch { }
+    try {
+        $section.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 300
+        return $true
+    }
+    catch { }
+    return $false
+}
+
 function Find-UiaButtonStartingWith($root, [string]$prefix) {
     $all = $root.FindAll(
         [System.Windows.Automation.TreeScope]::Descendants,
@@ -945,6 +963,7 @@ try {
         $map = Wait-WindowTitle $viewer 'Map' 20
         if ($map -eq [IntPtr]::Zero) { throw "The world map window did not open." }
         $mapRoot = [System.Windows.Automation.AutomationElement]::FromHandle($map)
+        if (-not (Expand-UiaSection $mapRoot 'Map details')) { throw "The Map details section could not be expanded." }
         $initialViewport = ''
         $deadline = (Get-Date).AddSeconds(10)
         while ((Get-Date) -lt $deadline) {
@@ -1058,6 +1077,33 @@ try {
         }
         Write-Output ("GUI_MAP_ZOOM_LABELS_OK labels=" + $labels + " regions=" + $regionsLoaded)
 
+        # A single click must move the destination fields and leave a visible target marker.
+        $regionList = Find-UiaByAutomationId $mapRoot 'MapRegionList'
+        $targetXEdit = Find-UiaEditByName $mapRoot 'Destination X'
+        $targetYEdit = Find-UiaEditByName $mapRoot 'Destination Y'
+        if ($null -eq $regionList) {
+            throw "The region list was not found for the target-marker check."
+        }
+        if ($null -eq $targetXEdit) { throw "The Destination X field was not found." }
+        if ($null -eq $targetYEdit) { throw "The Destination Y field was not found." }
+        $beforeTargetX = $targetXEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $beforeTargetY = $targetYEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $listBounds = $regionList.Current.BoundingRectangle
+        $clickX = [int]($listBounds.Left - 200)
+        $clickY = [int]($listBounds.Top + $listBounds.Height * 0.6)
+        [GuiSmokeNative]::SetForegroundWindow($map) | Out-Null
+        [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
+        Start-Sleep -Milliseconds 200
+        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 700
+        $afterTargetX = $targetXEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $afterTargetY = $targetYEdit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($afterTargetX -eq $beforeTargetX -and $afterTargetY -eq $beforeTargetY) {
+            throw "A single map click did not update the destination point."
+        }
+        Write-Output ("GUI_MAP_TARGET_MARKER_OK " + $afterTargetX + "," + $afterTargetY)
+
         # Zoom fully out. The region and resident-dot requests must stay bounded, the map must
         # keep drawing the nearest regions, and no map refresh error may appear.
         $deadline = (Get-Date).AddSeconds(20)
@@ -1068,19 +1114,28 @@ try {
             Start-Sleep -Milliseconds 350
         }
         if ($null -eq (Find-UiaByName $mapRoot 'Zoom 8 of 8')) { throw "Zoom out did not reach zoom level 8." }
+        if ($null -eq (Find-UiaByName $mapRoot 'Show infohubs')) { throw "The infohub layer filter was not found." }
+        if ($null -eq (Find-UiaByName $mapRoot 'Show land for sale')) { throw "The land-for-sale layer filter was not found." }
+        foreach ($eventFilter in @('Show general events', 'Show moderate events', 'Show adult events')) {
+            if ($null -eq (Find-UiaByName $mapRoot $eventFilter)) { throw "The '$eventFilter' filter was not found." }
+        }
+
         $deadline = (Get-Date).AddSeconds(90)
         $limitStatus = ''
-        $limitLabels = 0
+        $limitLabels = -1
         $limitDots = ''
+        $limitMarkers = ''
         while ((Get-Date) -lt $deadline) {
             $limitStatus = Read-UiaTextById $mapRoot 'MapStatus' 1
             $limitLabelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
             $limitDots = Read-UiaTextById $mapRoot 'MapDotSummary' 1
+            $limitMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 1
             if ($null -ne $limitLabelText -and $limitLabelText -match '(\d+) region names') {
                 $limitLabels = [int]$Matches[1]
             }
             if ($null -ne $limitStatus -and $limitStatus -like 'Showing the central*' -and
-                $limitLabels -gt 0 -and $limitDots -like '*nearest 256 visible regions*') {
+                $limitLabels -eq 0 -and $limitDots -like '*zoom 3 or closer*' -and
+                $null -ne $limitMarkers) {
                 break
             }
             Start-Sleep -Milliseconds 700
@@ -1088,15 +1143,60 @@ try {
         if ($limitStatus -notlike 'Showing the central*') {
             throw "The fully zoomed-out map did not report its region limit: $limitStatus"
         }
-        if ($limitLabels -le 0 -or $limitLabels -gt 1024) {
-            throw "The fully zoomed-out map drew an unexpected number of region names: $limitLabels"
+        if ($limitLabels -ne 0) {
+            throw "Region names were not hidden beyond zoom level 3: $limitLabels"
         }
-        if ($limitDots -notlike '*nearest 256 visible regions*') {
-            throw "The fully zoomed-out map did not report its resident-dot limit: $limitDots"
+        if ($limitDots -notlike '*zoom 3 or closer*') {
+            throw "The fully zoomed-out map did not hide resident dots: $limitDots"
         }
+        $deadline = (Get-Date).AddSeconds(75)
+        while ((Get-Date) -lt $deadline) {
+            $limitMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 1
+            if ($null -eq $limitMarkers) { Start-Sleep -Milliseconds 500; continue }
+            if ($limitMarkers -match '(\d+) infohub icons, (\d+) land-for-sale icons, (\d+) event icons shown') {
+                if (([int]$Matches[1] + [int]$Matches[2] + [int]$Matches[3]) -gt 0) { break }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($limitMarkers -notmatch '(\d+) infohub icons, (\d+) land-for-sale icons, (\d+) event icons shown') {
+            throw "The map marker summary was not available: $limitMarkers"
+        }
+        $markerTotal = [int]$Matches[1] + [int]$Matches[2] + [int]$Matches[3]
+        if ($markerTotal -le 0) {
+            throw "The map did not load any infohub, land-for-sale, or event markers: $limitMarkers"
+        }
+        $initialInfohubs = [int]$Matches[1]
+        $initialEvents = [int]$Matches[3]
+        $infohubFilter = Wait-UiaByName $mapRoot 'Show infohubs' 10
+        $generalEventFilter = Wait-UiaByName $mapRoot 'Show general events' 10
+        if ($null -eq $infohubFilter -or $null -eq $generalEventFilter) {
+            throw "The map layer filters were not found."
+        }
+        $infohubToggle = $infohubFilter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        $infohubToggle.Toggle()
+        Start-Sleep -Milliseconds 500
+        $filteredMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 5
+        if ($filteredMarkers -notmatch '0 infohub icons,') {
+            throw "Hiding infohubs did not remove their markers: $filteredMarkers"
+        }
+        $infohubToggle.Toggle()
+        Start-Sleep -Milliseconds 500
+        $restoredMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 5
+        if ($restoredMarkers -notmatch ('^' + $initialInfohubs + ' infohub icons,')) {
+            throw "Showing infohubs again did not restore their markers: $restoredMarkers"
+        }
+        $generalEventToggle = $generalEventFilter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        $generalEventToggle.Toggle()
+        Start-Sleep -Milliseconds 500
+        $filteredEvents = Read-UiaTextById $mapRoot 'MapMarkerSummary' 5
+        if ($filteredEvents -match '(\d+) event icons shown' -and [int]$Matches[1] -ge $initialEvents) {
+            throw "Hiding general events did not reduce the event marker count: $filteredEvents"
+        }
+        $generalEventToggle.Toggle()
+        Write-Output 'GUI_MAP_LAYER_FILTERS_OK'
         $mapError = Find-UiaByAutomationId $mapRoot 'MapError'
         if ($null -ne $mapError) { throw "The fully zoomed-out map reported an error: $($mapError.Current.Name)" }
-        Write-Output ("GUI_MAP_ZOOM_LIMIT_OK labels=" + $limitLabels)
+        Write-Output ("GUI_MAP_ZOOM_LIMIT_OK labels=" + $limitLabels + " " + $limitMarkers)
         Save-Screenshot $map 'fopslop-live-map-focused.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Close-NativeWindow $map
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
@@ -1163,6 +1263,14 @@ try {
         if ([string]::IsNullOrWhiteSpace($groupDescription)) { throw "Group General did not show the description as readable text." }
         if ($null -ne (Find-UiaEditByName $groupRoot 'Group description')) { throw "Group description is still presented as an editable-looking text box." }
         if ($null -eq (Find-UiaByAutomationId $groupRoot 'MyGroupSettings')) { throw "The compact My group settings section was not found." }
+        $founderLink = Find-UiaButtonStartingWith $groupRoot 'Open group founder'
+        if ($null -eq $founderLink) {
+            throw "The group founder was not exposed as a clickable profile link."
+        }
+        $founderLink.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $founderProfile = Wait-WindowTitle $viewer 'Profile' 20
+        if ($founderProfile -eq [IntPtr]::Zero) { throw "The founder link did not open a profile." }
+        Close-NativeWindow $founderProfile
         $membersTab = Wait-UiaByName $groupRoot 'Group members and roles tab' 10
         if ($null -eq $membersTab) { throw "The group members and roles tab was not found." }
         $membersTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -2116,13 +2224,17 @@ try {
 
     foreach ($movementName in @(
         'Hold to turn left', 'Hold to move forward', 'Hold to turn right',
-        'Hold to move left', 'Hold to move backward', 'Hold to move right')) {
+        'Hold to move left', 'Hold to move backward', 'Hold to move right',
+        'Hold to move up', 'Hold to move down')) {
         if ($null -eq (Wait-UiaByName $root $movementName 8)) {
             throw "The movement pad control '$movementName' was not found."
         }
     }
     if ($null -ne (Find-UiaByName $root 'Browse attachments')) {
         throw "The movement pad still duplicates the Attachments shortcut."
+    }
+    if ($null -eq (Wait-UiaByName $root 'Center local map on me' 8)) {
+        throw "The local map recenter control was not found."
     }
     Write-Output 'GUI_MOVEMENT_PAD_OK'
 
@@ -2177,6 +2289,36 @@ try {
     Start-Sleep -Milliseconds 700
     if ($filterValue.Current.Value -ne '') { throw "The nearby filter was not cleared." }
     Write-Output 'GUI_NEARBY_FILTER_OK'
+
+    # Drag the local map and confirm its centre moved; the Center button returns it.
+    $localMapCenterButton = Wait-UiaByName $root 'Center local map on me' 8
+    if ($null -eq $localMapCenterButton) { throw "The local map recenter control was not found." }
+    $beforeLocalMapHelp = $localMapCenterButton.Current.HelpText
+    $nearbyBounds = $nearbyList.Current.BoundingRectangle
+    $localMapStartX = [int]($nearbyBounds.Left + $nearbyBounds.Width / 2)
+    $localMapStartY = [int]($nearbyBounds.Top - 118)
+    [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+    [GuiSmokeNative]::SetCursorPos($localMapStartX, $localMapStartY) | Out-Null
+    Start-Sleep -Milliseconds 200
+    [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 150
+    [GuiSmokeNative]::SetCursorPos($localMapStartX + 60, $localMapStartY) | Out-Null
+    Start-Sleep -Milliseconds 150
+    [GuiSmokeNative]::SetCursorPos($localMapStartX + 120, $localMapStartY) | Out-Null
+    Start-Sleep -Milliseconds 200
+    [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 600
+    $afterLocalMapHelp = $localMapCenterButton.Current.HelpText
+    if ($afterLocalMapHelp -eq $beforeLocalMapHelp) {
+        throw "Dragging the local map did not change its centre: $afterLocalMapHelp"
+    }
+    $localMapCenterButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 600
+    $restoredLocalMapHelp = $localMapCenterButton.Current.HelpText
+    if ($restoredLocalMapHelp -eq $afterLocalMapHelp) {
+        throw "The local map center control did not restore the centre: $restoredLocalMapHelp"
+    }
+    Write-Output 'GUI_LOCAL_MAP_PAN_OK'
 
     # The left rail opens the people/world panels.
     $root = Get-UiaRoot $viewer
@@ -2365,6 +2507,31 @@ try {
     if ($inventoryCount -le 0) { throw "The My Inventory root did not report a recursive item count." }
     Write-Output ("GUI_INVENTORY_COUNTS_OK " + $inventoryCount)
     Write-Output 'GUI_INVENTORY_OK'
+
+    # Current Outfit has a name filter and a type filter like the inventory tree.
+    $outfitTab = Wait-UiaByName $inventoryRoot 'Current outfit' 10
+    if ($null -eq $outfitTab) { throw "The Current outfit tab was not found." }
+    $outfitTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 500
+    $outfitFilter = Find-UiaEditByName $inventoryRoot 'Filter worn items'
+    if ($null -eq $outfitFilter) { throw "The Current Outfit name filter was not found." }
+    if ($null -eq (Wait-UiaByName $inventoryRoot 'Current outfit type filter' 10)) {
+        throw "The Current Outfit type filter was not found."
+    }
+    if ($null -eq (Wait-UiaByName $inventoryRoot 'Worn items' 10)) {
+        throw "The Current Outfit worn-items list was not found."
+    }
+    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('zzz-no-such-worn-item')
+    Start-Sleep -Milliseconds 500
+    if ($outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'zzz-no-such-worn-item') {
+        throw "The Current Outfit filter did not accept input."
+    }
+    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $inventoryTab = Wait-UiaByName $inventoryRoot 'Inventory tree' 10
+    if ($null -ne $inventoryTab) {
+        $inventoryTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    Write-Output 'GUI_OUTFIT_FILTER_OK'
 
     # Expand first-level folders until item rows are realized. Item rows should expose permission
     # tags, and every item's context menu has Copy UUID.
@@ -2679,6 +2846,8 @@ try {
     $mapRoot = [System.Windows.Automation.AutomationElement]::FromHandle($map)
     if ($null -eq (Wait-UiaByName $mapRoot 'World map' 15)) { throw "The world map heading was not found." }
     if ($null -eq (Wait-UiaByName $mapRoot 'Regions in view' 15)) { throw "The world map region list was not found." }
+    if (-not (Expand-UiaSection $mapRoot 'Map details')) { throw "The Map details section could not be expanded." }
+    if ($null -eq (Wait-UiaByName $mapRoot 'Show infohubs' 5)) { throw "The infohub layer filter was not found in the full smoke run." }
     $zoomIn = Wait-UiaByName $mapRoot 'Zoom in' 5
     if ($null -eq $zoomIn) { throw "The map zoom-in button was not found." }
     $zoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()

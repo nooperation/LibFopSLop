@@ -12,6 +12,18 @@ namespace LibFopSLop.Avalonia.Models
     /// <summary>A region label drawn on the map.</summary>
     public sealed record MapLabel(double RegionX, double RegionY, string Name);
 
+    public enum MapMarkerKind
+    {
+        Infohub,
+        LandForSale,
+        GeneralEvent,
+        ModerateEvent,
+        AdultEvent,
+    }
+
+    /// <summary>A map layer marker such as an infohub, land sale, or event.</summary>
+    public sealed record MapMarker(double RegionX, double RegionY, string Name, MapMarkerKind Kind);
+
     public sealed class MapRegionClickedEventArgs : EventArgs
     {
         public MapRegionClickedEventArgs(double regionX, double regionY)

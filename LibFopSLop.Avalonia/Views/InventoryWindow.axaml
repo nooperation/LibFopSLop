@@ -134,13 +134,31 @@
       <TabItem Header="Current Outfit" AutomationProperties.Name="Current outfit">
         <Grid ColumnDefinitions="*,300" Margin="0,8,0,0">
           <DockPanel Grid.Column="0" Margin="0,0,12,0">
-            <TextBlock DockPanel.Dock="Top"
-                       Text="{Binding OutfitStatus}"
-                       Classes="muted"
-                       Margin="0,0,0,8"
-                       AutomationProperties.LiveSetting="Polite" />
+            <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
+              <TextBlock Text="{Binding OutfitStatus}"
+                         Classes="muted"
+                         AutomationProperties.LiveSetting="Polite" />
+              <Grid ColumnDefinitions="*,180">
+                <TextBox Text="{Binding OutfitFilterText, Mode=TwoWay}"
+                         PlaceholderText="Filter worn items"
+                         AutomationProperties.Name="Filter worn items"
+                         AutomationProperties.HelpText="Filters the Current Outfit list by name or kind." />
+                <ComboBox Grid.Column="1"
+                          ItemsSource="{Binding OutfitTypeFilters}"
+                          SelectedIndex="{Binding OutfitTypeFilterIndex, Mode=TwoWay}"
+                          Margin="8,0,0,0"
+                          AutomationProperties.Name="Current outfit type filter"
+                          AutomationProperties.HelpText="Shows only worn items of the selected type." />
+              </Grid>
+              <TextBlock Text="{Binding OutfitFilterStatus}"
+                         Classes="muted"
+                         FontSize="12"
+                         IsVisible="{Binding HasOutfitFilter}"
+                         TextWrapping="Wrap"
+                         AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
             <Border Classes="panel" Padding="4">
-              <ListBox ItemsSource="{Binding CurrentOutfit}"
+              <ListBox ItemsSource="{Binding FilteredCurrentOutfit}"
                        SelectedItem="{Binding SelectedOutfitEntry, Mode=TwoWay}"
                        Classes="roster"
                        AutomationProperties.Name="Worn items"

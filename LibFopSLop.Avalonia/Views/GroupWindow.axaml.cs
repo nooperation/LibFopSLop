@@ -95,6 +95,16 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.Owner.RequestResidentProfile(_viewModel.OwnerId, _viewModel.OwnerName);
         }
 
+        private void OnFounderClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is null || _viewModel.FounderId == Guid.Empty)
+            {
+                return;
+            }
+
+            _viewModel.Owner.RequestResidentProfile(_viewModel.FounderId, _viewModel.FounderName);
+        }
+
         private void OnMemberContextRequested(object? sender, ContextRequestedEventArgs e)
         {
             if (_viewModel is null)

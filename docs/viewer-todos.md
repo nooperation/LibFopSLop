@@ -27,7 +27,21 @@ No open UI work items.
 - People and world uses the card layout, friend profile icons, three inline friend-rights
   checkboxes that update immediately, and a right-click friend menu. The full GUI smoke verified
   the layout, row menu, absence of the World tab, and that toggling a right changed its state
-  immediately and a second toggle restored it.
+  immediately and a second toggle restored it. Stale roster snapshots are ignored while a local
+  rights change settles.
+- Current Outfit has a name filter and an outfit type filter (attachments, clothing, body parts,
+  gestures, other). The full GUI smoke opens the tab and exercises both controls.
+- The world map hides region names and resident dots beyond zoom level 3, keeps the statistics in
+  a collapsed Map details section, draws a red target circle on a single click, and loads infohub,
+  land-for-sale, general/moderate/adult event icons with layer checkboxes. `-OnlyMap` verified the
+  marker counts, layer filters, target click, and zoom-8 detail limiting.
+- Group Info's Founded by name is an inline profile link alongside the owner link.
+- The local nearby map can be dragged to pan and has a Center button that resumes following your
+  avatar. The full GUI smoke dragged the map, verified the centre moved, and used Center to
+  restore it.
+- The movement pad has hold-down Up and Down controls for flying, swimming, jumping, and crouching;
+  Page Up and Page Down hold the same controls when focus is not in a text field. The full GUI smoke
+  checks both new controls.
 
 ## Open verification
 
@@ -62,11 +76,16 @@ No open UI work items.
 - [ ] Run the focused `-OnlyStaleLandmark` GUI check on each release. It selected the Derpyland
       Square landmark whose region no longer exists, received the grid's `no_host` failure, and
       announced that the destination may be unavailable or may no longer exist on 2026-12-03.
+- [ ] Run the live `map-layers` feature on each release. On 2026-12-03 it returned 34 telehubs,
+      16 land-for-sale rows, 7 general events, and 7 moderate events; the adult land and adult
+      event layer requests timed out. The viewer keeps those filters available and shows adult
+      icons when the grid answers.
 - [ ] Run the focused `-OnlyMap`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
       `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-03 the map
       filled a maximized window, matched labels to 110 visible regions at zoom 3, and reached
-      zoom 8 with the 1,024-region load cap and 256-region dot limit; Group Info showed all
-      members and role/ability checkboxes; notices auto-loaded and did not open an offer until
-      Receive attachment was chosen; script and offer text was selectable rather than editable;
-      About Land exposed the owner link, editable media, sound, and options sections, and all nine
-      tabs.
+      zoom 8 with the 1,024-region load cap, hidden region names/resident dots, 34 infohub, 16
+      land-for-sale, and 14 event markers, working layer filters, and a red click target; Group
+      Info showed all members and role/ability checkboxes and a founder profile link; notices
+      auto-loaded and did not open an offer until Receive attachment was chosen; script and offer
+      text was selectable rather than editable; About Land exposed the owner link, editable media,
+      sound, and options sections, and all nine tabs.

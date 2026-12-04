@@ -57,6 +57,7 @@ The primary elements are deliberately large and central:
 | Ctrl+F | Open the transcript find box. |
 | Ctrl+Shift+F | Open directory search. |
 | Enter | Send the message (when the composer or Send button is focused). |
+| Page Up / Page Down | Hold to move up or down: jump, crouch, swim vertically, or climb/descend while flying. Ignored while a text field has focus. |
 | Escape | Close a dialog without the destructive action, or clear the transcript find field. |
 | Tab / Shift+Tab | Move between controls. |
 | Arrow keys | Move through lists; when the transcript is focused, move the text caret/selection. |
@@ -106,16 +107,22 @@ available in the transcripts.
 ## Local map and world map
 
 The local map at the top of the right panel fills the panel width with dots for you and the other
-avatars. It has no expander, summary, or legend text; the nearby list carries the same information
-accessibly. The local map uses the same dot labels as the world map, showing each nearby avatar's
-name when it fits.
+avatars. Drag it to pan around the nearby area; a **Center** button returns it to your avatar and
+resumes following you. It has no expander, summary, or legend text; the nearby list carries the same
+information accessibly. The local map uses the same dot labels as the world map, showing each nearby
+avatar's name when it fits.
 
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
-and teleport coordinates. Maximizing the window enlarges the drawable map surface; the fixed-height
-map area is gone. The region list is the complete accessible alternative: move through it with the
+layer filters, and teleport coordinates. Maximizing the window enlarges the drawable map surface;
+the fixed-height map area is gone. The visible statistics live in a collapsed **Map details**
+expander so the map itself gets the space; expand it for the loaded-region, label, dot, viewport,
+and marker counts. The region list is the complete accessible alternative: move through it with the
 arrow keys and read the name, grid coordinates, maturity, and agent count for each region. It lists
-exactly the regions intersecting the current viewport. The map draws a name for every region in
-view, and its status lines report the loaded region, label, and anonymous-resident-dot counts.
+exactly the regions intersecting the current viewport. Region names and resident dots are shown only
+at zoom level 3 or closer; farther out, only your own, friends', and landmark markers remain, and
+the details text explains the limit. The **Layers** row toggles infohub, land-for-sale, and
+general/moderate/adult event icons; the icons use distinct glyphs and colours. A single click on the
+map places a red target circle and fills the destination X/Y fields; double-click also teleports.
 Region metadata is reused for ten minutes and resident dots for sixty seconds, so panning and
 zooming keep known labels and dots while only missing regions refresh. Selecting a region updates
 the teleport target. Double-clicking a point in the compact local map teleports within the current
@@ -123,9 +130,9 @@ region; clicks outside the region are refused. The mouse wheel zooms in when scr
 when scrolled down, matching the Windows convention. World-map dots use the official viewer's
 colours: green for other residents, yellow for friends, and purple for you. At far zoom levels a
 single load is capped to the central 1,024 regions, and anonymous green dots are requested in
-batches of 64 for the nearest 256 visible regions only; the status and dot lines say when a cap is
-active. The anonymous dots include regions this account has never entered. The map picture itself
-is not required to use any map action.
+batches of 64 for the nearest 256 visible regions only at zoom 3 or closer; the details text says
+when a cap is active. The anonymous dots include regions this account has never entered. The map
+picture itself is not required to use any map action.
 
 ## Profiles, groups, and picks
 
@@ -166,7 +173,8 @@ Group Info has five sections in a higher-contrast card layout with an accent und
 selected tab. **General** loads the group picture, owner, founder, selectable description text,
 membership, enrollment, your role title, and your own settings for notices, profile visibility, and
 weekly contribution. My group settings is a compact bordered section rather than an expander. The
-owner name is an inline profile link, not a button. Membership text never shows raw power numbers.
+owner name and the **Founded by** name are inline profile links, not buttons. Membership text never
+shows raw power numbers.
 Members begin loading automatically. **Members & Roles** shows every member in one condensed,
 full-width list with no page limit, plus Invite member…, Eject, Ban, Export members…, Reload
 roster, and Reload roles actions when your powers allow them. Selecting a member fills two
@@ -265,10 +273,12 @@ text.
 The Current Outfit tab lists every worn item and its kind, with a small kind glyph before the name to
 keep the list compact. Each row also says how the item is worn: the attachment point for an
 attachment, the clothing layer for a wearable, or that a gesture is active. An attachment whose
-point has not been reported says so instead of inventing one. Select a worn item to take it off,
-replace it with an item selected in the Inventory tab, or deactivate a gesture. Saved-outfit folders
-can be worn or added from the folder's context menu. Every wear, remove, replace, and attach
-refreshes the outfit and the worn indicators.
+point has not been reported says so instead of inventing one. A name filter and a type dropdown
+(attachments, clothing, body parts, gestures, or other) narrow the worn list without affecting the
+outfit itself; the filter status reports how many of the worn items are showing. Select a worn item
+to take it off, replace it with an item selected in the Inventory tab, or deactivate a gesture.
+Saved-outfit folders can be worn or added from the folder's context menu. Every wear, remove,
+replace, and attach refreshes the outfit and the worn indicators.
 
 ## Nearby people and objects
 
@@ -339,11 +349,13 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 - The group Land & L$ section shows the group account and only the group parcel in the region you
   are currently standing in. The grid service used here does not expose a complete cross-region
   parcel list.
-- The world map reloads labels and resident dots for the visible viewport, but an individual
-  anonymous dot or drawn region name has no UIA child. The nearby list and the Regions in view list
-  remain the accessible alternatives for people and places. At extremely far zoom levels the map
-  caps a single load to the central 1,024 regions and requests dots only for the nearest 256 of
-  them; its status and dot lines say so. Zoom in for the complete visible area.
+- The world map reloads labels, resident dots, and layer icons for the visible viewport, but an
+  individual anonymous dot, drawn region name, infohub, land sale, or event icon has no UIA child.
+  The layer checkboxes, the marker counts in Map details, the nearby list, and the Regions in view
+  list remain the accessible alternatives for people and places. At extremely far zoom levels the
+  map caps a single load to the central 1,024 regions and requests dots only for the nearest 256 of
+  them; region names and resident dots are hidden beyond zoom level 3. Its details text says so.
+  Zoom in for the complete visible area.
 - Password fields are ordinary UIA edit controls; some screen readers may echo typed characters.
   Type carefully if this matters to you.
 - Profile pictures, group insignias, and pick snapshots are decoded and displayed; the image
@@ -387,20 +399,28 @@ BadCoder "Beep" gesture ended with "Local sound preview finished."
 
 The current release adds UIA checks for the redesigned top toolbar: the region/position button opens
 About Land with its nine tabs, the balance is a button that refreshes, and parcel music controls are
-present. The movement panel no longer duplicates the Objects and Attachments shortcuts. The world
-map now fills a maximized window: the focused `-OnlyMap` check measured the drawable surface grow to
-1412 by 713 pixels, matched 2 labels to the 2 visible regions at zoom 1 and 110 labels to 110
-regions at zoom 3, then reached zoom 8 of 8. At full zoom-out it reported the central 1,024-region
-load cap, drew 420 region names, requested dots only for the nearest 256 regions, and showed no map
-refresh error. Group Info's card layout was exercised through its five tabs; the description is
-exposed as selectable text, My group settings is a compact bordered section, members load
-automatically, and the owner is an inline profile link. Members & Roles showed all 4 members in a
-condensed list, 9 assigned-role checkboxes for the selected member, human-readable allowed-ability
-checkboxes, and invite/export/reload actions; Group moderation opened the Ban and Eject
-confirmations and left the remove action untaken. People and world's friend row exposed three
-inline rights checkboxes; toggling one changed its state immediately and a second toggle restored
-it, and the standard friend context menu opened with View profile. A live group notice loaded
-automatically when the Notices tab opened. Selecting the notice did not open an inventory offer; Show attachment revealed
+present. The movement panel no longer duplicates the Objects and Attachments shortcuts and now
+exposes hold-down Up and Down controls beside the planar pad. The full smoke dragged the local
+nearby map and confirmed its centre changed, then used the Center control to restore the avatar
+centre. The Current Outfit tab exposes the name filter and outfit type
+dropdown, and the full smoke typed and cleared a filter value. Group Info exposes the founder link
+next to the owner link. The world
+map now fills a maximized window: the focused `-OnlyMap` check measured the drawable surface grow
+when maximized, matched 2 labels to the 2 visible regions at zoom 1 and 86 labels to 86 regions at
+zoom 3, then reached zoom 8 of 8. At full zoom-out the details section reported the central
+1,024-region load cap, region names and resident dots were hidden, and 34 infohub, 16
+land-for-sale, and 14 event icons were shown; hiding infohubs and general events through their
+checkboxes changed the counts, and a single map click updated the destination fields to 189,117
+under the red target circle. No map refresh error appeared. Group Info's card layout was exercised
+through its five tabs; the description is exposed as selectable text, My group settings is a
+compact bordered section, members load automatically, and the owner and Founded by names are
+inline profile links. Members & Roles showed all 4 members in a condensed list, 9 assigned-role
+checkboxes for the selected member, human-readable allowed-ability checkboxes, and
+invite/export/reload actions; Group moderation opened the Ban and Eject confirmations and left the
+remove action untaken. People and world's friend row exposed three inline rights checkboxes;
+toggling one changed its state immediately and a second toggle restored it, and the standard
+friend context menu opened with View profile. A live group notice loaded automatically when the
+Notices tab opened. Selecting the notice did not open an inventory offer; Show attachment revealed
 it, and Receive attachment opened the normal offer, which was accepted. The offer details and the
 script dialog text were selectable text rather than read-only text boxes. About Land loaded a live
 parcel with 181 characters of description, a 4,588-character covenant, a blue inline owner link,

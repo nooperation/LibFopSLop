@@ -143,6 +143,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private OutfitEntryViewModel? _selectedOutfitEntry;
         private string _status = "Loading inventory…";
         private string _outfitStatus = "Current outfit has not loaded yet.";
+        private string _outfitFilterText = string.Empty;
+        private int _outfitTypeFilterIndex;
         private string _filterText = string.Empty;
         private int _typeFilterIndex;
         private string _errorMessage = string.Empty;
@@ -163,6 +165,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             "Textures",
             "Landmarks",
             "Other items",
+        ];
+
+        public IReadOnlyList<string> OutfitTypeFilters { get; } =
+        [
+            "All types",
+            "Attachments",
+            "Clothing",
+            "Body parts",
+            "Gestures",
+            "Other",
         ];
 
         public InventoryViewModel(MainViewModel owner)
@@ -201,6 +213,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public ObservableCollection<InventoryTreeNodeViewModel> Roots { get; } = [];
         public ObservableCollection<OutfitEntryViewModel> CurrentOutfit { get; } = [];
+        public ObservableCollection<OutfitEntryViewModel> FilteredCurrentOutfit { get; } = [];
 
         public InventoryTreeNodeViewModel? SelectedNode
         {
@@ -280,6 +293,57 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _outfitStatus;
             private set => SetProperty(ref _outfitStatus, value);
+        }
+
+        public string OutfitFilterText
+        {
+            get => _outfitFilterText;
+            set
+            {
+                if (SetProperty(ref _outfitFilterText, value))
+                {
+                    ApplyOutfitFilter();
+                }
+            }
+        }
+
+        public int OutfitTypeFilterIndex
+        {
+            get => _outfitTypeFilterIndex;
+            set
+            {
+                if (SetProperty(ref _outfitTypeFilterIndex, Math.Clamp(value, 0, OutfitTypeFilters.Count - 1)))
+                {
+                    ApplyOutfitFilter();
+                }
+            }
+        }
+
+        public bool HasOutfitFilter => OutfitFilterText.Trim().Length > 0 || OutfitTypeFilterIndex > 0;
+
+        public string OutfitFilterStatus
+        {
+            get
+            {
+                var text = OutfitFilterText.Trim();
+                var type = OutfitTypeFilterIndex > 0 ? OutfitTypeFilters[OutfitTypeFilterIndex] : string.Empty;
+                if (text.Length > 0 && type.Length > 0)
+                {
+                    return $"Showing {FilteredCurrentOutfit.Count} of {CurrentOutfit.Count} worn items matching \"{text}\" and {type}.";
+                }
+
+                if (text.Length > 0)
+                {
+                    return $"Showing {FilteredCurrentOutfit.Count} of {CurrentOutfit.Count} worn items matching \"{text}\".";
+                }
+
+                if (type.Length > 0)
+                {
+                    return $"Showing {FilteredCurrentOutfit.Count} of {CurrentOutfit.Count} worn items of type {type}.";
+                }
+
+                return $"Showing all {CurrentOutfit.Count} worn items.";
+            }
         }
 
         public string FilterText
@@ -1778,6 +1842,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OutfitStatus = CurrentOutfit.Count == 0
                 ? "Current outfit is empty."
                 : $"Current outfit: {CurrentOutfit.Count} worn item{(CurrentOutfit.Count == 1 ? string.Empty : "s")}.";
+            ApplyOutfitFilter();
             OnPropertyChanged(nameof(SelectedSummary));
             RaiseNodeCommands();
             RaiseOutfitCommands();
@@ -1822,6 +1887,53 @@ namespace LibFopSLop.Avalonia.ViewModels
             return item?.AssetType == 6 || item?.InventoryType is 6 or 17
                 ? "attachment point not reported"
                 : "worn";
+        }
+
+        private void ApplyOutfitFilter()
+        {
+            var text = OutfitFilterText.Trim();
+            FilteredCurrentOutfit.Clear();
+            foreach (var entry in CurrentOutfit)
+            {
+                if (text.Length > 0
+                    && entry.Name.Contains(text, StringComparison.CurrentCultureIgnoreCase) == false
+                    && entry.KindText.Contains(text, StringComparison.CurrentCultureIgnoreCase) == false)
+                {
+                    continue;
+                }
+
+                if (MatchesOutfitTypeFilter(entry) == false)
+                {
+                    continue;
+                }
+
+                FilteredCurrentOutfit.Add(entry);
+            }
+
+            if (SelectedOutfitEntry is not null && FilteredCurrentOutfit.Contains(SelectedOutfitEntry) == false)
+            {
+                SelectedOutfitEntry = null;
+            }
+
+            OnPropertyChanged(nameof(HasOutfitFilter));
+            OnPropertyChanged(nameof(OutfitFilterStatus));
+        }
+
+        private bool MatchesOutfitTypeFilter(OutfitEntryViewModel entry)
+        {
+            return OutfitTypeFilterIndex switch
+            {
+                0 => true,
+                1 => entry.IsAttachment,
+                2 => entry.IsClothing,
+                3 => entry.IsBodyPart,
+                4 => entry.IsGesture,
+                5 => entry.IsAttachment == false
+                    && entry.IsClothing == false
+                    && entry.IsBodyPart == false
+                    && entry.IsGesture == false,
+                _ => true,
+            };
         }
 
         private void ApplyFilter()

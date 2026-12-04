@@ -644,6 +644,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public InventoryItem? Item { get; }
         public bool IsGesture => Item?.AssetType == 21 || Item?.InventoryType == 21;
         public bool IsAttachment => Item?.InventoryType == 6;
+        public bool IsClothing => Item is not null && (Item.AssetType == 5 || Item.InventoryType == 5);
+        public bool IsBodyPart => Item is not null
+            && (Item.AssetType is 13 or 18 || Item.InventoryType is 13 or 18);
         public string Glyph => InventoryTreeNodeViewModel.GlyphForItem(Item);
         public IBrush GlyphBrush => InventoryTreeNodeViewModel.BrushForItem(Item);
         public string AccessibleName => string.IsNullOrWhiteSpace(WornDetail)

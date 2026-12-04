@@ -708,7 +708,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Friends.GrantRightsAsync(friend.AgentId, (int)mask, _sessionLifetime.Token).ConfigureAwait(true);
-                friend.UpdateRights(mask, friend.RightsFrom);
                 Announcer.Announce($"Rights for {friend.Name} updated.", AnnouncementPriority.Polite);
                 return true;
             }

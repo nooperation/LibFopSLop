@@ -271,6 +271,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _groupImageStatus = string.Empty;
         private Guid _ownerId;
         private string _ownerName = "Resolving…";
+        private Guid _founderId;
+        private string _founderName = string.Empty;
         private string _founderText = string.Empty;
         private string _myRoleText = string.Empty;
         private bool _acceptNotices;
@@ -384,6 +386,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _ownerName;
             private set => SetProperty(ref _ownerName, value);
         }
+
+        public Guid FounderId
+        {
+            get => _founderId;
+            private set
+            {
+                if (SetProperty(ref _founderId, value))
+                {
+                    OnPropertyChanged(nameof(HasFounder));
+                }
+            }
+        }
+
+        public string FounderName
+        {
+            get => _founderName;
+            private set => SetProperty(ref _founderName, value);
+        }
+
+        public bool HasFounder => FounderId != Guid.Empty;
 
         public string FounderText
         {
@@ -784,25 +806,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AcceptNotices = membership?.AcceptNotices ?? false;
                 ListInProfile = membership?.ListInProfile ?? false;
                 ContributionText = (membership?.Contribution ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                FounderId = profile.FounderId;
+                FounderName = "Resolving…";
+                FounderText = string.Empty;
                 OwnerId = profile.FounderId;
                 OwnerName = "Resolving…";
-                FounderText = string.Empty;
                 if (profile.FounderId != Guid.Empty)
                 {
                     try
                     {
                         var founder = await client.Names.ResolveAgentNameAsync(profile.FounderId, timeout.Token).ConfigureAwait(true);
+                        FounderName = founder.FullName;
                         OwnerName = founder.FullName;
-                        FounderText = $"Founded by {founder.FullName}.";
                     }
                     catch (Exception) when (timeout.IsCancellationRequested == false)
                     {
+                        FounderName = "Unknown founder";
                         OwnerName = "Unknown founder";
                     }
                 }
                 else
                 {
-                    OwnerName = "No founder is recorded";
+                    FounderName = string.Empty;
+                    FounderText = "No founder is recorded.";
+                    OwnerName = "No owner is recorded";
                 }
 
                 Enrollment = profile.Settings.OpenEnrollment
@@ -968,7 +995,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     OwnerId = owner.AgentId;
                     OwnerName = owner.Name;
-                    FounderText = $"Group owner: {owner.Name}.";
                 }
 
                 var shownCount = $"Loaded {Members.Count} members";

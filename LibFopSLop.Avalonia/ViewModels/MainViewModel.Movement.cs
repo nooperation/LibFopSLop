@@ -245,6 +245,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 parts.Add("turning right");
             }
 
+            if ((controls & MovementControls.Up) != 0)
+            {
+                parts.Add("up");
+            }
+
+            if ((controls & MovementControls.Down) != 0)
+            {
+                parts.Add("down");
+            }
+
             return parts.Count == 0 ? "movement" : string.Join(" and ", parts);
         }
 
