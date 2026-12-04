@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -76,6 +77,30 @@ namespace LibFopSLop.Avalonia.Views
             if (index >= 0 && index < Tabs.Items.Count)
             {
                 Tabs.SelectedIndex = index;
+            }
+        }
+
+        private void OnGroupsDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            var group = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as GroupViewModel
+                ?? GroupsList.SelectedItem as GroupViewModel;
+            if (group is null || DataContext is not MainViewModel)
+            {
+                return;
+            }
+
+            GroupsList.SelectedItem = group;
+            if (group.InfoCommand.CanExecute(null) == true)
+            {
+                group.InfoCommand.Execute(null);
+            }
+        }
+
+        private async void OnClearActiveGroupClick(object? sender, RoutedEventArgs e)
+        {
+            if (DataContext is MainViewModel owner)
+            {
+                await owner.ClearActiveGroupAsync();
             }
         }
 

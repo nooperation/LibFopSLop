@@ -8,6 +8,46 @@ in the generated `coverage-todos.md`.
 
 No open UI work items.
 
+## Recently completed UI verification (2026-12-04)
+
+- The inventory item menu now exposes Wear, Add, Attach To, and Attach To HUD. Body and HUD
+  point submenus list the viewer's point number and the item already attached there; the attach
+  chooser was rebuilt as a searchable body/HUD list with occupied-point names and the Bento points
+  (Tail Tip 44 and Tongue 52 are included). Current Outfit has its own right-click menu for take
+  off, replace, gesture deactivation, and Find in inventory. The live `inventory-attach` check
+  attached an object at Tail Tip (44) and verified the state on the owner and peer.
+- Inventory supports an internal copy/paste clipboard. An item or folder can be pasted as a full
+  copy (personal folders are copied recursively; Library folders use the Library API) or as an
+  item/folder link. Link rows carry a Link badge and "Link to …" kind text, links can find their
+  original with the tree expanded and paged to the target, and originals can apply a link-only
+  inventory filter with a Clear link filter action. The live `inventory-links` probe created and
+  removed both an item link and a folder link through AIS.
+- System folders use distinct glyphs and colours (Animations, Body Parts, Calling Cards, Clothing,
+  Current Outfit, Favorites, Gestures, Landmarks, My Outfits, Notecards, Objects, Scripts, Settings,
+  Sounds, Textures, Trash, and Materials); ordinary folders keep the plain folder icon. The Trash
+  check now uses the AIS trash folder type 14.
+- Right-side row tags reserve space for the scrollbar in Inventory, Current Outfit, Group members,
+  Nearby objects, and the friend rights columns. Group member rows wrap their status/date text so
+  it is no longer cut off.
+- The world map's Map details expander is gone. A compact status line carries the detailed counts
+  in its accessible help text. Map layer requests are retried per layer after a partial failure,
+  which restores land-for-sale and event markers that previously stayed missing for ten minutes.
+  Land-for-sale listings shade an area matching the listing's square metres, and the four Ahern
+  welcome-area infohubs are shown when the telehub layer omits them. The Nearby mini map shares
+  the world map's layer settings and markers, shows the current region label, and adds anonymous
+  resident dots for the region.
+- About Land disables parcel-edit inputs unless you own the parcel, are an estate manager, or have
+  the matching group power for that section. A warning explains the read-only state.
+- Group Info is taller; Members & Roles has a member name/title/status filter, Assigned roles and
+  Allowed abilities show counts in their headings, the bottom action bar appears only on the
+  General tab, and the Groups list marks the active group with a badge and has a top None entry
+  that clears it. Double-clicking a group in People and world opens Group Info. The live
+  `active-group` probe activated a group, cleared it to None, and restored the previous group.
+- The full GUI smoke passed on 2026-12-04. The smoke avatar's scripted fox tail was not attached on
+  this login, so the tail-row check reports `GUI_OUTFIT_ATTACHMENT_SKIPPED`; the live `outfit-links`
+  probe still verified the self-attachment and AttachItemID correlation. All other inventory,
+  map, group, About Land, chat, and cache checks passed.
+
 ## Recently completed UI verification (2026-12-03)
 
 - World-map region loads are capped at the central 1,024 visible regions, anonymous-dot requests
@@ -36,10 +76,11 @@ No open UI work items.
   AttachItemID. Those inventory items are marked worn in the tree. The live smoke verifies the
   attached “Senra Jamie - anthro - fox - tail - red” appears in Current Outfit with its attachment
   point. Detach-only entries take off through ObjectDetach.
-- The world map hides region names and resident dots beyond zoom level 3, keeps the statistics in
-  a collapsed Map details section, draws a red target circle on a single click, and loads infohub,
-  land-for-sale, general/moderate/adult event icons with layer checkboxes. `-OnlyMap` verified the
-  marker counts, layer filters, target click, and zoom-8 detail limiting.
+- The world map hides region names and resident dots beyond zoom level 3, draws a red target
+  circle on a single click, and loads infohub, land-for-sale, general/moderate/adult event icons
+  with layer checkboxes. The map details expander was later replaced by a compact status line whose
+  accessible help text carries the detailed counts. `-OnlyMap` verified the marker counts, layer
+  filters, target click, and zoom-8 detail limiting.
 - Group Info's Founded by name is an inline profile link alongside the owner link.
 - The local nearby map can be dragged to pan and has a Center button that resumes following your
   avatar. The full GUI smoke dragged the map, verified the centre moved, and used Center to
@@ -85,16 +126,23 @@ No open UI work items.
       16 land-for-sale rows, 7 general events, and 7 moderate events; the adult land and adult
       event layer requests timed out. The viewer keeps those filters available and shows adult
       icons when the grid answers.
-- [ ] Run the live `outfit-links` feature on each release. On 2026-12-03 the Current Outfit folder
-      had 27 links and the simulator reported 4-5 self attachments with none of their object ids in
-      the folder; correlating AttachItemID resolved the attached “Senra Jamie - anthro - fox -
-      tail - red” item.
+- [ ] Run the live `outfit-links` and `inventory-attach` features on each release. On 2026-12-03
+      the Current Outfit folder had 27 links and the simulator reported 4-5 self attachments with
+      none of their object ids in the folder; correlating AttachItemID resolved the attached
+      “Senra Jamie - anthro - fox - tail - red” item. On 2026-12-04 `inventory-attach` attached a
+      test object at Tail Tip (44) and verified the state on both bots before detaching it.
+- [ ] Run the live `inventory-links` feature on each release. It saves a notecard asset, creates an
+      item link and a folder link through AIS, verifies both in the destination folder, removes
+      them, and moves the probe folders to Trash.
+- [ ] Run the live `active-group` feature on each release. It activates a joined group, verifies
+      the readback, activates the null group id, verifies that the active group is now None, and
+      restores the previous active group.
 - [ ] Run the focused `-OnlyMap`, `-OnlyGroupInfo`, `-OnlyGroupModeration`, `-OnlyGroupNotice`,
-      `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-03 the map
-      filled a maximized window, matched labels to 110 visible regions at zoom 3, and reached
-      zoom 8 with the 1,024-region load cap, hidden region names/resident dots, 34 infohub, 16
-      land-for-sale, and 14 event markers, working layer filters, and a red click target; Group
-      Info showed all members and role/ability checkboxes and a founder profile link; notices
+      `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-04 the map
+      filled a maximized window, matched labels to 110 visible regions at zoom 3, reached zoom 8
+      with the 1,024-region load cap, hidden region names/resident dots, 4 fallback infohub, 16
+      land-for-sale, and 8 event markers, working layer filters, and a red click target; Group
+      Info showed all members, role/ability checkboxes, and a founder profile link; notices
       auto-loaded and did not open an offer until Receive attachment was chosen; script and offer
-      text was selectable rather than editable; About Land exposed the owner link, editable media,
-      sound, and options sections, and all nine tabs.
+      text was selectable rather than editable; About Land exposed the owner link, permission-gated
+      media/sound/options sections, and all nine tabs.

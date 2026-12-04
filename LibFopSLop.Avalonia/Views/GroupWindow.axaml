@@ -4,10 +4,10 @@
         x:Class="LibFopSLop.Avalonia.Views.GroupWindow"
         x:DataType="vm:GroupWindowViewModel"
         Title="{Binding WindowTitle}"
-        Width="920"
-        Height="780"
-        MinWidth="680"
-        MinHeight="520"
+        Width="940"
+        Height="900"
+        MinWidth="700"
+        MinHeight="560"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Group information">
@@ -69,7 +69,8 @@
                      TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
         </StackPanel>
         <WrapPanel Grid.Column="1" Orientation="Horizontal"
-                   HorizontalAlignment="Right" VerticalAlignment="Center">
+                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                   IsVisible="{Binding IsGeneralTabSelected}">
           <Button Classes="compact" Content="Group chat" Command="{Binding OpenChatCommand}" Margin="0,0,6,4" />
           <Button Classes="compact" Content="Make active group" Command="{Binding ActivateCommand}" Margin="0,0,6,4" />
           <Button Classes="compact" Content="Join group" Command="{Binding JoinCommand}" Margin="0,0,6,4" />
@@ -167,28 +168,42 @@
                         AutomationProperties.Name="Export group members" />
                 <Button Classes="compact" Content="Reload roster" Command="{Binding LoadMembersCommand}" Margin="0,0,6,6" />
                 <Button Classes="compact" Content="Reload roles" Command="{Binding LoadRolesCommand}" Margin="0,0,6,6" />
+                <TextBox Text="{Binding MemberFilterText, Mode=TwoWay}"
+                         PlaceholderText="Filter members by name or title"
+                         Width="230"
+                         Margin="0,0,6,6"
+                         AutomationProperties.Name="Filter group members"
+                         AutomationProperties.HelpText="Filters the member list by name, title, or online status." />
                 <TextBlock Text="{Binding MembersStatus}" Classes="muted" VerticalAlignment="Center"
                            TextWrapping="Wrap" Margin="4,0,0,6" />
+                <TextBlock Text="{Binding MemberFilterStatus}" Classes="muted" VerticalAlignment="Center"
+                           IsVisible="{Binding HasMemberFilter}"
+                           TextWrapping="Wrap" Margin="4,0,0,6"
+                           AutomationProperties.LiveSetting="Polite" />
               </WrapPanel>
               <ListBox x:Name="MembersList"
-                       ItemsSource="{Binding Members}"
+                       ItemsSource="{Binding FilteredMembers}"
                        SelectedItem="{Binding SelectedMember, Mode=TwoWay}"
                        Classes="roster condensed"
                        ContextRequested="OnMemberContextRequested"
                        AutomationProperties.Name="Group members"
                        AutomationProperties.HelpText="All group members. Right-click a member, or press Shift+F10, for profile, instant message, friend, teleport, pay, role, and moderation actions.">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem">
+                    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+                  </Style>
+                </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:GroupMemberRow">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"
-                          AutomationProperties.Name="{Binding AccessibleName}">
-                      <StackPanel Orientation="Horizontal" Spacing="6">
-                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Title}" Classes="muted" FontSize="11"
-                                   TextTrimming="CharacterEllipsis" />
-                      </StackPanel>
-                      <TextBlock Grid.Column="1" Text="{Binding StatusText}" Classes="muted" FontSize="11" />
-                    </Grid>
+                    <WrapPanel Orientation="Horizontal" Margin="0,2,16,2"
+                               AutomationProperties.Name="{Binding AccessibleName}">
+                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                 Margin="0,0,8,0" />
+                      <TextBlock Text="{Binding Title}" Classes="muted" FontSize="11"
+                                 VerticalAlignment="Center" Margin="0,0,8,0" />
+                      <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="11"
+                                 VerticalAlignment="Center" />
+                    </WrapPanel>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
@@ -199,13 +214,9 @@
             <Border Classes="section">
               <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,0,0,6">
-                  <TextBlock Text="Assigned roles" Classes="sectionTitle" />
-                  <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock Text="{Binding SelectedMemberSummary}" Classes="muted"
-                               TextWrapping="Wrap" />
-                    <TextBlock Text="{Binding RoleAssignmentsStatus}" Classes="muted" FontSize="11"
-                               VerticalAlignment="Center" />
-                  </StackPanel>
+                  <TextBlock Text="{Binding AssignedRolesTitle}" Classes="sectionTitle" />
+                  <TextBlock Text="{Binding SelectedMemberSummary}" Classes="muted"
+                             TextWrapping="Wrap" />
                 </StackPanel>
                 <ScrollViewer>
                   <ItemsControl ItemsSource="{Binding AssignedRoles}"
@@ -228,10 +239,7 @@
             <Border Grid.Column="1" Classes="section">
               <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,0,0,6">
-                  <TextBlock Text="Allowed abilities" Classes="sectionTitle" />
-                  <TextBlock Text="{Binding MemberAbilitiesStatus}" Classes="muted" TextWrapping="Wrap" />
-                  <TextBlock Text="Abilities come from the checked roles. Change the role checkboxes to add or remove them; the group protocol has no per-member ability override."
-                             Classes="muted" FontSize="11" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding MemberAbilitiesTitle}" Classes="sectionTitle" />
                 </StackPanel>
                 <ScrollViewer>
                   <ItemsControl ItemsSource="{Binding MemberAbilities}"

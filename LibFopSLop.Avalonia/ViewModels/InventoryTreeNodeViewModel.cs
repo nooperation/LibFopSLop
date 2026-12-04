@@ -28,6 +28,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static readonly IBrush TextureBrush = new ImmutableSolidColorBrush(Color.Parse("#25935F"));
         private static readonly IBrush OtherBrush = new ImmutableSolidColorBrush(Color.Parse("#5E6B7A"));
         private static readonly IBrush LoadMoreBrush = new ImmutableSolidColorBrush(Color.Parse("#6B7280"));
+        private static readonly IBrush OutfitBrush = new ImmutableSolidColorBrush(Color.Parse("#8A6B3D"));
+        private static readonly IBrush FavoriteBrush = new ImmutableSolidColorBrush(Color.Parse("#B08A00"));
+        private static readonly IBrush TrashBrush = new ImmutableSolidColorBrush(Color.Parse("#7A4A4A"));
 
         private bool _isExpanded;
         private bool _isLoaded;
@@ -167,7 +170,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             : string.Empty;
         public string Glyph => Kind switch
         {
-            InventoryNodeKind.Folder => "▣",
+            InventoryNodeKind.Folder => FolderGlyph,
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => "…",
             _ when IsFolderLink => "▣",
             _ => GlyphForItem(Item),
@@ -176,9 +179,63 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IBrush GlyphBrush => Kind switch
         {
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => LoadMoreBrush,
-            InventoryNodeKind.Folder => FolderBrush,
+            InventoryNodeKind.Folder => FolderBrushForType(PreferredType),
             _ => BrushForItem(Item),
         };
+
+        /// <summary>The top-level My Inventory or Library root keeps the ordinary folder icon.</summary>
+        public bool IsRoot => IsFolder == true && ParentId == Guid.Empty;
+
+        /// <summary>
+        /// System folders carry a distinct type glyph (clothing, objects, outfits, and so on);
+        /// ordinary folders keep the plain folder glyph. AIS preferred-type values are not the
+        /// legacy LLFolderType numbers for clothing and scripts, so they are mapped explicitly.
+        /// </summary>
+        private string FolderGlyph => IsRoot
+            ? "▣"
+            : PreferredType switch
+            {
+                0 => "T",
+                1 => "♪",
+                2 => "@",
+                3 => "L",
+                5 => "C",
+                6 => "O",
+                7 => "N",
+                10 => "S",
+                11 => "?",
+                13 => "B",
+                14 => "X",
+                20 => "▶",
+                21 => "G",
+                23 => "★",
+                46 => "W",
+                47 => "◈",
+                56 => "⚙",
+                57 => "M",
+                _ => "▣",
+            };
+
+        private static IBrush FolderBrushForType(int preferredType)
+        {
+            return preferredType switch
+            {
+                0 => TextureBrush,
+                1 => GestureBrush,
+                2 or 3 => OtherBrush,
+                5 or 13 => ClothingBrush,
+                6 => ObjectBrush,
+                7 => NotecardBrush,
+                10 => ScriptBrush,
+                14 => TrashBrush,
+                20 => GestureBrush,
+                21 => GestureBrush,
+                23 => FavoriteBrush,
+                46 or 47 => OutfitBrush,
+                56 or 57 => OtherBrush,
+                _ => FolderBrush,
+            };
+        }
 
         /// <summary>The compact type glyph shared with the current-outfit list.</summary>
         public static string GlyphForItem(InventoryItem? item)
@@ -294,6 +351,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             InventoryNodeKind.LoadMore => "Load more",
             InventoryNodeKind.Placeholder => "Loading",
             _ when IsFolderLink => "Folder link",
+            _ when IsLink => $"Link to {InventoryText.AssetKind(Item?.AssetType, Item?.InventoryType)}",
             _ => InventoryText.AssetKind(Item?.AssetType, Item?.InventoryType),
         };
 
@@ -304,7 +362,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _ => $"{Name}, {KindText}{(IsWorn == true ? $", {WornText}" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
         };
 
-        public bool IsTrash => IsFolder == true && PreferredType == 3;
+        public bool IsTrash => IsFolder == true && PreferredType == 14;
 
         private int? AssetTypeHint => Item?.AssetType is { } asset ? asset : Item?.InventoryType;
 
@@ -626,7 +684,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             string kindText,
             InventoryItem? item,
             string wornDetail = "",
-            Guid attachmentObjectId = default)
+            Guid attachmentObjectId = default,
+            AttachmentPoint? attachmentPoint = null)
         {
             LinkId = linkId;
             ItemId = itemId;
@@ -635,11 +694,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             Item = item;
             WornDetail = wornDetail;
             AttachmentObjectId = attachmentObjectId;
+            AttachmentPoint = attachmentPoint;
         }
 
         public Guid LinkId { get; }
         public Guid ItemId { get; }
         public Guid AttachmentObjectId { get; }
+        public AttachmentPoint? AttachmentPoint { get; }
+        public bool HasAttachmentPoint => AttachmentPoint is not null;
         public bool IsDetachOnlyAttachment => AttachmentObjectId != Guid.Empty;
         public string Name { get; }
         public string KindText { get; }
@@ -647,7 +709,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool HasWornDetail => string.IsNullOrWhiteSpace(WornDetail) == false;
         public InventoryItem? Item { get; }
         public bool IsGesture => Item?.AssetType == 21 || Item?.InventoryType == 21;
-        public bool IsAttachment => Item?.InventoryType == 6;
+        public bool IsAttachment => Item?.InventoryType is 6 or 17
+            || Item?.AssetType == 6
+            || AttachmentObjectId != Guid.Empty;
         public bool IsClothing => Item is not null && (Item.AssetType == 5 || Item.InventoryType == 5);
         public bool IsBodyPart => Item is not null
             && (Item.AssetType is 13 or 18 || Item.InventoryType is 13 or 18);

@@ -22,7 +22,8 @@ namespace LibFopSLop.Avalonia.Models
     }
 
     /// <summary>A map layer marker such as an infohub, land sale, or event.</summary>
-    public sealed record MapMarker(double RegionX, double RegionY, string Name, MapMarkerKind Kind);
+    /// <param name="Area">For land-for-sale rows, the parcel area in square metres; otherwise zero.</param>
+    public sealed record MapMarker(double RegionX, double RegionY, string Name, MapMarkerKind Kind, double Area = 0);
 
     public sealed class MapRegionClickedEventArgs : EventArgs
     {

@@ -37,6 +37,23 @@ public sealed class OutfitEntryTests
     }
 
     [Fact]
+    public void DetachOnlyAttachmentsCountAsAttachmentsEvenWithoutItemMetadata()
+    {
+        var entry = new OutfitEntryViewModel(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "Unresolved attachment",
+            "Attachment",
+            item: null,
+            attachmentObjectId: Guid.NewGuid());
+
+        Assert.True(entry.IsAttachment);
+        Assert.False(entry.IsClothing);
+        Assert.False(entry.IsBodyPart);
+        Assert.False(entry.IsGesture);
+    }
+
+    [Fact]
     public void UnresolvedFolderLinksBelongToNoTypedOutfitCategory()
     {
         var entry = new OutfitEntryViewModel(Guid.NewGuid(), Guid.NewGuid(), "Folder link", "Folder link", item: null);

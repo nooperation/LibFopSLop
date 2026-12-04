@@ -143,11 +143,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             AttachmentPoint Point,
             InventoryItem? Item);
 
+        private sealed record InventoryClipboardEntry(
+            InventorySource Source,
+            Guid TargetId,
+            string Name,
+            bool IsFolder);
+
         private readonly MainViewModel _owner;
         private readonly HashSet<Guid> _wornItemIds = [];
         private readonly Dictionary<Guid, string> _wornDetails = [];
         private InventoryTreeNodeViewModel? _selectedNode;
         private OutfitEntryViewModel? _selectedOutfitEntry;
+        private InventoryClipboardEntry? _clipboard;
+        private Guid? _linkFilterTargetId;
+        private bool _linkFilterTargetIsFolder;
+        private string _linkFilterName = string.Empty;
+        private int _linkFilterMatchCount;
         private string _status = "Loading inventory…";
         private string _outfitStatus = "Current outfit has not loaded yet.";
         private string _outfitFilterText = string.Empty;
@@ -194,8 +205,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             PurgeTrashCommand = new AsyncRelayCommand(PurgeTrashAsync, () => _owner.IsConnected && !IsBusy, ReportError);
             OpenSelectedCommand = new AsyncRelayCommand(OpenSelectedAsync, () => SelectedNode is not null, ReportError);
             WearSelectedCommand = new AsyncRelayCommand(WearSelectedAsync, CanWearSelected, ReportError);
-            WearReplaceSelectedCommand = new AsyncRelayCommand(WearReplaceSelectedAsync, CanWearReplaceSelected, ReportError);
-            AttachSelectedCommand = new AsyncRelayCommand(AttachSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal or InventorySource.Library }, ReportError);
+            AddSelectedCommand = new AsyncRelayCommand(AddSelectedAsync, CanAddSelected, ReportError);
+            AttachSelectedCommand = new AsyncRelayCommand(AttachSelectedAsync, CanAttachSelected, ReportError);
+            CopyClipboardCommand = new RelayCommand(CopySelectionToClipboard, CanCopySelectionToClipboard);
+            PasteCommand = new AsyncRelayCommand(() => PasteAsync(asLink: false), () => CanPaste, ReportError);
+            PasteLinkCommand = new AsyncRelayCommand(() => PasteAsync(asLink: true), () => CanPasteAsLink, ReportError);
+            ClearLinkFilterCommand = new RelayCommand(ClearLinkFilter, () => IsLinkFilterActive);
+            FindOriginalCommand = new AsyncRelayCommand(FindOriginalSelectedAsync, () => SelectedNode is { IsLink: true }, ReportError);
+            FindAllLinksCommand = new AsyncRelayCommand(FindAllLinksSelectedAsync, () => SelectedNode is { IsPlaceholder: false, IsLoadMore: false }, ReportError);
             RezSelectedCommand = new AsyncRelayCommand(RezSelectedAsync, () => SelectedNode is { IsItem: true, IsObject: true, Source: InventorySource.Personal or InventorySource.Library }, ReportError);
             CopyToInventoryCommand = new AsyncRelayCommand(CopyToInventoryAsync, CanCopyToInventory, ReportError);
             ToggleGestureSelectedCommand = new AsyncRelayCommand(ToggleGestureSelectedAsync, () => SelectedNode is { IsItem: true, IsGesture: true, Source: InventorySource.Personal }, ReportError);
@@ -240,6 +257,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(IsSelectedSavedOutfit));
                     OnPropertyChanged(nameof(CanReplaceWithSelectedItem));
                     RaiseNodeCommands();
+                    RaiseClipboardCommands();
                 }
             }
         }
@@ -381,12 +399,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public bool HasFilter => FilterText.Trim().Length > 0 || TypeFilterIndex > 0;
+        public bool HasFilter => FilterText.Trim().Length > 0 || TypeFilterIndex > 0 || IsLinkFilterActive;
 
         public string FilterStatus
         {
             get
             {
+                if (IsLinkFilterActive)
+                {
+                    return LinkFilterStatus;
+                }
+
                 var text = FilterText.Trim();
                 if (text.Length > 0 && TypeFilterIndex > 0)
                 {
@@ -453,8 +476,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand PurgeTrashCommand { get; }
         public AsyncRelayCommand OpenSelectedCommand { get; }
         public AsyncRelayCommand WearSelectedCommand { get; }
-        public AsyncRelayCommand WearReplaceSelectedCommand { get; }
+        public AsyncRelayCommand AddSelectedCommand { get; }
         public AsyncRelayCommand AttachSelectedCommand { get; }
+        public RelayCommand CopyClipboardCommand { get; }
+        public AsyncRelayCommand PasteCommand { get; }
+        public AsyncRelayCommand PasteLinkCommand { get; }
+        public RelayCommand ClearLinkFilterCommand { get; }
+        public AsyncRelayCommand FindOriginalCommand { get; }
+        public AsyncRelayCommand FindAllLinksCommand { get; }
         public AsyncRelayCommand RezSelectedCommand { get; }
         public AsyncRelayCommand CopyToInventoryCommand { get; }
         public AsyncRelayCommand ToggleGestureSelectedCommand { get; }
@@ -475,8 +504,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand DeactivateOutfitGestureCommand { get; }
 
         public Func<string, string, string, Task<string?>>? PromptTextAsync { get; set; }
-        public Func<string, Task<AttachmentPoint?>>? PromptAttachmentAsync { get; set; }
+        public Func<AttachmentPromptRequest, Task<AttachmentPoint?>>? PromptAttachmentAsync { get; set; }
         public Func<IReadOnlyList<InventoryTreeNodeViewModel>, Task<InventoryTreeNodeViewModel?>>? PickFolderAsync { get; set; }
+
+        public bool HasClipboard => _clipboard is not null;
+
+        public string ClipboardText => _clipboard is null
+            ? "The inventory clipboard is empty."
+            : $"Inventory clipboard: {_clipboard.Name}{(_clipboard.IsFolder == true ? " (folder)" : string.Empty)}.";
+
+        public bool CanPaste => GetPasteDestination() is not null && _clipboard is not null;
+
+        public bool CanPasteAsLink => CanPaste && _clipboard?.Source == InventorySource.Personal;
+
+        public bool IsLinkFilterActive => _linkFilterTargetId is not null;
+
+        public string LinkFilterStatus => _linkFilterTargetId is null
+            ? string.Empty
+            : $"Showing {_linkFilterMatchCount} link{(_linkFilterMatchCount == 1 ? string.Empty : "s")} to {_linkFilterName}.";
         public event EventHandler<InventoryEditorRequest>? OpenEditorRequested;
         public event EventHandler<InventoryPropertiesRequest>? ItemPropertiesRequested;
         public event EventHandler<InventoryItemOpenRequest>? ItemOpenRequested;
@@ -493,6 +538,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             ErrorMessage = string.Empty;
             SelectedNode = null;
             SelectedOutfitEntry = null;
+            _linkFilterTargetId = null;
+            _linkFilterTargetIsFolder = false;
+            _linkFilterName = string.Empty;
+            _linkFilterMatchCount = 0;
+            OnLinkFilterChanged();
             Status = "Loading inventory…";
             try
             {
@@ -991,30 +1041,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private bool CanWearSelected()
+        private bool CanWearSelected() => CanWearOrAdd(SelectedNode);
+
+        private bool CanAddSelected() => CanWearOrAdd(SelectedNode);
+
+        private bool CanAttachSelected()
         {
-            return SelectedNode is { IsItem: true, IsWearable: true, Source: InventorySource.Personal }
-                || SelectedNode is { IsItem: true, IsWearable: true, Source: InventorySource.Library };
+            return SelectedNode is { IsItem: true, IsObject: true, IsFolderLink: false, Source: InventorySource.Personal or InventorySource.Library };
         }
 
-        private bool CanWearReplaceSelected()
+        /// <summary>Wear is a replace-style wear; Add keeps other items of the same layer or point.</summary>
+        private static bool CanWearOrAdd(InventoryTreeNodeViewModel? node)
         {
-            return SelectedNode is { IsItem: true, IsWearable: true, Source: InventorySource.Personal };
+            return node is
+            {
+                IsItem: true,
+                IsFolderLink: false,
+                Source: InventorySource.Personal or InventorySource.Library,
+            } && (node.IsWearable == true || node.IsGesture == true || node.IsObject == true);
         }
 
         private async Task WearSelectedAsync()
         {
-            await WearAsync(replace: false).ConfigureAwait(true);
+            await WearNodeAsync(SelectedNode, replace: true).ConfigureAwait(true);
         }
 
-        private async Task WearReplaceSelectedAsync()
+        private async Task AddSelectedAsync()
         {
-            await WearAsync(replace: true).ConfigureAwait(true);
+            await WearNodeAsync(SelectedNode, replace: false).ConfigureAwait(true);
         }
 
-        private async Task WearAsync(bool replace)
+        public async Task WearNodeAsync(InventoryTreeNodeViewModel? node, bool replace)
         {
-            if (_owner.Client is not { } client || SelectedNode is not { IsItem: true } node)
+            if (_owner.Client is not { } client || node is not { IsItem: true } || CanWearOrAdd(node) == false)
             {
                 return;
             }
@@ -1024,24 +1083,46 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (node.IsGesture == true)
                 {
                     await ActivateLibraryGestureAsync(node).ConfigureAwait(true);
-                }
-                else
-                {
-                    await WearLibraryItemAsync(node).ConfigureAwait(true);
+                    return;
                 }
 
+                if (node.IsObject == true)
+                {
+                    await AttachLibraryObjectAsync(node, AttachmentPoint.Default, addToExisting: replace == false).ConfigureAwait(true);
+                    return;
+                }
+
+                await WearLibraryItemAsync(node).ConfigureAwait(true);
                 return;
             }
 
             try
             {
-                var result = node.IsGesture == true
-                    ? await client.Appearance.SetGestureActiveAsync(node.TargetId, true, _owner.SessionToken).ConfigureAwait(true)
-                    : await client.Appearance.AddItemAsync(node.TargetId, replace, _owner.SessionToken).ConfigureAwait(true);
-                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
-                Status = node.IsGesture == true
-                    ? $"Activated gesture {node.Name}."
-                    : $"{(replace ? "Replaced with" : "Wearing or adding")} {node.Name}.";
+                if (node.IsGesture == true)
+                {
+                    var gestureResult = await client.Appearance
+                        .SetGestureActiveAsync(node.TargetId, true, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    await ApplyOutfitWithResolutionAsync(gestureResult.CurrentOutfit).ConfigureAwait(true);
+                    Status = $"Activated gesture {node.Name}.";
+                }
+                else if (node.IsObject == true)
+                {
+                    await client.Appearance
+                        .AttachItemAsync(node.TargetId, AttachmentPoint.Default, add: replace == false, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    await RefreshOutfitAsync().ConfigureAwait(true);
+                    Status = $"{(replace ? "Wearing" : "Added")} {node.Name}.";
+                }
+                else
+                {
+                    var result = await client.Appearance
+                        .AddItemAsync(node.TargetId, replace, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                    Status = $"{(replace ? "Wearing" : "Added")} {node.Name}.";
+                }
+
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -1167,48 +1248,40 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task AttachSelectedAsync()
         {
-            if (_owner.Client is not { } client || SelectedNode is not { IsItem: true } node || PromptAttachmentAsync is null)
+            if (SelectedNode is not { IsItem: true } node || PromptAttachmentAsync is null)
             {
                 return;
             }
 
-            var point = await PromptAttachmentAsync(node.Name).ConfigureAwait(true);
+            var point = await PromptAttachmentAsync(new AttachmentPromptRequest(node.Name, GetAttachmentOccupants())).ConfigureAwait(true);
             if (point is null)
             {
                 return;
             }
 
+            await AttachNodeToPointAsync(node, point.Value, addToExisting: true).ConfigureAwait(true);
+        }
+
+        /// <summary>Attaches an object row at a specific point; addToExisting keeps the current occupant.</summary>
+        public async Task AttachNodeToPointAsync(InventoryTreeNodeViewModel? node, AttachmentPoint point, bool addToExisting = true)
+        {
+            if (_owner.Client is not { } client || node is not { IsItem: true } || node.IsObject == false)
+            {
+                return;
+            }
+
+            if (node.Source == InventorySource.Library)
+            {
+                await AttachLibraryObjectAsync(node, point, addToExisting).ConfigureAwait(true);
+                return;
+            }
+
             try
             {
-                var itemId = node.TargetId;
-                var name = node.Name;
-                if (node.Source == InventorySource.Library)
-                {
-                    var destination = FindDestinationFolder(6);
-                    if (destination is null)
-                    {
-                        Status = "An Objects folder is required to attach a Library item.";
-                        return;
-                    }
-
-                    var copy = await client.Inventory.CopyItemAsync(
-                        node.TargetId,
-                        destination.Id,
-                        InventorySource.Library,
-                        _owner.SessionToken).ConfigureAwait(true);
-                    itemId = copy.Id;
-                    name = copy.Name;
-                    Status = $"Copied {name} into {destination.Name}. ";
-                    if (destination.IsLoaded == true)
-                    {
-                        await LoadFolderAsync(destination).ConfigureAwait(true);
-                    }
-                }
-
-                await client.Appearance.AttachItemAsync(itemId, point.Value, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
-                Status = node.Source == InventorySource.Library
-                    ? $"Copied {name} into My Inventory and attached it."
-                    : $"Attached {name}.";
+                await client.Appearance
+                    .AttachItemAsync(node.TargetId, point, addToExisting, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                Status = $"Attached {node.Name} to {AttachmentPoints.DisplayName(point)}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 await RefreshOutfitAsync().ConfigureAwait(true);
             }
@@ -1216,6 +1289,74 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ReportError(exception);
             }
+        }
+
+        private async Task AttachLibraryObjectAsync(InventoryTreeNodeViewModel node, AttachmentPoint point, bool addToExisting)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            var destination = FindDestinationFolder(6);
+            if (destination is null)
+            {
+                Status = "An Objects folder is required to attach a Library item.";
+                return;
+            }
+
+            try
+            {
+                var copy = await client.Inventory.CopyItemAsync(
+                    node.TargetId,
+                    destination.Id,
+                    InventorySource.Library,
+                    _owner.SessionToken).ConfigureAwait(true);
+                await client.Appearance
+                    .AttachItemAsync(copy.Id, point, addToExisting, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                Status = $"Copied {copy.Name} into {destination.Name} and attached it to {AttachmentPoints.DisplayName(point)}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                if (destination.IsLoaded == true)
+                {
+                    await LoadFolderAsync(destination).ConfigureAwait(true);
+                }
+
+                await RefreshOutfitAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>The worn items occupying each attachment point, for the attach chooser.</summary>
+        public IReadOnlyList<AttachmentOccupant> GetAttachmentOccupants()
+        {
+            var namesByPoint = new Dictionary<AttachmentPoint, List<string>>();
+            foreach (var entry in CurrentOutfit)
+            {
+                if (entry.AttachmentPoint is not { } point || point == AttachmentPoint.Default)
+                {
+                    continue;
+                }
+
+                if (namesByPoint.TryGetValue(point, out var names) == false)
+                {
+                    names = [];
+                    namesByPoint[point] = names;
+                }
+
+                if (names.Contains(entry.Name, StringComparer.CurrentCultureIgnoreCase) == false)
+                {
+                    names.Add(entry.Name);
+                }
+            }
+
+            return namesByPoint
+                .OrderBy(entry => (int)entry.Key)
+                .Select(entry => new AttachmentOccupant(entry.Key, string.Join(", ", entry.Value)))
+                .ToArray();
         }
 
         private async Task RezSelectedAsync()
@@ -1930,8 +2071,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
                 }
 
-                var wornDetail = DescribeWorn(item, link.TargetId);
-                CurrentOutfit.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item, wornDetail));
+                var point = FindAttachmentPoint(link.TargetId);
+                var wornDetail = DescribeWorn(item, link.TargetId, point);
+                CurrentOutfit.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item, wornDetail, attachmentPoint: point));
                 _wornItemIds.Add(link.TargetId);
                 _wornDetails[link.TargetId] = wornDetail;
             }
@@ -1941,8 +2083,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 foreach (var item in contents.Items)
                 {
                     var kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
-                    var wornDetail = DescribeWorn(item, item.Id);
-                    CurrentOutfit.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item, wornDetail));
+                    var point = FindAttachmentPoint(item.Id);
+                    var wornDetail = DescribeWorn(item, item.Id, point);
+                    CurrentOutfit.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item, wornDetail, attachmentPoint: point));
                     _wornItemIds.Add(item.Id);
                     _wornDetails[item.Id] = wornDetail;
                 }
@@ -1958,7 +2101,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var kind = attachment.Item is not null
                     ? InventoryText.AssetKind(attachment.Item.AssetType, attachment.Item.InventoryType)
                     : "Attachment";
-                var wornDetail = $"attached to {InventoryText.AttachmentPointName(attachment.Point)}";
+                var wornDetail = $"attached to {AttachmentPoints.Find(attachment.Point)?.Name ?? InventoryText.AttachmentPointName(attachment.Point)}";
                 CurrentOutfit.Add(new OutfitEntryViewModel(
                     attachment.ItemId,
                     attachment.ItemId,
@@ -1966,7 +2109,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     kind,
                     attachment.Item,
                     wornDetail,
-                    attachment.ObjectId));
+                    attachment.ObjectId,
+                    attachment.Point));
                 _wornDetails[attachment.ItemId] = wornDetail;
             }
 
@@ -1989,16 +2133,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             node.RefreshWornState(_wornItemIds, _wornDetails);
         }
 
-        private string DescribeWorn(InventoryItem? item, Guid itemId)
+        private string DescribeWorn(InventoryItem? item, Guid itemId, AttachmentPoint? point = null)
         {
-            if (_owner.Client is { } client)
+            point ??= FindAttachmentPoint(itemId);
+            if (point is { } attachedPoint)
             {
-                var observed = client.Objects.GetObserved()
-                    .FirstOrDefault(candidate => candidate.AttachmentItemId == itemId && candidate.AttachmentState is > 0);
-                if (observed?.AttachmentState is { } state)
-                {
-                    return $"attached to {InventoryText.AttachmentPointName(AttachmentStateCodec.Decode(state))}";
-                }
+                var name = AttachmentPoints.Find(attachedPoint)?.Name ?? InventoryText.AttachmentPointName(attachedPoint);
+                return $"attached to {name}";
             }
 
             if (item?.Flags is { } flags && item.AssetType is 5 or 13)
@@ -2014,6 +2155,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             return item?.AssetType == 6 || item?.InventoryType is 6 or 17
                 ? "attachment point not reported"
                 : "worn";
+        }
+
+        /// <summary>Reads the attachment point from the simulator's observed attachment state.</summary>
+        public AttachmentPoint? FindAttachmentPoint(Guid itemId)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return null;
+            }
+
+            var observed = client.Objects.GetObserved()
+                .FirstOrDefault(candidate => candidate.AttachmentItemId == itemId && candidate.AttachmentState is > 0);
+            return observed?.AttachmentState is { } state ? AttachmentStateCodec.Decode(state) : null;
         }
 
         private void ApplyOutfitFilter()
@@ -2063,6 +2217,503 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
+        private async Task FindOriginalSelectedAsync()
+        {
+            if (SelectedNode is { IsLink: true } node)
+            {
+                await FindOriginalAsync(node).ConfigureAwait(true);
+            }
+        }
+
+        /// <summary>Selects the base item or folder a link row points at, loading its folder if needed.</summary>
+        public async Task FindOriginalAsync(InventoryTreeNodeViewModel link)
+        {
+            if (link.IsLink == false || link.TargetId == Guid.Empty)
+            {
+                return;
+            }
+
+            var revealed = await RevealTargetAsync(link.Source, link.TargetId, link.IsFolderLink).ConfigureAwait(true);
+            Status = revealed == true
+                ? $"Selected the original {link.Name}."
+                : $"The original for {link.Name} could not be found in {link.Source} inventory.";
+            _owner.Announcer.Announce(Status, revealed == true ? AnnouncementPriority.Polite : AnnouncementPriority.Assertive);
+        }
+
+        /// <summary>Reveals a Current Outfit row's base item in the Inventory tab.</summary>
+        public async Task ShowOutfitEntryInInventoryAsync(OutfitEntryViewModel entry)
+        {
+            if (entry.ItemId == Guid.Empty)
+            {
+                return;
+            }
+
+            var source = _owner.InventoryCache.TryGetItem(InventorySource.Personal, entry.ItemId, out _)
+                ? InventorySource.Personal
+                : InventorySource.Library;
+            var revealed = await RevealTargetAsync(source, entry.ItemId, isFolder: false).ConfigureAwait(true);
+            Status = revealed == true
+                ? $"Selected {entry.Name} in the inventory."
+                : $"{entry.Name} could not be found in the loaded inventory.";
+            _owner.Announcer.Announce(Status, revealed == true ? AnnouncementPriority.Polite : AnnouncementPriority.Assertive);
+        }
+
+        private async Task<bool> RevealTargetAsync(InventorySource source, Guid targetId, bool isFolder)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return false;
+            }
+
+            InventoryTreeNodeViewModel? target;
+            if (isFolder == true)
+            {
+                target = FindFolderNode(targetId, source);
+                if (target is null)
+                {
+                    return false;
+                }
+
+                ExpandAncestors(target);
+                SelectedNode = target;
+                return true;
+            }
+
+            Guid parentId;
+            if (_owner.InventoryCache.TryGetItem(source, targetId, out var cached))
+            {
+                parentId = cached.ParentId;
+            }
+            else
+            {
+                var details = await client.Inventory
+                    .FetchItemDetailsAsync(targetId, source, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                parentId = details.Item.ParentId;
+            }
+
+            var folder = FindFolderNode(parentId, source);
+            if (folder is null)
+            {
+                return false;
+            }
+
+            ExpandAncestors(folder);
+            folder.IsExpanded = true;
+            if (folder.IsLoaded == false)
+            {
+                await LoadFolderAsync(folder).ConfigureAwait(true);
+            }
+
+            var item = FindBaseItemNode(folder, targetId);
+            // The item may sit behind the 200-row page limit; add pages until it appears.
+            var pages = 0;
+            while (item is null && folder.HasMoreItems == true && pages < 100)
+            {
+                folder.AppendItemPage(ItemPageSize);
+                pages++;
+                item = FindBaseItemNode(folder, targetId);
+            }
+
+            if (item is null)
+            {
+                return false;
+            }
+
+            ApplyFilter();
+            SelectedNode = item;
+            return true;
+        }
+
+        private InventoryTreeNodeViewModel? FindFolderNode(Guid folderId, InventorySource source)
+        {
+            foreach (var root in Roots)
+            {
+                var found = FindFolderNode(root, folderId, source);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private static InventoryTreeNodeViewModel? FindFolderNode(InventoryTreeNodeViewModel node, Guid folderId, InventorySource source)
+        {
+            if (node.IsFolder == true && node.Source == source && node.Id == folderId)
+            {
+                return node;
+            }
+
+            foreach (var child in node.Subfolders)
+            {
+                var found = FindFolderNode(child, folderId, source);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private static InventoryTreeNodeViewModel? FindBaseItemNode(InventoryTreeNodeViewModel folder, Guid targetId)
+        {
+            return folder.ItemNodes.FirstOrDefault(node => node.IsItem == true && node.IsLink == false && node.TargetId == targetId);
+        }
+
+        private static void ExpandAncestors(InventoryTreeNodeViewModel node)
+        {
+            var current = node.ParentFolder;
+            while (current is not null)
+            {
+                current.IsExpanded = true;
+                current = current.ParentFolder;
+            }
+        }
+
+        private async Task FindAllLinksSelectedAsync()
+        {
+            if (SelectedNode is { } node)
+            {
+                await FindAllLinksAsync(node).ConfigureAwait(true);
+            }
+        }
+
+        /// <summary>
+        /// Shows only link rows that point at the selected item or folder. Folders that contain a
+        /// known link are expanded and loaded so the matching rows are actually present in the tree.
+        /// </summary>
+        public async Task FindAllLinksAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is not { } client || node.IsPlaceholder == true || node.IsLoadMore == true)
+            {
+                return;
+            }
+
+            var targetId = node.IsLink == true ? node.TargetId : node.IsFolder == true ? node.Id : node.TargetId;
+            if (targetId == Guid.Empty)
+            {
+                return;
+            }
+
+            var isFolder = node.IsLink == true ? node.IsFolderLink : node.IsFolder;
+            _linkFilterTargetId = targetId;
+            _linkFilterTargetIsFolder = isFolder;
+            _linkFilterName = node.Name;
+            _linkFilterMatchCount = 0;
+            ApplyAllCachedFolders();
+
+            var cachedLinks = _owner.InventoryCache.FindLinksTo(targetId, isFolder, InventorySource.Personal);
+            foreach (var folderId in cachedLinks.Select(link => link.ParentId).Where(id => id != Guid.Empty).Distinct())
+            {
+                var folder = FindFolderNode(folderId, InventorySource.Personal);
+                if (folder is null)
+                {
+                    continue;
+                }
+
+                ExpandAncestors(folder);
+                folder.IsExpanded = true;
+                if (folder.IsLoaded == false)
+                {
+                    await LoadFolderAsync(folder).ConfigureAwait(true);
+                }
+            }
+
+            ApplyFilter();
+            var matches = new List<InventoryTreeNodeViewModel>();
+            foreach (var root in Roots)
+            {
+                CollectLinkMatches(root, targetId, isFolder, matches);
+            }
+
+            _linkFilterMatchCount = matches.Count;
+            OnLinkFilterChanged();
+            ApplyFilter();
+            if (matches.Count == 0)
+            {
+                Status = $"No links to {node.Name} were found in the loaded or cached inventory.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                return;
+            }
+
+            ExpandAncestors(matches[0]);
+            SelectedNode = matches[0];
+            Status = LinkFilterStatus;
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+        }
+
+        private static void CollectLinkMatches(
+            InventoryTreeNodeViewModel node,
+            Guid targetId,
+            bool isFolder,
+            ICollection<InventoryTreeNodeViewModel> matches)
+        {
+            foreach (var child in node.Subfolders)
+            {
+                CollectLinkMatches(child, targetId, isFolder, matches);
+            }
+
+            foreach (var item in node.ItemNodes)
+            {
+                if (item.IsLink == true && item.TargetId == targetId && item.IsFolderLink == isFolder)
+                {
+                    matches.Add(item);
+                }
+            }
+        }
+
+        private bool CanCopySelectionToClipboard()
+        {
+            return SelectedNode is { IsPlaceholder: false, IsLoadMore: false };
+        }
+
+        private void CopySelectionToClipboard()
+        {
+            if (SelectedNode is { } node)
+            {
+                CopyNodeToClipboard(node);
+            }
+        }
+
+        public void CopyNodeToClipboard(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsPlaceholder == true || node.IsLoadMore == true)
+            {
+                return;
+            }
+
+            var targetId = node.IsLink == true ? node.TargetId : node.IsFolder == true ? node.Id : node.TargetId;
+            if (targetId == Guid.Empty)
+            {
+                return;
+            }
+
+            var isFolder = node.IsLink == true ? node.IsFolderLink : node.IsFolder;
+            _clipboard = new InventoryClipboardEntry(node.Source, targetId, node.Name, isFolder);
+            RaiseClipboardCommands();
+            Status = $"Copied {node.Name} to the inventory clipboard.";
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+        }
+
+        private InventoryTreeNodeViewModel? GetPasteDestination()
+        {
+            return SelectedFolderForCreate is { Source: InventorySource.Personal } folder ? folder : null;
+        }
+
+        private async Task PasteAsync(bool asLink)
+        {
+            if (_owner.Client is not { } client || _clipboard is not { } entry)
+            {
+                return;
+            }
+
+            var destination = GetPasteDestination();
+            if (destination is null)
+            {
+                Status = "Select a folder in My Inventory to paste into.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Assertive);
+                return;
+            }
+
+            if (asLink == true && entry.Source != InventorySource.Personal)
+            {
+                Status = "Library items cannot be pasted as links.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Assertive);
+                return;
+            }
+
+            if (entry.IsFolder == true && IsFolderAtOrBelow(destination, entry.TargetId) == true)
+            {
+                Status = "A folder cannot be pasted into itself or one of its subfolders.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Assertive);
+                return;
+            }
+
+            IsBusy = true;
+            try
+            {
+                if (asLink == true)
+                {
+                    if (entry.IsFolder == true)
+                    {
+                        await client.Inventory.CreateFolderLinkAsync(destination.Id, entry.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        await client.Inventory.CreateItemLinkAsync(destination.Id, entry.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                    }
+
+                    Status = $"Pasted a link to {entry.Name} in {destination.Name}.";
+                }
+                else if (entry.IsFolder == true)
+                {
+                    if (entry.Source == InventorySource.Library)
+                    {
+                        await client.Inventory
+                            .CopyLibraryFolderAsync(entry.TargetId, destination.Id, copySubfolders: true, _owner.SessionToken)
+                            .ConfigureAwait(true);
+                        Status = $"Copied folder {entry.Name} into {destination.Name}.";
+                    }
+                    else
+                    {
+                        var counts = await CopyPersonalFolderAsync(client, entry.TargetId, destination.Id, _owner.SessionToken).ConfigureAwait(true);
+                        Status = $"Copied folder {entry.Name}: {counts.Items} items, {counts.Folders} folders, {counts.Links} links"
+                            + (counts.Failures > 0 ? $", {counts.Failures} failed" : string.Empty)
+                            + ".";
+                    }
+                }
+                else
+                {
+                    await client.Inventory
+                        .CopyItemAsync(entry.TargetId, destination.Id, entry.Source, _owner.SessionToken)
+                        .ConfigureAwait(true);
+                    Status = $"Copied {entry.Name} into {destination.Name}.";
+                }
+
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                SelectedNode = destination;
+                await LoadFolderAsync(destination).ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+            finally
+            {
+                IsBusy = false;
+                RaiseClipboardCommands();
+            }
+        }
+
+        private static bool IsFolderAtOrBelow(InventoryTreeNodeViewModel node, Guid folderId)
+        {
+            var current = node;
+            while (current is not null)
+            {
+                if (current.IsFolder == true && current.Id == folderId)
+                {
+                    return true;
+                }
+
+                current = current.ParentFolder;
+            }
+
+            return false;
+        }
+
+        private sealed class FolderCopyCounts
+        {
+            public int Items { get; set; }
+            public int Folders { get; set; }
+            public int Links { get; set; }
+            public int Failures { get; set; }
+        }
+
+        private async Task<FolderCopyCounts> CopyPersonalFolderAsync(
+            SecondLifeClient client,
+            Guid sourceFolderId,
+            Guid destinationParentId,
+            CancellationToken token)
+        {
+            var source = await client.Inventory
+                .FetchFolderAsync(sourceFolderId, InventorySource.Personal, token)
+                .ConfigureAwait(true);
+            var created = await client.Inventory
+                .CreateFolderAsync(destinationParentId, source.Folder.Name, token)
+                .ConfigureAwait(true);
+            var counts = new FolderCopyCounts { Folders = 1 };
+            await CopyFolderContentsAsync(client, source, created.Id, token, depth: 0, counts).ConfigureAwait(true);
+            return counts;
+        }
+
+        private async Task CopyFolderContentsAsync(
+            SecondLifeClient client,
+            InventoryContents contents,
+            Guid destinationFolderId,
+            CancellationToken token,
+            int depth,
+            FolderCopyCounts counts)
+        {
+            foreach (var item in contents.Items)
+            {
+                try
+                {
+                    await client.Inventory
+                        .CopyItemAsync(item.Id, destinationFolderId, InventorySource.Personal, token)
+                        .ConfigureAwait(true);
+                    counts.Items++;
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    counts.Failures++;
+                }
+            }
+
+            foreach (var link in contents.Links)
+            {
+                try
+                {
+                    if (link.IsFolderLink == true)
+                    {
+                        await client.Inventory.CreateFolderLinkAsync(destinationFolderId, link.TargetId, token).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        await client.Inventory.CreateItemLinkAsync(destinationFolderId, link.TargetId, token).ConfigureAwait(true);
+                    }
+
+                    counts.Links++;
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    counts.Failures++;
+                }
+            }
+
+            if (depth >= 16 || counts.Folders >= 512)
+            {
+                return;
+            }
+
+            foreach (var folder in contents.Folders)
+            {
+                if (folder.PreferredType is 14 or 46 or 47 || counts.Folders >= 512)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var child = await client.Inventory
+                        .FetchFolderAsync(folder.Id, InventorySource.Personal, token)
+                        .ConfigureAwait(true);
+                    var created = await client.Inventory
+                        .CreateFolderAsync(destinationFolderId, folder.Name, token)
+                        .ConfigureAwait(true);
+                    counts.Folders++;
+                    await CopyFolderContentsAsync(client, child, created.Id, token, depth + 1, counts).ConfigureAwait(true);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    counts.Failures++;
+                }
+            }
+        }
+
+        private void RaiseClipboardCommands()
+        {
+            OnPropertyChanged(nameof(HasClipboard));
+            OnPropertyChanged(nameof(ClipboardText));
+            OnPropertyChanged(nameof(CanPaste));
+            OnPropertyChanged(nameof(CanPasteAsLink));
+            CopyClipboardCommand.RaiseCanExecuteChanged();
+            PasteCommand.RaiseCanExecuteChanged();
+            PasteLinkCommand.RaiseCanExecuteChanged();
+        }
+
         private void ApplyFilter()
         {
             var filter = FilterText.Trim();
@@ -2074,7 +2725,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private bool FilterNode(InventoryTreeNodeViewModel node, string filter)
         {
-            var unfiltered = filter.Length == 0 && TypeFilterIndex == 0;
+            var linkFilterActive = _linkFilterTargetId is not null;
+            var unfiltered = filter.Length == 0 && TypeFilterIndex == 0 && linkFilterActive == false;
             if (node.IsLoadMore == true)
             {
                 node.IsVisible = unfiltered;
@@ -2085,7 +2737,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 // The placeholder is visible with its parent so the unloaded folder keeps its
                 // expander, but it is not itself a filter match.
-                node.IsVisible = true;
+                node.IsVisible = linkFilterActive == false;
                 return false;
             }
 
@@ -2094,7 +2746,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     || node.Description.Contains(filter, StringComparison.CurrentCultureIgnoreCase));
             if (node.IsItem == true)
             {
-                node.IsVisible = (filter.Length == 0 || selfTextMatch) && MatchesTypeFilter(node);
+                var linkMatch = linkFilterActive == false
+                    || (node.IsLink == true
+                        && node.TargetId == _linkFilterTargetId
+                        && node.IsFolderLink == _linkFilterTargetIsFolder);
+                node.IsVisible = (filter.Length == 0 || selfTextMatch) && MatchesTypeFilter(node) && linkMatch;
                 return node.IsVisible;
             }
 
@@ -2107,6 +2763,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            if (linkFilterActive == true)
+            {
+                node.IsVisible = anyChildVisible;
+                return node.IsVisible;
+            }
+
             var matchingEmptyFolder = selfTextMatch && TypeFilterIndex == 0;
             var folderTypeSelected = TypeFilterIndex == 1 && (filter.Length == 0 || selfTextMatch);
             // A folder whose contents have not loaded cannot be proven empty. Keep it reachable so the
@@ -2114,6 +2776,32 @@ namespace LibFopSLop.Avalonia.ViewModels
             var unloadedForTypeFilter = TypeFilterIndex > 0 && node.IsLoaded == false;
             node.IsVisible = unfiltered || anyChildVisible || matchingEmptyFolder || folderTypeSelected || unloadedForTypeFilter;
             return node.IsVisible;
+        }
+
+        private void ClearLinkFilter()
+        {
+            if (_linkFilterTargetId is null)
+            {
+                return;
+            }
+
+            _linkFilterTargetId = null;
+            _linkFilterTargetIsFolder = false;
+            _linkFilterName = string.Empty;
+            _linkFilterMatchCount = 0;
+            ApplyFilter();
+            OnLinkFilterChanged();
+            Status = "Showing the full inventory again.";
+            _owner.Announcer.Announce("Link filter cleared.", AnnouncementPriority.Polite);
+        }
+
+        private void OnLinkFilterChanged()
+        {
+            OnPropertyChanged(nameof(IsLinkFilterActive));
+            OnPropertyChanged(nameof(LinkFilterStatus));
+            OnPropertyChanged(nameof(HasFilter));
+            OnPropertyChanged(nameof(FilterStatus));
+            ClearLinkFilterCommand.RaiseCanExecuteChanged();
         }
 
         private bool MatchesTypeFilter(InventoryTreeNodeViewModel node)
@@ -2292,8 +2980,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             NewScriptCommand.RaiseCanExecuteChanged();
             OpenSelectedCommand.RaiseCanExecuteChanged();
             WearSelectedCommand.RaiseCanExecuteChanged();
-            WearReplaceSelectedCommand.RaiseCanExecuteChanged();
+            AddSelectedCommand.RaiseCanExecuteChanged();
             AttachSelectedCommand.RaiseCanExecuteChanged();
+            CopyClipboardCommand.RaiseCanExecuteChanged();
+            FindOriginalCommand.RaiseCanExecuteChanged();
+            FindAllLinksCommand.RaiseCanExecuteChanged();
             RezSelectedCommand.RaiseCanExecuteChanged();
             CopyToInventoryCommand.RaiseCanExecuteChanged();
             ToggleGestureSelectedCommand.RaiseCanExecuteChanged();

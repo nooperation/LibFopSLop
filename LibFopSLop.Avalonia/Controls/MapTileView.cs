@@ -74,6 +74,8 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly IBrush AdultEventBrush = new ImmutableSolidColorBrush(Color.Parse("#BB6BD9"));
         private static readonly IBrush MarkerGlyphBrush = new ImmutableSolidColorBrush(Colors.White);
         private static readonly IBrush MarkerDarkGlyphBrush = new ImmutableSolidColorBrush(Color.Parse("#202020"));
+        private static readonly IBrush LandSaleShade = new ImmutableSolidColorBrush(Color.Parse("#38F2C94C"));
+        private static readonly Pen LandSaleShadePen = new(new ImmutableSolidColorBrush(Color.Parse("#88F2C94C")), 1);
         private static readonly IBrush TargetBrush = new ImmutableSolidColorBrush(Color.Parse("#FF2D2D"));
         private static readonly Pen TargetOuterPen = new(new ImmutableSolidColorBrush(Colors.White), 4);
         private static readonly Pen TargetPen = new(TargetBrush, 3);
@@ -399,6 +401,29 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            // Land-for-sale rows carry the parcel area; shade a square of equivalent area under
+            // its marker so a listing is visible even when its icon is small.
+            var viewport = new Rect(Bounds.Size);
+            foreach (var marker in Markers)
+            {
+                if (marker.Kind != MapMarkerKind.LandForSale || marker.Area <= 0)
+                {
+                    continue;
+                }
+
+                var side = Math.Clamp(Math.Sqrt(marker.Area) / 256.0, 0.08, 1.0);
+                var rectX = (marker.RegionX - side / 2 - viewLeft) * scale;
+                var rectY = (viewTop - marker.RegionY - side / 2) * scale;
+                var shade = new Rect(rectX, rectY, side * scale, side * scale).Intersect(viewport);
+                if (shade.Width <= 0 || shade.Height <= 0)
+                {
+                    continue;
+                }
+
+                context.FillRectangle(LandSaleShade, shade);
+                context.DrawRectangle(null, LandSaleShadePen, shade);
+            }
+
             foreach (var marker in Markers)
             {
                 var x = (marker.RegionX - viewLeft) * scale;
@@ -418,8 +443,18 @@ namespace LibFopSLop.Avalonia.Controls
                     _ => (OtherBrush, "?", MarkerGlyphBrush),
                 };
                 var center = new Point(x, y);
-                context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), 8, 8);
-                context.DrawEllipse(brush, OtherPen, center, 6, 6);
+                if (marker.Kind == MapMarkerKind.Infohub)
+                {
+                    context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), 8, 8);
+                    context.DrawEllipse(brush, OtherPen, center, 7, 7);
+                }
+                else
+                {
+                    var box = new Rect(x - 7, y - 7, 14, 14);
+                    context.DrawRectangle(ShadowBrush, null, new Rect(x - 6, y - 6, 14, 14), 3, 3);
+                    context.DrawRectangle(brush, OtherPen, box, 3, 3);
+                }
+
                 var text = new FormattedText(
                     glyph,
                     CultureInfo.CurrentCulture,

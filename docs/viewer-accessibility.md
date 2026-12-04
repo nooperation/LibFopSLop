@@ -114,24 +114,30 @@ avatar's name when it fits.
 
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
 layer filters, and teleport coordinates. Maximizing the window enlarges the drawable map surface;
-the fixed-height map area is gone. The visible statistics live in a collapsed **Map details**
-expander so the map itself gets the space; expand it for the loaded-region, label, dot, viewport,
-and marker counts. The region list is the complete accessible alternative: move through it with the
-arrow keys and read the name, grid coordinates, maturity, and agent count for each region. It lists
-exactly the regions intersecting the current viewport. Region names and resident dots are shown only
-at zoom level 3 or closer; farther out, only your own, friends', and landmark markers remain, and
-the details text explains the limit. The **Layers** row toggles infohub, land-for-sale, and
-general/moderate/adult event icons; the icons use distinct glyphs and colours. A single click on the
-map places a red target circle and fills the destination X/Y fields; double-click also teleports.
-Region metadata is reused for ten minutes and resident dots for sixty seconds, so panning and
-zooming keep known labels and dots while only missing regions refresh. Selecting a region updates
-the teleport target. Double-clicking a point in the compact local map teleports within the current
-region; clicks outside the region are refused. The mouse wheel zooms in when scrolled up and out
-when scrolled down, matching the Windows convention. World-map dots use the official viewer's
-colours: green for other residents, yellow for friends, and purple for you. At far zoom levels a
-single load is capped to the central 1,024 regions, and anonymous green dots are requested in
-batches of 64 for the nearest 256 visible regions only at zoom 3 or closer; the details text says
-when a cap is active. The anonymous dots include regions this account has never entered. The map
+the fixed-height map area is gone. The former **Map details** expander is removed; a compact status
+line shows the current load state, and its accessible help text carries the loaded-region, label,
+dot, viewport, and marker counts for screen-reader users. The region list is the complete accessible
+alternative: move through it with the arrow keys and read the name, grid coordinates, maturity, and
+agent count for each region. It lists exactly the regions intersecting the current viewport.
+Region names and resident dots are shown only at zoom level 3 or closer; farther out, only your own,
+friends', and landmark markers remain, and the status help text explains the limit. The **Layers**
+row toggles infohub, land-for-sale, and general/moderate/adult event icons; the icons use distinct
+shapes and glyphs. Land-for-sale listings also shade an area matching the listing's square metres.
+The telehub layer is split into infohubs (Extra2 nonzero) and old telehubs, and the four Ahern
+welcome-area infohubs are shown when the live layer omits them. A layer that fails or times out is
+retried separately, so one slow layer does not hide the others for ten minutes. A single click on
+the map places a red target circle and fills the destination X/Y fields; double-click also
+teleports. Region metadata is reused for ten minutes and resident dots for sixty seconds, so
+panning and zooming keep known labels and dots while only missing regions refresh. Selecting a
+region updates the teleport target. Double-clicking a point in the compact local map teleports
+within the current region; clicks outside the region are refused. The mouse wheel zooms in when
+scrolled up and out when scrolled down, matching the Windows convention. World-map dots use the
+official viewer's colours: green for other residents, yellow for friends, and purple for you. At far
+zoom levels a single load is capped to the central 1,024 regions, and anonymous green dots are
+requested in batches of 64 for the nearest 256 visible regions only at zoom 3 or closer; the status
+text says when a cap is active. The anonymous dots include regions this account has never entered.
+The Nearby mini map shares the world-map layer settings and markers, shows the current region name,
+and merges anonymous resident dots for the current region with the named nearby avatars. The map
 picture itself is not required to use any map action.
 
 ## Profiles, groups, and picks
@@ -155,11 +161,13 @@ reader. Picture loading failures leave the textual profile available.
 ## Groups and group information
 
 People and world → Groups shows one row per group with its picture, or its initial when no picture
-is available. There are no per-row buttons. Right-click a group, or focus it and press Shift+F10, for
-**Activate**, **View Info**, **Copy SLurl**, **Chat**, **Voice call**, and **Leave**. Copy SLurl puts a
-`secondlife:///app/group/…/about` URI on the clipboard. Voice calls are listed for parity with the
-official client but this viewer has no voice engine yet; choosing it announces that limitation and
-leaves group chat available.
+is available. The active group has an **Active** badge, and a top **None** entry clears the active
+group; None is itself marked Active when no group is selected. Double-click a group, or use its
+context menu, to open **Group Info**. There are no per-row buttons. Right-click a group, or focus it
+and press Shift+F10, for **Activate**, **View Info**, **Copy SLurl**, **Chat**, **Voice call**, and
+**Leave**. Copy SLurl puts a `secondlife:///app/group/…/about` URI on the clipboard. Voice calls are
+listed for parity with the official client but this viewer has no voice engine yet; choosing it
+announces that limitation and leaves group chat available.
 
 People and world → Friends shows one row per friend with a profile picture or initial, the friend's
 name and online state, and three inline checkboxes: **Online**, **Map**, and **Modify**. Toggling a
@@ -169,29 +177,31 @@ are no per-row Chat or Profile buttons: right-click a friend, or focus a row and
 for View profile, Send IM, Offer teleport, Pay, Track on map, Copy name/UUID, and Remove friend. The
 separate Rights window and the former World tab are gone.
 
-Group Info has five sections in a higher-contrast card layout with an accent underline on the
-selected tab. **General** loads the group picture, owner, founder, selectable description text,
+Group Info opens in a taller window with five sections in a higher-contrast card layout and an
+accent underline on the selected tab. The bottom action bar (Group chat, Make active group, Join
+group, Leave group, and Close) appears only on **General**; the other tabs keep the status, progress,
+and error line. **General** loads the group picture, owner, founder, selectable description text,
 membership, enrollment, your role title, and your own settings for notices, profile visibility, and
 weekly contribution. My group settings is a compact bordered section rather than an expander. The
 owner name and the **Founded by** name are inline profile links, not buttons. Membership text never
 shows raw power numbers.
 Members begin loading automatically. **Members & Roles** shows every member in one condensed,
-full-width list with no page limit, plus Invite member…, Eject, Ban, Export members…, Reload
-roster, and Reload roles actions when your powers allow them. Selecting a member fills two
-side-by-side panels: **Assigned roles** checkboxes assign or remove that member's roles immediately,
-and **Allowed abilities** lists the same roles' abilities as checked, read-only, human-readable
-names. Everyone
-and owner roles are fixed. Abilities come from roles rather than per-member overrides, so change the
-role checkboxes to adjust them. Invite accepts a resident name or UUID. Eject and Ban ask for
-confirmation. Export writes the loaded member list to CSV. Right-click a member, or press Shift+F10,
-for the resident menu: View profile, Send IM, Add friend, Offer teleport, Pay, group moderation, and
-Copy name/UUID. **Notices** loads the history automatically when the tab opens, loads a selected
-notice's full text, and sends new notices after confirmation. A notice attachment never opens or
-accepts itself: Show attachment reveals the item name and type, and Receive attachment opens the
-normal inventory offer for an explicit accept or decline. **Land & L$** loads the group account
-summary (balance, credits, debits, taxes, fees, non-exempt members, and tax dates) and shows any
-parcel in the current region owned by the group. **Experiences** loads the group's experiences and
-shows the selected experience's profile.
+full-width list with no page limit, plus a name/title/status filter, Invite member…, Eject, Ban,
+Export members…, Reload roster, and Reload roles actions when your powers allow them. Member status
+and date text wraps instead of sitting under the scrollbar. Selecting a member fills two side-by-side
+panels: **Assigned roles (N)** checkboxes assign or remove that member's roles immediately, and
+**Allowed abilities (N)** lists the same roles' abilities as checked, read-only, human-readable
+names. Everyone and owner roles are fixed. Abilities come from roles rather than per-member
+overrides, so change the role checkboxes to adjust them. Invite accepts a resident name or UUID.
+Eject and Ban ask for confirmation. Export writes the loaded member list to CSV. Right-click a
+member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend, Offer
+teleport, Pay, group moderation, and Copy name/UUID. **Notices** loads the history automatically
+when the tab opens, loads a selected notice's full text, and sends new notices after confirmation. A
+notice attachment never opens or accepts itself: Show attachment reveals the item name and type, and
+Receive attachment opens the normal inventory offer for an explicit accept or decline. **Land & L$**
+loads the group account summary (balance, credits, debits, taxes, fees, non-exempt members, and tax
+dates) and shows any parcel in the current region owned by the group. **Experiences** loads the
+group's experiences and shows the selected experience's profile.
 
 ## About Land
 
@@ -211,6 +221,11 @@ the parcel's access restrictions. Experiences lists the parcel's allowed and blo
 shows the selected experience's profile. Environment shows the parcel's day cycle, day length,
 offset, and track count. The main toolbar's Play, Stop, and volume controls are disabled when the
 parcel has no music stream.
+
+Parcel-edit controls are disabled and Save changes is unavailable unless you own the parcel, are an
+estate manager or sim owner, or your group membership grants the matching parcel ability (name,
+landing point, media, terrain, or options). A warning above the tabs explains the read-only state,
+so a screen reader does not present an editable control the simulator would reject.
 
 The L$ balance in the toolbar is a button. Activating it asks the grid for the current balance and
 announces the result.
@@ -239,8 +254,20 @@ all loaded descendants, so the My Inventory and Library roots show real totals. 
 items when expanded; folders with more than 200 rows add a "Load more
 items" row. Each row's accessible name includes its kind, whether it is worn, and any permission
 restriction such as `(No Copy)`, `(No Transfer)`, or `(No Modify)`. The filter field searches the
-folders and items that have already loaded; expand a folder to load more. The context menu includes
-**Copy UUID**, **Copy asset UUID**, and a library item's **Copy to My Inventory** action. Item
+folders and items that have already loaded; expand a folder to load more. System folders carry
+distinct glyphs and colours for their type (Objects, Clothing, Body Parts, Animations, Gestures,
+Notecards, Scripts, Sounds, Textures, Landmarks, Calling Cards, Favorites, Current Outfit, My
+Outfits, Settings, Materials, and Trash); ordinary folders keep the plain folder glyph. The item
+context menu has **Wear**, **Add**, and for objects **Attach To** and **Attach To HUD** submenus
+that list every body or HUD point with its number and any item already attached there, plus **Attach
+to point…** for the searchable chooser. The folder menu can **Wear outfit** or **Add outfit** and
+has the same copy/paste actions as items. **Copy** puts an item or folder on the viewer's internal
+inventory clipboard; **Paste** creates a full copy (folders recurse, Library folders use the
+Library copy) and **Paste as link** creates an item or folder link in the selected folder. Link rows
+show a **Link** badge and a "Link to …" kind, **Find original** selects and expands the base item or
+folder, and **Find all links** switches the tree to a link-only filter with a Clear link filter
+action. The context menu also includes **Copy UUID**, **Copy asset UUID**, and a library item's
+**Copy to My Inventory** action. Item
 properties open an editable form with name, description, IDs, sale information, and permission
 checkboxes for you and the next owner; unsupported permission edits are reported rather than shown
 as raw masks. Creator and owner names are resolved and have an Open profile action, and Copy UUID
@@ -280,6 +307,10 @@ inventing one. A name filter and a type dropdown
 (attachments, clothing, body parts, gestures, or other) narrow the worn list without affecting the
 outfit itself; the filter status reports how many of the worn items are showing. Select a worn item
 to take it off, replace it with an item selected in the Inventory tab, or deactivate a gesture.
+Right-click a worn row, or press Shift+F10, for Take off, Replace with selected inventory item,
+Deactivate gesture when applicable, and Find in inventory. The attachment chooser and the Attach To
+menus number every point, including Bento points such as Tail Tip (44) and Tongue (52), and label
+points that already hold an item.
 Saved-outfit folders can be worn or added from the folder's context menu. Every wear, remove,
 replace, and attach refreshes the outfit and the worn indicators.
 
@@ -354,10 +385,11 @@ startup as well as the main window. Screen readers are unaffected by the visual 
   parcel list.
 - The world map reloads labels, resident dots, and layer icons for the visible viewport, but an
   individual anonymous dot, drawn region name, infohub, land sale, or event icon has no UIA child.
-  The layer checkboxes, the marker counts in Map details, the nearby list, and the Regions in view
-  list remain the accessible alternatives for people and places. At extremely far zoom levels the
-  map caps a single load to the central 1,024 regions and requests dots only for the nearest 256 of
-  them; region names and resident dots are hidden beyond zoom level 3. Its details text says so.
+  The layer checkboxes, the marker counts in the status line's help text, the nearby list, and the
+  Regions in view list remain the accessible alternatives for people and places. At extremely far
+  zoom levels the map caps a single load to the central 1,024 regions and requests dots only for the
+  nearest 256 of them; region names and resident dots are hidden beyond zoom level 3. Its help text
+  says so.
   Zoom in for the complete visible area.
 - Password fields are ordinary UIA edit controls; some screen readers may echo typed characters.
   Type carefully if this matters to you.
@@ -406,17 +438,20 @@ present. The movement panel no longer duplicates the Objects and Attachments sho
 exposes hold-down Up and Down controls beside the planar pad. The full smoke dragged the local
 nearby map and confirmed its centre changed, then used the Center control to restore the avatar
 centre. The Current Outfit tab exposes the name filter and outfit type
-dropdown, and the full smoke typed and cleared a filter value. It also found the attached
+dropdown, and the full smoke typed and cleared a filter value. In earlier runs it found the attached
 “Senra Jamie - anthro - fox - tail - red” even though the Current Outfit folder had no link for it,
-with the resolved attachment point shown as “attached to spine”. Group Info exposes the founder
+with the resolved attachment point shown as “attached to spine”. The scripted tail is not attached
+on every login now, so the smoke treats that specific row as optional and the live `outfit-links`
+probe verifies the attachment-object/AttachItemID correlation. Group Info exposes the founder
 link next to the owner link. The world
-map now fills a maximized window: the focused `-OnlyMap` check measured the drawable surface grow
-when maximized, matched 2 labels to the 2 visible regions at zoom 1 and 86 labels to 86 regions at
-zoom 3, then reached zoom 8 of 8. At full zoom-out the details section reported the central
-1,024-region load cap, region names and resident dots were hidden, and 34 infohub, 16
-land-for-sale, and 14 event icons were shown; hiding infohubs and general events through their
-checkboxes changed the counts, and a single map click updated the destination fields to 189,117
-under the red target circle. No map refresh error appeared. Group Info's card layout was exercised
+map now fills a maximized window: the focused `-OnlyMap` check read the drawable surface size from
+the compact status line's accessible help text, matched 2 labels to the 2 visible regions at zoom 1
+and 110 labels to 110 regions at zoom 3, then reached zoom 8 of 8. At full zoom-out the help text
+reported the central 1,024-region load cap, region names and resident dots were hidden, and 4
+fallback infohub, 16 land-for-sale, and 8 event icons were shown; hiding infohubs and general events
+through their checkboxes changed the counts, and a single map click updated the destination fields
+under the red target circle. No map refresh error appeared. The Map details expander is gone.
+Group Info's card layout was exercised
 through its five tabs; the description is exposed as selectable text, My group settings is a
 compact bordered section, members load automatically, and the owner and Founded by names are
 inline profile links. Members & Roles showed all 4 members in a condensed list, 9 assigned-role
@@ -433,6 +468,19 @@ editable media and sound fields, the full options matrix, landing-point controls
 lists, the experience list, and environment settings. The in-world object properties window showed
 its flags and permission masks as checkbox grids consistent with inventory item properties.
 
+The live `inventory-links` feature saved a notecard asset, created an item link and a folder link
+through AIS, verified both in the destination folder, removed them, and moved the probe folders to
+Trash. The live `inventory-attach` feature attached an object at Tail Tip (44) and confirmed the
+same attachment state on the owner and the observing account before detaching it. The full smoke's
+Library checks now use the Wear and Attach to point… menu wording. The live `active-group` probe
+activated a joined group, verified the readback, activated the null group id, verified that the
+active group became None, and restored the previous group.
+
+The full GUI smoke passed on 2026-12-04 with the redesigned inventory menus, shared map overlays,
+Group Info filter and None entry, permission-gated About Land, and the compact map status line. The
+scripted fox tail was not attached on that login, so the tail-row check reports skipped; the live
+`outfit-links` probe independently verifies the attachment correlation.
+
 A real scripted object in Sandbox Island sent both a dialog and a text-box request to the running
 viewer; the azure panels, black text, wide reply buttons, white answer box, Submit/Ignore layout, and
 both reply paths were exercised through UIA. The live `script-dialogs` and `script-permissions`
@@ -443,7 +491,7 @@ through the UI came back with an empty `simName`; the viewer resolved its region
 and enabled Teleport. Group Info Leave was disabled for a group found through directory search that
 the account had not joined. Group Info loaded its members, roles, account summary, and experiences
 through the real tabs and buttons. Library Body Parts and Objects were expanded in the inventory
-tree; Wear / Add, Attach…, and Rez in world all completed from the real context menus. The Library
+tree; Wear, Attach to point…, and Rez in world all completed from the real context menus. The Library
 copy path exposed a missing creator on copied items; rez now falls back to the owner when the
 service omits the creator, and the created-object verification skips only that absent field. A
 personal landmark was selected through the inventory tree and teleported through the inventory

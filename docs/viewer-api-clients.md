@@ -471,8 +471,10 @@ Source: `LibFopSLop.Client/InventoryClient.cs`, data types in `Inventory.cs`, `I
 | `public Task<InventoryObjectMetadata> UpdateObjectFavoriteAsync(Guid objectId, bool favorite, CancellationToken cancellationToken = default)` | Toggles favorite. |
 | `public Task<InventoryFolder> UpdateFolderThumbnailAsync(Guid folderId, Guid? thumbnailAssetId, CancellationToken cancellationToken = default)` | Sets/clears folder thumbnail. |
 | `public Task<InventoryFolder> UpdateFolderFavoriteAsync(Guid folderId, bool favorite, CancellationToken cancellationToken = default)` | Toggles folder favorite. |
-| `public Task<InventoryLink> CreateItemLinkAsync(Guid destinationFolderId, Guid targetItemId, CancellationToken cancellationToken = default)` | Creates an item link. |
-| `public Task RemoveItemLinkAsync(Guid folderId, Guid linkId, CancellationToken cancellationToken = default)` | Removes a link, never its target. |
+| `public Task<InventoryLink> CreateItemLinkAsync(Guid destinationFolderId, Guid targetItemId, CancellationToken cancellationToken = default)` | Creates an item link. The target must already have an asset id. |
+| `public Task RemoveItemLinkAsync(Guid folderId, Guid linkId, CancellationToken cancellationToken = default)` | Removes an item link, never its target. |
+| `public Task<InventoryLink> CreateFolderLinkAsync(Guid destinationFolderId, Guid targetFolderId, CancellationToken cancellationToken = default)` | Creates a folder link (`type` 25, `inv_type` 8, `linked_id` = folder). Both folders must be in ordinary personal inventory. |
+| `public Task RemoveFolderLinkAsync(Guid folderId, Guid linkId, CancellationToken cancellationToken = default)` | Removes a folder link, never the linked folder, and verifies removal. |
 | `public Task<InventoryItem> CopyItemAsync(Guid itemId, Guid destinationFolderId, InventorySource source = InventorySource.Personal, CancellationToken cancellationToken = default)` | Copies a base item. |
 | `public Task<InventoryItem> CopyItemAsync(Guid itemId, Guid destinationFolderId, InventorySource source, string newName, CancellationToken cancellationToken = default)` | Copy with rename. |
 | `public Task<InventoryItem> MoveItemAsync(Guid itemId, Guid destinationFolderId, CancellationToken cancellationToken = default)` | Moves and verifies parent (can restore from Trash). |
@@ -651,6 +653,12 @@ Source: `LibFopSLop.Client/ObjectsClient.cs`, `ObjectInventory.cs`, `ObjectPhysi
 | `public Task<bool> DropAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)` | Batched drop. |
 | `public Task DetachAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)` | Detaches back to inventory (new item not identified by a reply). |
 | `public Task DetachAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)` | Batched detach. |
+
+`AttachmentPoint` (`Client`, byte values): 0 default; body 1-30; HUD 31-38; 39 neck; 40 avatar center;
+41 `LeftHandRing1`; 42 `RightHandRing1`; 43 `TailBase`; 44 `TailTip`; 45 `LeftWing`; 46 `RightWing`;
+47 `FaceJaw`; 48 `FaceLeftEar`; 49 `FaceRightEar`; 50 `FaceLeftEye`; 51 `FaceRightEye`; 52 `Tongue`;
+53 `Groin`; 54 `LeftHindFoot`; 55 `RightHindFoot`. `AttachmentStateCodec.Decode` swaps the
+ObjectUpdate state nibbles into this numbering.
 
 ## Spin, scripts, task inventory, costs, physics
 
@@ -885,6 +893,7 @@ Source: `LibFopSLop.Client/ParcelClient.cs`
 |---|---|
 | `public SimParcelProperties? Current { get; }` | **Agent parcel snapshot**; null until a reply arrives; hovered/selected/collision replies do not replace it. |
 | `public SimParcelProperties? Selected { get; }` | Latest selected-parcel reply, possibly from a neighbour region. |
+| `public bool IsEstateManager { get; }` | True when the current region handshake marks this agent as an estate manager or sim owner. |
 | `public ParcelOverlaySnapshot? CurrentOverlay { get; }` | Decoded 64x64 overlay for the current region, null before first chunk. |
 | `public ParcelOverlaySnapshot? GetOverlay(ulong regionHandle)` | Decoded overlay for a region handle. |
 | `public ParcelMediaPlaybackState? MediaPlayback { get; }` | Media playback state after last command, null before one. |

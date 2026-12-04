@@ -187,6 +187,30 @@ namespace LibFopSLop.Avalonia.Services
             return false;
         }
 
+        /// <summary>
+        /// Finds cached link rows that point at a target, regardless of whether the cached folder
+        /// version still matches. Used by the Find All Links inventory filter.
+        /// </summary>
+        public IReadOnlyList<InventoryLink> FindLinksTo(Guid targetId, bool isFolderLink, InventorySource source)
+        {
+            lock (_gate)
+            {
+                var results = new List<InventoryLink>();
+                foreach (var folder in FoldersFor(source).Values)
+                {
+                    foreach (var link in folder.Links)
+                    {
+                        if (link.TargetId == targetId && link.IsFolderLink == isFolderLink)
+                        {
+                            results.Add(ToInventoryLink(link));
+                        }
+                    }
+                }
+
+                return results;
+            }
+        }
+
         /// <summary>Adds a resolved link target to the item index without fetching its folder.</summary>
         public void RememberItem(InventoryItem item, InventorySource source = InventorySource.Personal)
         {

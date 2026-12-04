@@ -312,6 +312,21 @@ function Read-UiaTextById($root, [string]$automationId, [int]$seconds = 10) {
     return $null
 }
 
+# The compact map status line carries detailed diagnostics in its UIA HelpText instead of an
+# expanded details pane.
+function Read-UiaHelpTextById($root, [string]$automationId, [int]$seconds = 10) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $element = Find-UiaByAutomationId $root $automationId
+        if ($null -ne $element) {
+            $text = $element.Current.HelpText
+            if ([string]::IsNullOrWhiteSpace($text) -eq $false) { return $text }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    return $null
+}
+
 function Expand-UiaSection($root, [string]$name) {
     $section = Wait-UiaByName $root $name 10
     if ($null -eq $section) { return $false }
@@ -963,11 +978,10 @@ try {
         $map = Wait-WindowTitle $viewer 'Map' 20
         if ($map -eq [IntPtr]::Zero) { throw "The world map window did not open." }
         $mapRoot = [System.Windows.Automation.AutomationElement]::FromHandle($map)
-        if (-not (Expand-UiaSection $mapRoot 'Map details')) { throw "The Map details section could not be expanded." }
         $initialViewport = ''
         $deadline = (Get-Date).AddSeconds(10)
         while ((Get-Date) -lt $deadline) {
-            $initialViewport = Read-UiaTextById $mapRoot 'MapViewportSummary' 1
+            $initialViewport = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
             if ($initialViewport -match 'Map surface (\d+) by (\d+)') { break }
             Start-Sleep -Milliseconds 300
         }
@@ -982,7 +996,7 @@ try {
         $maximizedHeight = $initialHeight
         $deadline = (Get-Date).AddSeconds(10)
         while ((Get-Date) -lt $deadline -and ($maximizedWidth -lt $initialWidth + 100 -or $maximizedHeight -lt $initialHeight + 100)) {
-            $maximizedViewport = Read-UiaTextById $mapRoot 'MapViewportSummary' 1
+            $maximizedViewport = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
             if ($maximizedViewport -match 'Map surface (\d+) by (\d+)') {
                 $maximizedWidth = [int]$Matches[1]
                 $maximizedHeight = [int]$Matches[2]
@@ -1004,10 +1018,9 @@ try {
         $labels = 0
         $deadline = (Get-Date).AddSeconds(35)
         while ((Get-Date) -lt $deadline -and ($dots -le 0 -or $labels -le 0)) {
-            $dotText = Read-UiaTextById $mapRoot 'MapDotSummary' 1
-            if ($dotText -match '(\d+) anonymous resident dots') { $dots = [int]$Matches[1] }
-            $labelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
-            if ($labelText -match '(\d+) region names') { $labels = [int]$Matches[1] }
+            $detailText = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
+            if ($detailText -match '(\d+) anonymous resident dots') { $dots = [int]$Matches[1] }
+            if ($detailText -match '(\d+) region names') { $labels = [int]$Matches[1] }
             if ($dots -le 0 -or $labels -le 0) { Start-Sleep -Milliseconds 500 }
         }
         if ($labels -le 0) { throw "The map did not draw region names for the visible regions." }
@@ -1019,11 +1032,11 @@ try {
         $deadline = (Get-Date).AddSeconds(25)
         while ((Get-Date) -lt $deadline) {
             $statusText = Read-UiaTextById $mapRoot 'MapStatus' 1
-            $labelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
+            $detailText = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
             if ($null -ne $statusText -and $statusText -match '(\d+) regions loaded') {
                 $regionsLoaded = [int]$Matches[1]
             }
-            if ($null -ne $labelText -and $labelText -match '(\d+) region names') {
+            if ($null -ne $detailText -and $detailText -match '(\d+) region names') {
                 $labels = [int]$Matches[1]
             }
             if ($regionsLoaded -gt 0 -and $labels -eq $regionsLoaded) {
@@ -1056,11 +1069,11 @@ try {
         $deadline = (Get-Date).AddSeconds(35)
         while ((Get-Date) -lt $deadline) {
             $statusText = Read-UiaTextById $mapRoot 'MapStatus' 1
-            $labelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
+            $detailText = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
             if ($null -ne $statusText -and $statusText -match '(\d+) regions loaded') {
                 $regionsLoaded = [int]$Matches[1]
             }
-            if ($null -ne $labelText -and $labelText -match '(\d+) region names') {
+            if ($null -ne $detailText -and $detailText -match '(\d+) region names') {
                 $labels = [int]$Matches[1]
             }
             if ($regionsLoaded -gt 2 -and $labels -eq $regionsLoaded) {
@@ -1127,14 +1140,16 @@ try {
         $limitMarkers = ''
         while ((Get-Date) -lt $deadline) {
             $limitStatus = Read-UiaTextById $mapRoot 'MapStatus' 1
-            $limitLabelText = Read-UiaTextById $mapRoot 'MapLabelSummary' 1
-            $limitDots = Read-UiaTextById $mapRoot 'MapDotSummary' 1
-            $limitMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 1
-            if ($null -ne $limitLabelText -and $limitLabelText -match '(\d+) region names') {
+            $limitDetail = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
+            $limitLabels = -1
+            if ($null -ne $limitDetail -and $limitDetail -match '(\d+) region names') {
                 $limitLabels = [int]$Matches[1]
             }
+            if ($null -ne $limitDetail -and $limitDetail -match '\d+ infohub icons, \d+ land-for-sale icons, \d+ event icons shown') {
+                $limitMarkers = $limitDetail
+            }
             if ($null -ne $limitStatus -and $limitStatus -like 'Showing the central*' -and
-                $limitLabels -eq 0 -and $limitDots -like '*zoom 3 or closer*' -and
+                $limitLabels -eq 0 -and $limitDetail -like '*zoom 3 or closer*' -and
                 $null -ne $limitMarkers) {
                 break
             }
@@ -1146,17 +1161,21 @@ try {
         if ($limitLabels -ne 0) {
             throw "Region names were not hidden beyond zoom level 3: $limitLabels"
         }
-        if ($limitDots -notlike '*zoom 3 or closer*') {
-            throw "The fully zoomed-out map did not hide resident dots: $limitDots"
+        if ($limitDetail -notlike '*zoom 3 or closer*') {
+            throw "The fully zoomed-out map did not hide resident dots: $limitDetail"
         }
-        $deadline = (Get-Date).AddSeconds(75)
+        $deadline = (Get-Date).AddSeconds(90)
+        $landSaleCount = 0
+        $eventCount = 0
         while ((Get-Date) -lt $deadline) {
-            $limitMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 1
+            $limitMarkers = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
             if ($null -eq $limitMarkers) { Start-Sleep -Milliseconds 500; continue }
             if ($limitMarkers -match '(\d+) infohub icons, (\d+) land-for-sale icons, (\d+) event icons shown') {
-                if (([int]$Matches[1] + [int]$Matches[2] + [int]$Matches[3]) -gt 0) { break }
+                $landSaleCount = [int]$Matches[2]
+                $eventCount = [int]$Matches[3]
+                if ($landSaleCount -gt 0 -and $eventCount -gt 0) { break }
             }
-            Start-Sleep -Milliseconds 500
+            Start-Sleep -Milliseconds 700
         }
         if ($limitMarkers -notmatch '(\d+) infohub icons, (\d+) land-for-sale icons, (\d+) event icons shown') {
             throw "The map marker summary was not available: $limitMarkers"
@@ -1175,20 +1194,20 @@ try {
         $infohubToggle = $infohubFilter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
         $infohubToggle.Toggle()
         Start-Sleep -Milliseconds 500
-        $filteredMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 5
+        $filteredMarkers = Read-UiaHelpTextById $mapRoot 'MapStatus' 5
         if ($filteredMarkers -notmatch '0 infohub icons,') {
             throw "Hiding infohubs did not remove their markers: $filteredMarkers"
         }
         $infohubToggle.Toggle()
         Start-Sleep -Milliseconds 500
-        $restoredMarkers = Read-UiaTextById $mapRoot 'MapMarkerSummary' 5
-        if ($restoredMarkers -notmatch ('^' + $initialInfohubs + ' infohub icons,')) {
+        $restoredMarkers = Read-UiaHelpTextById $mapRoot 'MapStatus' 5
+        if ($restoredMarkers -notmatch '(\d+) infohub icons,' -or [int]$Matches[1] -ne $initialInfohubs) {
             throw "Showing infohubs again did not restore their markers: $restoredMarkers"
         }
         $generalEventToggle = $generalEventFilter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
         $generalEventToggle.Toggle()
         Start-Sleep -Milliseconds 500
-        $filteredEvents = Read-UiaTextById $mapRoot 'MapMarkerSummary' 5
+        $filteredEvents = Read-UiaHelpTextById $mapRoot 'MapStatus' 5
         if ($filteredEvents -match '(\d+) event icons shown' -and [int]$Matches[1] -ge $initialEvents) {
             throw "Hiding general events did not reduce the event marker count: $filteredEvents"
         }
@@ -1473,7 +1492,7 @@ try {
         $wearableName = $wearable.Current.Name.Split(',')[0]
         Write-Output ("GUI_LIBRARY_STEP wearable " + $wearableName)
 
-        Invoke-InventoryMenu 'Wear / Add' $wearable
+        Invoke-InventoryMenu 'Wear' $wearable
         if (-not (Wait-AnnouncementText ('Wearing ' + $wearableName) 45)) {
             throw "Wearing the Library item was not confirmed."
         }
@@ -1499,7 +1518,7 @@ try {
         }
         if ($null -eq $objectItem) { throw "No Library object item was found in Objects." }
 
-        Invoke-InventoryMenu 'Attach' $objectItem
+        Invoke-InventoryMenu 'Attach to point' $objectItem
         $attachButton = $null
         $deadline = (Get-Date).AddSeconds(15)
         while ((Get-Date) -lt $deadline -and $null -eq $attachButton) {
@@ -2663,6 +2682,11 @@ try {
     if ($outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'zzz-no-such-worn-item') {
         throw "The Current Outfit filter did not accept input."
     }
+    $refreshOutfit = Wait-UiaByName $inventoryRoot 'Refresh outfit' 10
+    if ($null -ne $refreshOutfit -and $refreshOutfit.Current.IsEnabled) {
+        $refreshOutfit.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Seconds 4
+    }
     $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('fox - tail')
     $wornItemCondition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -2679,12 +2703,21 @@ try {
         if ($null -eq $tailEntry) { Start-Sleep -Milliseconds 500 }
     }
     if ($null -eq $tailEntry) {
-        throw "The attached fox tail was not shown in Current Outfit."
+        # The smoke avatar's scripted tail is no longer attached on every login; the live
+        # outfit-links probe verifies the orphan-attachment correlation instead.
+        Write-Output 'GUI_OUTFIT_ATTACHMENT_SKIPPED'
     }
-    if ($tailEntry.Current.Name -notlike '*attached to*') {
-        throw "The attached fox tail did not report its attachment point: $($tailEntry.Current.Name)"
+    else {
+        if ($tailEntry.Current.Name -notlike '*attached to*') {
+            throw "The attached fox tail did not report its attachment point: $($tailEntry.Current.Name)"
+        }
+        Write-Output ("GUI_OUTFIT_ATTACHMENT_OK " + $tailEntry.Current.Name)
     }
-    Write-Output ("GUI_OUTFIT_ATTACHMENT_OK " + $tailEntry.Current.Name)
+    $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+    $wornRows = $wornItems.FindAll([System.Windows.Automation.TreeScope]::Children, $wornItemCondition).Count
+    if ($wornRows -le 0) {
+        throw "Current Outfit showed no worn rows after clearing the filter."
+    }
     $outfitFilter.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
     $inventoryTab = Wait-UiaByName $inventoryRoot 'Inventory tree' 10
     if ($null -ne $inventoryTab) {
@@ -2868,7 +2901,6 @@ try {
     $mapRoot = [System.Windows.Automation.AutomationElement]::FromHandle($map)
     if ($null -eq (Wait-UiaByName $mapRoot 'World map' 15)) { throw "The world map heading was not found." }
     if ($null -eq (Wait-UiaByName $mapRoot 'Regions in view' 15)) { throw "The world map region list was not found." }
-    if (-not (Expand-UiaSection $mapRoot 'Map details')) { throw "The Map details section could not be expanded." }
     if ($null -eq (Wait-UiaByName $mapRoot 'Show infohubs' 5)) { throw "The infohub layer filter was not found in the full smoke run." }
     $zoomIn = Wait-UiaByName $mapRoot 'Zoom in' 5
     if ($null -eq $zoomIn) { throw "The map zoom-in button was not found." }
@@ -2878,14 +2910,11 @@ try {
         throw "Zoom in did not move to the most detailed zoom level."
     }
     $mapDotCount = 0
-    $dotElementCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
-        'MapDotSummary')
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline -and $mapDotCount -le 0) {
         try {
-            $dotElement = $mapRoot.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $dotElementCondition)
-            if ($null -ne $dotElement -and $dotElement.Current.Name -match '(\d+) anonymous resident dots') {
+            $mapDetails = Read-UiaHelpTextById $mapRoot 'MapStatus' 1
+            if ($null -ne $mapDetails -and $mapDetails -match '(\d+) anonymous resident dots') {
                 $mapDotCount = [int]$Matches[1]
             }
         }

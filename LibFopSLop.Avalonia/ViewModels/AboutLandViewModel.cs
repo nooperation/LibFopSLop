@@ -115,9 +115,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner = owner;
             _parcel = parcel;
             RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy, ReportError);
-            SaveCommand = new AsyncRelayCommand(SaveAsync, () => !IsBusy, ReportError);
-            SetLandingPointCommand = new AsyncRelayCommand(SetLandingPointAsync, () => !IsBusy, ReportError);
-            ClearLandingPointCommand = new AsyncRelayCommand(ClearLandingPointAsync, () => !IsBusy, ReportError);
+            SaveCommand = new AsyncRelayCommand(SaveAsync, () => !IsBusy && CanEditParcel, ReportError);
+            SetLandingPointCommand = new AsyncRelayCommand(SetLandingPointAsync, () => !IsBusy && CanChangeLandingPoint, ReportError);
+            ClearLandingPointCommand = new AsyncRelayCommand(ClearLandingPointAsync, () => !IsBusy && CanChangeLandingPoint, ReportError);
             TeleportToLandingPointCommand = new AsyncRelayCommand(TeleportToLandingPointAsync, () => !IsBusy && HasLandingPoint, ReportError);
             ApplyParcel(parcel, notifyComputed: false);
         }
@@ -139,6 +139,39 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Guid OwnerId => _parcel.OwnerId;
         public Guid GroupId => _parcel.GroupId;
         public string AccessText => BuildAccessText();
+
+        /// <summary>
+        /// The parcel owner can change every setting. A group-owned parcel is editable by a member
+        /// whose group powers include the matching parcel ability. The editor shows read-only
+        /// controls when neither applies, because the simulator rejects the update otherwise.
+        /// </summary>
+        public bool IsParcelOwner => _parcel.IsGroupOwned == false && _parcel.OwnerId == _owner.SelfId;
+
+        public ulong ParcelGroupPowers => _owner.Groups
+            .FirstOrDefault(group => group.GroupId == _parcel.GroupId)?.Powers ?? 0;
+
+        private bool IsEstateManager => _owner.Client?.Parcels.IsEstateManager == true;
+
+        public bool CanChangeParcelIdentity => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 18);
+        public bool CanChangeLandingPoint => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 19);
+        public bool CanChangeMedia => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 20);
+        public bool CanChangeTerrain => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 21);
+        public bool CanChangeParcelOptions => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 22);
+        public bool CanEditParcel => CanChangeParcelIdentity || CanChangeLandingPoint || CanChangeMedia
+            || CanChangeTerrain || CanChangeParcelOptions;
+
+        public string ParcelPermissionText => CanEditParcel
+            ? string.Empty
+            : "You do not have permission to change this parcel. These controls are read-only.";
+
+        public bool ShowParcelPermissionWarning => CanEditParcel == false;
+
+        private bool HasGroupPower(ulong mask)
+        {
+            return _parcel.IsGroupOwned == true
+                && _parcel.GroupId != Guid.Empty
+                && (ParcelGroupPowers & mask) != 0;
+        }
         public string CovenantSummary => _estateName.Length == 0 ? "Estate covenant" : $"Estate covenant — {_estateName}";
         public string CovenantStatus => CovenantText.Length == 0 ? "This region does not publish a covenant." : string.Empty;
 
@@ -933,6 +966,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(AccessText));
             OnPropertyChanged(nameof(HasLandingPoint));
             OnPropertyChanged(nameof(LandingPointText));
+            OnPropertyChanged(nameof(IsParcelOwner));
+            OnPropertyChanged(nameof(ParcelGroupPowers));
+            OnPropertyChanged(nameof(CanChangeParcelIdentity));
+            OnPropertyChanged(nameof(CanChangeLandingPoint));
+            OnPropertyChanged(nameof(CanChangeMedia));
+            OnPropertyChanged(nameof(CanChangeTerrain));
+            OnPropertyChanged(nameof(CanChangeParcelOptions));
+            OnPropertyChanged(nameof(CanEditParcel));
+            OnPropertyChanged(nameof(ParcelPermissionText));
+            OnPropertyChanged(nameof(ShowParcelPermissionWarning));
+            SaveCommand.RaiseCanExecuteChanged();
+            SetLandingPointCommand.RaiseCanExecuteChanged();
+            ClearLandingPointCommand.RaiseCanExecuteChanged();
             TeleportToLandingPointCommand.RaiseCanExecuteChanged();
         }
 

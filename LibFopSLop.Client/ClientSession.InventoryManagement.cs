@@ -8,6 +8,8 @@ namespace LibFopSLop.Client
     {
         private const int InventoryRootFolderType = 8;
         private const int InventoryItemLinkType = 24;
+        private const int InventoryFolderLinkType = 25;
+        private const int InventoryCategoryType = 8;
         private const int InventoryManagementMaxFolderDepth = 32;
 
         // LLAssetType::lookupCanLink and the matching LLInventoryType entries in the viewer.
@@ -246,7 +248,12 @@ namespace LibFopSLop.Client
             });
             var body = InventoryBody("links", new LlsdXml.Array([link]));
             var resource = $"category/{destinationFolderId:D}?tid={Guid.NewGuid():D}";
-            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Post, token, body, LlsdXml.MediaType, resource).ConfigureAwait(false);
+            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Post, token, body, LlsdXml.MediaType, resource, throwOnHttpFailure: false).ConfigureAwait(false);
+            if (reply.Status is < 200 or > 299)
+            {
+                throw new GridException(GridErrorCode.HttpFailure, reply.Status) { ServerMessage = reply.ReadText() };
+            }
+
             var id = ReadCreatedInventoryLinkId(InventoryAis.Map(reply.ReadLlsdXml()));
             if (id == item.Id)
             {
@@ -257,12 +264,73 @@ namespace LibFopSLop.Client
             return refreshed.Links.SingleOrDefault(child => child.Id == id && child.TargetId == item.Id && child.IsFolderLink == false) ?? throw InventoryAis.Invalid();
         }
 
+        /// <summary>
+        /// Creates a link row that points at an inventory folder. The viewer writes the row through
+        /// CreateInventory with linked_id set to the category and the asset type AT_LINK_FOLDER
+        /// (25) paired with inventory type IT_CATEGORY (8); the server derives the folder's name.
+        /// </summary>
+        public async Task<InventoryLink> CreateInventoryFolderLinkAsync(Guid destinationFolderId, Guid targetFolderId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(targetFolderId, Guid.Empty);
+            if (destinationFolderId == targetFolderId)
+            {
+                throw new InvalidOperationException("A folder cannot be linked inside itself.");
+            }
+
+            var target = await ReadInventoryManagementFolderAsync(targetFolderId, token).ConfigureAwait(false);
+            if (destinationFolderId != target.Folder.ParentId)
+            {
+                await ReadInventoryManagementFolderAsync(destinationFolderId, token).ConfigureAwait(false);
+            }
+
+            var link = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["linked_id"] = new LlsdXml.Scalar<Guid>(target.Folder.Id),
+                ["type"] = new LlsdXml.Scalar<int>(InventoryFolderLinkType),
+                ["inv_type"] = new LlsdXml.Scalar<int>(InventoryCategoryType),
+                ["name"] = new LlsdXml.Scalar<string>(target.Folder.Name),
+                ["desc"] = new LlsdXml.Scalar<string>(string.Empty),
+            });
+            var body = InventoryBody("links", new LlsdXml.Array([link]));
+            var resource = $"category/{destinationFolderId:D}?tid={Guid.NewGuid():D}";
+            var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Post, token, body, LlsdXml.MediaType, resource, throwOnHttpFailure: false).ConfigureAwait(false);
+            if (reply.Status is < 200 or > 299)
+            {
+                throw new GridException(GridErrorCode.HttpFailure, reply.Status) { ServerMessage = reply.ReadText() };
+            }
+
+            var id = ReadCreatedInventoryLinkId(InventoryAis.Map(reply.ReadLlsdXml()));
+            if (id == target.Folder.Id)
+            {
+                throw InventoryAis.Invalid();
+            }
+
+            var refreshed = await FetchInventoryFolderAsync(destinationFolderId, InventorySource.Personal, token).ConfigureAwait(false);
+            return refreshed.Links.SingleOrDefault(child => child.Id == id && child.TargetId == target.Folder.Id && child.IsFolderLink == true)
+                ?? throw InventoryAis.Invalid();
+        }
+
         public async Task RemoveInventoryItemLinkAsync(Guid folderId, Guid linkId, CancellationToken token)
         {
+            await RemoveInventoryLinkAsync(folderId, linkId, isFolderLink: false, token).ConfigureAwait(false);
+        }
+
+        public async Task RemoveInventoryFolderLinkAsync(Guid folderId, Guid linkId, CancellationToken token)
+        {
+            await RemoveInventoryLinkAsync(folderId, linkId, isFolderLink: true, token).ConfigureAwait(false);
+        }
+
+        private async Task RemoveInventoryLinkAsync(Guid folderId, Guid linkId, bool isFolderLink, CancellationToken token)
+        {
             var snapshot = await ReadInventoryManagementFolderAsync(folderId, token).ConfigureAwait(false);
-            if (snapshot.Links.Any(link => link.Id == linkId && link.IsFolderLink == false && link.TargetId != linkId) == false)
+            if (snapshot.Links.Any(link => link.Id == linkId
+                && link.IsFolderLink == isFolderLink
+                && link.TargetId != linkId) == false)
             {
-                throw new InvalidOperationException("The specified entry is not an item link in the personal folder.");
+                throw new InvalidOperationException(isFolderLink
+                    ? "The specified entry is not a folder link in the personal folder."
+                    : "The specified entry is not an item link in the personal folder.");
             }
 
             // AISAPI::RemoveItem addresses the link row, never linked_id.

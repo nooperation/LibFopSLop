@@ -118,7 +118,25 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public string GroupsSummary => Groups.Count == 0 ? "No groups loaded." : $"{Groups.Count} group memberships.";
+        public bool IsNoActiveGroup => _activeGroupId == Guid.Empty;
+
+        public bool HasGroups => Groups.Count > 0;
+
+        public string GroupsSummary
+        {
+            get
+            {
+                if (Groups.Count == 0)
+                {
+                    return "No groups loaded.";
+                }
+
+                var active = Groups.FirstOrDefault(group => group.IsActive);
+                return IsNoActiveGroup || active is null
+                    ? $"{Groups.Count} group memberships. No active group."
+                    : $"{Groups.Count} group memberships. Active group: {active.Name}.";
+            }
+        }
 
         public Func<string, string, Task<bool>>? ConfirmAsync { get; set; }
 
@@ -661,6 +679,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             OnPropertyChanged(nameof(FriendsSummary));
             OnPropertyChanged(nameof(GroupsSummary));
+            OnPropertyChanged(nameof(HasGroups));
+            OnPropertyChanged(nameof(IsNoActiveGroup));
         }
 
         private void ResetRoster()
@@ -906,6 +926,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             return ActivateGroupByIdAsync(group.GroupId, group.Name);
         }
 
+        /// <summary>Clears the active group by activating the null group id, the viewer's None entry.</summary>
+        public async Task ClearActiveGroupAsync()
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Groups.ActivateAsync(Guid.Empty, _sessionLifetime.Token).ConfigureAwait(true);
+                SetActiveGroup(Guid.Empty);
+                AddSystemMessage("No active group.", ChatMessageKind.Notice);
+                Announcer.Announce("The active group is now None.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
         public async Task ActivateGroupByIdAsync(Guid groupId, string groupName)
         {
             var client = _session.Client;
@@ -1067,6 +1109,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             SortGroups();
+            OnPropertyChanged(nameof(IsNoActiveGroup));
+            OnPropertyChanged(nameof(HasGroups));
             NotifyRosterSummaries();
         }
 

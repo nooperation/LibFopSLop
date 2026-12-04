@@ -561,6 +561,16 @@ namespace LibFopSLop.Client
             return GetConnectedSession().CreateInventoryItemLinkAsync(destinationFolderId, targetItemId, cancellationToken);
         }
 
+        /// <summary>Creates a link row that points at another personal inventory folder and returns the link read back from AIS.</summary>
+        /// <remarks>The target folder and the destination must both live in ordinary personal inventory. A folder cannot link to itself.</remarks>
+        public Task<InventoryLink> CreateFolderLinkAsync(Guid destinationFolderId, Guid targetFolderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(targetFolderId, Guid.Empty);
+
+            return GetConnectedSession().CreateInventoryFolderLinkAsync(destinationFolderId, targetFolderId, cancellationToken);
+        }
+
         /// <summary>Removes an item link, never its target, from an ordinary personal folder and verifies that the link is no longer listed there.</summary>
         /// <remarks>Pass the link's own ID and its current folder ID. Avoid concurrent moves or edits of the link while removing it.</remarks>
         public Task RemoveItemLinkAsync(Guid folderId, Guid linkId, CancellationToken cancellationToken = default)
@@ -569,6 +579,15 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(linkId, Guid.Empty);
 
             return GetConnectedSession().RemoveInventoryItemLinkAsync(folderId, linkId, cancellationToken);
+        }
+
+        /// <summary>Removes a folder link, never the linked folder, from an ordinary personal folder and verifies removal.</summary>
+        public Task RemoveFolderLinkAsync(Guid folderId, Guid linkId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(linkId, Guid.Empty);
+
+            return GetConnectedSession().RemoveInventoryFolderLinkAsync(folderId, linkId, cancellationToken);
         }
 
         /// <summary>Queues an offer of a copyable, transferable personal item. Returns the submitted transaction ID.</summary>

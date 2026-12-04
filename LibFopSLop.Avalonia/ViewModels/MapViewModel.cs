@@ -39,16 +39,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private const int DetailZoomLevel = 3;
         private const int MapGridMaximum = 2047;
         private static readonly TimeSpan AgentDotLifetime = TimeSpan.FromSeconds(60);
-        private static readonly TimeSpan MapLayerLifetime = TimeSpan.FromMinutes(10);
-        private static readonly uint[] MapLayerTypes =
-        [
-            MapItemType.Telehub,
-            MapItemType.LandForSale,
-            MapItemType.LandForSaleAdult,
-            MapItemType.PgEvent,
-            MapItemType.MatureEvent,
-            MapItemType.AdultEvent,
-        ];
 
         private readonly MainViewModel _owner;
         private readonly MapRegionCache _regionCache = new();
@@ -79,15 +69,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _suppressRegionReload;
         private bool _agentDotLimitHit;
         private CancellationTokenSource? _agentLocationCancellation;
-        private readonly Dictionary<uint, IReadOnlyList<MapItem>> _mapLayerItems = [];
-        private IReadOnlyList<MapMarker> _mapMarkers = Array.Empty<MapMarker>();
-        private DateTimeOffset _mapLayersLoadedAt;
-        private bool _mapLayersLoading;
-        private bool _showInfohubs = true;
-        private bool _showLandForSale = true;
-        private bool _showGeneralEvents = true;
-        private bool _showModerateEvents = true;
-        private bool _showAdultEvents;
         private double _targetMarkerX = double.NaN;
         private double _targetMarkerY = double.NaN;
 
@@ -107,6 +88,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             PanUpCommand = new RelayCommand(() => CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + PanStep));
             PanDownCommand = new RelayCommand(() => CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY - PanStep));
             _owner.PropertyChanged += OnOwnerPropertyChanged;
+            _owner.MapOverlays.PropertyChanged += OnOverlaysPropertyChanged;
+        }
+
+        private void OnOverlaysPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(MapOverlayState.Markers))
+            {
+                OnPropertyChanged(nameof(MapMarkers));
+                OnPropertyChanged(nameof(MapMarkerSummary));
+                OnPropertyChanged(nameof(MapDetailsText));
+            }
         }
 
         private double PanStep => Math.Max(1, MapTileMath.TileRegions(ZoomLevel));
@@ -127,6 +119,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _mapLabels, value))
                 {
                     OnPropertyChanged(nameof(MapLabelSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
                 }
             }
         }
@@ -139,6 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _centerRegionX, MapTileMath.ClampRegionCoordinate(value)))
                 {
                     OnPropertyChanged(nameof(MapSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
                     ScheduleRegionReload();
                 }
             }
@@ -152,6 +146,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _centerRegionY, MapTileMath.ClampRegionCoordinate(value)))
                 {
                     OnPropertyChanged(nameof(MapSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
                     ScheduleRegionReload();
                 }
             }
@@ -167,6 +162,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     OnPropertyChanged(nameof(ZoomText));
                     OnPropertyChanged(nameof(MapSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
                     if (next > DetailZoomLevel)
                     {
                         _agentLocationCancellation?.Cancel();
@@ -194,85 +190,95 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string MapLabelSummary => $"{MapLabels.Count} region names in the current map view.";
         public string ViewportText => $"Map surface {Math.Round(_viewportWidth)} by {Math.Round(_viewportHeight)} pixels.";
 
-        public IReadOnlyList<MapMarker> MapMarkers
-        {
-            get => _mapMarkers;
-            private set
-            {
-                if (SetProperty(ref _mapMarkers, value))
-                {
-                    OnPropertyChanged(nameof(MapMarkerSummary));
-                }
-            }
-        }
+        /// <summary>
+        /// Screen-reader detail for the compact map status line. The visible window no longer has
+        /// a Map details expander, but the accessible help text still describes what was loaded.
+        /// </summary>
+        public string MapDetailsText => $"{Status} {MapSummary} {MapLabelSummary} {MapDotSummary} {ViewportText} {MapMarkerSummary}";
+
+        /// <summary>Layer overlays are shared with the Nearby mini map through <see cref="MapOverlayState"/>.</summary>
+        public MapOverlayState Overlays => _owner.MapOverlays;
+
+        public IReadOnlyList<MapMarker> MapMarkers => _owner.MapOverlays.Markers;
 
         public string MapMarkerSummary
         {
             get
             {
-                var infohubs = MapMarkers.Count(marker => marker.Kind == MapMarkerKind.Infohub);
-                var land = MapMarkers.Count(marker => marker.Kind == MapMarkerKind.LandForSale);
-                var events = MapMarkers.Count(marker => marker.Kind is MapMarkerKind.GeneralEvent or MapMarkerKind.ModerateEvent or MapMarkerKind.AdultEvent);
+                var markers = MapMarkers;
+                var infohubs = markers.Count(marker => marker.Kind == MapMarkerKind.Infohub);
+                var land = markers.Count(marker => marker.Kind == MapMarkerKind.LandForSale);
+                var events = markers.Count(marker => marker.Kind is MapMarkerKind.GeneralEvent or MapMarkerKind.ModerateEvent or MapMarkerKind.AdultEvent);
                 return $"{infohubs} infohub icons, {land} land-for-sale icons, {events} event icons shown.";
             }
         }
 
         public bool ShowInfohubs
         {
-            get => _showInfohubs;
+            get => Overlays.ShowInfohubs;
             set
             {
-                if (SetProperty(ref _showInfohubs, value))
+                if (Overlays.ShowInfohubs != value)
                 {
-                    RebuildMapMarkers();
+                    Overlays.ShowInfohubs = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(MapMarkerSummary));
                 }
             }
         }
 
         public bool ShowLandForSale
         {
-            get => _showLandForSale;
+            get => Overlays.ShowLandForSale;
             set
             {
-                if (SetProperty(ref _showLandForSale, value))
+                if (Overlays.ShowLandForSale != value)
                 {
-                    RebuildMapMarkers();
+                    Overlays.ShowLandForSale = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(MapMarkerSummary));
                 }
             }
         }
 
         public bool ShowGeneralEvents
         {
-            get => _showGeneralEvents;
+            get => Overlays.ShowGeneralEvents;
             set
             {
-                if (SetProperty(ref _showGeneralEvents, value))
+                if (Overlays.ShowGeneralEvents != value)
                 {
-                    RebuildMapMarkers();
+                    Overlays.ShowGeneralEvents = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(MapMarkerSummary));
                 }
             }
         }
 
         public bool ShowModerateEvents
         {
-            get => _showModerateEvents;
+            get => Overlays.ShowModerateEvents;
             set
             {
-                if (SetProperty(ref _showModerateEvents, value))
+                if (Overlays.ShowModerateEvents != value)
                 {
-                    RebuildMapMarkers();
+                    Overlays.ShowModerateEvents = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(MapMarkerSummary));
                 }
             }
         }
 
         public bool ShowAdultEvents
         {
-            get => _showAdultEvents;
+            get => Overlays.ShowAdultEvents;
             set
             {
-                if (SetProperty(ref _showAdultEvents, value))
+                if (Overlays.ShowAdultEvents != value)
                 {
-                    RebuildMapMarkers();
+                    Overlays.ShowAdultEvents = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(MapMarkerSummary));
                 }
             }
         }
@@ -314,6 +320,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     OnPropertyChanged(nameof(SelectedSummary));
                     OnPropertyChanged(nameof(MapSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
                     TeleportCommand.RaiseCanExecuteChanged();
                 }
             }
@@ -338,7 +345,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Status
         {
             get => _status;
-            private set => SetProperty(ref _status, value);
+            private set
+            {
+                if (SetProperty(ref _status, value))
+                {
+                    OnPropertyChanged(nameof(MapDetailsText));
+                }
+            }
         }
 
         public string ErrorMessage
@@ -397,6 +410,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 RefreshMapDots();
                 OnPropertyChanged(nameof(MapSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
                 CenterOnMeCommand.RaiseCanExecuteChanged();
             }
         }
@@ -423,6 +437,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             OnPropertyChanged(nameof(MapSummary));
             OnPropertyChanged(nameof(MapDotSummary));
+            OnPropertyChanged(nameof(MapDetailsText));
         }
 
         private void RefreshMapLabelsForZoom()
@@ -432,122 +447,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : [];
         }
 
-        private async Task EnsureMapLayersAsync(CancellationToken token)
+        private Task EnsureMapLayersAsync(CancellationToken token)
         {
-            if (_mapLayersLoading == true)
-            {
-                return;
-            }
-
-            var now = DateTimeOffset.UtcNow;
-            if (_mapLayersLoadedAt != default && now - _mapLayersLoadedAt < MapLayerLifetime)
-            {
-                return;
-            }
-
-            var client = _owner.Client;
-            if (client is null)
-            {
-                return;
-            }
-
-            _mapLayersLoading = true;
-            try
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(60));
-                var pending = MapLayerTypes
-                    .Select(type => FetchMapLayerAsync(client, type, timeout.Token))
-                    .ToList();
-                while (pending.Count > 0)
-                {
-                    var completed = await Task.WhenAny(pending).ConfigureAwait(true);
-                    pending.Remove(completed);
-                    var result = await completed.ConfigureAwait(true);
-                    if (result.Items is not null)
-                    {
-                        _mapLayerItems[result.Type] = result.Items;
-                        RebuildMapMarkers();
-                    }
-                }
-
-                _mapLayersLoadedAt = DateTimeOffset.UtcNow;
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception)
-            {
-                // Map layers are optional overlays; regions, dots, and teleport remain usable.
-            }
-            finally
-            {
-                _mapLayersLoading = false;
-            }
+            return _owner.MapOverlays.EnsureLoadedAsync(_owner.Client, token);
         }
-
-        private static async Task<MapLayerResult> FetchMapLayerAsync(SecondLifeClient client, uint type, CancellationToken token)
-        {
-            try
-            {
-                var items = await client.Map.GetItemsAsync(0, type, token).ConfigureAwait(true);
-                return new MapLayerResult(type, items);
-            }
-            catch (Exception)
-            {
-                return new MapLayerResult(type, null);
-            }
-        }
-
-        private void RebuildMapMarkers()
-        {
-            var markers = new List<MapMarker>();
-            if (ShowInfohubs == true
-                && _mapLayerItems.TryGetValue(MapItemType.Telehub, out var infohubs) == true)
-            {
-                markers.AddRange(infohubs.Select(item => ToMarker(item, MapMarkerKind.Infohub)));
-            }
-
-            if (ShowLandForSale == true)
-            {
-                if (_mapLayerItems.TryGetValue(MapItemType.LandForSale, out var land) == true)
-                {
-                    markers.AddRange(land.Select(item => ToMarker(item, MapMarkerKind.LandForSale)));
-                }
-
-                if (_mapLayerItems.TryGetValue(MapItemType.LandForSaleAdult, out var adultLand) == true)
-                {
-                    markers.AddRange(adultLand.Select(item => ToMarker(item, MapMarkerKind.LandForSale)));
-                }
-            }
-
-            if (ShowGeneralEvents == true
-                && _mapLayerItems.TryGetValue(MapItemType.PgEvent, out var generalEvents) == true)
-            {
-                markers.AddRange(generalEvents.Select(item => ToMarker(item, MapMarkerKind.GeneralEvent)));
-            }
-
-            if (ShowModerateEvents == true
-                && _mapLayerItems.TryGetValue(MapItemType.MatureEvent, out var moderateEvents) == true)
-            {
-                markers.AddRange(moderateEvents.Select(item => ToMarker(item, MapMarkerKind.ModerateEvent)));
-            }
-
-            if (ShowAdultEvents == true
-                && _mapLayerItems.TryGetValue(MapItemType.AdultEvent, out var adultEvents) == true)
-            {
-                markers.AddRange(adultEvents.Select(item => ToMarker(item, MapMarkerKind.AdultEvent)));
-            }
-
-            MapMarkers = markers;
-        }
-
-        private static MapMarker ToMarker(MapItem item, MapMarkerKind kind)
-        {
-            return new MapMarker(item.X / 256.0, item.Y / 256.0, item.Name, kind);
-        }
-
-        private sealed record MapLayerResult(uint Type, IReadOnlyList<MapItem>? Items);
 
         /// <summary>Centres the map on a landmark and draws its marker. Loads the current map first when needed.</summary>
         public async Task FocusLandmarkAsync(LandmarkTarget target)
@@ -594,6 +497,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             Status = $"Landmark: {target.CoordinatesText}.";
             OnPropertyChanged(nameof(MapSummary));
+                    OnPropertyChanged(nameof(MapDetailsText));
         }
 
         /// <summary>Updates the drawable viewport used to decide which regions should be loaded.</summary>
@@ -612,6 +516,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _viewportWidth = width;
             _viewportHeight = height;
             OnPropertyChanged(nameof(ViewportText));
+            OnPropertyChanged(nameof(MapDetailsText));
             if (_owner.Client is not null)
             {
                 ScheduleRegionReload();
@@ -662,6 +567,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _regionCache.Clear();
             _agentDotCache.Clear();
+            _owner.MapOverlays.Invalidate();
             IsBusy = true;
             ErrorMessage = string.Empty;
             Status = "Loading nearby map regions…";
@@ -1185,6 +1091,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ReportError(Exception exception)
         {
             ErrorMessage = ErrorText.Describe(exception);
+        }
+
+        public void Dispose()
+        {
+            _owner.PropertyChanged -= OnOwnerPropertyChanged;
+            _owner.MapOverlays.PropertyChanged -= OnOverlaysPropertyChanged;
+            _regionReloadCancellation?.Cancel();
+            _agentLocationCancellation?.Cancel();
         }
     }
 }

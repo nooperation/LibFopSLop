@@ -13,8 +13,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private double _localMapRegionX;
         private double _localMapRegionY;
         private bool _localMapFollowsSelf = true;
+        private IReadOnlyList<MapDot> _remoteMapDots = Array.Empty<MapDot>();
+        private DateTimeOffset _remoteMapDotsFetchedAt;
+        private ulong _remoteMapDotsRegionHandle;
+        private bool _remoteMapDotsLoading;
 
         public MapTileService MapTiles { get; } = new();
+
+        /// <summary>World-map layer markers and settings shared with the Nearby mini map.</summary>
+        public MapOverlayState MapOverlays { get; } = new();
+
         public RelayCommand CenterLocalMapCommand { get; private set; } = null!;
 
         public IReadOnlyList<MapDot> MapDots
@@ -127,7 +135,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                         IsFriend: avatar.IsFriend));
                 }
 
+                if (_remoteMapDotsRegionHandle != region.Handle)
+                {
+                    _remoteMapDotsRegionHandle = region.Handle;
+                    _remoteMapDots = Array.Empty<MapDot>();
+                    _remoteMapDotsFetchedAt = default;
+                }
+
+                foreach (var remote in _remoteMapDots)
+                {
+                    if (dots.Any(dot => Math.Abs(dot.RegionX - remote.RegionX) < 0.02
+                        && Math.Abs(dot.RegionY - remote.RegionY) < 0.02) == false)
+                    {
+                        dots.Add(remote);
+                    }
+                }
+
                 MapDots = dots;
+                _ = RefreshRemoteMapDotsAsync(client, region.Handle);
                 SelfMapRegionX = selfX;
                 SelfMapRegionY = selfY;
                 if (_localMapFollowsSelf == true)
@@ -137,6 +162,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 MapLabels = [new MapLabel(Math.Floor(regionGridX), Math.Floor(regionGridY), region.Name)];
+                _ = MapOverlays.EnsureLoadedAsync(client, _sessionLifetime.Token);
             }
             catch (InvalidOperationException)
             {
@@ -144,10 +170,74 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Adds the region's anonymous resident dots to the mini map, matching the world map's
+        /// zoomed-in people layer. Nearby avatars already carry names, so those positions win.
+        /// </summary>
+        private async Task RefreshRemoteMapDotsAsync(SecondLifeClient client, ulong regionHandle)
+        {
+            if (_remoteMapDotsLoading
+                || DateTimeOffset.UtcNow - _remoteMapDotsFetchedAt < TimeSpan.FromSeconds(60))
+            {
+                return;
+            }
+
+            _remoteMapDotsLoading = true;
+            try
+            {
+                var items = await client.Map
+                    .GetAgentLocationsAsync([regionHandle], TimeSpan.FromSeconds(3), _sessionLifetime.Token)
+                    .ConfigureAwait(true);
+                var gridX = (int)((regionHandle >> 32) / 256);
+                var gridY = (int)((regionHandle & 0xFFFF_FFFF) / 256);
+                var existing = MapDots;
+                var dots = new List<MapDot>();
+                foreach (var item in items)
+                {
+                    var x = item.X / 256.0;
+                    var y = item.Y / 256.0;
+                    if ((int)Math.Floor(x) != gridX || (int)Math.Floor(y) != gridY)
+                    {
+                        continue;
+                    }
+
+                    if (existing.Any(dot => Math.Abs(dot.RegionX - x) < 0.02
+                        && Math.Abs(dot.RegionY - y) < 0.02))
+                    {
+                        continue;
+                    }
+
+                    dots.Add(new MapDot(x, y, string.Empty));
+                    if (dots.Count >= 500)
+                    {
+                        break;
+                    }
+                }
+
+                _remoteMapDots = dots;
+                _remoteMapDotsFetchedAt = DateTimeOffset.UtcNow;
+                UpdateMapProjection();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception)
+            {
+                // Anonymous resident dots are an optional overlay on the local map.
+            }
+            finally
+            {
+                _remoteMapDotsLoading = false;
+            }
+        }
+
         private void ClearMapProjection()
         {
             MapDots = Array.Empty<MapDot>();
             MapLabels = Array.Empty<MapLabel>();
+            _remoteMapDots = Array.Empty<MapDot>();
+            _remoteMapDotsFetchedAt = default;
+            _remoteMapDotsRegionHandle = 0;
             SelfMapRegionX = 0;
             SelfMapRegionY = 0;
             _localMapFollowsSelf = true;

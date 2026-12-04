@@ -285,6 +285,20 @@ namespace LibFopSLop.Client
         public SimParcelProperties? Selected => _client.GetConnectedSession().SelectedParcel;
 
         /// <summary>
+        /// True when the current region handshake marks this agent as an estate manager or sim
+        /// owner, the two roles the viewer lets bypass ordinary parcel ownership checks.
+        /// </summary>
+        public bool IsEstateManager
+        {
+            get
+            {
+                return _client.GetConnectedSession().Handshake is { } handshake
+                    && (handshake.IsEstateManager == true
+                        || (handshake.SimOwner != Guid.Empty && handshake.SimOwner == _client.Avatar.Id));
+            }
+        }
+
+        /// <summary>
         /// Sends the legacy PlacesQuery and resolves with the first reply for the query id. The viewer uses a null
         /// query id for the agent's land holdings and the group id for group-owned land. Every reply is also
         /// published as <see cref="PlacesReplyReceivedEvent"/> because the dataserver may answer in multiple packets.

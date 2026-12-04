@@ -425,7 +425,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : Name.Trim()[..1].ToUpperInvariant();
         public string CopySlurlText => $"secondlife:///app/group/{GroupId:D}/about";
 
-        public string DisplayName => IsActive ? $"{Name} (active)" : Name;
+        public string DisplayName => Name;
         public string AccessibleName => IsActive ? $"{Name}, active group" : $"{Name}, not active";
 
         public AsyncRelayCommand OpenChatCommand { get; }

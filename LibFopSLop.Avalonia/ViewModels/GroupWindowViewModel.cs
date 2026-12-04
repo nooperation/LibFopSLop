@@ -28,7 +28,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsOnline => string.Equals(OnlineStatus, "Online", StringComparison.OrdinalIgnoreCase);
         public string StatusText => IsOwner ? "Owner" : IsOnline ? "Online" : OnlineStatus.Length > 0 ? OnlineStatus : string.Empty;
         public string DisplayName => IsOwner ? $"{Name} (owner)" : Name;
-        public string AccessibleName => $"{Name}{(IsOwner ? ", owner" : string.Empty)}{(Title.Length > 0 ? $", title {Title}" : string.Empty)}{(IsOnline ? ", online" : string.Empty)}";
+        public string AccessibleName => $"{Name}{(IsOwner ? ", owner" : string.Empty)}{(Title.Length > 0 ? $", title {Title}" : string.Empty)}{(IsOwner == false && StatusText.Length > 0 ? $", {StatusText}" : string.Empty)}";
     }
 
     public sealed class GroupRoleRow
@@ -283,6 +283,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private GroupMemberRow? _selectedMember;
         private string _membersStatus = string.Empty;
         private string _rolesStatus = string.Empty;
+        private string _memberFilterText = string.Empty;
+        private bool _isGeneralTabSelected = true;
         private bool _membersLoading;
         private bool _rolesLoading;
         private string _accountSummaryText = "Loading the group account…";
@@ -332,6 +334,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string WindowTitle => $"Group — {GroupName}";
 
         public ObservableCollection<GroupMemberRow> Members { get; } = [];
+        public ObservableCollection<GroupMemberRow> FilteredMembers { get; } = [];
         public ObservableCollection<GroupNoticeRow> Notices { get; } = [];
         public ObservableCollection<GroupRoleRow> Roles { get; } = [];
         public ObservableCollection<GroupRoleAssignmentRow> AssignedRoles { get; } = [];
@@ -448,6 +451,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _membersStatus;
             private set => SetProperty(ref _membersStatus, value);
         }
+
+        public string MemberFilterText
+        {
+            get => _memberFilterText;
+            set
+            {
+                if (SetProperty(ref _memberFilterText, value))
+                {
+                    ApplyMemberFilter();
+                }
+            }
+        }
+
+        public bool HasMemberFilter => MemberFilterText.Trim().Length > 0;
+
+        public string MemberFilterStatus => FilteredMembers.Count == Members.Count
+            ? string.Empty
+            : $"Showing {FilteredMembers.Count} of {Members.Count} members.";
+
+        public bool IsGeneralTabSelected
+        {
+            get => _isGeneralTabSelected;
+            set => SetProperty(ref _isGeneralTabSelected, value);
+        }
+
+        public string AssignedRolesTitle => $"Assigned roles ({AssignedRoles.Count(row => row.IsChecked)})";
+
+        public string MemberAbilitiesTitle => $"Allowed abilities ({MemberAbilities.Count})";
 
         public string RolesStatus
         {
@@ -990,6 +1021,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Members.Add(row);
                 }
 
+                ApplyMemberFilter();
                 var owner = Members.FirstOrDefault(row => row.IsOwner);
                 if (owner is not null)
                 {
@@ -1077,10 +1109,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             RebuildMemberRolePanels();
         }
 
+        private void ApplyMemberFilter()
+        {
+            var filter = MemberFilterText.Trim();
+            FilteredMembers.Clear();
+            foreach (var member in Members)
+            {
+                if (filter.Length > 0
+                    && member.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false
+                    && member.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false
+                    && member.Title.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false
+                    && member.StatusText.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == false)
+                {
+                    continue;
+                }
+
+                FilteredMembers.Add(member);
+            }
+
+            if (SelectedMember is { } selected && FilteredMembers.Contains(selected) == false)
+            {
+                SelectedMember = null;
+            }
+
+            OnPropertyChanged(nameof(HasMemberFilter));
+            OnPropertyChanged(nameof(MemberFilterStatus));
+        }
+
         private void RebuildMemberRolePanels()
         {
             AssignedRoles.Clear();
             MemberAbilities.Clear();
+            OnPropertyChanged(nameof(AssignedRolesTitle));
+            OnPropertyChanged(nameof(MemberAbilitiesTitle));
             if (SelectedMember is not { } member)
             {
                 OnPropertyChanged(nameof(MemberAbilitiesStatus));
@@ -1103,6 +1164,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             RecomputeMemberAbilities(member);
             OnPropertyChanged(nameof(RoleAssignmentsStatus));
+            OnPropertyChanged(nameof(AssignedRolesTitle));
+            OnPropertyChanged(nameof(MemberAbilitiesTitle));
         }
 
         private async Task ChangeRoleAssignmentAsync(GroupRoleAssignmentRow row, bool assigned)
@@ -1134,6 +1197,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     RecomputeMemberAbilities(member);
                     OnPropertyChanged(nameof(RoleAssignmentsStatus));
+                    OnPropertyChanged(nameof(AssignedRolesTitle));
+                    OnPropertyChanged(nameof(MemberAbilitiesTitle));
                 }
 
                 Status = assigned
@@ -1175,6 +1240,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             OnPropertyChanged(nameof(MemberAbilitiesStatus));
+            OnPropertyChanged(nameof(MemberAbilitiesTitle));
         }
 
         private async Task SaveSettingsAsync()

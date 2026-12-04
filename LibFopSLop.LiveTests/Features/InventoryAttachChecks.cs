@@ -12,7 +12,7 @@ namespace LibFopSLop.LiveTests.Features
                 var baseline = owner.Objects.GetObserved().Select(root => root.Id).ToHashSet();
                 try
                 {
-                    await owner.Appearance.AttachItemAsync(item.Id, AttachmentPoint.Chest, add: true, ct);
+                    await owner.Appearance.AttachItemAsync(item.Id, AttachmentPoint.TailTip, add: true, ct);
                     var attached = await WaitForOwnedAttachmentAsync(owner, baseline, item, ct);
                     if (attached.ParentLocalId == 0)
                     {
@@ -20,7 +20,7 @@ namespace LibFopSLop.LiveTests.Features
                     }
 
                     if (attached.AttachmentState is not > 0
-                        || AttachmentStateCodec.Decode(attached.AttachmentState.Value) != AttachmentPoint.Chest)
+                        || AttachmentStateCodec.Decode(attached.AttachmentState.Value) != AttachmentPoint.TailTip)
                     {
                         throw new LiveCheckException("InventoryAttachStateNotObserved");
                     }
@@ -39,7 +39,7 @@ namespace LibFopSLop.LiveTests.Features
                     }
 
                     if (peer.AttachmentState is not > 0
-                        || AttachmentStateCodec.Decode(peer.AttachmentState.Value) != AttachmentPoint.Chest
+                        || AttachmentStateCodec.Decode(peer.AttachmentState.Value) != AttachmentPoint.TailTip
                         || peer.AttachmentItemId != item.Id)
                     {
                         throw new LiveCheckException("InventoryAttachPeerStateNotObserved");
@@ -58,7 +58,7 @@ namespace LibFopSLop.LiveTests.Features
                         objectId = attached.Id,
                         parentLocalId = attached.ParentLocalId,
                         peerParentLocalId = peer.ParentLocalId,
-                        point = "Chest",
+                        point = "TailTip",
                         add = true,
                     }));
                 }

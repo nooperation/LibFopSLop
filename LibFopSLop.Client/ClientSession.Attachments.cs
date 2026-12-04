@@ -47,6 +47,21 @@ namespace LibFopSLop.Client
         HudBottomRight = 38,
         Neck = 39,
         AvatarCenter = 40,
+        LeftHandRing1 = 41,
+        RightHandRing1 = 42,
+        TailBase = 43,
+        TailTip = 44,
+        LeftWing = 45,
+        RightWing = 46,
+        FaceJaw = 47,
+        FaceLeftEar = 48,
+        FaceRightEar = 49,
+        FaceLeftEye = 50,
+        FaceRightEye = 51,
+        Tongue = 52,
+        Groin = 53,
+        LeftHindFoot = 54,
+        RightHindFoot = 55,
     }
 
     /// <summary>

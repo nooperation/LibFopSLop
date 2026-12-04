@@ -203,6 +203,79 @@ public sealed class InventoryTreeTests
     }
 
     [Fact]
+    public void ItemLinkRowIsVisuallyAndAccessiblyMarkedAsALink()
+    {
+        var target = CreateItem(Guid.NewGuid(), "Tail");
+        var node = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            target,
+            InventorySource.Personal,
+            isLink: true,
+            Guid.NewGuid(),
+            isFolderLink: false);
+
+        Assert.True(node.IsLink);
+        Assert.False(node.IsFolderLink);
+        Assert.Equal("Link to Object", node.KindText);
+        Assert.Contains("Link to Object", node.AccessibleName);
+        Assert.Equal("O", node.Glyph);
+    }
+
+    [Fact]
+    public void FolderLinkRowIsMarkedAsAFolderLink()
+    {
+        var node = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            new InventoryItem(Guid.NewGuid(), Guid.NewGuid(), "Linked folder", string.Empty, null, null, null),
+            InventorySource.Personal,
+            isLink: true,
+            Guid.NewGuid(),
+            isFolderLink: true);
+
+        Assert.True(node.IsLink);
+        Assert.True(node.IsFolderLink);
+        Assert.Equal("Folder link", node.KindText);
+        Assert.Equal("▣", node.Glyph);
+    }
+
+    [Theory]
+    [InlineData(-1, "▣")]
+    [InlineData(5, "C")]
+    [InlineData(13, "B")]
+    [InlineData(14, "X")]
+    [InlineData(20, "▶")]
+    [InlineData(21, "G")]
+    [InlineData(46, "W")]
+    [InlineData(47, "◈")]
+    public void SystemFoldersUseDistinctGlyphs(int preferredType, string glyph)
+    {
+        var folder = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "Folder",
+            InventorySource.Personal,
+            preferredType);
+
+        Assert.Equal(glyph, folder.Glyph);
+    }
+
+    [Fact]
+    public void TrashFolderUsesTheAisTrashFolderType()
+    {
+        var folder = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "Trash",
+            InventorySource.Personal,
+            14);
+
+        Assert.True(folder.IsTrash);
+        Assert.Equal("X", folder.Glyph);
+    }
+
+    [Fact]
     public void LoadedEmptyFolderDropsThePlaceholder()
     {
         var folder = InventoryTreeNodeViewModel.Folder(

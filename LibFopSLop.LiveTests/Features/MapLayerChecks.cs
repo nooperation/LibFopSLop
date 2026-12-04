@@ -29,6 +29,12 @@ namespace LibFopSLop.LiveTests.Features
                         kind = "map-layer",
                         itemType = layer,
                         count = items.Count,
+                        infohubs = layer == MapItemType.Telehub
+                            ? items.Count(item => item.Extra2 != 0)
+                            : (int?)null,
+                        telehubs = layer == MapItemType.Telehub
+                            ? items.Count(item => item.Extra2 == 0)
+                            : (int?)null,
                         samples = items.Take(5).Select(item => new
                         {
                             item.X,

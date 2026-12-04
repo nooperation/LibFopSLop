@@ -25,7 +25,7 @@
       <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
     </StackPanel>
 
-    <TabControl>
+    <TabControl x:Name="InventoryTabs" SelectionChanged="OnTabSelectionChanged">
       <TabItem Header="Inventory" AutomationProperties.Name="Inventory tree">
         <DockPanel Margin="0,8,0,0">
           <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -65,6 +65,24 @@
                        AutomationProperties.LiveSetting="Polite" />
           </WrapPanel>
 
+          <Border DockPanel.Dock="Top"
+                  Classes="panel"
+                  Padding="8,6"
+                  Margin="0,0,0,6"
+                  IsVisible="{Binding IsLinkFilterActive}">
+            <DockPanel>
+              <Button DockPanel.Dock="Right"
+                      Classes="compact"
+                      Content="Show all"
+                      Command="{Binding ClearLinkFilterCommand}"
+                      AutomationProperties.Name="Clear link filter" />
+              <TextBlock Text="{Binding LinkFilterStatus}"
+                         VerticalAlignment="Center"
+                         TextWrapping="Wrap"
+                         AutomationProperties.LiveSetting="Polite" />
+            </DockPanel>
+          </Border>
+
           <Border Classes="panel" Padding="4">
             <TreeView x:Name="InventoryTree"
                       ItemsSource="{Binding Roots}"
@@ -84,7 +102,7 @@
               <TreeView.ItemTemplate>
                 <TreeDataTemplate x:DataType="vm:InventoryTreeNodeViewModel"
                                   ItemsSource="{Binding Children}">
-                  <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,1">
+                  <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,1,16,1">
                     <Border Width="22" Height="22"
                             CornerRadius="5"
                             Background="{Binding GlyphBrush}"
@@ -102,6 +120,18 @@
                                  FontSize="13"
                                  TextTrimming="CharacterEllipsis"
                                  AutomationProperties.Name="{Binding AccessibleName}" />
+                      <Border IsVisible="{Binding IsLink}"
+                              Background="{DynamicResource ViewerAccent}"
+                              CornerRadius="4"
+                              Padding="5,1"
+                              Margin="6,0,0,0"
+                              VerticalAlignment="Center"
+                              ToolTip.Tip="Inventory link">
+                        <TextBlock Text="Link ↗"
+                                   Foreground="White"
+                                   FontSize="10"
+                                   FontWeight="SemiBold" />
+                      </Border>
                       <TextBlock Text="{Binding SecondaryText}"
                                  Classes="muted"
                                  FontSize="11"
@@ -158,11 +188,13 @@
                          AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
             <Border Classes="panel" Padding="4">
-              <ListBox ItemsSource="{Binding FilteredCurrentOutfit}"
+              <ListBox x:Name="OutfitList"
+                       ItemsSource="{Binding FilteredCurrentOutfit}"
                        SelectedItem="{Binding SelectedOutfitEntry, Mode=TwoWay}"
                        Classes="roster"
+                       ContextRequested="OnOutfitContextRequested"
                        AutomationProperties.Name="Worn items"
-                       AutomationProperties.HelpText="Select a worn item to take it off, replace it, or deactivate a gesture.">
+                       AutomationProperties.HelpText="Select a worn item to take it off, replace it, or deactivate a gesture. Right-click for its actions.">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem">
                     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
@@ -170,7 +202,7 @@
                 </ListBox.Styles>
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:OutfitEntryViewModel">
-                    <Grid ColumnDefinitions="Auto,*" Margin="0,1">
+                    <Grid ColumnDefinitions="Auto,*" Margin="0,1,16,1">
                       <Border Width="20" Height="20" CornerRadius="4"
                               Background="{Binding GlyphBrush}" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Glyph}" Foreground="White" FontWeight="Bold"

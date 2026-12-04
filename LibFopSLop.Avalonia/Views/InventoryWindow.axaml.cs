@@ -30,8 +30,8 @@ namespace LibFopSLop.Avalonia.Views
             {
                 PromptTextAsync = async (title, label, initial) =>
                     await new TextPromptWindow(title, label, initial).ShowDialog<string?>(this),
-                PromptAttachmentAsync = async name =>
-                    await new AttachWindow(name).ShowDialog<AttachmentPoint?>(this),
+                PromptAttachmentAsync = async request =>
+                    await new AttachWindow(request).ShowDialog<AttachmentPoint?>(this),
                 PickFolderAsync = async roots =>
                     await new FolderPickerWindow(roots).ShowDialog<InventoryTreeNodeViewModel?>(this),
             };
@@ -323,6 +323,19 @@ namespace LibFopSLop.Avalonia.Views
 
                 AddSection(menu, createItems);
 
+                var clipboardItems = new List<MenuItem>
+                {
+                    CreateActionItem("Copy folder", () => _viewModel.CopyNodeToClipboard(node)),
+                    CreateActionItem("Find all links", () => _ = _viewModel.FindAllLinksAsync(node)),
+                };
+                if (node.Source == InventorySource.Personal)
+                {
+                    AddIfCanExecute(clipboardItems, "Paste", _viewModel.PasteCommand);
+                    AddIfCanExecute(clipboardItems, "Paste as link", _viewModel.PasteLinkCommand);
+                }
+
+                AddSection(menu, clipboardItems);
+
                 var folderMaintenance = new List<MenuItem>();
                 AddIfCanExecute(folderMaintenance, "Rename…", _viewModel.RenameSelectedCommand);
                 if (node.IsTrash)
@@ -351,12 +364,46 @@ namespace LibFopSLop.Avalonia.Views
                 primaryItems.Add(CreateActionItem("Teleport to landmark", () => _ = TeleportToLandmarkAsync(node)));
             }
 
-            AddIfCanExecute(primaryItems, node.IsGesture ? "Activate / deactivate gesture" : "Wear / Add", _viewModel.WearSelectedCommand);
-            AddIfCanExecute(primaryItems, "Wear & replace", _viewModel.WearReplaceSelectedCommand);
-            AddIfCanExecute(primaryItems, "Attach…", _viewModel.AttachSelectedCommand);
+            if (node.IsGesture == true)
+            {
+                AddIfCanExecute(primaryItems, "Activate / deactivate gesture", _viewModel.WearSelectedCommand);
+            }
+            else
+            {
+                AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand);
+                AddIfCanExecute(primaryItems, "Add", _viewModel.AddSelectedCommand);
+            }
+
+            if (node.IsObject == true && node.IsFolderLink == false)
+            {
+                var occupants = _viewModel.GetAttachmentOccupants()
+                    .ToDictionary(occupant => occupant.Point, occupant => occupant.Name);
+                primaryItems.Add(BuildAttachmentPointMenu("Attach To", AttachmentPoints.Body, node, _viewModel, occupants));
+                primaryItems.Add(BuildAttachmentPointMenu("Attach To HUD", AttachmentPoints.Hud, node, _viewModel, occupants));
+                AddIfCanExecute(primaryItems, "Attach to point…", _viewModel.AttachSelectedCommand);
+            }
+
             AddIfCanExecute(primaryItems, "Rez in world", _viewModel.RezSelectedCommand);
             AddIfCanExecute(primaryItems, "Properties…", _viewModel.PropertiesSelectedCommand);
             AddSection(menu, primaryItems);
+
+            var linkItems = new List<MenuItem>
+            {
+                CreateActionItem("Copy", () => _viewModel.CopyNodeToClipboard(node)),
+                CreateActionItem("Find all links", () => _ = _viewModel.FindAllLinksAsync(node)),
+            };
+            if (node.IsLink)
+            {
+                AddIfCanExecute(linkItems, "Find original", _viewModel.FindOriginalCommand);
+            }
+
+            if (node.Source == InventorySource.Personal)
+            {
+                AddIfCanExecute(linkItems, "Paste", _viewModel.PasteCommand);
+                AddIfCanExecute(linkItems, "Paste as link", _viewModel.PasteLinkCommand);
+            }
+
+            AddSection(menu, linkItems);
 
             var copyItems = new List<MenuItem>
             {
@@ -381,10 +428,29 @@ namespace LibFopSLop.Avalonia.Views
             var maintenanceItems = new List<MenuItem>();
             AddIfCanExecute(maintenanceItems, "Rename…", _viewModel.RenameSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Move…", _viewModel.MoveSelectedCommand);
-            AddIfCanExecute(maintenanceItems, "Copy…", _viewModel.CopySelectedCommand);
+            AddIfCanExecute(maintenanceItems, "Copy to folder…", _viewModel.CopySelectedCommand);
             AddIfCanExecute(maintenanceItems, "Offer…", _viewModel.OfferSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Move to Trash", _viewModel.TrashSelectedCommand);
             AddSection(menu, maintenanceItems);
+            return menu;
+        }
+
+        private static MenuItem BuildAttachmentPointMenu(
+            string header,
+            IReadOnlyList<AttachmentPointInfo> points,
+            InventoryTreeNodeViewModel node,
+            InventoryViewModel viewModel,
+            IReadOnlyDictionary<AttachmentPoint, string> occupants)
+        {
+            var menu = new MenuItem { Header = header };
+            foreach (var info in points)
+            {
+                var label = occupants.TryGetValue(info.Point, out var occupant) == true
+                    ? $"{info.DisplayName} — {occupant}"
+                    : info.DisplayName;
+                menu.Items.Add(CreateActionItem(label, () => _ = viewModel.AttachNodeToPointAsync(node, info.Point)));
+            }
+
             return menu;
         }
 
@@ -479,13 +545,92 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnTreeKeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.Key != Key.Enter || _viewModel?.SelectedNode is not { } node)
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            {
+                if (e.Key == Key.C && _viewModel.CopyClipboardCommand.CanExecute(null) == true)
+                {
+                    _viewModel.CopyClipboardCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.V)
+                {
+                    var paste = e.KeyModifiers.HasFlag(KeyModifiers.Shift) == true
+                        ? _viewModel.PasteLinkCommand
+                        : _viewModel.PasteCommand;
+                    if (paste.CanExecute(null) == true)
+                    {
+                        paste.Execute(null);
+                        e.Handled = true;
+                    }
+
+                    return;
+                }
+            }
+
+            if (e.Key != Key.Enter || _viewModel.SelectedNode is not { } node)
             {
                 return;
             }
 
             e.Handled = true;
             await _viewModel.ActivateNodeAsync(node);
+        }
+
+        private void OnOutfitContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            var entry = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>()?.DataContext as OutfitEntryViewModel
+                ?? _viewModel.SelectedOutfitEntry;
+            if (entry is null)
+            {
+                return;
+            }
+
+            _viewModel.SelectedOutfitEntry = entry;
+            var menu = new ContextMenu();
+            menu.Items.Add(CommandItem("Take off", _viewModel.TakeOffOutfitCommand));
+            menu.Items.Add(CommandItem("Replace with selected inventory item", _viewModel.ReplaceOutfitCommand));
+            if (entry.IsGesture == true)
+            {
+                menu.Items.Add(CommandItem("Deactivate gesture", _viewModel.DeactivateOutfitGestureCommand));
+            }
+
+            menu.Items.Add(new Separator());
+            menu.Items.Add(CreateActionItem(
+                "Find in inventory",
+                () =>
+                {
+                    InventoryTabs.SelectedIndex = 0;
+                    _ = _viewModel.ShowOutfitEntryInInventoryAsync(entry);
+                }));
+            menu.Open(OutfitList);
+            e.Handled = true;
+        }
+
+        private void OnTabSelectionChanged(object? sender, SelectionChangedEventArgs e)
+        {
+            if (_viewModel is null || ReferenceEquals(e.Source, InventoryTabs) == false || InventoryTabs.SelectedIndex != 1)
+            {
+                return;
+            }
+
+            // Attachments can appear after the login-time outfit fetch, so refresh the worn list
+            // whenever the user opens the Current Outfit tab.
+            if (_viewModel.RefreshOutfitCommand.CanExecute(null) == true)
+            {
+                _viewModel.RefreshOutfitCommand.Execute(null);
+            }
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e)

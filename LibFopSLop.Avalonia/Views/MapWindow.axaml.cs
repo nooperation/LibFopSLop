@@ -19,6 +19,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             _viewModel = new MapViewModel(owner);
             DataContext = _viewModel;
+            Closed += (_, _) => _viewModel.Dispose();
             Opened += async (_, _) =>
             {
                 if (landmark is not null)

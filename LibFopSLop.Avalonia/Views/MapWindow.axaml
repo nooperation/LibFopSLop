@@ -57,29 +57,13 @@
                   AutomationProperties.Name="Show adult events"
                   AutomationProperties.HelpText="Shows adult-rated event markers." />
       </WrapPanel>
-      <Expander Header="Map details" AutomationProperties.Name="Map details">
-        <StackPanel Spacing="4" Margin="0,4,0,0">
-          <TextBlock Text="{Binding Status}" Classes="muted"
-                     AutomationProperties.AutomationId="MapStatus"
-                     AutomationProperties.LiveSetting="Polite" />
-          <TextBlock Text="{Binding MapDotSummary}" Classes="muted" FontSize="12"
-                     AutomationProperties.AutomationId="MapDotSummary"
-                     AutomationProperties.Name="{Binding MapDotSummary}"
-                     AutomationProperties.LiveSetting="Polite" />
-          <TextBlock Text="{Binding MapLabelSummary}" Classes="muted" FontSize="12"
-                     AutomationProperties.AutomationId="MapLabelSummary"
-                     AutomationProperties.Name="{Binding MapLabelSummary}" />
-          <TextBlock Text="{Binding ViewportText}" Classes="muted" FontSize="12"
-                     AutomationProperties.AutomationId="MapViewportSummary"
-                     AutomationProperties.Name="{Binding ViewportText}" />
-          <TextBlock Text="{Binding MapMarkerSummary}" Classes="muted" FontSize="12"
-                     AutomationProperties.AutomationId="MapMarkerSummary"
-                     AutomationProperties.Name="{Binding MapMarkerSummary}" />
-          <TextBlock Text="{Binding MapSummary}" TextWrapping="Wrap"
-                     AutomationProperties.Name="{Binding MapSummary}"
-                     AutomationProperties.LiveSetting="Polite" />
-        </StackPanel>
-      </Expander>
+      <TextBlock Text="{Binding Status}"
+                 Classes="muted"
+                 FontSize="12"
+                 TextWrapping="Wrap"
+                 AutomationProperties.AutomationId="MapStatus"
+                 AutomationProperties.HelpText="{Binding MapDetailsText}"
+                 AutomationProperties.LiveSetting="Polite" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.AutomationId="MapError"

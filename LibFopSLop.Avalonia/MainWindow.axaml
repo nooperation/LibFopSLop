@@ -370,6 +370,8 @@
                                       CenterRegionY="{Binding LocalMapRegionY, Mode=TwoWay}"
                                       Zoom="1"
                                       Dots="{Binding MapDots}"
+                                      Labels="{Binding MapLabels}"
+                                      Markers="{Binding MapOverlays.Markers}"
                                       ShowDots="True"
                                       ShowLabels="True"
                                       IsInteractive="True"

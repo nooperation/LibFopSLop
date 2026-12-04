@@ -1,22 +1,89 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.AttachWindow"
-        Width="520"
-        SizeToContent="Height"
+        Title="Attach item"
+        Width="560"
+        Height="660"
+        MinWidth="440"
+        MinHeight="420"
         WindowStartupLocation="CenterOwner"
-        CanResize="False"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Attach item">
-  <StackPanel Margin="24" Spacing="12">
-    <TextBlock Text="Attach item" FontSize="21" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-    <TextBlock x:Name="ItemText" Classes="muted" TextWrapping="Wrap" />
-    <TextBlock Text="Attachment point" FontWeight="SemiBold" />
-    <ComboBox x:Name="PointBox"
-              AutomationProperties.Name="Attachment point"
-              AutomationProperties.HelpText="Choose where the object attaches on your avatar." />
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
-      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
-      <Button Content="Attach" IsDefault="True" Click="OnAttachClick" MinWidth="90" />
+  <DockPanel Margin="20">
+    <StackPanel DockPanel.Dock="Top" Spacing="8">
+      <TextBlock Text="Attach item" FontSize="21" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock x:Name="ItemText" Classes="muted" TextWrapping="Wrap" />
+      <TextBlock Text="Attachment point"
+                 FontWeight="SemiBold" />
+      <TextBlock Text="Points already in use show the attached item in parentheses."
+                 Classes="muted"
+                 FontSize="12"
+                 TextWrapping="Wrap" />
+      <Grid ColumnDefinitions="*,170">
+        <TextBox x:Name="SearchBox"
+                 PlaceholderText="Search points or attached items"
+                 TextChanged="OnSearchTextChanged"
+                 AutomationProperties.Name="Search attachment points"
+                 AutomationProperties.HelpText="Filters the attachment point list by point name, number, or the item attached there." />
+        <ComboBox x:Name="GroupBox"
+                  Grid.Column="1"
+                  SelectedIndex="0"
+                  SelectionChanged="OnGroupChanged"
+                  Margin="8,0,0,0"
+                  AutomationProperties.Name="Attachment point group"
+                  AutomationProperties.HelpText="Shows body points, HUD points, or both.">
+          <ComboBoxItem Content="Body and HUD" />
+          <ComboBoxItem Content="Body only" />
+          <ComboBoxItem Content="HUD only" />
+        </ComboBox>
+      </Grid>
     </StackPanel>
-  </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
+      <TextBlock x:Name="CountText" Classes="muted" VerticalAlignment="Center" Margin="0,0,10,0" />
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+      <Button x:Name="AttachButton" Content="Attach" IsDefault="True" Click="OnAttachClick" MinWidth="90" />
+    </StackPanel>
+
+    <Border Classes="panel" Padding="4" Margin="0,10,0,0">
+      <ListBox x:Name="PointList"
+               DoubleTapped="OnPointDoubleTapped"
+               AutomationProperties.Name="Attachment points"
+               AutomationProperties.HelpText="Select a point and choose Attach. Points already in use show what is attached there.">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:AttachPointRow">
+            <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,10,2">
+              <Border Width="34"
+                      Height="22"
+                      CornerRadius="4"
+                      Background="{DynamicResource ViewerAccent}"
+                      VerticalAlignment="Center">
+                <TextBlock Text="{Binding Number}"
+                           Foreground="White"
+                           FontWeight="SemiBold"
+                           FontSize="11"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center" />
+              </Border>
+              <TextBlock Grid.Column="1"
+                         Text="{Binding Title}"
+                         FontWeight="SemiBold"
+                         FontSize="13"
+                         Margin="8,0,0,0"
+                         VerticalAlignment="Center"
+                         TextTrimming="CharacterEllipsis"
+                         AutomationProperties.Name="{Binding Title}" />
+              <TextBlock Grid.Column="2"
+                         Text="{Binding GroupLabel}"
+                         Classes="muted"
+                         FontSize="11"
+                         Margin="8,0,0,0"
+                         VerticalAlignment="Center" />
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </Border>
+  </DockPanel>
 </Window>

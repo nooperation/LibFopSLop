@@ -57,6 +57,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            _viewModel.IsGeneralTabSelected = Tabs.SelectedIndex == 0;
             if (Tabs.SelectedIndex == 2)
             {
                 RequestNoticesOnce();

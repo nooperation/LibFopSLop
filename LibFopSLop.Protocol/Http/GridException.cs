@@ -50,7 +50,7 @@ namespace LibFopSLop.Protocol.Http
         public int? HttpStatus { get; }
         public HttpRequestError? RequestError { get; }
 
-        /// <summary>The server's untrusted <c>message</c> field from a failed inventory upload, when supplied.</summary>
+        /// <summary>The server's untrusted error text or <c>message</c> field from a failed request, when supplied.</summary>
         public string? ServerMessage { get; init; }
 
         /// <summary>The server's untrusted <c>label</c> field from a failed inventory upload, when supplied.</summary>

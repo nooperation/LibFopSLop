@@ -41,7 +41,7 @@
 
           <Border Grid.Row="1" Classes="section">
             <DockPanel>
-              <Grid DockPanel.Dock="Top" ColumnDefinitions="44,*,72,72,72" Margin="0,0,0,4">
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="44,*,72,72,72" Margin="0,0,16,4">
                 <TextBlock Grid.Column="1" Text="Friend" Classes="muted" FontSize="11" />
                 <TextBlock Grid.Column="2" Text="Online" Classes="muted" FontSize="11"
                            HorizontalAlignment="Center" />
@@ -58,7 +58,7 @@
                        AutomationProperties.HelpText="Friend rows include immediate rights checkboxes. Right-click, or press Shift+F10, for profile, message, teleport, pay, track, and remove actions.">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:FriendViewModel">
-                    <Grid ColumnDefinitions="44,*,72,72,72" ColumnSpacing="2"
+                    <Grid ColumnDefinitions="44,*,72,72,72" ColumnSpacing="2" Margin="0,0,18,0"
                           AutomationProperties.Name="{Binding AccessibleName}">
                       <Border Width="32" Height="32" CornerRadius="4" Background="#35506A"
                               HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -108,39 +108,78 @@
             </StackPanel>
           </Border>
           <Border Grid.Row="1" Classes="section">
-            <ListBox x:Name="GroupsList"
-                     ItemsSource="{Binding Groups}"
-                     Classes="roster"
-                     ContextRequested="OnGroupsContextRequested"
-                     AutomationProperties.Name="Groups list"
-                     AutomationProperties.HelpText="Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:GroupViewModel">
-                  <Grid ColumnDefinitions="42,*" Margin="0,2"
-                        AutomationProperties.Name="{Binding AccessibleName}">
-                    <Border Width="34" Height="34" CornerRadius="3" Background="#35506A"
-                            HorizontalAlignment="Left" VerticalAlignment="Center">
-                      <Panel>
-                        <TextBlock Text="{Binding Initial}"
-                                   Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="16"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   IsVisible="{Binding !HasInsignia}" />
-                        <Image Source="{Binding Insignia}"
-                               Stretch="UniformToFill"
-                               IsVisible="{Binding HasInsignia}"
-                               AutomationProperties.Name="{Binding InsigniaAlt}" />
-                      </Panel>
-                    </Border>
-                    <TextBlock Grid.Column="1"
-                               Text="{Binding DisplayName}"
-                               FontWeight="SemiBold"
-                               VerticalAlignment="Center"
-                               TextWrapping="Wrap"
-                               Margin="2,0,0,0" />
-                  </Grid>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
+            <DockPanel>
+              <Button DockPanel.Dock="Top"
+                      Background="Transparent"
+                      BorderThickness="0"
+                      HorizontalContentAlignment="Stretch"
+                      Padding="4"
+                      Margin="0,0,0,4"
+                      Click="OnClearActiveGroupClick"
+                      IsVisible="{Binding HasGroups}"
+                      AutomationProperties.Name="None, no active group"
+                      AutomationProperties.HelpText="Clears the active group.">
+                <Grid ColumnDefinitions="42,*,Auto" Margin="0,2,14,2">
+                  <Border Width="34" Height="34" CornerRadius="3" Background="#4A5563"
+                          HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <TextBlock Text="—" Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="16"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Border>
+                  <TextBlock Grid.Column="1" Text="None" FontWeight="SemiBold"
+                             VerticalAlignment="Center" Margin="2,0,0,0" />
+                  <Border Grid.Column="2"
+                          IsVisible="{Binding IsNoActiveGroup}"
+                          Background="{DynamicResource ViewerSuccessForeground}"
+                          CornerRadius="4"
+                          Padding="6,2"
+                          VerticalAlignment="Center">
+                    <TextBlock Text="Active" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                  </Border>
+                </Grid>
+              </Button>
+              <ListBox x:Name="GroupsList"
+                       ItemsSource="{Binding Groups}"
+                       Classes="roster"
+                       DoubleTapped="OnGroupsDoubleTapped"
+                       ContextRequested="OnGroupsContextRequested"
+                       AutomationProperties.Name="Groups list"
+                       AutomationProperties.HelpText="Double-click a group to open Group Info. Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:GroupViewModel">
+                    <Grid ColumnDefinitions="42,*,Auto" Margin="0,2,14,2"
+                          AutomationProperties.Name="{Binding AccessibleName}">
+                      <Border Width="34" Height="34" CornerRadius="3" Background="#35506A"
+                              HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Panel>
+                          <TextBlock Text="{Binding Initial}"
+                                     Foreground="#FFFFFF" FontWeight="SemiBold" FontSize="16"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="{Binding !HasInsignia}" />
+                          <Image Source="{Binding Insignia}"
+                                 Stretch="UniformToFill"
+                                 IsVisible="{Binding HasInsignia}"
+                                 AutomationProperties.Name="{Binding InsigniaAlt}" />
+                        </Panel>
+                      </Border>
+                      <TextBlock Grid.Column="1"
+                                 Text="{Binding DisplayName}"
+                                 FontWeight="SemiBold"
+                                 VerticalAlignment="Center"
+                                 TextWrapping="Wrap"
+                                 Margin="2,0,0,0" />
+                      <Border Grid.Column="2"
+                              IsVisible="{Binding IsActive}"
+                              Background="{DynamicResource ViewerSuccessForeground}"
+                              CornerRadius="4"
+                              Padding="6,2"
+                              VerticalAlignment="Center">
+                        <TextBlock Text="Active" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                      </Border>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </DockPanel>
           </Border>
         </Grid>
       </TabItem>
