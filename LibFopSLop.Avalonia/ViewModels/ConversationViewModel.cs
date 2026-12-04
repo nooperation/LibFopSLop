@@ -12,6 +12,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         Conference,
     }
 
+    /// <summary>One participant row shown for a group or conference chat session.</summary>
+    public sealed record ChatParticipantViewModel(Guid AgentId, string Name, bool IsModerator, bool IsTextMuted)
+    {
+        public string DisplayName => IsModerator ? $"{Name} (moderator)" : Name;
+        public string AccessibleName => $"{Name}{(IsModerator ? ", moderator" : string.Empty)}{(IsTextMuted ? ", text muted" : string.Empty)}";
+    }
+
     /// <summary>One chat tab: the nearby channel, an IM, a group session, or a conference.</summary>
     public sealed class ConversationViewModel : ObservableObject
     {
@@ -22,6 +29,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _typingText = string.Empty;
         private string _filterText = string.Empty;
         private bool _isSelected;
+        private bool _historyLoaded;
+        private bool _historyLoading;
+        private bool _isParticipantsVisible;
 
         public override string ToString() => AccessibleTabName;
 
@@ -32,6 +42,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _title = title;
             Messages = new ObservableCollection<ChatMessage>();
             DisplayMessages = new ObservableCollection<ChatMessage>();
+            Participants = new ObservableCollection<ChatParticipantViewModel>();
             _typingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
             _typingTimer.Tick += (_, _) =>
             {
@@ -49,6 +60,102 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>The messages currently shown, after the transcript find filter.</summary>
         public ObservableCollection<ChatMessage> DisplayMessages { get; }
+
+        public ObservableCollection<ChatParticipantViewModel> Participants { get; }
+
+        public int ParticipantCount => Participants.Count;
+
+        public bool HasParticipants => Participants.Count > 0;
+
+        public string ParticipantsButtonText => $"Participants ({Participants.Count})";
+
+        public bool IsParticipantsVisible
+        {
+            get => _isParticipantsVisible;
+            set
+            {
+                if (SetProperty(ref _isParticipantsVisible, value))
+                {
+                    OnPropertyChanged(nameof(ShowParticipants));
+                }
+            }
+        }
+
+        public bool ShowParticipants => IsParticipantsVisible && HasParticipants;
+
+        public bool HistoryLoaded => _historyLoaded;
+
+        public bool TryBeginHistoryLoad()
+        {
+            if (_historyLoaded == true || _historyLoading == true)
+            {
+                return false;
+            }
+
+            _historyLoading = true;
+            return true;
+        }
+
+        public void MarkHistoryLoaded()
+        {
+            _historyLoaded = true;
+            _historyLoading = false;
+        }
+
+        /// <summary>True when a recent row already carries this sender and text, e.g. an invitation's first line.</summary>
+        public bool ContainsRecentMessage(Guid senderId, string text, TimeSpan window)
+        {
+            var now = DateTimeOffset.Now;
+            return Messages.Any(message =>
+                message.SenderId == senderId
+                && string.Equals(message.Text, text, StringComparison.Ordinal)
+                && now - message.Timestamp < window);
+        }
+
+        public void SetParticipants(IEnumerable<ChatParticipantViewModel> participants)
+        {
+            Participants.Clear();
+            foreach (var participant in participants)
+            {
+                Participants.Add(participant);
+            }
+
+            OnPropertyChanged(nameof(ParticipantCount));
+            OnPropertyChanged(nameof(HasParticipants));
+            OnPropertyChanged(nameof(ParticipantsButtonText));
+            OnPropertyChanged(nameof(ShowParticipants));
+        }
+
+        /// <summary>
+        /// Inserts older history before the live transcript, keeping the newest 100 rows and
+        /// avoiding a history page that repeats a message already shown.
+        /// </summary>
+        public void PrependHistory(IEnumerable<ChatMessage> history)
+        {
+            var incoming = history.TakeLast(100).ToArray();
+            for (var index = incoming.Length - 1; index >= 0; index--)
+            {
+                var message = incoming[index];
+                var duplicate = Messages.Any(existing =>
+                    existing.SenderId == message.SenderId
+                    && string.Equals(existing.Text, message.Text, StringComparison.Ordinal)
+                    && Math.Abs((existing.Timestamp - message.Timestamp).TotalMinutes) < 5);
+                if (duplicate)
+                {
+                    continue;
+                }
+
+                Messages.Insert(0, message);
+                if (MatchesFilter(message))
+                {
+                    DisplayMessages.Insert(0, message);
+                }
+            }
+
+            MarkHistoryLoaded();
+            OnPropertyChanged(nameof(IsEmpty));
+            OnPropertyChanged(nameof(LastMessagePreview));
+        }
 
         public string FilterText
         {
@@ -79,6 +186,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(TranscriptName));
                     OnPropertyChanged(nameof(AccessibleTabName));
                     OnPropertyChanged(nameof(KindDescription));
+                    OnPropertyChanged(nameof(InputLabel));
+                    OnPropertyChanged(nameof(EmptyState));
                 }
             }
         }

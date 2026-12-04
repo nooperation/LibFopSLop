@@ -59,6 +59,12 @@ namespace LibFopSLop.Client
             return _groupChats.ContainsKey(group);
         }
 
+        /// <summary>The active chat session id for a group, or Guid.Empty when its group chat is not open.</summary>
+        public Guid GetGroupChatSessionId(Guid group)
+        {
+            return _groupChats.GetValueOrDefault(group);
+        }
+
         public async Task LeaveGroupAsync(Guid group, CancellationToken token)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(GetRegionContext().Token, token);

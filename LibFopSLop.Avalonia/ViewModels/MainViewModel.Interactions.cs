@@ -177,7 +177,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Chat.AcceptConferenceAsync(invitation.ConferenceId, _sessionLifetime.Token).ConfigureAwait(true);
-                GetOrCreateConferenceConversation(invitation.ConferenceId, ConferenceTitleFor(invitation), select: true);
+                var conversation = GetOrCreateConferenceConversation(invitation.ConferenceId, ConferenceTitleFor(invitation), select: true);
+                if (string.IsNullOrWhiteSpace(invitation.InitialText) == false)
+                {
+                    AddMessageTo(
+                        conversation,
+                        invitation.SenderName,
+                        invitation.SenderId,
+                        invitation.InitialText,
+                        ChatMessageKind.Conference,
+                        markUnread: false,
+                        isOwn: false);
+                }
+
                 FocusComposerRequested?.Invoke(this, EventArgs.Empty);
                 Announcer.Announce("Conference joined.", AnnouncementPriority.Polite);
             }
@@ -547,6 +559,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleConferenceInvitation(ConferenceInvitationEvent invitation)
         {
+            if (ResolveGroupChatInvitation(invitation) is { } group)
+            {
+                _ = OpenGroupChatFromInvitationAsync(group.GroupId, group.Name, invitation);
+                return;
+            }
+
             var title = ConferenceTitleFor(invitation);
             _conferenceTitles[invitation.ConferenceId] = title;
             var text = $"{invitation.SenderName} invites you to the conference \"{title}\"."
@@ -554,6 +572,93 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce(text, AnnouncementPriority.Polite);
             ConferenceInvitationReceived?.Invoke(this, invitation);
+        }
+
+        /// <summary>
+        /// Group chat sessions arrive through the conference invitation dialog. A session whose id
+        /// is a joined group, or whose sender is that group and whose name matches it, belongs to
+        /// group chat and is opened automatically instead of showing a conference invitation.
+        /// </summary>
+        private (Guid GroupId, string Name)? ResolveGroupChatInvitation(ConferenceInvitationEvent invitation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return null;
+            }
+
+            if (_groupMap.TryGetValue(invitation.ConferenceId, out var bySession))
+            {
+                return (bySession.GroupId, bySession.Name);
+            }
+
+            var sessionMembership = client.Groups.Memberships
+                .FirstOrDefault(membership => membership.GroupId == invitation.ConferenceId);
+            if (sessionMembership is not null)
+            {
+                return (sessionMembership.GroupId, sessionMembership.Name);
+            }
+
+            if (client.Names.FindCachedGroupName(invitation.ConferenceId) is { Name.Length: > 0 } cachedGroup)
+            {
+                return (invitation.ConferenceId, cachedGroup.Name);
+            }
+
+            if (_groupMap.TryGetValue(invitation.SenderId, out var bySender)
+                && string.IsNullOrWhiteSpace(invitation.SessionName) == false
+                && invitation.SessionName.Contains(bySender.Name, StringComparison.CurrentCultureIgnoreCase))
+            {
+                return (bySender.GroupId, bySender.Name);
+            }
+
+            return null;
+        }
+
+        private async Task OpenGroupChatFromInvitationAsync(Guid groupId, string groupName, ConferenceInvitationEvent invitation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            _groupChatSessionIds[invitation.ConferenceId] = groupId;
+            var conversation = GetOrCreateGroupConversation(groupId, select: true, groupName: groupName);
+            if (string.IsNullOrWhiteSpace(invitation.InitialText) == false)
+            {
+                AddMessageTo(
+                    conversation,
+                    string.IsNullOrWhiteSpace(invitation.SenderName) ? groupName : invitation.SenderName,
+                    invitation.SenderId,
+                    invitation.InitialText,
+                    ChatMessageKind.Group,
+                    markUnread: false,
+                    isOwn: false);
+            }
+
+            FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+            try
+            {
+                await client.Groups.StartChatAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
+                if (client.Groups.GetChatSessionId(groupId) is { } sessionId)
+                {
+                    _groupChatSessionIds[sessionId] = groupId;
+                }
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    await client.Chat.AcceptConferenceAsync(invitation.ConferenceId, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                catch (Exception exception)
+                {
+                    AddSystemMessage($"Could not join group chat {groupName}: {ErrorText.Describe(exception)}", ChatMessageKind.Error);
+                    return;
+                }
+            }
+
+            Announcer.Announce($"Group chat for {groupName}.", AnnouncementPriority.Polite);
         }
 
         private string ConferenceTitleFor(ConferenceInvitationEvent invitation)

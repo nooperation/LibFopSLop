@@ -43,10 +43,36 @@ No open UI work items.
   General tab, and the Groups list marks the active group with a badge and has a top None entry
   that clears it. Double-clicking a group in People and world opens Group Info. The live
   `active-group` probe activated a group, cleared it to None, and restored the previous group.
-- The full GUI smoke passed on 2026-12-04. The smoke avatar's scripted fox tail was not attached on
-  this login, so the tail-row check reports `GUI_OUTFIT_ATTACHMENT_SKIPPED`; the live `outfit-links`
-  probe still verified the self-attachment and AttachItemID correlation. All other inventory,
-  map, group, About Land, chat, and cache checks passed.
+- Members & Roles is now a uniform three-column table: name, title, and last login/status. The
+  same columns and widths are used by the heading row and every member row.
+- The four Ahern/Morris/Dore/Bonifacio welcome-area infohubs sit at the shared region corner
+  instead of the region centres: Ahern's icon is at its south-west corner, Morris's at its
+  north-west corner, Dore's at its south-east corner, and Bonifacio's at its north-east corner.
+  Centred rows reported by the telehub layer are dropped near those spots. `-OnlyMap` searches for
+  Ahern (grid 997,1002) and captures the four icons around the corner. The Nearby mini map now
+  fetches anonymous resident dots for the surrounding 3×3 regions and merges them with the named
+  nearby avatars, so remote-region population appears as the map is panned.
+- Inventory root folders are sorted as two alphabetical groups: system folders first, then every
+  other root folder. Double-clicking an object or object link in My Inventory toggles its worn
+  state: a worn object is taken off, an unworn object is added. Library objects, folders, and
+  other item kinds keep their existing double-click behaviour.
+- A group-chat invitation is recognised in the conference-invitation stream and opens that
+  group's conversation automatically instead of showing a conference dialog. The invitation's
+  first line appears in the group transcript, the last 100 session-history entries load behind it,
+  and the participant toggle lists the current session roster. Ad-hoc conferences still show the
+  invitation dialog and now also show the initial line in the conference transcript. Persisted
+  direct-IM history is read oldest-first so it appears before live messages.
+- Chat sender labels are colour-coded by source: residents, scripted objects, viewer/library
+  system text, Lindens, and Second Life server messages. Message bodies keep the normal text
+  colour, and the line text still names the message kind so the colour is supplementary.
+- The full GUI smoke passed on 2026-12-04 after the automation was changed to set the composer
+  text through its ValuePattern and to focus the transcript before the keyboard menu check. The
+  focused `-OnlyGroupChat` check opened the Bad Coders tab from a session invitation, showed the
+  invitation line, and listed 3 participants. The live `group-chat` probe returned 6 history rows
+  containing its new message and reported 3 participants. The smoke avatar's scripted fox tail was
+  not attached on this login, so the tail-row check reports `GUI_OUTFIT_ATTACHMENT_SKIPPED`; the
+  live `outfit-links` probe still verified the self-attachment and AttachItemID correlation. All
+  other inventory, map, group, About Land, chat, and cache checks passed.
 
 ## Recently completed UI verification (2026-12-03)
 
@@ -99,6 +125,10 @@ No open UI work items.
 - [ ] Live-verify About Land Save changes on a smoke-account-owned parcel. The owned-places query
       returns one empty place row for these accounts, so the option controls are verified live but
       the end-to-end save is covered only by the existing ParcelPropertiesUpdate tests.
+- [ ] Re-check the reported DarkWood land-for-sale listing and Lusk general event when the grid
+      returns them. On 2026-12-04 the live `map-layers` probe returned 16 land-for-sale rows and 8
+      general events, with zero rows inside DarkWood (grid 996,1003) or Lusk (998,1002). The viewer
+      is showing every row the map service provides; the missing rows are absent upstream.
 
 ## Known capability gaps
 
@@ -122,10 +152,14 @@ No open UI work items.
 - [ ] Run the focused `-OnlyStaleLandmark` GUI check on each release. It selected the Derpyland
       Square landmark whose region no longer exists, received the grid's `no_host` failure, and
       announced that the destination may be unavailable or may no longer exist on 2026-12-03.
-- [ ] Run the live `map-layers` feature on each release. On 2026-12-03 it returned 34 telehubs,
-      16 land-for-sale rows, 7 general events, and 7 moderate events; the adult land and adult
-      event layer requests timed out. The viewer keeps those filters available and shows adult
-      icons when the grid answers.
+- [ ] Run the live `map-layers` feature on each release. On 2026-12-04 it returned 34 telehubs,
+      16 land-for-sale rows, 8 general events, and 7 moderate events, with no rows inside the
+      DarkWood or Lusk region bounds; the adult land and adult event layer requests timed out. The
+      viewer keeps those filters available and shows adult icons when the grid answers.
+- [ ] Run the live `group-chat` feature and the focused `-OnlyGroupChat` GUI check on each release.
+      On 2026-12-04 the invitation used the group id as its session id, the 6 returned history rows
+      contained the new message, 3 participants were reported, and the GUI opened the Bad Coders
+      tab with the invitation's first line.
 - [ ] Run the live `outfit-links` and `inventory-attach` features on each release. On 2026-12-03
       the Current Outfit folder had 27 links and the simulator reported 4-5 self attachments with
       none of their object ids in the folder; correlating AttachItemID resolved the attached
@@ -141,8 +175,9 @@ No open UI work items.
       `-OnlyScriptDialog`, and `-OnlyAboutLand` GUI checks on each release. On 2026-12-04 the map
       filled a maximized window, matched labels to 110 visible regions at zoom 3, reached zoom 8
       with the 1,024-region load cap, hidden region names/resident dots, 4 fallback infohub, 16
-      land-for-sale, and 8 event markers, working layer filters, and a red click target; Group
-      Info showed all members, role/ability checkboxes, and a founder profile link; notices
+      land-for-sale, and 8 event markers, working layer filters, and a red click target; the Ahern
+      search then centred grid 997,1002 and showed the four infohubs around the shared corner;
+      Group Info showed all members, role/ability checkboxes, and a founder profile link; notices
       auto-loaded and did not open an offer until Receive attachment was chosen; script and offer
       text was selectable rather than editable; About Land exposed the owner link, permission-gated
       media/sound/options sections, and all nine tabs.

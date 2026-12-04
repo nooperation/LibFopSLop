@@ -20,6 +20,12 @@
           <SolidColorBrush x:Key="ViewerChatBackground" Color="#FFFFFF" />
           <SolidColorBrush x:Key="ViewerChatMineBackground" Color="#E8F1FD" />
           <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#FFF7E0" />
+          <SolidColorBrush x:Key="ViewerChatSenderPerson" Color="#0B5CAD" />
+          <SolidColorBrush x:Key="ViewerChatSenderObject" Color="#8A4B00" />
+          <SolidColorBrush x:Key="ViewerChatSenderSystem" Color="#4B5563" />
+          <SolidColorBrush x:Key="ViewerChatSenderLinden" Color="#146C43" />
+          <SolidColorBrush x:Key="ViewerChatSenderServer" Color="#A04300" />
+          <SolidColorBrush x:Key="ViewerChatSenderError" Color="#A4262C" />
           <SolidColorBrush x:Key="ViewerUnreadBackground" Color="#DCE9FB" />
           <SolidColorBrush x:Key="ViewerSelectionBackground" Color="#CBE1FA" />
           <SolidColorBrush x:Key="ViewerFocusBorder" Color="#0F6CBD" />
@@ -40,6 +46,12 @@
           <SolidColorBrush x:Key="ViewerChatBackground" Color="#1E2128" />
           <SolidColorBrush x:Key="ViewerChatMineBackground" Color="#24344A" />
           <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#2B2A20" />
+          <SolidColorBrush x:Key="ViewerChatSenderPerson" Color="#7DB8FF" />
+          <SolidColorBrush x:Key="ViewerChatSenderObject" Color="#FFC46B" />
+          <SolidColorBrush x:Key="ViewerChatSenderSystem" Color="#AAB1BE" />
+          <SolidColorBrush x:Key="ViewerChatSenderLinden" Color="#7DDCA4" />
+          <SolidColorBrush x:Key="ViewerChatSenderServer" Color="#FFB07A" />
+          <SolidColorBrush x:Key="ViewerChatSenderError" Color="#FF8A80" />
           <SolidColorBrush x:Key="ViewerUnreadBackground" Color="#2C3E57" />
           <SolidColorBrush x:Key="ViewerSelectionBackground" Color="#34506F" />
           <SolidColorBrush x:Key="ViewerFocusBorder" Color="#6EA8FE" />

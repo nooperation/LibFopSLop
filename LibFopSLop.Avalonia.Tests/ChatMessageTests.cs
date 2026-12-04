@@ -116,6 +116,24 @@ public sealed class ChatMessageTests
     }
 
     [Fact]
+    public void ServerMessagesKeepTheirSenderAndUseTheServerColourKind()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now,
+            Guid.Empty,
+            "Second Life",
+            "The grid will restart shortly.",
+            ChatMessageKind.Server,
+            false,
+            PlainSettings);
+
+        Assert.Equal("Second Life: The grid will restart shortly.", message.DisplayText);
+        Assert.Equal("Second Life server message: The grid will restart shortly.", message.AccessibleText);
+        Assert.Equal(ChatSenderKind.System, message.SenderKind);
+        Assert.False(message.IsSenderInteractive);
+    }
+
+    [Fact]
     public void ObjectCannotSpoofAResidentName()
     {
         var ownerId = Guid.NewGuid();

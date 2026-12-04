@@ -1010,7 +1010,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (IsWearToggleTarget(node) == true)
+            {
+                await ToggleObjectWornAsync(node).ConfigureAwait(true);
+                return;
+            }
+
             await OpenItemAsync(node).ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// Objects and links to objects in My Inventory toggle between worn and removed on
+        /// double-click. Folders, library items, and other kinds keep their open behaviour.
+        /// </summary>
+        public static bool IsWearToggleTarget(InventoryTreeNodeViewModel? node)
+        {
+            return node is { IsObject: true, IsFolderLink: false, Source: InventorySource.Personal };
         }
 
         public async Task OpenItemAsync(InventoryTreeNodeViewModel node)
@@ -1328,6 +1343,72 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ReportError(exception);
             }
+        }
+
+        /// <summary>
+        /// Double-clicking a personal object or object link takes it off when it is worn and adds
+        /// it to the outfit when it is not. Other item kinds keep their open/preview behavior.
+        /// </summary>
+        public async Task ToggleObjectWornAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is not { } client || node.IsObject == false || node.IsFolderLink == true
+                || node.Source != InventorySource.Personal)
+            {
+                return;
+            }
+
+            try
+            {
+                if (node.IsWorn == true)
+                {
+                    if (await TakeOffItemAsync(client, node.TargetId, node.Name).ConfigureAwait(true) == false)
+                    {
+                        Status = $"{node.Name} is marked worn, but no attachment was found to remove.";
+                        _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                    }
+
+                    return;
+                }
+
+                var result = await client.Appearance
+                    .AddItemAsync(node.TargetId, replace: false, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                Status = $"Wearing {node.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task<bool> TakeOffItemAsync(SecondLifeClient client, Guid itemId, string name)
+        {
+            var entry = CurrentOutfit.FirstOrDefault(candidate => candidate.ItemId == itemId);
+            if (entry is not null)
+            {
+                await TakeOffOutfitEntryAsync(client, entry).ConfigureAwait(true);
+                Status = $"Took off {name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                return true;
+            }
+
+            var observed = client.Objects.GetObserved()
+                .FirstOrDefault(candidate => candidate.AttachmentItemId == itemId && candidate.AttachmentState is > 0);
+            if (observed is null)
+            {
+                return false;
+            }
+
+            await client.Objects
+                .DetachAttachmentsAsync([observed.Id], _owner.SessionToken)
+                .ConfigureAwait(true);
+            await WaitForAttachmentRemovalAsync(client, observed.Id, _owner.SessionToken).ConfigureAwait(true);
+            await RefreshOutfitAsync().ConfigureAwait(true);
+            Status = $"Took off {name}.";
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            return true;
         }
 
         /// <summary>The worn items occupying each attachment point, for the attach chooser.</summary>
@@ -2908,27 +2989,32 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                if (entry.AttachmentObjectId != Guid.Empty)
-                {
-                    await client.Objects
-                        .DetachAttachmentsAsync([entry.AttachmentObjectId], _owner.SessionToken)
-                        .ConfigureAwait(true);
-                    await WaitForAttachmentRemovalAsync(client, entry.AttachmentObjectId, _owner.SessionToken).ConfigureAwait(true);
-                    await RefreshOutfitAsync().ConfigureAwait(true);
-                    Status = $"Detached {entry.Name}.";
-                    _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
-                    return;
-                }
-
-                var result = await client.Appearance.RemoveItemAsync(entry.LinkId, _owner.SessionToken).ConfigureAwait(true);
-                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
-                Status = $"Took off {entry.Name}.";
+                await TakeOffOutfitEntryAsync(client, entry).ConfigureAwait(true);
+                Status = entry.AttachmentObjectId != Guid.Empty
+                    ? $"Detached {entry.Name}."
+                    : $"Took off {entry.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
                 ReportError(exception);
             }
+        }
+
+        private async Task TakeOffOutfitEntryAsync(SecondLifeClient client, OutfitEntryViewModel entry)
+        {
+            if (entry.AttachmentObjectId != Guid.Empty)
+            {
+                await client.Objects
+                    .DetachAttachmentsAsync([entry.AttachmentObjectId], _owner.SessionToken)
+                    .ConfigureAwait(true);
+                await WaitForAttachmentRemovalAsync(client, entry.AttachmentObjectId, _owner.SessionToken).ConfigureAwait(true);
+                await RefreshOutfitAsync().ConfigureAwait(true);
+                return;
+            }
+
+            var result = await client.Appearance.RemoveItemAsync(entry.LinkId, _owner.SessionToken).ConfigureAwait(true);
+            await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
         }
 
         private async Task ReplaceOutfitAsync()

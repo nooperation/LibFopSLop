@@ -78,11 +78,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleConferenceStarted(started);
                     break;
                 case ConferenceInvitationAcceptedEvent accepted:
-                    GetOrCreateConferenceConversation(accepted.SessionId, null, select: false);
+                    var acceptedConversation = FindConversationForSession(accepted.SessionId)
+                        ?? GetOrCreateConferenceConversation(accepted.SessionId, null, select: false);
                     AddSystemMessage("You joined a conference.", ChatMessageKind.System);
+                    _ = RefreshChatParticipantsAsync(accepted.SessionId, acceptedConversation);
                     break;
                 case ConferenceInvitationEvent invitation:
                     HandleConferenceInvitation(invitation);
+                    break;
+                case ConferenceHistoryReceivedEvent history:
+                    HandleChatHistory(history);
+                    break;
+                case ChatSessionParticipantsChangedEvent participants:
+                    HandleChatParticipantsChanged(participants);
                     break;
                 case ChatSessionForceClosedEvent closed:
                     HandleConferenceClosed(closed);
@@ -365,9 +373,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var kind = dialog switch
             {
                 InstantDialog.DoNotDisturb or InstantDialog.MessageBox => ChatMessageKind.Notice,
-                _ => ChatMessageKind.System,
+                _ => ChatMessageKind.Server,
             };
-            AddSystemMessage(text, kind);
+            var senderName = string.IsNullOrWhiteSpace(sender) ? "Second Life" : sender.Trim();
+            AddSystemMessage(text, kind, senderName);
             if (_settings.AnnounceSystemMessages == true)
             {
                 Announcer.Announce(text, AnnouncementPriority.Polite);
@@ -430,16 +439,28 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleConferenceStarted(ChatSessionStartedEvent started)
         {
-            var conversation = GetOrCreateConferenceConversation(started.SessionId, null, select: false);
-            AddMessageTo(conversation, "System", Guid.Empty, "The conference session started.", ChatMessageKind.System, markUnread: false, isOwn: false);
+            var conversation = FindConversationForSession(started.SessionId)
+                ?? GetOrCreateConferenceConversation(started.SessionId, null, select: false);
+            if (conversation.Kind == ConversationKind.Conference)
+            {
+                AddMessageTo(conversation, "System", Guid.Empty, "The conference session started.", ChatMessageKind.System, markUnread: false, isOwn: false);
+            }
+            else
+            {
+                _groupChatSessionIds[started.SessionId] = conversation.TargetId;
+            }
+
+            _ = RefreshChatParticipantsAsync(started.SessionId, conversation);
         }
 
         private void HandleConferenceClosed(ChatSessionForceClosedEvent closed)
         {
-            var conversation = Conversations.FirstOrDefault(candidate =>
-                candidate.Kind == ConversationKind.Conference && candidate.TargetId == closed.SessionId);
+            var conversation = FindConversationForSession(closed.SessionId)
+                ?? Conversations.FirstOrDefault(candidate => candidate.TargetId == closed.SessionId
+                    && candidate.Kind is ConversationKind.Conference or ConversationKind.Group);
             if (conversation is not null)
             {
+                conversation.SetParticipants([]);
                 AddMessageTo(conversation, "System", Guid.Empty, $"The conference ended: {closed.Reason}", ChatMessageKind.System, markUnread: false, isOwn: false);
             }
 

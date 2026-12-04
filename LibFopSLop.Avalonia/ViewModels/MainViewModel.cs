@@ -1154,12 +1154,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce(message, AnnouncementPriority.Assertive);
         }
 
-        private void AddSystemMessage(string text, ChatMessageKind kind)
+        private void AddSystemMessage(string text, ChatMessageKind kind, string senderName = "System")
         {
             var message = ChatMessage.Create(
                 DateTimeOffset.Now,
                 Guid.Empty,
-                "System",
+                senderName,
                 text,
                 kind,
                 isOwn: false,

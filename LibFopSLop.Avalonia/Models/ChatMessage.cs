@@ -14,6 +14,7 @@ namespace LibFopSLop.Avalonia.Models
         Group,
         Conference,
         System,
+        Server,
         Notice,
         Error,
     }
@@ -115,6 +116,7 @@ namespace LibFopSLop.Avalonia.Models
         private static readonly IBrush GroupAccent = new ImmutableSolidColorBrush(Color.Parse("#B64E86"));
         private static readonly IBrush ConferenceAccent = new ImmutableSolidColorBrush(Color.Parse("#2B8F98"));
         private static readonly IBrush SystemAccent = new ImmutableSolidColorBrush(Color.Parse("#6B7280"));
+        private static readonly IBrush ServerAccent = new ImmutableSolidColorBrush(Color.Parse("#B45309"));
         private static readonly IBrush NoticeAccent = new ImmutableSolidColorBrush(Color.Parse("#A07800"));
         private static readonly IBrush ErrorAccent = new ImmutableSolidColorBrush(Color.Parse("#B83A2E"));
         private static readonly IBrush OwnBackground = new ImmutableSolidColorBrush(Color.Parse("#140F6CBD"));
@@ -130,6 +132,7 @@ namespace LibFopSLop.Avalonia.Models
             ChatMessageKind.Group => GroupAccent,
             ChatMessageKind.Conference => ConferenceAccent,
             ChatMessageKind.System => SystemAccent,
+            ChatMessageKind.Server => ServerAccent,
             ChatMessageKind.Notice => NoticeAccent,
             ChatMessageKind.Error => ErrorAccent,
             _ => NearbyAccent,
@@ -145,7 +148,7 @@ namespace LibFopSLop.Avalonia.Models
                     return ErrorBackground;
                 }
 
-                if (Kind is ChatMessageKind.System or ChatMessageKind.Notice)
+                if (Kind is ChatMessageKind.System or ChatMessageKind.Server or ChatMessageKind.Notice)
                 {
                     return SystemBackground;
                 }
@@ -168,7 +171,7 @@ namespace LibFopSLop.Avalonia.Models
         {
             var cleanText = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd();
             if (senderKind == ChatSenderKind.Agent
-                && kind is ChatMessageKind.System or ChatMessageKind.Notice or ChatMessageKind.Error
+                && kind is ChatMessageKind.System or ChatMessageKind.Notice or ChatMessageKind.Error or ChatMessageKind.Server
                 && senderId == Guid.Empty)
             {
                 senderKind = ChatSenderKind.System;
@@ -181,6 +184,7 @@ namespace LibFopSLop.Avalonia.Models
             var senderLabel = kind switch
             {
                 ChatMessageKind.System => "System",
+                ChatMessageKind.Server => displaySender,
                 ChatMessageKind.Error when senderKind == ChatSenderKind.Object => displaySender,
                 ChatMessageKind.Error => "Error",
                 ChatMessageKind.Notice when senderKind == ChatSenderKind.System => "Notice",
@@ -269,6 +273,7 @@ namespace LibFopSLop.Avalonia.Models
             return kind switch
             {
                 ChatMessageKind.System => "system message: ",
+                ChatMessageKind.Server => $"{senderLabel} server message: ",
                 ChatMessageKind.Error => "error: ",
                 ChatMessageKind.Notice => senderKind == ChatSenderKind.System
                     ? "notice: "

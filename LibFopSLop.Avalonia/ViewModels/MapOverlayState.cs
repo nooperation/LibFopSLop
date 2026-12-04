@@ -23,12 +23,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         // The live telehub layer is allowed to omit the four Ahern welcome-area infohubs. They are
         // part of the standard first-generation infohub cluster and are kept visible as a fallback.
-        private static readonly (int X, int Y, string Name)[] s_knownInfohubs =
+        // The four regions share one corner; each icon sits just inside that corner: Ahern's
+        // south-west (bottom-left), Morris's north-west (top-left), Dore's south-east (bottom-right)
+        // and Bonifacio's north-east (top-right).
+        private static readonly (double X, double Y, string Name)[] s_knownInfohubs =
         [
-            (997, 1002, "Ahern"),
-            (996, 1002, "Dore"),
-            (996, 1001, "Bonifacio"),
-            (997, 1001, "Morris"),
+            (997.08, 1002.08, "Ahern"),
+            (997.08, 1001.92, "Morris"),
+            (996.92, 1002.08, "Dore"),
+            (996.92, 1001.92, "Bonifacio"),
         ];
 
         private static readonly TimeSpan FailedLayerRetry = TimeSpan.FromSeconds(30);
@@ -198,22 +201,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             var markers = new List<MapMarker>();
             if (ShowInfohubs == true)
             {
-                if (_items.TryGetValue(MapItemType.Telehub, out var telehubs) == true)
-                {
-                    // Extra2 is nonzero for an infohub and zero for an old telehub.
-                    markers.AddRange(telehubs
+                var serverInfohubs = _items.TryGetValue(MapItemType.Telehub, out var telehubs) == true
+                    ? telehubs
                         .Where(item => item.Extra2 != 0)
-                        .Select(item => ToMarker(item, MapMarkerKind.Infohub)));
+                        .Select(item => ToMarker(item, MapMarkerKind.Infohub))
+                        .ToArray()
+                    : [];
+
+                // The four Ahern welcome areas share one corner. The grid's generic telehub rows
+                // are centred in the region, so keep the four icons at their actual shared corner
+                // and drop any grid-reported duplicate near those spots.
+                foreach (var serverInfohub in serverInfohubs)
+                {
+                    if (s_knownInfohubs.Any(known => Math.Abs(serverInfohub.RegionX - known.X) < 0.75
+                        && Math.Abs(serverInfohub.RegionY - known.Y) < 0.75) == false)
+                    {
+                        markers.Add(serverInfohub);
+                    }
                 }
 
                 foreach (var (x, y, name) in s_knownInfohubs)
                 {
-                    if (markers.Any(marker => marker.Kind == MapMarkerKind.Infohub
-                        && Math.Abs(marker.RegionX - (x + 0.5)) < 0.75
-                        && Math.Abs(marker.RegionY - (y + 0.5)) < 0.75) == false)
-                    {
-                        markers.Add(new MapMarker(x + 0.5, y + 0.5, $"Infohub — {name}", MapMarkerKind.Infohub));
-                    }
+                    markers.Add(new MapMarker(x, y, $"Infohub — {name}", MapMarkerKind.Infohub));
                 }
             }
 

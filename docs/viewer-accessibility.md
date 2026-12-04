@@ -92,6 +92,17 @@ available in the transcripts.
   copies the selection. Ctrl+Shift+C copies the whole conversation.
 - Each line still names its speaker and message kind, and timestamps appear when enabled. Scripted
   objects are marked `(object)` so they cannot be mistaken for residents.
+- Sender labels are colour-coded by source: residents, scripted objects, viewer/library system
+  text, Lindens, and Second Life server messages. The message body keeps the normal text colour,
+  and the line text still states the kind, so the colour is supplementary rather than required.
+- Direct conversations load the newest persisted history page (at most 100 rows) before live
+  messages, oldest first. Group-chat invitations open the group's conversation directly when group
+  chat is enabled; the invitation's first line and the last 100 session-history rows are shown.
+  Ad-hoc conferences keep their invitation dialog and also place the opening line in the
+  conference transcript.
+- A **Show chat participants** toggle appears for group and conference conversations. It opens a
+  list of the current session participants, marking moderators and text-muted participants. The
+  toggle's accessible name is "Show chat participants".
 - Click a sender name, or use the transcript context menu (Shift+F10), to open that resident's
   profile or reach View profile, Send IM, Add friend, Teleport to, Offer teleport, Request teleport,
   Report abuse, Block, and Copy name/URL/mention URI. The context menu also has a **People in this
@@ -124,8 +135,11 @@ friends', and landmark markers remain, and the status help text explains the lim
 row toggles infohub, land-for-sale, and general/moderate/adult event icons; the icons use distinct
 shapes and glyphs. Land-for-sale listings also shade an area matching the listing's square metres.
 The telehub layer is split into infohubs (Extra2 nonzero) and old telehubs, and the four Ahern
-welcome-area infohubs are shown when the live layer omits them. A layer that fails or times out is
-retried separately, so one slow layer does not hide the others for ten minutes. A single click on
+welcome-area infohubs are shown when the live layer omits them. Those four markers sit at the
+shared Ahern/Morris/Dore/Bonifacio corner rather than at region centres: Ahern's at its south-west
+corner, Morris's at its north-west corner, Dore's at its south-east corner, and Bonifacio's at its
+north-east corner. A layer that fails or times out is retried separately, so one slow layer does not
+hide the others for ten minutes. A single click on
 the map places a red target circle and fills the destination X/Y fields; double-click also
 teleports. Region metadata is reused for ten minutes and resident dots for sixty seconds, so
 panning and zooming keep known labels and dots while only missing regions refresh. Selecting a
@@ -137,8 +151,10 @@ zoom levels a single load is capped to the central 1,024 regions, and anonymous 
 requested in batches of 64 for the nearest 256 visible regions only at zoom 3 or closer; the status
 text says when a cap is active. The anonymous dots include regions this account has never entered.
 The Nearby mini map shares the world-map layer settings and markers, shows the current region name,
-and merges anonymous resident dots for the current region with the named nearby avatars. The map
-picture itself is not required to use any map action.
+and merges anonymous resident dots for the current region and the surrounding 3×3 regions with the
+named nearby avatars. Panning the local map shows population in those remote regions, while the
+named nearby rows remain the accessible source for the avatars around you. The map picture itself
+is not required to use any map action.
 
 ## Profiles, groups, and picks
 
@@ -186,15 +202,16 @@ weekly contribution. My group settings is a compact bordered section rather than
 owner name and the **Founded by** name are inline profile links, not buttons. Membership text never
 shows raw power numbers.
 Members begin loading automatically. **Members & Roles** shows every member in one condensed,
-full-width list with no page limit, plus a name/title/status filter, Invite member…, Eject, Ban,
-Export members…, Reload roster, and Reload roles actions when your powers allow them. Member status
-and date text wraps instead of sitting under the scrollbar. Selecting a member fills two side-by-side
-panels: **Assigned roles (N)** checkboxes assign or remove that member's roles immediately, and
-**Allowed abilities (N)** lists the same roles' abilities as checked, read-only, human-readable
-names. Everyone and owner roles are fixed. Abilities come from roles rather than per-member
-overrides, so change the role checkboxes to adjust them. Invite accepts a resident name or UUID.
-Eject and Ban ask for confirmation. Export writes the loaded member list to CSV. Right-click a
-member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend, Offer
+full-width, three-column table with a **Name**, **Title**, and **Last login / status** heading and
+the same columns on every row. It has no page limit and adds a name/title/status filter, Invite
+member…, Eject, Ban, Export members…, Reload roster, and Reload roles actions when your powers allow
+them. Member status and date text wraps instead of sitting under the scrollbar. Selecting a member
+fills two side-by-side panels: **Assigned roles (N)** checkboxes assign or remove that member's roles
+immediately, and **Allowed abilities (N)** lists the same roles' abilities as checked, read-only,
+human-readable names. Everyone and owner roles are fixed. Abilities come from roles rather than
+per-member overrides, so change the role checkboxes to adjust them. Invite accepts a resident name
+or UUID. Eject and Ban ask for confirmation. Export writes the loaded member list to CSV. Right-click
+a member, or press Shift+F10, for the resident menu: View profile, Send IM, Add friend, Offer
 teleport, Pay, group moderation, and Copy name/UUID. **Notices** loads the history automatically
 when the tab opens, loads a selected notice's full text, and sends new notices after confirmation. A
 notice attachment never opens or accepts itself: Show attachment reveals the item name and type, and
@@ -249,11 +266,12 @@ headers, direct-message titles, and your own name.
 ## Inventory and Current Outfit
 
 The inventory browser (Ctrl+I) is one tree containing both folders and items, like the official
-viewer. Folder rows report the number of subfolders and the total number of items in the folder and
-all loaded descendants, so the My Inventory and Library roots show real totals. Folders load their
-items when expanded; folders with more than 200 rows add a "Load more
-items" row. Each row's accessible name includes its kind, whether it is worn, and any permission
-restriction such as `(No Copy)`, `(No Transfer)`, or `(No Modify)`. The filter field searches the
+viewer. At the root, system folders are listed first in alphabetical order, followed by all other
+root folders in alphabetical order. Folder rows report the number of subfolders and the total
+number of items in the folder and all loaded descendants, so the My Inventory and Library roots
+show real totals. Folders load their items when expanded; folders with more than 200 rows add a
+"Load more items" row. Each row's accessible name includes its kind, whether it is worn, and any
+permission restriction such as `(No Copy)`, `(No Transfer)`, or `(No Modify)`. The filter field searches the
 folders and items that have already loaded; expand a folder to load more. System folders carry
 distinct glyphs and colours for their type (Objects, Clothing, Body Parts, Animations, Gestures,
 Notecards, Scripts, Sounds, Textures, Landmarks, Calling Cards, Favorites, Current Outfit, My
@@ -290,9 +308,12 @@ read once for migration.
 
 Double-clicking an item opens the window for its kind: the shared image viewer for textures, a
 player with in-world and local preview for sounds, a gesture editor, play/stop for animations, the
-map with a landmark marker for landmarks, and Properties for other items. A gesture sound step has
-Preview sound and Stop preview buttons; the preview downloads the sound asset, using the ViewerAsset
-capability or the public sound CDN, and plays it only on this computer. Nothing is triggered in world.
+map with a landmark marker for landmarks, and Properties for other items. Objects and object links
+in My Inventory are the exception: double-clicking a worn object takes it off, and double-clicking
+an unworn object wears it. Library objects and non-object items keep the open behaviour. A gesture
+sound step has Preview sound and Stop preview buttons; the preview downloads the sound asset, using
+the ViewerAsset capability or the public sound CDN, and plays it only on this computer. Nothing is
+triggered in world.
 Library wearables can be worn, attached, or rezzed
 through the same actions; the viewer copies them into My Inventory first and says so in the status
 text.

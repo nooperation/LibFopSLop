@@ -44,6 +44,29 @@ namespace LibFopSLop.LiveTests.Features
                             item.Extra2,
                             item.Name,
                         }),
+                        reportedMissing = items
+                            .Where(item => item.Name.Contains("DarkWood", StringComparison.OrdinalIgnoreCase)
+                                || item.Name.Contains("Lusk", StringComparison.OrdinalIgnoreCase))
+                            .Select(item => new
+                            {
+                                item.X,
+                                item.Y,
+                                item.Name,
+                            })
+                            .ToArray(),
+                        // The world map places DarkWood at grid 996,1003 and Lusk at 998,1002.
+                        // Report any row whose global position falls inside those regions, even
+                        // when the parcel or event name does not mention the region.
+                        darkWoodItems = items
+                            .Where(item => item.X >= 254976 && item.X < 255232
+                                && item.Y >= 256768 && item.Y < 257024)
+                            .Select(item => new { item.X, item.Y, item.Name })
+                            .ToArray(),
+                        luskItems = items
+                            .Where(item => item.X >= 255488 && item.X < 255744
+                                && item.Y >= 256512 && item.Y < 256768)
+                            .Select(item => new { item.X, item.Y, item.Name })
+                            .ToArray(),
                     }));
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException || token.IsCancellationRequested == false)

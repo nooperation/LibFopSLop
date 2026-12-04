@@ -1,6 +1,7 @@
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -11,6 +12,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _typingSent;
         private ConversationViewModel? _typingConversation;
         private readonly Dictionary<Guid, string> _conferenceTitles = new();
+        private readonly Dictionary<Guid, Guid> _groupChatSessionIds = [];
 
         private async Task SendCurrentAsync()
         {
@@ -157,6 +159,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     SelectedConversation = existing;
                 }
 
+                _ = LoadDirectHistoryAsync(existing, _sessionLifetime.Token);
                 return existing;
             }
 
@@ -165,15 +168,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                 senderId,
                 string.IsNullOrWhiteSpace(senderName) ? "Unknown resident" : senderName);
             AddConversation(conversation, select);
+            _ = LoadDirectHistoryAsync(conversation, _sessionLifetime.Token);
             return conversation;
         }
 
-        private ConversationViewModel GetOrCreateGroupConversation(Guid groupId, bool select)
+        private ConversationViewModel GetOrCreateGroupConversation(Guid groupId, bool select, string? groupName = null)
         {
+            var knownName = string.IsNullOrWhiteSpace(groupName) ? null : groupName.Trim();
             var existing = Conversations.FirstOrDefault(conversation =>
                 conversation.Kind == ConversationKind.Group && conversation.TargetId == groupId);
             if (existing is not null)
             {
+                if (existing.Title == "Group" && knownName is not null)
+                {
+                    existing.Title = knownName;
+                }
+
                 if (select == true)
                 {
                     SelectedConversation = existing;
@@ -182,7 +192,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return existing;
             }
 
-            var title = _session.Client?.Names.FindCachedGroupName(groupId)?.Name ?? "Group";
+            var title = knownName
+                ?? _session.Client?.Names.FindCachedGroupName(groupId)?.Name
+                ?? "Group";
             var conversation = new ConversationViewModel(ConversationKind.Group, groupId, title);
             AddConversation(conversation, select);
             if (title == "Group")
@@ -218,6 +230,181 @@ namespace LibFopSLop.Avalonia.ViewModels
                 string.IsNullOrWhiteSpace(title) ? "Conference" : title);
             AddConversation(conversation, select);
             return conversation;
+        }
+
+        /// <summary>
+        /// Loads the most recent persisted IM page when a direct conversation first appears. The
+        /// capability is optional; failure simply leaves the live transcript in place.
+        /// </summary>
+        private async Task LoadDirectHistoryAsync(ConversationViewModel conversation, CancellationToken token)
+        {
+            if (conversation.Kind != ConversationKind.Direct || conversation.TryBeginHistoryLoad() == false)
+            {
+                return;
+            }
+
+            var client = _session.Client;
+            if (client is null)
+            {
+                conversation.MarkHistoryLoaded();
+                return;
+            }
+
+            try
+            {
+                var page = await client.Chat
+                    .GetPersistentHistoryAsync(conversation.TargetId, null, token)
+                    .ConfigureAwait(true);
+                var messages = page.Messages
+                    // The persistent-chat page is newest first; the transcript reads oldest first.
+                    .Reverse()
+                    .Select(entry => CreatePersistentHistoryMessage(conversation, entry))
+                    .ToArray();
+                conversation.PrependHistory(messages);
+            }
+            catch (Exception)
+            {
+                conversation.MarkHistoryLoaded();
+            }
+        }
+
+        private ChatMessage CreatePersistentHistoryMessage(ConversationViewModel conversation, PersistentChatMessage entry)
+        {
+            var timestamp = DateTimeOffset.TryParse(
+                entry.CreatedAt,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal,
+                out var parsed)
+                ? parsed
+                : DateTimeOffset.Now;
+            var isOwn = entry.FromId == _selfId;
+            var name = isOwn ? SelfName : DisplayNameFor(entry.FromId, entry.FromName);
+            return ChatMessage.Create(
+                timestamp,
+                entry.FromId,
+                name,
+                entry.Text,
+                ChatMessageKind.Direct,
+                isOwn,
+                _settings,
+                conversation.Title);
+        }
+
+        private ConversationViewModel? FindConversationForSession(Guid sessionId)
+        {
+            if (sessionId == Guid.Empty)
+            {
+                return null;
+            }
+
+            var byConference = Conversations.FirstOrDefault(conversation =>
+                conversation.Kind == ConversationKind.Conference && conversation.TargetId == sessionId);
+            if (byConference is not null)
+            {
+                return byConference;
+            }
+
+            var client = _session.Client;
+            var mappedGroup = _groupChatSessionIds.TryGetValue(sessionId, out var knownGroup)
+                ? knownGroup
+                : Guid.Empty;
+            return Conversations.FirstOrDefault(conversation =>
+                conversation.Kind == ConversationKind.Group
+                && (conversation.TargetId == sessionId
+                    || conversation.TargetId == mappedGroup
+                    || client?.Groups.GetChatSessionId(conversation.TargetId) == sessionId));
+        }
+
+        private void HandleChatHistory(ConferenceHistoryReceivedEvent history)
+        {
+            var conversation = FindConversationForSession(history.SessionId);
+            if (conversation is null || conversation.TryBeginHistoryLoad() == false)
+            {
+                return;
+            }
+
+            var kind = conversation.Kind == ConversationKind.Group
+                ? ChatMessageKind.Group
+                : ChatMessageKind.Conference;
+            var messages = history.Entries
+                .TakeLast(100)
+                .Select(entry =>
+                {
+                    var timestamp = entry.Time > 0
+                        ? DateTimeOffset.FromUnixTimeSeconds(entry.Time)
+                        : DateTimeOffset.Now;
+                    var isOwn = entry.FromId == _selfId;
+                    var name = isOwn ? SelfName : DisplayNameFor(entry.FromId, entry.From);
+                    return ChatMessage.Create(
+                        timestamp,
+                        entry.FromId,
+                        name,
+                        entry.Text,
+                        kind,
+                        isOwn,
+                        _settings,
+                        conversation.Title);
+                })
+                .ToArray();
+            conversation.PrependHistory(messages);
+        }
+
+        private void HandleChatParticipantsChanged(ChatSessionParticipantsChangedEvent changed)
+        {
+            var conversation = FindConversationForSession(changed.SessionId);
+            if (conversation is not null)
+            {
+                _ = RefreshChatParticipantsAsync(changed.SessionId, conversation);
+            }
+        }
+
+        private async Task RefreshChatParticipantsAsync(Guid sessionId, ConversationViewModel conversation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var rows = client.Chat.GetSessionParticipants(sessionId);
+            IReadOnlyDictionary<Guid, string> resolved = new Dictionary<Guid, string>();
+            var ids = rows.Select(row => row.AgentId).Where(id => id != Guid.Empty).Distinct().ToArray();
+            if (ids.Length > 0)
+            {
+                try
+                {
+                    resolved = await ResolveResidentNamesAsync(ids, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                catch (Exception)
+                {
+                    // Participant IDs remain usable when the name service is unavailable.
+                }
+            }
+
+            var participants = rows
+                .Select(row => new ChatParticipantViewModel(
+                    row.AgentId,
+                    ParticipantName(row.AgentId, resolved),
+                    row.IsModerator == true,
+                    row.MutedText == true))
+                .OrderBy(participant => participant.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+            conversation.SetParticipants(participants);
+        }
+
+        private string ParticipantName(Guid agentId, IReadOnlyDictionary<Guid, string> resolved)
+        {
+            if (agentId == _selfId && SelfName.Length > 0)
+            {
+                return SelfName;
+            }
+
+            if (resolved.TryGetValue(agentId, out var name) && string.IsNullOrWhiteSpace(name) == false)
+            {
+                return name;
+            }
+
+            return DisplayNameFor(agentId, agentId == Guid.Empty ? "Unknown participant" : agentId.ToString("D"));
         }
 
         private void AddConversation(ConversationViewModel conversation, bool select)
@@ -267,12 +454,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : chat.Source == ChatSource.Object ? ChatSenderKind.Object : ChatSenderKind.Agent;
             var ownerId = chat.Source == ChatSource.Object ? chat.OwnerId : Guid.Empty;
             var kind = isSystem
-                ? ChatMessageKind.System
+                ? ChatMessageKind.Server
                 : chat.Kind switch
                 {
                     NearbyChatKind.Whisper => ChatMessageKind.Whisper,
                     NearbyChatKind.Shout => ChatMessageKind.Shout,
-                    NearbyChatKind.Debug or NearbyChatKind.Region => ChatMessageKind.System,
+                    NearbyChatKind.Debug or NearbyChatKind.Region => ChatMessageKind.Server,
                     _ => ChatMessageKind.Nearby,
                 };
             var sender = isSystem
@@ -400,7 +587,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var senderName = DisplayNameFor(message.SenderId, message.SenderName);
-            var conversation = GetOrCreateGroupConversation(message.GroupId, select: false);
+            var conversation = GetOrCreateGroupConversation(
+                message.GroupId,
+                select: false,
+                groupName: _groupMap.GetValueOrDefault(message.GroupId)?.Name);
+            if (conversation.ContainsRecentMessage(message.SenderId, message.Text, TimeSpan.FromSeconds(15)))
+            {
+                return;
+            }
+
             AddMessageTo(
                 conversation,
                 senderName,
@@ -420,7 +615,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var group = _groupMap.GetValueOrDefault(message.ConferenceId);
+            if (group is null
+                && _groupChatSessionIds.TryGetValue(message.ConferenceId, out var groupId) == true)
+            {
+                group = _groupMap.GetValueOrDefault(groupId);
+            }
+
+            if (group is not null)
+            {
+                var groupConversation = GetOrCreateGroupConversation(group.GroupId, select: false, groupName: group.Name);
+                AddMessageTo(
+                    groupConversation,
+                    senderName,
+                    message.SenderId,
+                    message.Text,
+                    ChatMessageKind.Group,
+                    markUnread: true,
+                    isOwn: false);
+                AnnounceChatMessage(groupConversation, senderName, message.SenderId, message.Text, ChatMessageKind.Group);
+                return;
+            }
+
             var conversation = GetOrCreateConferenceConversation(message.ConferenceId, null, select: false);
+            if (conversation.ContainsRecentMessage(message.SenderId, message.Text, TimeSpan.FromSeconds(15)))
+            {
+                return;
+            }
+
             AddMessageTo(
                 conversation,
                 senderName,

@@ -2,9 +2,11 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -252,10 +254,26 @@ public partial class MainWindow : Window
         _renderedConversation = conversation;
         _transcriptSpans.Clear();
 
+        var normalBrush = ChatBrush("ViewerForeground", Brushes.Black);
+        var mutedBrush = ChatBrush("ViewerMutedForeground", Brushes.Gray);
+        var personBrush = ChatBrush("ViewerChatSenderPerson", Brushes.SteelBlue);
+        var objectBrush = ChatBrush("ViewerChatSenderObject", Brushes.DarkOrange);
+        var systemBrush = ChatBrush("ViewerChatSenderSystem", Brushes.Gray);
+        var lindenBrush = ChatBrush("ViewerChatSenderLinden", Brushes.Green);
+        var serverBrush = ChatBrush("ViewerChatSenderServer", Brushes.DarkOrange);
+        var errorBrush = ChatBrush("ViewerChatSenderError", Brushes.Firebrick);
+
         var transcript = new System.Text.StringBuilder();
-        void AddText(string text)
+        var runs = new List<Run>();
+        void AddText(string text, IBrush brush)
         {
+            if (text.Length == 0)
+            {
+                return;
+            }
+
             transcript.Append(text);
+            runs.Add(new Run(text) { Foreground = brush });
         }
 
         if (conversation is not null)
@@ -265,29 +283,86 @@ public partial class MainWindow : Window
             {
                 if (!first)
                 {
-                    AddText("\n");
+                    AddText("\n", normalBrush);
                 }
 
                 first = false;
                 var messageStart = transcript.Length;
-                AddText(message.TimestampText);
-                AddText(message.ContextPrefix);
+                AddText(message.TimestampText, mutedBrush);
+                AddText(message.ContextPrefix, mutedBrush);
                 var senderStart = transcript.Length;
-                AddText(message.SenderLabel);
+                AddText(
+                    message.SenderLabel,
+                    ChatSenderBrush(message, personBrush, objectBrush, systemBrush, lindenBrush, serverBrush, errorBrush));
                 var senderEnd = transcript.Length;
-                AddText($"{message.SenderSuffix} ");
-                AddText(message.MessageText);
+                AddText($"{message.SenderSuffix} ", normalBrush);
+                AddText(message.MessageText, normalBrush);
                 _transcriptSpans.Add(new ChatTranscriptSpan(messageStart, transcript.Length, senderStart, senderEnd, message));
             }
         }
 
-        ChatTranscript.Text = transcript.ToString();
+        ChatTranscript.Foreground = normalBrush;
+        if (ChatTranscript.Inlines is { } inlines)
+        {
+            inlines.Clear();
+            foreach (var run in runs)
+            {
+                inlines.Add(run);
+            }
+        }
+        else
+        {
+            ChatTranscript.Text = transcript.ToString();
+        }
+
         if (preserveSelection && previousStart != previousEnd)
         {
             var maximum = _transcriptSpans.Count == 0 ? 0 : _transcriptSpans[^1].End;
             ChatTranscript.SelectionStart = Math.Clamp(previousStart, 0, maximum);
             ChatTranscript.SelectionEnd = Math.Clamp(previousEnd, 0, maximum);
         }
+    }
+
+    private IBrush ChatBrush(string key, IBrush fallback)
+    {
+        return this.TryFindResource(key, out var value) && value is IBrush brush ? brush : fallback;
+    }
+
+    private static IBrush ChatSenderBrush(
+        ChatMessage message,
+        IBrush person,
+        IBrush objectBrush,
+        IBrush system,
+        IBrush linden,
+        IBrush server,
+        IBrush error)
+    {
+        if (message.SenderKind == ChatSenderKind.Object)
+        {
+            return objectBrush;
+        }
+
+        if (message.Kind == ChatMessageKind.Server)
+        {
+            return server;
+        }
+
+        if (message.SenderKind == ChatSenderKind.System)
+        {
+            return message.Kind switch
+            {
+                ChatMessageKind.Error => error,
+                _ => system,
+            };
+        }
+
+        return IsLindenName(message.SenderName) ? linden : person;
+    }
+
+    private static bool IsLindenName(string name)
+    {
+        return name.EndsWith(" Linden", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Linden Lab", StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnChatTranscriptTapped(object? sender, TappedEventArgs e)

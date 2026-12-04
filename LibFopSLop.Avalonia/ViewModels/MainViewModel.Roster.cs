@@ -908,7 +908,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var conversation = GetOrCreateGroupConversation(groupId, select: true);
+            var conversation = GetOrCreateGroupConversation(groupId, select: true, groupName: groupName);
             FocusComposerRequested?.Invoke(this, EventArgs.Empty);
             Announcer.Announce($"Group chat for {conversation.Title}.", AnnouncementPriority.Polite);
             try

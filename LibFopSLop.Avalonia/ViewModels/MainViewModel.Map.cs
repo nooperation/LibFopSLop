@@ -185,18 +185,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             _remoteMapDotsLoading = true;
             try
             {
-                var items = await client.Map
-                    .GetAgentLocationsAsync([regionHandle], TimeSpan.FromSeconds(3), _sessionLifetime.Token)
-                    .ConfigureAwait(true);
                 var gridX = (int)((regionHandle >> 32) / 256);
                 var gridY = (int)((regionHandle & 0xFFFF_FFFF) / 256);
+                var handles = new List<ulong>(9);
+                for (var offsetY = -1; offsetY <= 1; offsetY++)
+                {
+                    for (var offsetX = -1; offsetX <= 1; offsetX++)
+                    {
+                        var x = gridX + offsetX;
+                        var y = gridY + offsetY;
+                        if (x < 0 || y < 0 || x > ushort.MaxValue || y > ushort.MaxValue)
+                        {
+                            continue;
+                        }
+
+                        handles.Add(((ulong)(uint)x * 256 << 32) | ((ulong)(uint)y * 256));
+                    }
+                }
+
+                var items = await client.Map
+                    .GetAgentLocationsAsync(handles, TimeSpan.FromSeconds(3), _sessionLifetime.Token)
+                    .ConfigureAwait(true);
                 var existing = MapDots;
                 var dots = new List<MapDot>();
                 foreach (var item in items)
                 {
                     var x = item.X / 256.0;
                     var y = item.Y / 256.0;
-                    if ((int)Math.Floor(x) != gridX || (int)Math.Floor(y) != gridY)
+                    var dotGridX = (int)Math.Floor(x);
+                    var dotGridY = (int)Math.Floor(y);
+                    if (Math.Abs(dotGridX - gridX) > 1 || Math.Abs(dotGridY - gridY) > 1)
                     {
                         continue;
                     }

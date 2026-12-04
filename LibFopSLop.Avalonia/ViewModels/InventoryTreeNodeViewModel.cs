@@ -364,6 +364,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsTrash => IsFolder == true && PreferredType == 14;
 
+        /// <summary>AIS folder types below zero are ordinary folders; the rest are system folders.</summary>
+        public bool IsSystemFolder => IsFolder == true && PreferredType >= 0;
+
         private int? AssetTypeHint => Item?.AssetType is { } asset ? asset : Item?.InventoryType;
 
         public bool IsNotecard => AssetTypeHint == 7;
@@ -532,9 +535,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Subfolders.Add(folder);
-            Subfolders.Sort((left, right) => string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase));
+            Subfolders.Sort(CompareSubfolders);
             RebuildChildren();
             NotifyCountsChanged();
+        }
+
+        /// <summary>
+        /// At the inventory roots, system folders come first as one alphabetical group, followed
+        /// by ordinary folders as a second alphabetical group. Deeper folders sort alphabetically.
+        /// </summary>
+        private int CompareSubfolders(InventoryTreeNodeViewModel left, InventoryTreeNodeViewModel right)
+        {
+            if (IsRoot == true)
+            {
+                var leftRank = left.IsSystemFolder == true ? 0 : 1;
+                var rightRank = right.IsSystemFolder == true ? 0 : 1;
+                if (leftRank != rightRank)
+                {
+                    return leftRank.CompareTo(rightRank);
+                }
+            }
+
+            return string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase);
         }
 
         public void AddItems(

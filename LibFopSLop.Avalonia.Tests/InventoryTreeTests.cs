@@ -122,6 +122,53 @@ public sealed class InventoryTreeTests
         Assert.Contains("attached to Tail Base", node.AccessibleName);
     }
 
+    [Theory]
+    [InlineData(InventorySource.Personal, false, true)]
+    [InlineData(InventorySource.Personal, true, true)]
+    [InlineData(InventorySource.Library, false, false)]
+    [InlineData(InventorySource.Library, true, false)]
+    public void OnlyPersonalObjectRowsToggleWornStateOnDoubleClick(InventorySource source, bool isLink, bool expected)
+    {
+        var item = CreateItem(Guid.NewGuid(), isLink ? "Object link" : "Object");
+        var node = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            item,
+            source,
+            isLink,
+            isLink ? Guid.NewGuid() : Guid.Empty);
+
+        Assert.Equal(expected, InventoryViewModel.IsWearToggleTarget(node));
+    }
+
+    [Fact]
+    public void FoldersAndNotecardsDoNotToggleWornState()
+    {
+        var folder = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            Guid.Empty,
+            "Objects",
+            InventorySource.Personal,
+            preferredType: 6);
+        var notecard = new InventoryItem(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "Notes",
+            string.Empty,
+            AssetType: 7,
+            InventoryType: 7,
+            Flags: 0);
+        var notecardNode = InventoryTreeNodeViewModel.ItemNode(
+            null!,
+            notecard,
+            InventorySource.Personal,
+            isLink: false,
+            Guid.Empty);
+
+        Assert.False(InventoryViewModel.IsWearToggleTarget(folder));
+        Assert.False(InventoryViewModel.IsWearToggleTarget(notecardNode));
+    }
+
     [Fact]
     public void ItemPermissionTagsReportMissingCopyTransferAndModify()
     {
@@ -273,6 +320,26 @@ public sealed class InventoryTreeTests
 
         Assert.True(folder.IsTrash);
         Assert.Equal("X", folder.Glyph);
+    }
+
+    [Fact]
+    public void RootFoldersPutSystemFoldersFirstThenSortEachGroupAlphabetically()
+    {
+        var root = InventoryTreeNodeViewModel.Folder(
+            null!,
+            Guid.NewGuid(),
+            Guid.Empty,
+            "My Inventory",
+            InventorySource.Personal,
+            preferredType: 8);
+        root.AddSubfolder(InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Zebra", InventorySource.Personal, -1, root));
+        root.AddSubfolder(InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Objects", InventorySource.Personal, 6, root));
+        root.AddSubfolder(InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Alpha", InventorySource.Personal, -1, root));
+        root.AddSubfolder(InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Body Parts", InventorySource.Personal, 13, root));
+
+        Assert.Equal(
+            ["Body Parts", "Objects", "Alpha", "Zebra"],
+            root.Children.Select(child => child.Name).ToArray());
     }
 
     [Fact]

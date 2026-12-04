@@ -327,6 +327,14 @@ namespace LibFopSLop.Client
             return GetConnectedSession().StartGroupChatAsync(groupId, cancellationToken);
         }
 
+        /// <summary>The session id of an open group chat, or null when that group's chat has not started.</summary>
+        public Guid? GetChatSessionId(Guid groupId)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            var session = GetConnectedSession().GetGroupChatSessionId(groupId);
+            return session == Guid.Empty ? null : session;
+        }
+
         public Task SendChatAsync(Guid groupId, string text, CancellationToken cancellationToken = default)
         {
             if (!GetConnectedSession().IsGroupChatOpen(groupId))

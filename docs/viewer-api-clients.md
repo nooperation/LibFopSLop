@@ -259,6 +259,7 @@ Source: `LibFopSLop.Client/GroupsClient.cs`
 | `public Task RequestNoticeHistoryAsync(Guid groupId, CancellationToken cancellationToken = default)` | Queues notice-history request; consume `GroupNoticePageEvent` (no final-page marker). |
 | `public Task RequestNoticeAsync(Guid noticeId, CancellationToken cancellationToken = default)` | Requests one historical notice; consume `RequestedGroupNoticeEvent`. |
 | `public Task StartChatAsync(Guid groupId, CancellationToken cancellationToken = default)` | Starts group chat session. |
+| `public Guid? GetChatSessionId(Guid groupId)` | Session id for an open group chat, or `null` when no session is open. A group-chat session invitation uses the group id as its conference/session id. |
 | `public Task SendChatAsync(Guid groupId, string text, CancellationToken cancellationToken = default)` | Sends to an open group chat; throws `GroupException("GroupChatNotOpen")` otherwise. |
 
 ## Members, roles, bans, money
@@ -1474,7 +1475,7 @@ Events: `SimulatorFeaturesReceivedEvent(SimulatorFeatures Features)`, `Simulator
 # 32. Gaps that limit a GUI
 
 1. **No observed-avatar snapshot or avatar lookup.** `Objects.GetObserved()` excludes avatars; there is no public `GetAvatars()`/`TryGetAvatar`. Only `AvatarChangedEvent` / `WorldObjectChangedEvent` streams, `Animations.GetObservedStates()` (animation ids only), and `Map.CoarseLocations` (coarse positions, excludes self/tracked target). A GUI must maintain its own avatar table from events.
-2. **No nearby-chat or IM history/backlog.** Chat and IM are event-only (`ReadEventsAsync` is single consumer and drops oldest; typed `Subscribe` starts at subscribe time). Persistent chat history exists only for service-side direct conversations (`GetPersistentConversationsAsync` / `GetPersistentHistoryAsync`); there is no local chat log, no group-chat history API, and conference history only via `FetchConferenceHistoryAsync`.
+2. **No nearby-chat or IM history/backlog.** Chat and IM are event-only (`ReadEventsAsync` is single consumer and drops oldest; typed `Subscribe` starts at subscribe time). Persistent chat history exists only for service-side direct conversations (`GetPersistentConversationsAsync` / `GetPersistentHistoryAsync`, newest first); group-chat and conference session history is fetched with `FetchConferenceHistoryAsync` (oldest to newest, auto-fetched when `AutoFetchConferenceHistory` is true). There is no local chat log.
 3. **No public connection state/identity object.** `SecondLifeClient` has no `IsConnected`, `AgentId`, `AgentName`, `Session`, or `CurrentRegion` property. Use `Avatar.Id`, `Regions.Current`, and `ConnectionEvent`/`RegionEnteredEvent`; all client calls throw when not connected.
 4. **Teleport offers have no `AcceptOfferAsync`.** Accept a `TeleportMessageEvent` offer by calling `Teleport.ToLureAsync(TransactionId)` (or `ToGodlikeLureAsync`); decline with `DeclineOfferAsync`. There is no API that accepts a teleport *request* from another resident other than offering back.
 5. **No MFA / terms acceptance.** Login returns `GridErrorCode.MfaRequired` or `TermsRequired`; the client cannot satisfy them.

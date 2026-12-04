@@ -30,6 +30,7 @@ param(
     [switch]$OnlyGroupModeration,
     [switch]$OnlyProfileImage,
     [switch]$OnlyGroupNotice,
+    [switch]$OnlyGroupChat,
     [int]$AccountIndex = 0,
     [int]$TimeoutSeconds = 120
 )
@@ -56,15 +57,39 @@ public static class GuiSmokeNative {
   [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")] private static extern bool SetForegroundWindowNative(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
-  public static IntPtr Find(uint processId, string titlePart) {
-    IntPtr found = IntPtr.Zero;
+  // A background process cannot normally call SetForegroundWindow. Attach to the foreground
+  // thread for the duration of the call so the automation's mouse and keyboard input reach the
+  // viewer even when the terminal that launched the smoke test is active.
+  public static bool SetForegroundWindow(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) { return false; }
+    ShowWindow(hWnd, 5);
+    uint foregroundPid;
+    var foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out foregroundPid);
+    var currentThread = GetCurrentThreadId();
+    var attached = false;
+    if (foregroundThread != 0 && foregroundThread != currentThread) {
+      attached = AttachThreadInput(currentThread, foregroundThread, true);
+    }
+    var result = SetForegroundWindowNative(hWnd);
+    BringWindowToTop(hWnd);
+    if (attached) { AttachThreadInput(currentThread, foregroundThread, false); }
+    return result;
+  }
+  public static IntPtr ForegroundWindow() {
+    return GetForegroundWindow();
+  }
+  public static IntPtr Find(uint processId, string titlePart) {    IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
       uint pid; GetWindowThreadProcessId(h, out pid);
       if (pid == processId && IsWindowVisible(h)) {
@@ -504,6 +529,89 @@ try {
     }
 
     Write-Output 'GUI_LOGIN_OK'
+
+    if ($OnlyGroupChat) {
+        $groupChatLog = Join-Path $env:TEMP 'fopslop-gui-group-chat.log'
+        $groupChatErr = Join-Path $env:TEMP 'fopslop-gui-group-chat-err.log'
+        Remove-Item $groupChatLog, $groupChatErr -ErrorAction SilentlyContinue
+        $groupArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-group-chat')
+        $fixture = Start-Process -FilePath 'dotnet' -ArgumentList $groupArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $groupChatLog -RedirectStandardError $groupChatErr
+        $sent = $null
+        $deadline = (Get-Date).AddSeconds(180)
+        while ((Get-Date) -lt $deadline -and $null -eq $sent) {
+            if ($fixture.HasExited) {
+                $err = if (Test-Path $groupChatErr) { Get-Content $groupChatErr -Raw } else { '' }
+                throw ("The group-chat bot exited before sending its first message. " + $err)
+            }
+            if (Test-Path $groupChatLog) {
+                foreach ($line in (Get-Content $groupChatLog -ErrorAction SilentlyContinue)) {
+                    if ($line -like '*"code":"Sent"*') {
+                        $sent = $line | ConvertFrom-Json
+                        break
+                    }
+                }
+            }
+            if ($null -eq $sent) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $sent) { throw "The group-chat bot did not send its first message." }
+        Write-Output ("GUI_GROUP_CHAT_BOT_SENT " + $sent.groupName + " " + $sent.text)
+
+        $root = Get-UiaRoot $viewer
+        $conversations = Wait-UiaByName $root 'Conversations' 15
+        if ($null -eq $conversations) { throw "The conversation list was not found." }
+        $listItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $row = $null
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline -and $null -eq $row) {
+            $items = $conversations.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
+            foreach ($candidate in $items) {
+                if ($candidate.Current.Name.StartsWith($sent.groupName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $row = $candidate
+                    break
+                }
+            }
+            if ($null -eq $row) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($null -eq $row) { throw "The group chat did not open a conversation tab." }
+        $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+
+        $transcriptName = "Group chat in " + $sent.groupName
+        $transcript = Wait-UiaByName $root $transcriptName 20
+        if ($null -eq $transcript) { throw "The group chat transcript was not found." }
+        $groupText = Read-UiaTextElement $transcript $transcriptName
+        if ($groupText -notlike ('*' + $sent.text + '*')) {
+            throw "The group chat transcript did not include the invitation's first message."
+        }
+        $conferenceDialog = Wait-WindowTitle $viewer 'Conference invitation' 2
+        if ($conferenceDialog -ne [IntPtr]::Zero) {
+            Close-NativeWindow $conferenceDialog
+            throw "The group chat still opened a conference invitation dialog."
+        }
+        Write-Output 'GUI_GROUP_CHAT_AUTO_OPEN_OK'
+
+        $participantToggle = Wait-UiaByName $root 'Show chat participants' 15
+        if ($null -eq $participantToggle) { throw "The group chat participant button was not found." }
+        $participantToggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        $participants = Wait-UiaByName $root 'Chat participants' 10
+        if ($null -eq $participants) { throw "The group chat participant list did not open." }
+        $participantRows = 0
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline -and $participantRows -lt 2) {
+            $participantRows = $participants.FindAll(
+                [System.Windows.Automation.TreeScope]::Children, $listItemCondition).Count
+            if ($participantRows -lt 2) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($participantRows -lt 2) { throw "The group chat participant list did not show both residents." }
+        Write-Output ("GUI_GROUP_CHAT_PARTICIPANTS_OK " + $participantRows)
+        Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-group-chat.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
 
     if ($OnlyScriptDialog) {
         $fixtureArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-script-fixture')
@@ -1216,6 +1324,35 @@ try {
         $mapError = Find-UiaByAutomationId $mapRoot 'MapError'
         if ($null -ne $mapError) { throw "The fully zoomed-out map reported an error: $($mapError.Current.Name)" }
         Write-Output ("GUI_MAP_ZOOM_LIMIT_OK labels=" + $limitLabels + " " + $limitMarkers)
+
+        # The four welcome-area infohubs meet at the Ahern/Morris/Dore/Bonifacio corner.
+        $mapSearch = Find-UiaEditByName $mapRoot 'Region name to find'
+        if ($null -eq $mapSearch) { throw "The map region search box was not found." }
+        $mapSearch.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Ahern')
+        Start-Sleep -Milliseconds 300
+        $mapFind = Find-UiaByTypeAndName $mapRoot ([System.Windows.Automation.ControlType]::Button) 'Find'
+        if ($null -eq $mapFind) { throw "The map Find button was not found." }
+        $mapFind.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $ahernFound = $false
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline) {
+            $ahernStatus = Read-UiaTextById $mapRoot 'MapStatus' 1
+            if ($null -ne $ahernStatus -and $ahernStatus -like '*Ahern*') {
+                $ahernFound = $true
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $ahernFound) { throw "The map did not find Ahern." }
+        $mapZoomIn = Wait-UiaByName $mapRoot 'Zoom in' 10
+        if ($null -eq $mapZoomIn) { throw "The map zoom-in button was not found for the infohub check." }
+        for ($index = 0; $index -lt 6; $index++) {
+            $mapZoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 400
+        }
+        Start-Sleep -Seconds 2
+        Save-Screenshot $map 'fopslop-live-map-ahern.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_MAP_AHERN_OK'
         Save-Screenshot $map 'fopslop-live-map-focused.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Close-NativeWindow $map
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
@@ -2963,8 +3100,9 @@ try {
         [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
         try { $composer.SetFocus() } catch { }
         Start-Sleep -Milliseconds 600
-        [System.Windows.Forms.SendKeys]::SendWait('^a')
-        [System.Windows.Forms.SendKeys]::SendWait($outboundLine)
+        # SendKeys loses characters while Avalonia renders the transcript. Set the value through
+        # the text box's ValuePattern so the outgoing line reaches the composer intact.
+        $composer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($outboundLine)
         Start-Sleep -Milliseconds 800
         $sendButton = Wait-UiaByName $root 'Send message' 6
         if ($null -eq $sendButton) { throw "The send button was not found." }
@@ -3085,20 +3223,11 @@ try {
         if ($null -eq $imText) { throw "The instant-message transcript text was not found." }
         Dismiss-ConferenceInvitation $viewer
         [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
-        $imRect = $imText.Current.BoundingRectangle
-        $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
-        try {
-            $clickX = [int]($imRect.X + [Math]::Min(120, $imRect.Width / 2))
-            $clickY = [int]($imRect.Y + 20)
-            [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
-            Start-Sleep -Milliseconds 250
-            [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-            [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        }
-        finally {
-            [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
-        }
-        Start-Sleep -Milliseconds 500
+        $transcript = Find-UiaByAutomationId $root 'ChatTranscript'
+        if ($null -eq $transcript) { throw "The chat transcript control was not found." }
+        try { $transcript.SetFocus() } catch { }
+        Start-Sleep -Milliseconds 600
+        Write-Output ("CHAT_MENU_FOCUS viewer=" + $viewer.MainWindowHandle + " foreground=" + [GuiSmokeNative]::ForegroundWindow())
         [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
         $menuItem = $null
         $desktop = [System.Windows.Automation.AutomationElement]::RootElement
@@ -3114,7 +3243,16 @@ try {
             $menuItem = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $menuCondition)
             if ($null -eq $menuItem) { Start-Sleep -Milliseconds 300 }
         }
-        if ($null -eq $menuItem) { throw "The chat sender context menu did not open." }
+        if ($null -eq $menuItem) {
+            $menuTypeCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::MenuItem)
+            $visibleMenuItems = @($desktop.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants, $menuTypeCondition) |
+                ForEach-Object { $_.Current.Name })
+            Write-Output ("CHAT_MENU_ITEMS " + ($visibleMenuItems -join ' | '))
+            throw "The chat sender context menu did not open."
+        }
         $menuItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Start-Sleep -Milliseconds 700
         $clipboardText = Get-Clipboard -Raw
