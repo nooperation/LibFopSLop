@@ -25,6 +25,14 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var settings = ViewerSettings.Load();
+#if DEBUG
+            // The live GUI smoke uses a separate neighbour-region limit without changing the saved preference.
+            var neighborOverride = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS");
+            if (int.TryParse(neighborOverride, out var neighborLimit) == true)
+            {
+                settings.NeighborRegionLimit = Math.Clamp(neighborLimit, 0, 8);
+            }
+#endif
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
             var window = new MainWindow { DataContext = viewModel };

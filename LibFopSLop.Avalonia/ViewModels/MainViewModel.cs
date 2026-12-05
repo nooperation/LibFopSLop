@@ -556,6 +556,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     accountName,
                     credential,
                     startLocation,
+                    _settings.NeighborRegionLimit,
                     _connectCancellation.Token).ConfigureAwait(true);
 
                 _selfId = _session.SelfId;
@@ -1142,6 +1143,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.ApplySettings(_settings);
             OnPropertyChanged(nameof(UiFontSize));
             RefreshNameFormatting();
+            if (_session.Client is { } client)
+            {
+                client.MaximumNeighborRegions = _settings.NeighborRegionLimit;
+                OnPropertyChanged(nameof(NearbyRegionsSummary));
+                UpdateMapProjection();
+            }
+
             PreferencesApplied?.Invoke(this, EventArgs.Empty);
             Announcer.Announce("Preferences saved.", AnnouncementPriority.Polite);
         }

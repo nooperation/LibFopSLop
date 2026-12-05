@@ -68,6 +68,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _regionReloadPending;
         private bool _suppressRegionReload;
         private bool _agentDotLimitHit;
+        private bool _showEstimatedResidentDots = true;
         private CancellationTokenSource? _agentLocationCancellation;
         private double _targetMarkerX = double.NaN;
         private double _targetMarkerY = double.NaN;
@@ -181,12 +182,39 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string ZoomText => $"Zoom {ZoomLevel} of {MapTileMath.MaximumZoom}";
 
-        public string MapSummary => $"{SelectedSummary} {ZoomText}. {MapDots.Count} dots, including {_agentLocationDots.Count} anonymous resident dots. Drag to pan or use the arrow buttons; use the mouse wheel or plus and minus to zoom.";
-        public string MapDotSummary => ZoomLevel > DetailZoomLevel
-            ? "Resident dots are shown at zoom 3 or closer."
-            : _agentDotLimitHit
-                ? $"{_agentLocationDots.Count} anonymous resident dots in the nearest {MaximumDotRequestRegions} visible regions. Zoom in for more."
-                : $"{_agentLocationDots.Count} anonymous resident dots in the loaded regions.";
+        public string MapSummary
+        {
+            get
+            {
+                var estimates = ZoomLevel > DetailZoomLevel
+                    ? "Resident estimate dots are shown at zoom 3 or closer."
+                    : ShowEstimatedResidentDots == true
+                        ? $"{VisibleEstimateDotCount} anonymous resident dots shown; connected nearby regions use live named dots instead."
+                        : "Estimated resident dots are hidden; connected nearby regions still show live named dots.";
+                return $"{SelectedSummary} {ZoomText}. {MapDots.Count} dots. {estimates} Drag to pan or use the arrow buttons; use the mouse wheel or plus and minus to zoom.";
+            }
+        }
+
+        public string MapDotSummary
+        {
+            get
+            {
+                if (ZoomLevel > DetailZoomLevel)
+                {
+                    return "Resident dots are shown at zoom 3 or closer.";
+                }
+
+                if (ShowEstimatedResidentDots == false)
+                {
+                    return "Estimated resident dots are hidden.";
+                }
+
+                return _agentDotLimitHit
+                    ? $"{VisibleEstimateDotCount} anonymous resident dots in the nearest {MaximumDotRequestRegions} visible regions. Zoom in for more."
+                    : $"{VisibleEstimateDotCount} anonymous resident dots in the loaded regions. Connected nearby regions show live named dots instead.";
+            }
+        }
+
         public string MapLabelSummary => $"{MapLabels.Count} region names in the current map view.";
         public string ViewportText => $"Map surface {Math.Round(_viewportWidth)} by {Math.Round(_viewportHeight)} pixels.";
 
@@ -212,6 +240,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return $"{infohubs} infohub icons, {land} land-for-sale icons, {events} event icons shown.";
             }
         }
+
+        /// <summary>Shows anonymous map-service estimate dots for regions that are not connected.</summary>
+        public bool ShowEstimatedResidentDots
+        {
+            get => _showEstimatedResidentDots;
+            set
+            {
+                if (SetProperty(ref _showEstimatedResidentDots, value))
+                {
+                    RefreshMapDots();
+                    OnPropertyChanged(nameof(MapDetailsText));
+                }
+            }
+        }
+
+        private int VisibleEstimateDotCount => MapDots.Count(dot =>
+            dot.IsSelf == false
+            && dot.IsLandmark == false
+            && string.IsNullOrEmpty(dot.Name) == true);
 
         public bool ShowInfohubs
         {
@@ -424,12 +471,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             else
             {
                 var showResidentDots = ZoomLevel <= DetailZoomLevel;
+                var connectedGrids = _owner.ConnectedRegionGrids;
+                // The world map shows named live residents (self, friends, and everyone tracked in
+                // connected regions) plus landmarks. Anonymous mini-map estimates are not reused here.
                 var dots = _owner.MapDots
+                    .Where(dot => dot.IsSelf == true || dot.IsLandmark == true || string.IsNullOrEmpty(dot.Name) == false)
                     .Where(dot => showResidentDots || dot.IsSelf == true || dot.IsFriend == true || dot.IsLandmark == true)
                     .ToList();
-                if (showResidentDots == true)
+                if (showResidentDots == true && ShowEstimatedResidentDots == true)
                 {
-                    dots.AddRange(_agentLocationDots);
+                    dots.AddRange(_agentLocationDots.Where(dot =>
+                        connectedGrids.Contains(((int)Math.Floor(dot.RegionX), (int)Math.Floor(dot.RegionY))) == false));
                 }
 
                 MapDots = dots;

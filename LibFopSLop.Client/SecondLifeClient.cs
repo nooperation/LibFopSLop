@@ -49,6 +49,26 @@ namespace LibFopSLop.Client
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
+        private int _maximumNeighborRegions = 8;
+
+        /// <summary>
+        /// Maximum neighbouring simulator circuits that may stay open for child-region avatar and
+        /// object updates. Zero keeps only the agent's current region. Changes apply live.
+        /// </summary>
+        public int MaximumNeighborRegions
+        {
+            get => _maximumNeighborRegions;
+            set
+            {
+                var clamped = Math.Clamp(value, 0, 32);
+                _maximumNeighborRegions = clamped;
+                lock (_gate)
+                {
+                    _session?.SetMaximumNeighborRegions(clamped);
+                }
+            }
+        }
+
         /// <summary>
         /// When enabled, a text-conference invitation from a non-muted sender is accepted automatically, matching
         /// LLViewerChatterBoxInvitation's accept POST (llimview.cpp:4358-4440). Off by default so callers can keep
@@ -112,6 +132,7 @@ namespace LibFopSLop.Client
             _services = services;
             _http = ownsHttp ? services.CapabilitiesHttp : null;
             _receiveNearbyChat = receiveNearbyChat;
+            _maximumNeighborRegions = Math.Clamp(services.MaximumNeighborRegions, 0, 32);
             Appearance = new AppearanceClient(this);
             Animations = new AnimationsClient(this);
             Map = new MapClient(this);
@@ -195,6 +216,7 @@ namespace LibFopSLop.Client
                     {
                         AutoAcceptConferenceInvitations = _autoAcceptConferenceInvitations ?? _services.AutoAcceptConferenceInvitations,
                         AutoFetchConferenceHistory = _autoFetchConferenceHistory ?? _services.AutoFetchConferenceHistory,
+                        MaximumNeighborRegions = _maximumNeighborRegions,
                     },
                     _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 return _session.Connected;
@@ -279,5 +301,6 @@ namespace LibFopSLop.Client
         string DisplayNameLanguage = "en",
         bool AutoAcceptConferenceInvitations = false,
         bool AutoFetchConferenceHistory = false,
+        int MaximumNeighborRegions = 8,
         IAgentPreferencesStore? AgentPreferencesStore = null);
 }

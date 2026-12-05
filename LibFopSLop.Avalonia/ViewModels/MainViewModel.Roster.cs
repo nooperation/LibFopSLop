@@ -352,33 +352,75 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var self = client.Avatar.Location;
                 var observed = client.Objects.GetObserved();
                 var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
+                var neighborRegions = client.Regions.Neighbors.ToHashSet();
                 var seenAvatars = new HashSet<Guid>();
                 var seenObjects = new HashSet<Guid>();
 
                 foreach (var entity in _avatarPositions.Values)
                 {
-                    if (currentRegion != 0 && entity.RegionHandle != currentRegion)
+                    if (currentRegion != 0
+                        && entity.RegionHandle != currentRegion
+                        && neighborRegions.Contains(entity.RegionHandle) == false)
                     {
                         continue;
                     }
 
                     seenAvatars.Add(entity.Id);
                     var name = client.Names.FindCachedAgentName(entity.Id)?.FullName ?? string.Empty;
-                    var distance = DistanceBetween(self, entity.Position);
+                    var distance = RegionDistance.Between(self, entity.RegionHandle, entity.Position);
                     var positionText = FormatPosition(entity.Position);
+                    var regionName = RegionNameForHandle(entity.RegionHandle, currentRegion);
                     if (_avatarMap.TryGetValue(entity.Id, out var avatar))
                     {
-                        avatar.Update(name, positionText, distance, _friendMap.ContainsKey(entity.Id), entity.Position);
+                        avatar.Update(name, positionText, distance, _friendMap.ContainsKey(entity.Id), entity.Position, entity.RegionHandle, regionName);
                     }
                     else
                     {
                         avatar = new RadarAvatarViewModel(this, entity.Id, name);
-                        avatar.Update(name, positionText, distance, _friendMap.ContainsKey(entity.Id), entity.Position);
+                        avatar.Update(name, positionText, distance, _friendMap.ContainsKey(entity.Id), entity.Position, entity.RegionHandle, regionName);
                         _avatarMap.Add(entity.Id, avatar);
                         NearbyAvatars.Add(avatar);
                     }
 
                     UpdateDirectConversationTitle(entity.Id, avatar, name);
+                }
+
+                // Neighbour simulators report their residents through CoarseLocationUpdate on the
+                // child circuit. Use those live, named rows when no full avatar update is available.
+                foreach (var pair in _coarseRegions)
+                {
+                    if (neighborRegions.Contains(pair.Key) == false)
+                    {
+                        continue;
+                    }
+
+                    foreach (var (agentId, coarse) in pair.Value)
+                    {
+                        if (agentId == _selfId || _avatarPositions.ContainsKey(agentId) == true)
+                        {
+                            continue;
+                        }
+
+                        seenAvatars.Add(agentId);
+                        var coarsePosition = new Vector3(coarse.X, coarse.Y, coarse.Z * 4f);
+                        var name = client.Names.FindCachedAgentName(agentId)?.FullName ?? string.Empty;
+                        var distance = RegionDistance.Between(self, pair.Key, coarsePosition);
+                        var positionText = FormatPosition(coarsePosition);
+                        var regionName = RegionNameForHandle(pair.Key, currentRegion);
+                        if (_avatarMap.TryGetValue(agentId, out var avatar))
+                        {
+                            avatar.Update(name, positionText, distance, _friendMap.ContainsKey(agentId), coarsePosition, pair.Key, regionName);
+                        }
+                        else
+                        {
+                            avatar = new RadarAvatarViewModel(this, agentId, name);
+                            avatar.Update(name, positionText, distance, _friendMap.ContainsKey(agentId), coarsePosition, pair.Key, regionName);
+                            _avatarMap.Add(agentId, avatar);
+                            NearbyAvatars.Add(avatar);
+                        }
+
+                        UpdateDirectConversationTitle(agentId, avatar, name);
+                    }
                 }
 
                 // The main list keeps only the nearest objects so a region with thousands of prims
@@ -451,6 +493,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 RemoveStale(NearbyAvatars, _avatarMap, seenAvatars);
                 RemoveStale(NearbyObjects, _objectMap, seenObjects);
+                SortNearbyAvatars();
                 RebuildNearbyFilteredCollections();
                 UpdateMapProjection();
                 NotifyRosterSummaries();
@@ -632,6 +675,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ClearAvatarRadar()
         {
+            ClearNeighborRegionTracking();
             _avatarPositions.Clear();
             _avatarMap.Clear();
             _avatarPresenceInitialized = false;
@@ -654,6 +698,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (map.Remove(key, out var item))
                 {
                     collection.Remove(item);
+                }
+            }
+        }
+
+        private void SortNearbyAvatars()
+        {
+            var ordered = NearbyAvatars
+                .OrderBy(avatar => avatar.Distance ?? double.MaxValue)
+                .ThenBy(avatar => avatar.FormattedName, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+            for (var index = 0; index < ordered.Length; index++)
+            {
+                var current = NearbyAvatars.IndexOf(ordered[index]);
+                if (current != index)
+                {
+                    NearbyAvatars.Move(current, index);
                 }
             }
         }
@@ -781,6 +841,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ResetRoster()
         {
+            ClearNeighborRegionTracking();
             _friendMap.Clear();
             _groupMap.Clear();
             _avatarMap.Clear();
@@ -1341,11 +1402,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleActiveGroup(ActiveGroupEvent active)
         {
+            // The login reply and RequestActive race at startup; keep the selection state without
+            // adding a duplicate "Active group is now" transcript line every time the viewer signs in.
             SetActiveGroup(active.GroupId);
-            if (!string.IsNullOrWhiteSpace(active.GroupName))
-            {
-                AddSystemMessage($"Active group is now {active.GroupName}.", ChatMessageKind.System);
-            }
         }
 
         private void HandleGroupNotice(GroupNoticeEvent notice)

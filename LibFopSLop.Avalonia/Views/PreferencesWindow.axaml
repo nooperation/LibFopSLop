@@ -119,6 +119,25 @@
         </ScrollViewer>
       </TabItem>
 
+      <TabItem Header="World" AutomationProperties.Name="World preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="Nearby regions" FontWeight="SemiBold" />
+            <TextBlock Text="Second Life simulators announce the regions around you. Keeping those circuits open lets the viewer track residents and objects across the border, so Nearby and both maps include live named people from connected regions. More regions use more bandwidth."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding NeighborRegionOptions}"
+                      SelectedIndex="{Binding NeighborRegionIndex}"
+                      AutomationProperties.Name="Nearby regions to connect"
+                      AutomationProperties.HelpText="Choose how many neighbouring simulators stay connected. None keeps only your current region." />
+            <TextBlock Text="Connected nearby regions show live dots with resident names on the maps. Regions you are not connected to still use anonymous estimate dots, which can be toggled on the world map."
+                       Classes="muted"
+                       TextWrapping="Wrap"
+                       FontSize="12" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
       <TabItem Header="Chat" AutomationProperties.Name="Chat preferences">
         <ScrollViewer>
           <StackPanel Margin="8" Spacing="10">

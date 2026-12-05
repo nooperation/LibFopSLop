@@ -165,6 +165,11 @@ namespace LibFopSLop.Client
                     _closed(RegionHandle, "NeighborClosedBySimulator");
                     break;
                 default:
+                    if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                    {
+                        Console.Error.WriteLine($"[neighbor {RegionHandle:x}] {packet.Message}");
+                    }
+
                     // The viewer keeps a full region object per neighbour. Forward the remaining traffic so the
                     // session can apply child-region object updates and script/IM events with the right region.
                     _forward(packet);

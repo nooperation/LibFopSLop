@@ -137,7 +137,8 @@ information accessibly. The local map uses the same dot labels as the world map,
 avatar's name when it fits.
 
 The world map window (Ctrl+M) adds a pannable, zoomable regional map, a search field, a region list,
-layer filters, and teleport coordinates. Type a region name and press Enter, or activate **Find**,
+layer filters, and teleport coordinates. Opening the window puts keyboard focus in the region-name
+box, so typing can start immediately. Type a region name and press Enter, or activate **Find**,
 to centre the map on that region. Maximizing the window enlarges the drawable map surface;
 the fixed-height map area is gone. The former **Map details** expander is removed; a compact status
 line shows the current load state, and its accessible help text carries the loaded-region, label,
@@ -146,8 +147,11 @@ alternative: move through it with the arrow keys and read the name, grid coordin
 agent count for each region. It lists exactly the regions intersecting the current viewport.
 Region names and resident dots are shown only at zoom level 3 or closer; farther out, only your own,
 friends', and landmark markers remain, and the status help text explains the limit. The **Layers**
-row toggles infohub, land-for-sale, and general/moderate/adult event icons; the icons use distinct
-shapes and glyphs. Land-for-sale listings also shade an area matching the listing's square metres.
+row toggles infohub, land-for-sale, estimated-resident, and general/moderate/adult event icons; the
+icons use distinct shapes and glyphs. **Estimated residents** controls the anonymous green estimate
+dots for regions that are not connected. Connected regions never use the estimate layer; they show
+live named residents from the simulator circuits instead. Land-for-sale listings also shade an area
+matching the listing's square metres.
 The telehub layer is split into infohubs (Extra2 nonzero) and old telehubs, and the four Ahern
 welcome-area infohubs are shown when the live layer omits them. Those four markers sit at the
 shared Ahern/Morris/Dore/Bonifacio corner rather than at region centres: Ahern's at its south-west
@@ -163,13 +167,20 @@ scrolled up and out when scrolled down, matching the Windows convention. World-m
 official viewer's colours: green for other residents, yellow for friends, and purple for you. At far
 zoom levels a single load is capped to the central 1,024 regions, and anonymous green dots are
 requested in batches of 64 for the nearest 256 visible regions only at zoom 3 or closer; the status
-text says when a cap is active. The anonymous dots include regions this account has never entered.
-The Nearby mini map shares the world-map layer settings and markers, shows the current region name,
-and merges anonymous resident dots for the current region and the surrounding 3×3 regions with the
-named nearby avatars. Panning the local map fetches the population around the new centre, so
-remote-region dots are available as you inspect another area; the named nearby rows remain the
-accessible source for the avatars around you. The map picture itself is not required to use any
-map action.
+text says when a cap is active. The anonymous estimate dots cover regions this account is not
+connected to; the current region and every connected neighbouring region are excluded so their
+live named dots are never doubled by estimates. The Nearby mini map shares the world-map layer
+settings and markers, shows the current region name, and merges anonymous estimate dots for the
+surrounding 3×3 regions with the named nearby avatars from every connected region. Panning the
+local map fetches the population around the new centre, so remote-region estimate dots are
+available as you inspect another area; the named nearby rows remain the accessible source for the
+avatars around you. The map picture itself is not required to use any map action.
+
+Preferences → World → **Nearby regions to connect** chooses how many neighbouring simulators keep
+circuits open, from none through eight. The default is none. Connected regions appear in Nearby and
+on both maps with live named dots, and their residents are included in the distance sort. The
+setting applies live; lowering it closes the farthest circuits first, and raising it reopens
+simulators that were already announced.
 
 ## Profiles, groups, and picks
 
@@ -354,11 +365,15 @@ replace, and attach refreshes the outfit and the worn indicators.
 
 ## Nearby people and objects
 
-The right panel lists people currently observed in the region, sorted by the order the scene
-reported them, with distance in metres. Each row's circular avatar shows the resident's profile
-picture when one is available and falls back to the coloured initial. Seated residents use their
-seat object's world position instead of the parent-relative 0,0 position, so their row and map dot
-stay at the seat. The filter shows a live "showing X of Y" status and a Clear filter button while
+The right panel lists people observed in the current region and in connected neighbouring regions,
+nearest first, with grid-global distance in metres across region borders. Neighbouring rows come
+from the child simulator's live coarse location rows, so their positions are whole-metre X/Y and
+four-metre Z estimates; names resolve through the normal name and display-name path. Neighbouring
+rows append the region name to the distance line and to their accessible name. A status line says
+how many nearby regions are connected and names them. Each row's circular avatar shows the resident's
+profile picture when one is available and falls back to the coloured initial. Seated residents use
+their seat object's world position instead of the parent-relative 0,0 position, so their row and map
+dot stay at the seat. The filter shows a live "showing X of Y" status and a Clear filter button while
 it is active. Rows have no Chat or Profile
 buttons; right-click a row, or focus it and press Shift+F10, for the same resident actions as the
 chat transcript:
@@ -448,10 +463,12 @@ startup as well as the main window. Screen readers are unaffected by the visual 
 - Enlarged picture windows read uploader metadata embedded in the JPEG2000 comment and show
   "Uploaded by <name> on <date>". The uploader name is a blue profile link with the standard resident
   context menu; the raw asset UUID line is not shown.
-- The Nearby mini map omits anonymous map-service dots for the region you are currently in; named
-  nearby residents and anonymous dots in other regions remain. Script dialogs no longer push a red
-  assertive announcement into the status bar, but still appear in Nearby chat and as their dialog
-  window.
+- Both maps omit anonymous map-service estimate dots for the current region and every connected
+  neighbouring region. Their live named resident dots remain; estimate dots for disconnected
+  regions remain and can be hidden with the world map's **Estimated residents** toggle. The mini
+  map always shows live named dots for connected regions when they are in its viewport.
+  Script dialogs no longer push a red assertive announcement into the status bar, but still appear
+  in Nearby chat and as their dialog window.
 - The graphical maps are visual companions. Every map action is available from the region list,
   nearby list, and coordinate fields, but the map picture itself has no per-dot UIA children.
 - Typing indicators are announced only when the corresponding preference is enabled.

@@ -16,7 +16,8 @@
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
       <TextBlock Text="World map" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <Grid ColumnDefinitions="*,Auto,Auto">
-        <TextBox Text="{Binding SearchText, Mode=TwoWay}"
+        <TextBox x:Name="SearchBox"
+                 Text="{Binding SearchText, Mode=TwoWay}"
                  PlaceholderText="Region name"
                  KeyDown="OnSearchKeyDown"
                  AutomationProperties.Name="Region name to find" />
@@ -45,6 +46,10 @@
                   Margin="0,0,10,0"
                   AutomationProperties.Name="Show land for sale"
                   AutomationProperties.HelpText="Shows land-for-sale markers on the map." />
+        <CheckBox Content="Estimated residents" IsChecked="{Binding ShowEstimatedResidentDots, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show estimated resident dots"
+                  AutomationProperties.HelpText="Shows anonymous green estimate dots at zoom 3 or closer for regions you are not connected to. Connected nearby regions always show live named dots instead." />
         <TextBlock Text="Events" Classes="muted" VerticalAlignment="Center" Margin="0,0,10,0" />
         <CheckBox Content="General" IsChecked="{Binding ShowGeneralEvents, Mode=TwoWay}"
                   Margin="0,0,10,0"

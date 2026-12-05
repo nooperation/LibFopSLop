@@ -23,6 +23,7 @@ namespace LibFopSLop.Avalonia.Views
             Closed += (_, _) => _viewModel.Dispose();
             Opened += async (_, _) =>
             {
+                SearchBox.Focus();
                 if (landmark is not null)
                 {
                     await _viewModel.FocusLandmarkAsync(landmark);

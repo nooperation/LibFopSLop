@@ -8,8 +8,10 @@ namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession
     {
-        private const int MaximumNeighborLinks = 8;
+        private const int DefaultMaximumNeighborLinks = 8;
         private readonly ConcurrentDictionary<ulong, NeighborRegionLink> _neighbors = new();
+        private readonly ConcurrentDictionary<ulong, SimulatorEndpoint> _pendingNeighbors = new();
+        private int _maximumNeighborRegions = DefaultMaximumNeighborLinks;
 
         /// <summary>The active region identity, or null before entry.</summary>
         public CurrentRegion? CurrentRegion
@@ -34,6 +36,50 @@ namespace LibFopSLop.Client
 
         /// <summary>Announced neighbour regions, keyed by region handle.</summary>
         public IReadOnlyList<ulong> NeighborRegions => _neighbors.Keys.ToArray();
+
+        internal void SetMaximumNeighborRegions(int limit)
+        {
+            _maximumNeighborRegions = Math.Clamp(limit, 0, 32);
+
+            // Keep the links closest to the agent's region and drop the farthest ones first.
+            var current = _login?.RegionHandle ?? 0;
+            var ordered = _neighbors.Keys
+                .OrderBy(handle => RegionGridDistance(current, handle))
+                .ToArray();
+            foreach (var handle in ordered.Skip(_maximumNeighborRegions))
+            {
+                CloseNeighbor(handle, "NeighborLimitChanged");
+            }
+
+            // Raising the limit reuses simulators that were announced while the limit was lower.
+            var missing = _maximumNeighborRegions - _neighbors.Count;
+            if (missing <= 0)
+            {
+                return;
+            }
+
+            foreach (var simulator in _pendingNeighbors.Values
+                .OrderBy(endpoint => RegionGridDistance(current, endpoint.RegionHandle))
+                .Take(missing)
+                .ToArray())
+            {
+                _ = OpenNeighborAsync(simulator);
+            }
+        }
+
+        private static int RegionGridDistance(ulong left, ulong right)
+        {
+            if (left == 0 || right == 0)
+            {
+                return int.MaxValue;
+            }
+
+            var leftX = (long)((left >> 32) / 256);
+            var leftY = (long)((left & 0xFFFF_FFFF) / 256);
+            var rightX = (long)((right >> 32) / 256);
+            var rightY = (long)((right & 0xFFFF_FFFF) / 256);
+            return (int)Math.Max(Math.Abs(leftX - rightX), Math.Abs(leftY - rightY));
+        }
 
         private void ObserveRegionTransition(Packet packet)
         {
@@ -85,8 +131,10 @@ namespace LibFopSLop.Client
                 CloseNeighbor(simulator.RegionHandle, "NeighborEndpointChanged");
             }
 
-            if (_neighbors.Count >= MaximumNeighborLinks)
+            if (_neighbors.Count >= _maximumNeighborRegions)
             {
+                // Remember the announcement so raising the limit can open it without another region entry.
+                _pendingNeighbors[simulator.RegionHandle] = simulator;
                 _events.TryWrite(new NeighborRegionClosedEvent(simulator.RegionHandle, "NeighborLimitReached"));
                 return;
             }
@@ -98,6 +146,7 @@ namespace LibFopSLop.Client
             }
             catch (Exception error) when (error is System.Net.Sockets.SocketException or IOException)
             {
+                _pendingNeighbors.TryRemove(simulator.RegionHandle, out _);
                 _events.TryWrite(new NeighborRegionClosedEvent(simulator.RegionHandle, "NeighborCircuitOpenFailed"));
                 return;
             }
@@ -109,7 +158,10 @@ namespace LibFopSLop.Client
             if (_neighbors.TryAdd(simulator.RegionHandle, link) == false)
             {
                 await link.DisposeAsync().ConfigureAwait(false);
+                return;
             }
+
+            _pendingNeighbors.TryRemove(simulator.RegionHandle, out _);
         }
 
         private sealed record NeighborPacket(ulong RegionHandle, Packet Packet) : Input;
@@ -271,6 +323,7 @@ namespace LibFopSLop.Client
 
         private void CloseAllNeighbors(string code)
         {
+            _pendingNeighbors.Clear();
             foreach (var handle in _neighbors.Keys.ToArray())
             {
                 CloseNeighbor(handle, code);

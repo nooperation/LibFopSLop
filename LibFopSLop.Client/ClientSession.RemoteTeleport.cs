@@ -267,6 +267,9 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            // EventQueueGet can deliver the failure without a UDP TeleportFailed, so clear the
+            // movement gate here as well or later teleports stay blocked.
+            _teleportMoving = false;
             _events.TryWrite(new RemoteTeleportCancelledEvent(handle, "TeleportFailed"));
             var alert = failure.Alerts.FirstOrDefault(item => item.Message.Length > 0);
             var regionName = alert is null ? null : TeleportAlertRegionName(alert.ExtraParameters);

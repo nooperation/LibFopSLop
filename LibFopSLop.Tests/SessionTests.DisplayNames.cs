@@ -735,7 +735,7 @@ namespace LibFopSLop.Tests
 
             public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false, LoginData? login = null,
                 bool autoAcceptConferenceInvitations = false, bool autoFetchConferenceHistory = false,
-                IAgentPreferencesStore? agentPreferencesStore = null)
+                IAgentPreferencesStore? agentPreferencesStore = null, int maximumNeighborRegions = 8)
             {
                 return new(new SessionServices(
                     (_, _, _, _) => Task.FromResult(
@@ -754,7 +754,8 @@ namespace LibFopSLop.Tests
                     MuteCacheDirectory: MuteCacheDirectory,
                     AutoAcceptConferenceInvitations: autoAcceptConferenceInvitations,
                     AutoFetchConferenceHistory: autoFetchConferenceHistory,
-                    AgentPreferencesStore: agentPreferencesStore
+                    AgentPreferencesStore: agentPreferencesStore,
+                    MaximumNeighborRegions: maximumNeighborRegions
                 ));
             }
 

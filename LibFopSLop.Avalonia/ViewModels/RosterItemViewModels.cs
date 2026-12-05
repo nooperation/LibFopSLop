@@ -501,6 +501,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _displayName = string.Empty;
         private string _positionText = string.Empty;
         private System.Numerics.Vector3? _position;
+        private ulong _regionHandle;
+        private string _regionName = string.Empty;
         private double? _distance;
         private bool _isFriend;
         private Bitmap? _avatarImage;
@@ -605,6 +607,29 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _position, value);
         }
 
+        public ulong RegionHandle
+        {
+            get => _regionHandle;
+            private set => SetProperty(ref _regionHandle, value);
+        }
+
+        /// <summary>The neighbouring region name, or an empty string when the avatar is in the current region.</summary>
+        public string RegionName
+        {
+            get => _regionName;
+            private set
+            {
+                if (SetProperty(ref _regionName, value))
+                {
+                    OnPropertyChanged(nameof(HasRegion));
+                    OnPropertyChanged(nameof(DistanceAndRegionText));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public bool HasRegion => RegionName.Length > 0;
+
         public double? Distance
         {
             get => _distance;
@@ -613,12 +638,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _distance, value))
                 {
                     OnPropertyChanged(nameof(DistanceText));
+                    OnPropertyChanged(nameof(DistanceAndRegionText));
                     OnPropertyChanged(nameof(AccessibleName));
                 }
             }
         }
 
         public string DistanceText => Distance is { } distance ? $"{distance:0} m" : string.Empty;
+
+        public string DistanceAndRegionText
+        {
+            get
+            {
+                if (DistanceText.Length == 0)
+                {
+                    return RegionName;
+                }
+
+                return RegionName.Length == 0 ? DistanceText : $"{DistanceText} · {RegionName}";
+            }
+        }
 
         public bool IsFriend
         {
@@ -641,7 +680,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var name = Name.Length == 0 ? "unknown avatar" : FormattedName;
                 var friend = IsFriend ? ", friend" : string.Empty;
                 var distance = Distance is { } d ? $", {d:0} meters away" : string.Empty;
-                return $"{name}{friend}{distance}";
+                var region = RegionName.Length == 0 ? string.Empty : $", in {RegionName}";
+                return $"{name}{friend}{distance}{region}";
             }
         }
 
@@ -666,15 +706,37 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(AccessibleName));
         }
 
-        public void Update(string name, string positionText, double? distance, bool isFriend, System.Numerics.Vector3? position = null)
+        public void Update(
+            string name,
+            string positionText,
+            double? distance,
+            bool isFriend,
+            System.Numerics.Vector3? position = null,
+            ulong regionHandle = 0,
+            string? regionName = null)
         {
             if (!string.IsNullOrWhiteSpace(name))
             {
                 Name = name;
             }
 
+            if (regionHandle != 0)
+            {
+                RegionHandle = regionHandle;
+            }
+
+            if (regionName is not null)
+            {
+                RegionName = regionName;
+            }
+
             PositionText = positionText;
-            Position = position;
+            if (position is not null || regionHandle != 0)
+            {
+                // Name-only updates omit both; keep the last observed position and map dot.
+                Position = position;
+            }
+
             Distance = distance;
             IsFriend = isFriend;
         }

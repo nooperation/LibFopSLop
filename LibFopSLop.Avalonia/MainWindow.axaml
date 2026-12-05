@@ -433,6 +433,12 @@
                          TextWrapping="Wrap"
                          IsVisible="{Binding HasNearbyFilter}"
                          AutomationProperties.LiveSetting="Polite" />
+              <TextBlock Text="{Binding NearbyRegionsSummary}"
+                         Classes="muted"
+                         FontSize="12"
+                         TextWrapping="Wrap"
+                         AutomationProperties.AutomationId="NearbyRegionsSummary"
+                         AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
 
             <Border DockPanel.Dock="Top"
@@ -558,10 +564,10 @@
                      Classes="roster"
                      ContextRequested="OnNearbyContextRequested"
                      AutomationProperties.Name="Nearby people"
-                     AutomationProperties.HelpText="People currently tracked in this region. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
+                     AutomationProperties.HelpText="People currently tracked in this region and connected nearby regions, nearest first. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:RadarAvatarViewModel">
-                  <Grid ColumnDefinitions="Auto,*">
+                  <Grid ColumnDefinitions="Auto,*" AutomationProperties.Name="{Binding AccessibleName}">
                     <Border Width="38"
                             Height="38"
                             CornerRadius="19"
@@ -587,7 +593,7 @@
                     </Border>
                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                       <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" />
+                      <TextBlock Text="{Binding DistanceAndRegionText}" Classes="muted" FontSize="12" />
                     </StackPanel>
                   </Grid>
                 </DataTemplate>

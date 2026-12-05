@@ -128,10 +128,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                var regionGridX = (region.Handle >> 32) / 256.0;
-                var regionGridY = (region.Handle & 0xFFFF_FFFF) / 256.0;
+                var (regionGridX, regionGridY) = RegionDistance.GridFromHandle(region.Handle);
                 var selfX = regionGridX + location.Position.X / 256.0;
                 var selfY = regionGridY + location.Position.Y / 256.0;
+                var connectedGrids = ConnectedRegionGrids;
                 var dots = new List<MapDot>
                 {
                     new(selfX, selfY, "You", IsSelf: true),
@@ -144,9 +144,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
+                    var handle = avatar.RegionHandle == 0 ? region.Handle : avatar.RegionHandle;
+                    var (avatarGridX, avatarGridY) = RegionDistance.GridFromHandle(handle);
                     dots.Add(new MapDot(
-                        regionGridX + position.X / 256.0,
-                        regionGridY + position.Y / 256.0,
+                        avatarGridX + position.X / 256.0,
+                        avatarGridY + position.Y / 256.0,
                         avatar.DisplayName,
                         IsFriend: avatar.IsFriend));
                 }
@@ -162,6 +164,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 foreach (var remote in _remoteMapDots)
                 {
+                    var remoteGrid = ((int)Math.Floor(remote.RegionX), (int)Math.Floor(remote.RegionY));
+                    if (connectedGrids.Contains(remoteGrid) == true)
+                    {
+                        continue;
+                    }
+
                     if (dots.Any(dot => Math.Abs(dot.RegionX - remote.RegionX) < 0.02
                         && Math.Abs(dot.RegionY - remote.RegionY) < 0.02) == false)
                     {
@@ -180,7 +188,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _ = RefreshRemoteMapDotsAsync(client, LocalMapRegionX, LocalMapRegionY);
 
-                MapLabels = [new MapLabel(Math.Floor(regionGridX), Math.Floor(regionGridY), region.Name)];
+                MapLabels = [new MapLabel(regionGridX, regionGridY, region.Name)];
                 _ = MapOverlays.EnsureLoadedAsync(client, _sessionLifetime.Token);
             }
             catch (InvalidOperationException)
@@ -229,9 +237,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var items = await client.Map
                     .GetAgentLocationsAsync(handles, TimeSpan.FromSeconds(3), _sessionLifetime.Token)
                     .ConfigureAwait(true);
-                var currentHandle = client.Regions.Current?.Handle ?? 0;
-                var selfGridX = currentHandle == 0 ? -1 : (int)((currentHandle >> 32) / 256);
-                var selfGridY = currentHandle == 0 ? -1 : (int)((currentHandle & 0xFFFF_FFFF) / 256);
+                var connectedGrids = ConnectedRegionGrids;
                 var existing = MapDots
                     .Where(dot => dot.IsSelf == true || string.IsNullOrEmpty(dot.Name) == false)
                     .ToArray();
@@ -247,9 +253,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
-                    // The current region's population is already represented by the named nearby
-                    // avatars. Skip its anonymous map-service dots, including after a region change.
-                    if (dotGridX == selfGridX && dotGridY == selfGridY)
+                    // Connected regions already stream live, named avatars. Keep their anonymous
+                    // map-service estimates out of the local map entirely.
+                    if (connectedGrids.Contains((dotGridX, dotGridY)) == true)
                     {
                         continue;
                     }

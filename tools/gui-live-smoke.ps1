@@ -25,6 +25,7 @@ param(
     [switch]$OnlyStaleLandmark,
     [string]$LandmarkName = 'Derpyland Square',
     [switch]$OnlyMap,
+    [switch]$OnlyNeighbors,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
     [switch]$OnlyGroupModeration,
@@ -482,11 +483,14 @@ $peerLog = Join-Path $env:TEMP 'fopslop-gui-live-peer.log'
 $peerErr = Join-Path $env:TEMP 'fopslop-gui-live-peer-err.log'
 $watchLog = Join-Path $env:TEMP 'fopslop-gui-live-watch.log'
 $watchErr = Join-Path $env:TEMP 'fopslop-gui-live-watch-err.log'
+$neighborLog = Join-Path $env:TEMP 'fopslop-gui-live-neighbor.log'
+$neighborErr = Join-Path $env:TEMP 'fopslop-gui-live-neighbor-err.log'
 $fixtureLog = Join-Path $env:TEMP 'fopslop-gui-live-script-fixture.log'
 $fixtureErr = Join-Path $env:TEMP 'fopslop-gui-live-script-fixture-err.log'
 $watcher = $null
 $fixture = $null
-Remove-Item $viewerLog, $viewerErr, $peerLog, $peerErr, $watchLog, $watchErr, $fixtureLog, $fixtureErr -ErrorAction SilentlyContinue
+$neighborPeer = $null
+Remove-Item $viewerLog, $viewerErr, $peerLog, $peerErr, $watchLog, $watchErr, $neighborLog, $neighborErr, $fixtureLog, $fixtureErr -ErrorAction SilentlyContinue
 
 try {
     if (-not (Test-Path $viewerExe)) {
@@ -507,12 +511,16 @@ try {
     if ($OnlyDisconnect) {
         $env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT = '1'
     }
+    if ($OnlyNeighbors) {
+        # Opt the GUI session into neighbouring simulator circuits without changing saved preferences.
+        $env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS = '8'
+    }
     try {
         $viewer = Start-Process -FilePath $viewerExe -PassThru `
             -RedirectStandardOutput $viewerLog -RedirectStandardError $viewerErr
     }
     finally {
-        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT -ErrorAction SilentlyContinue
+        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT, Env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS -ErrorAction SilentlyContinue
     }
 
     if (-not (Wait-ProcessWindow $viewer 20)) { throw "The viewer window did not appear." }
@@ -531,6 +539,84 @@ try {
     }
 
     Write-Output 'GUI_LOGIN_OK'
+
+    if ($OnlyNeighbors) {
+        Start-Sleep -Seconds 2
+        # The peer walks into a region next to the GUI session, near their shared border.
+        $neighborArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-neighbor', '--location', $profile.Location)
+        $neighborPeer = Start-Process -FilePath 'dotnet' -ArgumentList $neighborArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $neighborLog -RedirectStandardError $neighborErr
+        $positioned = $false
+        $neighborRegion = ''
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+            if ($neighborPeer.HasExited) {
+                $peerError = if (Test-Path $neighborErr) { Get-Content $neighborErr -Raw } else { '' }
+                throw ("The neighbour peer exited before positioning. " + $peerError)
+            }
+            if (Test-Path $neighborLog) {
+                foreach ($line in (Get-Content $neighborLog)) {
+                    if ($line -like '*"code":"Positioned"*') {
+                        $payload = $line | ConvertFrom-Json
+                        $neighborRegion = [string]$payload.region
+                        $positioned = $true
+                        break
+                    }
+                }
+            }
+            if ($positioned) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $positioned) { throw "The neighbour peer did not report its position." }
+        Write-Output 'GUI_NEIGHBOR_PEER_POSITIONED'
+
+        $root = Get-UiaRoot $viewer
+        $deadline = (Get-Date).AddSeconds(90)
+        $summary = ''
+        $summaryReady = $false
+        while ((Get-Date) -lt $deadline) {
+            try { $summary = Read-UiaTextById $root 'NearbyRegionsSummary' 1 } catch { $summary = '' }
+            if ($null -ne $summary -and $summary -like '*connected nearby region*' -and $summary -like ('*' + $neighborRegion + '*')) {
+                $summaryReady = $true
+                break
+            }
+            Start-Sleep -Milliseconds 700
+        }
+        if (-not $summaryReady) { throw "The viewer did not report the connected nearby region. Summary: $summary" }
+        Write-Output ('GUI_NEIGHBOR_REGIONS_OK ' + $summary)
+
+        $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+        if ($null -eq $nearbyList) { throw "The nearby people list was not found for the neighbour check." }
+        $deadline = (Get-Date).AddSeconds(90)
+        $neighborRow = $null
+        while ((Get-Date) -lt $deadline) {
+            $items = $nearbyList.FindAll(
+                [System.Windows.Automation.TreeScope]::Children,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::ListItem)))
+            foreach ($item in $items) {
+                $names = New-Object System.Collections.Generic.List[string]
+                $names.Add($item.Current.Name)
+                foreach ($descendant in $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if ([string]::IsNullOrWhiteSpace($descendant.Current.Name) -eq $false) { $names.Add($descendant.Current.Name) }
+                }
+                $joined = $names -join ' | '
+                if ($joined -match ' m · ' -or ($neighborRegion.Length -gt 0 -and $joined -like ('*' + $neighborRegion + '*'))) {
+                    $neighborRow = $item
+                    break
+                }
+            }
+            if ($null -ne $neighborRow) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($null -eq $neighborRow) { throw "The nearby list did not show the resident from the connected neighbouring region." }
+        Write-Output 'GUI_NEIGHBOR_NEARBY_OK'
+        $neighborShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-neighbors-' + $AccountIndex + '.png')
+        Write-Output ("SCREENSHOT " + $neighborShot)
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
 
     if ($OnlyGroupChat) {
         $groupChatLog = Join-Path $env:TEMP 'fopslop-gui-group-chat.log'
@@ -1315,6 +1401,17 @@ try {
         }
         Write-Output ("GUI_MAP_MAXIMIZE_OK width=" + $maximizedWidth + " height=" + $maximizedHeight)
 
+        $searchFocus = Find-UiaEditByName $mapRoot 'Region name to find'
+        if ($null -eq $searchFocus) { throw "The map region search box was not found for the focus check." }
+        $focusDeadline = (Get-Date).AddSeconds(5)
+        $searchHasFocus = $false
+        while ((Get-Date) -lt $focusDeadline) {
+            if ($searchFocus.Current.HasKeyboardFocus) { $searchHasFocus = $true; break }
+            Start-Sleep -Milliseconds 200
+        }
+        if (-not $searchHasFocus) { throw "Opening the world map did not focus the region name box." }
+        Write-Output 'GUI_MAP_SEARCH_FOCUS_OK'
+
         $zoomIn = Wait-UiaByName $mapRoot 'Zoom in' 10
         if ($null -eq $zoomIn) { throw "The map zoom-in button was not found." }
         $zoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -1361,6 +1458,25 @@ try {
         if ($null -eq $regionList) { throw "The Regions in view list was not found." }
         Write-Output ("GUI_MAP_LABELS_OK labels=" + $labels + " regions=" + $regionsLoaded)
         Write-Output ("GUI_MAP_DOTS_OK " + $dots)
+
+        # The estimate layer has its own toggle. Hiding it must remove the anonymous dots while
+        # connected regions continue to use live named dots.
+        $estimateFilter = Wait-UiaByName $mapRoot 'Show estimated resident dots' 10
+        if ($null -eq $estimateFilter) { throw "The estimated resident dot layer toggle was not found." }
+        $estimateToggle = $estimateFilter.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        $estimateToggle.Toggle()
+        Start-Sleep -Milliseconds 700
+        $hiddenEstimates = Read-UiaHelpTextById $mapRoot 'MapStatus' 5
+        if ($hiddenEstimates -notmatch 'Estimated resident dots are hidden') {
+            throw "Hiding the estimated resident dot layer did not update the map summary: $hiddenEstimates"
+        }
+        $estimateToggle.Toggle()
+        Start-Sleep -Milliseconds 700
+        $restoredEstimates = Read-UiaHelpTextById $mapRoot 'MapStatus' 5
+        if ($restoredEstimates -notmatch '(\d+) anonymous resident dots') {
+            throw "Showing the estimated resident dot layer again did not restore the dot summary: $restoredEstimates"
+        }
+        Write-Output 'GUI_MAP_ESTIMATE_TOGGLE_OK'
 
         $zoomOut = Wait-UiaByName $mapRoot 'Zoom out' 10
         if ($null -eq $zoomOut) { throw "The map zoom-out button was not found." }
@@ -3270,12 +3386,15 @@ try {
     if ($null -eq (Wait-UiaByName $mapRoot 'World map' 15)) { throw "The world map heading was not found." }
     if ($null -eq (Wait-UiaByName $mapRoot 'Regions in view' 15)) { throw "The world map region list was not found." }
     if ($null -eq (Wait-UiaByName $mapRoot 'Show infohubs' 5)) { throw "The infohub layer filter was not found in the full smoke run." }
-    $zoomIn = Wait-UiaByName $mapRoot 'Zoom in' 5
-    if ($null -eq $zoomIn) { throw "The map zoom-in button was not found." }
-    $zoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    # Zoom out one step so the viewport covers regions beyond the current one. The current and
+    # connected regions deliberately suppress anonymous estimate dots, so a tight zoom on an empty
+    # home region would have no anonymous dots to report.
+    $zoomOut = Wait-UiaByName $mapRoot 'Zoom out' 5
+    if ($null -eq $zoomOut) { throw "The map zoom-out button was not found." }
+    $zoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 500
-    if ($null -eq (Wait-UiaByName $mapRoot 'Zoom 1 of 8' 5)) {
-        throw "Zoom in did not move to the most detailed zoom level."
+    if ($null -eq (Wait-UiaByName $mapRoot 'Zoom 3 of 8' 5)) {
+        throw "Zoom out did not move to zoom level 3."
     }
     $mapDotCount = 0
     $deadline = (Get-Date).AddSeconds(25)
@@ -3303,6 +3422,12 @@ try {
     Invoke-Menu $root 'View' 'Preferences'
     $preferences = Wait-WindowTitle $viewer 'Preferences' 15
     if ($preferences -eq [IntPtr]::Zero) { throw "The preferences window did not open." }
+    $preferencesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($preferences)
+    $worldTab = Wait-UiaByName $preferencesRoot 'World preferences' 10
+    if ($null -eq $worldTab) { throw "The World preferences tab was not found." }
+    $worldTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $neighborRegions = Wait-UiaByName $preferencesRoot 'Nearby regions to connect' 10
+    if ($null -eq $neighborRegions) { throw "The nearby-region connection preference was not found." }
     Write-Output 'GUI_PREFERENCES_OK'
     Close-NativeWindow $preferences
 
@@ -3540,6 +3665,9 @@ finally {
     }
     if ($null -ne $watcher -and -not $watcher.HasExited) {
         try { $watcher.Kill() } catch { }
+    }
+    if ($null -ne $neighborPeer -and -not $neighborPeer.HasExited) {
+        try { $neighborPeer.Kill() } catch { }
     }
     if ($null -ne $viewer -and -not $viewer.HasExited) {
         $viewer.Refresh()

@@ -28,8 +28,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _logChat;
         private string _chatLogDirectory;
         private bool _speakSentMessages;
+        private int _neighborRegionIndex;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
+        private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
         public PreferencesViewModel(MainViewModel owner)
         {
@@ -56,6 +58,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _logChat = settings.LogChat;
             _chatLogDirectory = settings.ResolvedChatLogDirectory;
             _speakSentMessages = settings.SpeakSentMessages;
+            _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
 
             var voices = new List<string> { "(System default voice)" };
             voices.AddRange(AnnouncementService.GetInstalledVoices());
@@ -67,12 +70,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             ThemeOptions = ["Follow system", "Light", "Dark", "High contrast"];
             NameFormatOptions = ["Legacy name (First Last)", "Display name (firstname.lastname)", "Display name only"];
             ScaleOptions = ["100%", "125%", "150%", "175%", "200%"];
+            NeighborRegionOptions = ["None (current region only)", "1 region", "2 regions", "3 regions", "4 regions", "5 regions", "6 regions", "7 regions", "8 regions"];
             TestAnnouncementCommand = new RelayCommand(TestAnnouncement);
         }
 
         public IReadOnlyList<string> ThemeOptions { get; }
         public IReadOnlyList<string> NameFormatOptions { get; }
         public IReadOnlyList<string> ScaleOptions { get; }
+        public IReadOnlyList<string> NeighborRegionOptions { get; }
         public IReadOnlyList<string> Voices { get; }
         public RelayCommand TestAnnouncementCommand { get; }
 
@@ -92,6 +97,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _scaleIndex;
             set => SetProperty(ref _scaleIndex, value);
+        }
+
+        public int NeighborRegionIndex
+        {
+            get => _neighborRegionIndex;
+            set => SetProperty(ref _neighborRegionIndex, Math.Clamp(value, 0, NeighborRegionValues.Length - 1));
         }
 
         public bool AnnounceChat
@@ -214,6 +225,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.Theme = (ViewerTheme)Math.Clamp(ThemeIndex, 0, 3);
             settings.NameFormat = (ViewerNameFormat)Math.Clamp(NameFormatIndex, 0, 2);
             settings.UiScale = ScaleValues[Math.Clamp(ScaleIndex, 0, ScaleValues.Length - 1)];
+            settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;

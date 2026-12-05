@@ -21,6 +21,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case RegionEnteredEvent entered:
                     HandleRegionEntered(entered);
                     break;
+                case NeighborRegionAnnouncedEvent announced:
+                    HandleNeighborAnnounced(announced);
+                    break;
+                case NeighborRegionReadyEvent ready:
+                    HandleNeighborReady(ready);
+                    break;
+                case NeighborRegionClosedEvent closed:
+                    HandleNeighborClosed(closed);
+                    break;
                 case LogoutEvent logout:
                     HandleLogout(logout);
                     break;
@@ -33,6 +42,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case AvatarChangedEvent avatarChanged:
                     HandleAvatarChanged(avatarChanged);
+                    break;
+                case CoarseLocationsUpdatedEvent coarse:
+                    HandleCoarseLocations(coarse);
                     break;
                 case SceneClearedEvent:
                     ClearAvatarRadar();

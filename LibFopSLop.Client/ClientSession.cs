@@ -104,6 +104,7 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken)
         {
             _services = services;
+            _maximumNeighborRegions = Math.Clamp(services.MaximumNeighborRegions, 0, 32);
             _scene = new SceneTracker(() => _login?.Agent ?? Guid.Empty, update => events.TryWrite(update));
             _names = new DisplayNameController(this);
             Objects = new ObjectController(() => _login!, () => _activeGroup?.GroupId ?? Guid.Empty, _stop.Token, services.Time, QueueObjectPacketAsync,

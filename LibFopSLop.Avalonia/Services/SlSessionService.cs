@@ -69,7 +69,7 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, CancellationToken cancellationToken)
+        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken)
         {
             await TeardownAsync().ConfigureAwait(false);
 
@@ -77,6 +77,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 AutoAcceptConferenceInvitations = false,
                 AutoFetchConferenceHistory = true,
+                MaximumNeighborRegions = maximumNeighborRegions,
             };
 
             var pumpCancellation = new CancellationTokenSource();
@@ -190,11 +191,15 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<ConnectionEvent>(client, token);
             Subscribe<ConnectionFailureEvent>(client, token);
             Subscribe<RegionEnteredEvent>(client, token);
+            Subscribe<NeighborRegionAnnouncedEvent>(client, token);
+            Subscribe<NeighborRegionReadyEvent>(client, token);
+            Subscribe<NeighborRegionClosedEvent>(client, token);
             Subscribe<LogoutEvent>(client, token);
             Subscribe<SimulatorKickEvent>(client, token);
             Subscribe<FrozenStateChangedEvent>(client, token);
             Subscribe<AvatarPositionEvent>(client, token);
             Subscribe<AvatarChangedEvent>(client, token, capacity: 16384);
+            Subscribe<CoarseLocationsUpdatedEvent>(client, token);
             Subscribe<SceneClearedEvent>(client, token);
             Subscribe<TeleportProgressEvent>(client, token);
             Subscribe<RemoteTeleportStartedEvent>(client, token);

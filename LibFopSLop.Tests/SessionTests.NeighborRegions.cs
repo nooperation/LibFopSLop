@@ -399,6 +399,74 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task ZeroNeighborLimitDefersCircuitsUntilTheLimitIsRaised()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false, maximumNeighborRegions: 0);
+            using var closed = client.Subscribe<NeighborRegionClosedEvent>();
+            using var ready = client.Subscribe<NeighborRegionReadyEvent>();
+            await using var closedReader = closed.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var readyReader = ready.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+
+                var limit = await ExpectEventAsync<NeighborRegionClosedEvent>(closedReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal("NeighborLimitReached", limit.Code);
+                Assert.Empty(client.Regions.Neighbors);
+                Assert.Null(await grid.Neighbor.TryExpectAsync(MessageId.UseCircuitCode, TimeSpan.FromMilliseconds(250), token));
+
+                client.MaximumNeighborRegions = 1;
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var readyEvent = await ExpectEventAsync<NeighborRegionReadyEvent>(readyReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal("Neighbor Isle", readyEvent.RegionName);
+                Assert.Equal([NeighborHandle], client.Regions.Neighbors);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LoweringTheNeighborLimitClosesTheFarthestCircuits()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false, maximumNeighborRegions: 1);
+            using var closed = client.Subscribe<NeighborRegionClosedEvent>();
+            await using var closedReader = closed.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                Assert.Equal([NeighborHandle], client.Regions.Neighbors);
+
+                client.MaximumNeighborRegions = 0;
+                var close = await ExpectEventAsync<NeighborRegionClosedEvent>(closedReader, item => item.RegionHandle == NeighborHandle);
+                Assert.Equal("NeighborLimitChanged", close.Code);
+                Assert.Empty(client.Regions.Neighbors);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] EnableSimulatorBody(ulong handle, IPEndPoint endpoint)
         {
             var body = new byte[14];

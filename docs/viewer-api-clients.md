@@ -67,7 +67,13 @@ public MarketplaceClient Marketplace { get; }
 
 public bool AutoAcceptConferenceInvitations { get; set; }   // auto-accept text-conference invites from non-muted senders
 public bool AutoFetchConferenceHistory { get; set; }       // auto-fetch conference history when a session starts
+public int MaximumNeighborRegions { get; set; }            // neighbouring simulator circuits kept open (0-32; default 8)
 ```
+
+`MaximumNeighborRegions` is applied when a session starts and can be changed live. Lowering the
+limit closes the farthest circuits first; raising it reopens simulators that were announced while
+the limit was lower. The viewer defaults its own setting to zero so neighbouring circuits are
+opt-in.
 
 The constructor's `receiveNearbyChat` (default true) controls whether nearby-chat events are delivered.
 

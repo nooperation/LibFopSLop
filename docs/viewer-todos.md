@@ -10,6 +10,21 @@ No open UI work items.
 
 ## Recently completed UI verification (2026-12-04)
 
+- Multiple nearby simulators can stay connected. Preferences → World → **Nearby regions to connect**
+  offers none through eight circuits; the default is none, and the setting applies live. Lowering
+  the limit closes the farthest circuits first and raising it reopens simulators already announced.
+  Connected regions contribute live avatars to Nearby, which sorts everyone by grid-global distance
+  and appends the region name to neighbour rows and their accessible names. Neighbour residents
+  come from the child circuits' `CoarseLocationUpdate` rows, which carry their agent ids and live
+  positions; names resolve through the normal name/display-name path. The mini map and world map
+  place named neighbour dots at their own region offsets. Both maps suppress anonymous estimate
+  dots for every connected region, and the world map has an **Estimated residents** layer toggle
+  for the remaining regions. Opening the world map focuses the region-name field, and the automatic
+  "Active group is now" transcript line is gone. The focused `-OnlyMap` check verifies search focus
+  and the estimate-layer toggle; the focused `-OnlyNeighbors` check enables eight circuits, watches
+  a peer enter the neighbouring Sandbox Island Extension, and finds its nearby row through the
+  connected region. The live `neighbor-observation` probe verifies the coarse row carries the peer's
+  agent id.
 - The inventory item menu now exposes Wear, Add, Attach To, and Attach To HUD. Body and HUD
   point submenus list the viewer's point number and the item already attached there; the attach
   chooser was rebuilt as a searchable body/HUD list with occupied-point names and the Bento points
