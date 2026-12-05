@@ -8,6 +8,24 @@ in the generated `coverage-todos.md`.
 
 No open UI work items.
 
+## Recently completed UI verification (2026-12-05)
+
+- The Nearby mini map zooms beyond native tile resolution with 1×, 2×, 4×, and 8× controls, keeping
+  dots and labels legible while the tile background scales. The focused full smoke checks the zoom
+  status change and restore (`GUI_LOCAL_MAP_ZOOM_OK`).
+- Nearby people have a **Walk to** menu action backed by `MovementClient.WalkToAsync`: a best-effort
+  straight walk with live turning, grid-global destination conversion across region borders, and a
+  1.5 m arrival radius. The viewer stands a seated avatar, refuses while flying, and cancels when no
+  progress is made for three seconds. It does not pathfind around world geometry. The live `walk-to`
+  probe walked 4.8 m to its target; the focused `-OnlyWalkTo` check selected Walk to on a nearby row
+  and reported `GUI_WALK_TO_OK reached`, and the full smoke verifies the menu entry.
+- Region presence announcements now seed silently after login or a region crossing. Initial residents
+  extend a short quiet period, and only later arrivals/departures produce "Add player:" / "Remove
+  player:" lines. The focused `-OnlyPresence` check still sees a genuine peer login/logout.
+- Final 2026-12-05 verification: 147 viewer tests and 1,109 core tests passed; the full GUI smoke
+  passed including `GUI_LOCAL_MAP_ZOOM_OK` and the Walk to menu check; `-OnlyWalkTo` reported
+  `GUI_WALK_TO_OK reached`; `-OnlyPresence` passed; and the live `walk-to` probe moved 4.8 m.
+
 ## Recently completed UI verification (2026-12-04)
 
 - Multiple nearby simulators can stay connected. Preferences → World → **Nearby regions to connect**

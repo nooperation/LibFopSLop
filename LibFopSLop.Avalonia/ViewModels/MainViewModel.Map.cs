@@ -13,6 +13,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private double _localMapRegionX;
         private double _localMapRegionY;
         private bool _localMapFollowsSelf = true;
+        private int _localMapZoomIndex;
+        private static readonly double[] s_localMapZoomLevels = [1, 2, 4, 8];
         private IReadOnlyList<MapDot> _remoteMapDots = Array.Empty<MapDot>();
         private DateTimeOffset _remoteMapDotsFetchedAt;
         private double _remoteMapDotsCenterX;
@@ -26,6 +28,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public MapOverlayState MapOverlays { get; } = new();
 
         public RelayCommand CenterLocalMapCommand { get; private set; } = null!;
+        public RelayCommand ZoomLocalMapInCommand { get; private set; } = null!;
+        public RelayCommand ZoomLocalMapOutCommand { get; private set; } = null!;
+
+        /// <summary>Extra scale over native map tiles so the local map can show street-level separation.</summary>
+        public double LocalMapMagnification => s_localMapZoomLevels[_localMapZoomIndex];
+
+        public string LocalMapZoomText => $"{LocalMapMagnification:0}×";
 
         public IReadOnlyList<MapDot> MapDots
         {
@@ -79,11 +88,41 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string LocalMapCenterHelp =>
             $"Pans the local map back to your avatar. Local map centre {LocalMapRegionX:0.0}, {LocalMapRegionY:0.0}. "
+            + $"Local map zoom {LocalMapZoomText}. "
             + $"Remote dots cover grid {(int)Math.Floor(_remoteMapDotsCenterX)}, {(int)Math.Floor(_remoteMapDotsCenterY)} ({_remoteMapDots.Count} dots).";
 
         private void InitializeLocalMap()
         {
             CenterLocalMapCommand = new RelayCommand(CenterLocalMap);
+            ZoomLocalMapInCommand = new RelayCommand(ZoomLocalMapIn, () => _localMapZoomIndex < s_localMapZoomLevels.Length - 1);
+            ZoomLocalMapOutCommand = new RelayCommand(ZoomLocalMapOut, () => _localMapZoomIndex > 0);
+        }
+
+        private void ZoomLocalMapIn()
+        {
+            SetLocalMapZoom(_localMapZoomIndex + 1);
+        }
+
+        private void ZoomLocalMapOut()
+        {
+            SetLocalMapZoom(_localMapZoomIndex - 1);
+        }
+
+        private void SetLocalMapZoom(int index)
+        {
+            var next = Math.Clamp(index, 0, s_localMapZoomLevels.Length - 1);
+            if (next == _localMapZoomIndex)
+            {
+                return;
+            }
+
+            _localMapZoomIndex = next;
+            OnPropertyChanged(nameof(LocalMapMagnification));
+            OnPropertyChanged(nameof(LocalMapZoomText));
+            OnPropertyChanged(nameof(LocalMapCenterHelp));
+            ZoomLocalMapInCommand.RaiseCanExecuteChanged();
+            ZoomLocalMapOutCommand.RaiseCanExecuteChanged();
+            Announcer.Announce($"Nearby map zoom {LocalMapZoomText}.", AnnouncementPriority.Polite);
         }
 
         private void RequestRemoteMapDotsForLocalMap()

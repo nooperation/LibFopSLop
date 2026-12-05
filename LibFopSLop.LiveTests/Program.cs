@@ -153,6 +153,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "map-region"] or ["--bots", "2", "--feature", "map-region"] => (2, "map-region"),
                 ["--feature", "map-layers"] => (1, "map-layers"),
                 ["--feature", "flight-movement"] => (1, "flight-movement"),
+                ["--feature", "walk-to"] => (1, "walk-to"),
                 ["--feature", "outfit-links"] => (1, "outfit-links"),
                 ["--feature", "inventory-links"] => (1, "inventory-links"),
                 ["--feature", "active-group"] => (1, "active-group"),
@@ -173,7 +174,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|inventory-links|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-neighbor|gui-group-chat|flight-movement|inventory-skeleton"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|inventory-links|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-neighbor|gui-group-chat|flight-movement|walk-to|inventory-skeleton"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -791,6 +792,10 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "flight-movement")
                 {
                     await FlightMovementChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "walk-to")
+                {
+                    await WalkToChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "outfit-links")
                 {

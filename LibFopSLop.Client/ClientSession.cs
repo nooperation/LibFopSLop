@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Numerics;
 using System.Text;
 using System.Threading.Channels;
 using LibFopSLop.Protocol.Http;
@@ -162,6 +163,23 @@ namespace LibFopSLop.Client
         public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token)
         {
             return _motion.QueueMotionAsync(command, controls, duration, enabled, token);
+        }
+
+        internal Task WalkToGlobalAsync(Vector3 globalPosition, CancellationToken token)
+        {
+            if (float.IsFinite(globalPosition.X) == false
+                || float.IsFinite(globalPosition.Y) == false
+                || float.IsFinite(globalPosition.Z) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(globalPosition), globalPosition, "A finite grid-global position is required.");
+            }
+
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Walking requires a ready session.");
+            }
+
+            return _motion.QueueWalkToAsync(globalPosition, token);
         }
 
         internal Task SetAgentStateAsync(byte state, byte flags, CancellationToken token)
@@ -1535,6 +1553,7 @@ namespace LibFopSLop.Client
         {
             public System.Numerics.Vector3 Target { get; init; }
             public System.Numerics.Quaternion TargetRotation { get; init; }
+            public bool GlobalTarget { get; init; }
             public IReadOnlySet<uint> SeatLocalIds { get; init; } = new HashSet<uint>();
             public CancellationToken ApproachOwner { get; init; }
             public byte State { get; init; }

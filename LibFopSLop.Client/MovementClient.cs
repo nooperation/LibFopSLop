@@ -73,6 +73,16 @@ namespace LibFopSLop.Client
             return QueueMotionAsync(MotionCommand.Stop, false, cancellationToken);
         }
 
+        /// <summary>
+        /// Walks in a straight line toward a grid-global point and completes within 1.5 metres horizontally.
+        /// The avatar turns toward the target each tick and crosses region borders without changing destination.
+        /// This is not pathfinding: it cannot route around obstacles, so callers should watch progress and cancel.
+        /// </summary>
+        public Task WalkToAsync(Vector3 globalPosition, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().WalkToGlobalAsync(globalPosition, cancellationToken);
+        }
+
         public Task SetRunningAsync(bool running, CancellationToken cancellationToken = default)
         {
             return QueueMotionAsync(MotionCommand.Run, running, cancellationToken);

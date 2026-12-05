@@ -584,6 +584,10 @@ public partial class MainWindow : Window
         }
 
         var menu = new ContextMenu();
+        menu.Items.Add(CreateMenuItem(
+            "Walk to",
+            () => RunInBackground(() => _viewModel!.WalkToAgentAsync(person.AgentId, person.FormattedName))));
+        menu.Items.Add(new Separator());
         AddResidentActions(menu, person.AgentId, person.Name, isObject: false);
         menu.Open(NearbyList);
         e.Handled = true;

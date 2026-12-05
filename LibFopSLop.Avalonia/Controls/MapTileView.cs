@@ -29,6 +29,10 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<int> ZoomProperty =
             AvaloniaProperty.Register<MapTileView, int>(nameof(Zoom), 1, defaultBindingMode: global::Avalonia.Data.BindingMode.TwoWay);
 
+        /// <summary>Extra magnification over the native tile resolution. Dots and labels stay legible while the tile is scaled.</summary>
+        public static readonly StyledProperty<double> MagnificationProperty =
+            AvaloniaProperty.Register<MapTileView, double>(nameof(Magnification), 1.0);
+
         public static readonly StyledProperty<IReadOnlyList<MapDot>?> DotsProperty =
             AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapDot>?>(nameof(Dots), Array.Empty<MapDot>());
 
@@ -43,6 +47,10 @@ namespace LibFopSLop.Avalonia.Controls
 
         public static readonly StyledProperty<bool> IsInteractiveProperty =
             AvaloniaProperty.Register<MapTileView, bool>(nameof(IsInteractive), true);
+
+        /// <summary>Allows the wheel and plus/minus keys to change Zoom. The mini map uses its own magnification buttons.</summary>
+        public static readonly StyledProperty<bool> AllowZoomGesturesProperty =
+            AvaloniaProperty.Register<MapTileView, bool>(nameof(AllowZoomGestures), true);
 
         public static readonly StyledProperty<IReadOnlyList<MapMarker>?> MarkersProperty =
             AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapMarker>?>(nameof(Markers), Array.Empty<MapMarker>());
@@ -102,6 +110,7 @@ namespace LibFopSLop.Avalonia.Controls
                 CenterRegionXProperty,
                 CenterRegionYProperty,
                 ZoomProperty,
+                MagnificationProperty,
                 DotsProperty,
                 LabelsProperty,
                 ShowLabelsProperty,
@@ -135,6 +144,19 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(ZoomProperty, value);
         }
 
+        public double Magnification
+        {
+            get => GetValue(MagnificationProperty);
+            set => SetValue(MagnificationProperty, value);
+        }
+
+        private static double EffectiveMagnification(double magnification)
+        {
+            return Math.Clamp(magnification, 1.0, 16.0);
+        }
+
+        private double CurrentScale => MapTileMath.PixelsPerRegion(MapTileMath.ClampZoom(Zoom)) * EffectiveMagnification(Magnification);
+
         public IReadOnlyList<MapDot>? Dots
         {
             get => GetValue(DotsProperty);
@@ -163,6 +185,12 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(IsInteractiveProperty);
             set => SetValue(IsInteractiveProperty, value);
+        }
+
+        public bool AllowZoomGestures
+        {
+            get => GetValue(AllowZoomGesturesProperty);
+            set => SetValue(AllowZoomGesturesProperty, value);
         }
 
         public IReadOnlyList<MapMarker>? Markers
@@ -207,7 +235,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var service = TileService;
             var zoom = MapTileMath.ClampZoom(Zoom);
-            var scale = MapTileMath.PixelsPerRegion(zoom);
+            var scale = CurrentScale;
             var centerX = MapTileMath.ClampRegionCoordinate(CenterRegionX);
             var centerY = MapTileMath.ClampRegionCoordinate(CenterRegionY);
             var viewLeft = centerX - Bounds.Width / (2 * scale);
@@ -565,7 +593,7 @@ namespace LibFopSLop.Avalonia.Controls
                 Panned?.Invoke(this, EventArgs.Empty);
             }
 
-            var scale = MapTileMath.PixelsPerRegion(Zoom);
+            var scale = CurrentScale;
             var deltaX = (point.Position.X - _lastPointer.X) / scale;
             var deltaY = (point.Position.Y - _lastPointer.Y) / scale;
             _lastPointer = point.Position;
@@ -589,7 +617,7 @@ namespace LibFopSLop.Avalonia.Controls
             var moved = Math.Abs(point.Position.X - _dragStart.X) + Math.Abs(point.Position.Y - _dragStart.Y);
             if (moved < 6)
             {
-                var scale = MapTileMath.PixelsPerRegion(Zoom);
+                var scale = CurrentScale;
                 var viewLeft = CenterRegionX - Bounds.Width / (2 * scale);
                 var viewTop = CenterRegionY + Bounds.Height / (2 * scale);
                 var regionX = viewLeft + point.Position.X / scale;
@@ -607,7 +635,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnDoubleTapped(e);
             var point = e.GetPosition(this);
-            var scale = MapTileMath.PixelsPerRegion(Zoom);
+            var scale = CurrentScale;
             var viewLeft = CenterRegionX - Bounds.Width / (2 * scale);
             var viewTop = CenterRegionY + Bounds.Height / (2 * scale);
             var regionX = viewLeft + point.X / scale;
@@ -624,7 +652,7 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
             base.OnPointerWheelChanged(e);
-            if (IsInteractive == false)
+            if (IsInteractive == false || AllowZoomGestures == false)
             {
                 return;
             }
@@ -664,10 +692,10 @@ namespace LibFopSLop.Avalonia.Controls
                 case Key.Down:
                     CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY - step);
                     break;
-                case Key.Add or Key.OemPlus:
+                case Key.Add or Key.OemPlus when AllowZoomGestures == true:
                     Zoom = MapTileMath.ClampZoom(Zoom - 1);
                     break;
-                case Key.Subtract or Key.OemMinus:
+                case Key.Subtract or Key.OemMinus when AllowZoomGestures == true:
                     Zoom = MapTileMath.ClampZoom(Zoom + 1);
                     break;
                 default:

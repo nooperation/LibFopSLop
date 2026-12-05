@@ -7,6 +7,8 @@ namespace LibFopSLop.Client
         private sealed partial class MovementController
         {
             private const float SitApproachDistance = 0.5f;
+            // A person is not a fixed seat; stopping a little short avoids orbiting a moving target.
+            private const float WalkApproachDistance = 1.5f;
             private ChangeMotion? _approach;
             private bool _slowApproach;
 
@@ -17,6 +19,20 @@ namespace LibFopSLop.Client
                     Target = target,
                     TargetRotation = rotation,
                     SeatLocalIds = seatLocalIds.ToHashSet(),
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Walks in a straight line toward a grid-global point. The target is converted into the
+            /// current region's frame every tick, so a border crossing keeps the same destination.
+            /// </summary>
+            public Task QueueWalkToAsync(Vector3 globalTarget, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.Approach, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    Target = globalTarget,
+                    GlobalTarget = true,
                 };
                 return QueueMotionRequest(request);
             }
@@ -77,7 +93,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                if (session._avatarParentId != 0 || session._avatarPosition is not { } position)
+                if (session._avatarParentId != 0)
                 {
                     _approach = null;
                     ClearHeldControls();
@@ -85,11 +101,52 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                var direction = request.Target - position;
-                if (direction.LengthSquared() < SitApproachDistance * SitApproachDistance)
+                if (session._avatarPosition is not { } position)
                 {
-                    var facing = Vector3.Transform(Vector3.UnitX, request.TargetRotation);
-                    _yaw = MathF.Atan2(facing.Y, facing.X);
+                    if (request.GlobalTarget)
+                    {
+                        // A region crossing briefly removes the observed position; keep walking when it returns.
+                        return;
+                    }
+
+                    _approach = null;
+                    ClearHeldControls();
+                    request.Completion.TrySetException(new AvatarSeatingException("SitApproachRequiresObservedStandingAvatar"));
+                    return;
+                }
+
+                var target = request.Target;
+                if (request.GlobalTarget)
+                {
+                    var handle = session._login?.RegionHandle ?? 0;
+                    if (handle == 0)
+                    {
+                        _approach = null;
+                        ClearHeldControls();
+                        request.Completion.TrySetException(new AvatarSeatingException("WalkToRequiresReadySession"));
+                        return;
+                    }
+
+                    var originX = (double)((handle >> 32) & 0xFFFF_FFFF);
+                    var originY = (double)(handle & 0xFFFF_FFFF);
+                    target = new Vector3(
+                        (float)(request.Target.X - originX),
+                        (float)(request.Target.Y - originY),
+                        request.Target.Z);
+                }
+
+                var direction = target - position;
+                var arrived = request.GlobalTarget
+                    ? new Vector2(direction.X, direction.Y).LengthSquared() < WalkApproachDistance * WalkApproachDistance
+                    : direction.LengthSquared() < SitApproachDistance * SitApproachDistance;
+                if (arrived == true)
+                {
+                    if (request.GlobalTarget == false)
+                    {
+                        var facing = Vector3.Transform(Vector3.UnitX, request.TargetRotation);
+                        _yaw = MathF.Atan2(facing.Y, facing.X);
+                    }
+
                     _approach = null;
                     ClearHeldControls();
                     _repeatNeutral = true;

@@ -111,7 +111,9 @@ available in the transcripts.
   fallback.
 - An optional Preferences setting announces residents entering and leaving the current region. The
   nearby transcript shows "Add player: Name entered the region." or "Remove player: Name left the
-  region."; the name is a profile link.
+  region."; the name is a profile link. Signing in and crossing into a region replay the region's
+  current residents; those initial rows are collected silently, and announcements begin only after
+  the list has settled, so entering a region no longer reports everyone as newly arrived.
 - Click a sender name, or use the transcript context menu (Shift+F10), to open that resident's
   profile or reach View profile, Send IM, Add friend, Teleport to, Offer teleport, Request teleport,
   Report abuse, Block, and Copy name/URL/mention URI. The context menu also has a **People in this
@@ -174,7 +176,11 @@ settings and markers, shows the current region name, and merges anonymous estima
 surrounding 3×3 regions with the named nearby avatars from every connected region. Panning the
 local map fetches the population around the new centre, so remote-region estimate dots are
 available as you inspect another area; the named nearby rows remain the accessible source for the
-avatars around you. The map picture itself is not required to use any map action.
+avatars around you. The compact mini map has **Zoom nearby map in** and **Zoom nearby map out**
+buttons with 1×, 2×, 4×, and 8× levels, plus a **Center local map on me** button. Zoom only scales the
+drawing beyond the native map tile so nearby people separate; the zoom level is also included in the
+Center button's help text and announced when it changes. The map picture itself is not required to
+use any map action.
 
 Preferences → World → **Nearby regions to connect** chooses how many neighbouring simulators keep
 circuits open, from none through eight. The default is none. Connected regions appear in Nearby and
@@ -378,8 +384,13 @@ it is active. Rows have no Chat or Profile
 buttons; right-click a row, or focus it and press Shift+F10, for the same resident actions as the
 chat transcript:
 
-- View profile, Send IM, Add friend, Teleport to, Offer teleport, and Request teleport.
+- Walk to, View profile, Send IM, Add friend, Teleport to, Offer teleport, and Request teleport.
 - Report abuse, Block, and Copy name, URL, or mention URI.
+
+**Walk to** is best-effort: the viewer turns and walks in a straight line toward the person's current
+position and does not navigate around walls, water, or other geometry. It stands you first if you
+are seated and refuses while flying. If the avatar stops advancing for a few seconds it cancels and
+announces that the path is blocked. Starting another walk or using the movement controls cancels it.
 
 The movement pad below the nearby list is intentionally compact: one two-row arrow/turn pad with
 hold-to-move Up and Down in its right column, then a single row with Jump, Fly, Run, and a combined

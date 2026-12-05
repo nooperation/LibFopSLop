@@ -20,6 +20,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, RadarObjectViewModel> _objectMap = [];
         private DateTimeOffset _lastRadarNameResolution = DateTimeOffset.MinValue;
         private bool _avatarPresenceInitialized;
+        private bool _presenceSeeding;
+        private DateTimeOffset _presenceSeedingDeadline;
         private Guid _activeGroupId = Guid.Empty;
         private RadarObjectViewModel? _selectedRadarObject;
         private bool _rosterLoaded;
@@ -349,6 +351,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                ExpirePresenceSeeding();
                 var self = client.Avatar.Location;
                 var observed = client.Objects.GetObserved();
                 var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
@@ -595,7 +598,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     NotifyRosterSummaries();
                 }
 
-                if (wasTracked && _avatarPresenceInitialized == true && _settings.AnnounceRegionPresence == true)
+                if (wasTracked
+                    && _presenceSeeding == false
+                    && _avatarPresenceInitialized == true
+                    && _settings.AnnounceRegionPresence == true)
                 {
                     _ = AnnouncePresenceAsync(changed.Entity.Id, entering: false);
                 }
@@ -623,10 +629,43 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var isNew = _avatarPositions.ContainsKey(entity.Id) == false;
                 _avatarPositions[entity.Id] = entity;
-                if (isNew && _avatarPresenceInitialized == true && _settings.AnnounceRegionPresence == true)
+                if (isNew && _presenceSeeding == true)
+                {
+                    // Keep the quiet period open while the region's initial avatars are still arriving.
+                    ExtendPresenceSeeding();
+                }
+                else if (isNew && _avatarPresenceInitialized == true && _settings.AnnounceRegionPresence == true)
                 {
                     _ = AnnouncePresenceAsync(changed.Entity.Id, entering: true);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Silences enter/leave announcements until the region's initial avatar list has settled.
+        /// Region entry and crossings replay every nearby avatar, which must not look like an entrance.
+        /// </summary>
+        private void BeginPresenceSeeding()
+        {
+            _presenceSeeding = true;
+            _avatarPresenceInitialized = false;
+            _presenceSeedingDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(4);
+        }
+
+        private void ExpirePresenceSeeding()
+        {
+            if (_presenceSeeding == true && DateTimeOffset.UtcNow >= _presenceSeedingDeadline)
+            {
+                _presenceSeeding = false;
+                _avatarPresenceInitialized = true;
+            }
+        }
+
+        private void ExtendPresenceSeeding()
+        {
+            if (_presenceSeeding == true)
+            {
+                _presenceSeedingDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(3);
             }
         }
 
@@ -676,6 +715,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ClearAvatarRadar()
         {
             ClearNeighborRegionTracking();
+            BeginPresenceSeeding();
             _avatarPositions.Clear();
             _avatarMap.Clear();
             _avatarPresenceInitialized = false;
@@ -857,6 +897,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _activeGroupId = Guid.Empty;
             _rosterLoaded = false;
             _lastRadarNameResolution = DateTimeOffset.MinValue;
+            _presenceSeeding = false;
+            _avatarPresenceInitialized = false;
             ClearMapProjection();
             NotifyRosterSummaries();
         }

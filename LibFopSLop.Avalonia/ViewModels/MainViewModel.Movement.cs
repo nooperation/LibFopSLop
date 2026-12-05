@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 
@@ -9,6 +10,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private readonly SemaphoreSlim _movementGate = new(1, 1);
         private readonly SemaphoreSlim _heldMovementGate = new(1, 1);
+        private CancellationTokenSource? _walkToCancellation;
         private MovementControls _heldMovementControls;
         private bool _isFlying;
         private bool _isRunning;
@@ -264,6 +266,138 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return parts.Count == 0 ? "movement" : string.Join(" and ", parts);
+        }
+
+        /// <summary>
+        /// Best-effort direct walk toward a nearby resident. There is no navmesh, so the library turns
+        /// and walks in a straight line; the progress monitor stops when the avatar stops advancing.
+        /// </summary>
+        public async Task WalkToAgentAsync(Guid agentId, string name)
+        {
+            if (IsConnected == false || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            if (_avatarMap.TryGetValue(agentId, out var avatar) == false
+                || avatar.Position is not { } position
+                || avatar.RegionHandle == 0)
+            {
+                Announcer.Announce($"The position of {name} is not known yet.", AnnouncementPriority.Polite);
+                return;
+            }
+
+            if (IsFlying == true)
+            {
+                Announcer.Announce($"Land before walking to {name}.", AnnouncementPriority.Polite);
+                return;
+            }
+
+            var (globalX, globalY) = RegionDistance.GlobalFromRegion(avatar.RegionHandle, position);
+            var target = new Vector3((float)globalX, (float)globalY, position.Z);
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+            var previous = Interlocked.Exchange(ref _walkToCancellation, cancellation);
+            previous?.Cancel();
+            var blocked = false;
+            try
+            {
+                if (IsSeated == true)
+                {
+                    await client.Movement.StandAsync(cancellation.Token).ConfigureAwait(true);
+                    var standDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+                    while (IsSeated == true && DateTimeOffset.UtcNow < standDeadline)
+                    {
+                        await Task.Delay(200, cancellation.Token).ConfigureAwait(true);
+                    }
+
+                    if (IsSeated == true)
+                    {
+                        Announcer.Announce($"Stand up before walking to {name}.", AnnouncementPriority.Polite);
+                        return;
+                    }
+                }
+
+                await client.Movement.SetInputAsync(MovementControls.None, cancellation.Token).ConfigureAwait(true);
+                StatusDetail = $"Walking to {name}.";
+                Announcer.Announce($"Walking to {name}.", AnnouncementPriority.Polite);
+                var walk = client.Movement.WalkToAsync(target, cancellation.Token);
+                var bestDistance = double.MaxValue;
+                var started = DateTimeOffset.UtcNow;
+                var lastProgress = started;
+                while (walk.IsCompleted == false)
+                {
+                    await Task.Delay(500, cancellation.Token).ConfigureAwait(true);
+                    if (walk.IsCompleted)
+                    {
+                        break;
+                    }
+
+                    if (client.Avatar.Location is not { } location)
+                    {
+                        continue;
+                    }
+
+                    var (selfX, selfY) = RegionDistance.GlobalFromRegion(location.RegionHandle, location.Position);
+                    var deltaX = selfX - target.X;
+                    var deltaY = selfY - target.Y;
+                    var distance = Math.Sqrt(deltaX * deltaX + deltaY * deltaY);
+                    var now = DateTimeOffset.UtcNow;
+                    if (distance <= 1.5)
+                    {
+                        continue;
+                    }
+
+                    if (distance < bestDistance - 0.25)
+                    {
+                        bestDistance = distance;
+                        lastProgress = now;
+                    }
+                    else if (now - started > TimeSpan.FromSeconds(4) && now - lastProgress > TimeSpan.FromSeconds(3))
+                    {
+                        blocked = true;
+                        await cancellation.CancelAsync().ConfigureAwait(true);
+                        break;
+                    }
+                }
+
+                await walk.ConfigureAwait(true);
+                if (blocked == false)
+                {
+                    MovementStatus = $"Reached {name}.";
+                    StatusDetail = $"Reached {name}.";
+                    Announcer.Announce($"Reached {name}.", AnnouncementPriority.Polite);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                if (blocked == true)
+                {
+                    MovementStatus = $"Could not reach {name}; the path is blocked.";
+                    StatusDetail = MovementStatus;
+                    Announcer.Announce(
+                        $"Could not walk to {name}; the path is blocked. Move closer or walk around the obstacle.",
+                        AnnouncementPriority.Polite);
+                }
+            }
+            catch (AvatarSeatingException exception) when (exception.Code == "SitApproachInterrupted")
+            {
+                MovementStatus = $"Stopped walking to {name}.";
+                StatusDetail = MovementStatus;
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                AddSystemMessage(ErrorText.Describe(exception), ChatMessageKind.Error);
+            }
+            finally
+            {
+                if (ReferenceEquals(_walkToCancellation, cancellation) == true)
+                {
+                    _walkToCancellation = null;
+                }
+
+                cancellation.Dispose();
+            }
         }
 
         private async Task PulseMovementAsync(MovementControls controls, string direction)

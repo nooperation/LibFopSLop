@@ -151,6 +151,7 @@
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Orientation="Horizontal" Spacing="14">
           <TextBlock Text="{Binding StatusDetail}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                     AutomationProperties.AutomationId="StatusDetail"
                      AutomationProperties.Name="{Binding StatusDetail, StringFormat='Status: {0}'}" />
           <TextBlock Text="{Binding UnreadSummary}" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                      AutomationProperties.Name="{Binding UnreadSummary, StringFormat='Unread: {0}'}" />
@@ -454,22 +455,41 @@
                                       CenterRegionX="{Binding LocalMapRegionX, Mode=TwoWay}"
                                       CenterRegionY="{Binding LocalMapRegionY, Mode=TwoWay}"
                                       Zoom="1"
+                                      Magnification="{Binding LocalMapMagnification, Mode=OneWay}"
                                       Dots="{Binding MapDots}"
                                       Labels="{Binding MapLabels}"
                                       Markers="{Binding MapOverlays.Markers}"
                                       ShowDots="True"
                                       ShowLabels="True"
                                       IsInteractive="True"
+                                      AllowZoomGestures="False"
                                       Panned="OnLocalMapPanned"
                                       RegionDoubleTapped="OnLocalMapDoubleTapped"
                                       AutomationProperties.Name="Local map showing you and nearby avatars"
-                                      AutomationProperties.HelpText="Drag to pan the nearby map. Double-click a point to teleport there within the region." />
-                <Button Classes="compact" Content="Center"
-                        Command="{Binding CenterLocalMapCommand}"
-                        HorizontalAlignment="Right" VerticalAlignment="Top"
-                        Margin="6" Padding="6,2"
-                        AutomationProperties.Name="Center local map on me"
-                        AutomationProperties.HelpText="{Binding LocalMapCenterHelp}" />
+                                      AutomationProperties.HelpText="Drag to pan the nearby map. Use the zoom buttons to see a smaller area in more detail. Double-click a point to teleport there within the region." />
+                <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="6" Spacing="4">
+                  <Button Classes="compact" Content="+"
+                          Command="{Binding ZoomLocalMapInCommand}"
+                          Padding="6,2" MinWidth="28"
+                          AutomationProperties.Name="Zoom nearby map in"
+                          AutomationProperties.HelpText="Shows a smaller area around the map centre at a larger scale." />
+                  <TextBlock Text="{Binding LocalMapZoomText}"
+                             Classes="muted"
+                             FontSize="11"
+                             HorizontalAlignment="Center"
+                             AutomationProperties.AutomationId="LocalMapZoomStatus" />
+                  <Button Classes="compact" Content="−"
+                          Command="{Binding ZoomLocalMapOutCommand}"
+                          Padding="6,2" MinWidth="28"
+                          AutomationProperties.Name="Zoom nearby map out"
+                          AutomationProperties.HelpText="Shows a larger area around the map centre." />
+                  <Button Classes="compact" Content="Center"
+                          Command="{Binding CenterLocalMapCommand}"
+                          Padding="6,2"
+                          AutomationProperties.Name="Center local map on me"
+                          AutomationProperties.HelpText="{Binding LocalMapCenterHelp}" />
+                </StackPanel>
               </Grid>
             </Border>
 

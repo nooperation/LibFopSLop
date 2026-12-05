@@ -26,6 +26,7 @@ param(
     [string]$LandmarkName = 'Derpyland Square',
     [switch]$OnlyMap,
     [switch]$OnlyNeighbors,
+    [switch]$OnlyWalkTo,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
     [switch]$OnlyGroupModeration,
@@ -614,6 +615,75 @@ try {
         Write-Output 'GUI_NEIGHBOR_NEARBY_OK'
         $neighborShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-neighbors-' + $AccountIndex + '.png')
         Write-Output ("SCREENSHOT " + $neighborShot)
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyWalkTo) {
+        Start-Sleep -Seconds 2
+        # A peer guarantees a nearby row to walk toward.
+        $watchArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-watch', '--location', $profile.Location)
+        $watcher = Start-Process -FilePath 'dotnet' -ArgumentList $watchArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+        $watching = $false
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            if ($watcher.HasExited) { throw "The walk-to peer exited before it was ready." }
+            if (Test-Path $watchLog) {
+                $watchText = Get-Content $watchLog -Raw
+                if ($watchText -like '*"code":"Watching"*') { $watching = $true; break }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $watching) { throw "The walk-to peer did not become ready." }
+
+        $root = Get-UiaRoot $viewer
+        $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+        if ($null -eq $nearbyList) { throw "The nearby people list was not found for the walk-to check." }
+        $nearbyItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $nearbyItem = $null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            $items = $nearbyList.FindAll([System.Windows.Automation.TreeScope]::Children, $nearbyItemCondition)
+            if ($items.Count -gt 0) { $nearbyItem = $items[0]; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($null -eq $nearbyItem) { throw "The nearby list had no resident to walk toward." }
+
+        [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+        $nearbyItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $nearbyItem.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $walkToMenu = $null
+        $deadline = (Get-Date).AddSeconds(8)
+        while ((Get-Date) -lt $deadline -and $null -eq $walkToMenu) {
+            $walkToMenu = $desktop.FindFirst(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'Walk to')))
+            if ($null -eq $walkToMenu) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $walkToMenu) { throw "The Walk to menu item did not open." }
+        $walkToMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $terminal = ''
+        $lastStatus = ''
+        $deadline = (Get-Date).AddSeconds(45)
+        while ((Get-Date) -lt $deadline) {
+            $root = Get-UiaRoot $viewer
+            $lastStatus = Read-UiaTextById $root 'StatusDetail' 1
+            if ($null -ne $lastStatus -and $lastStatus -like '*Reached *') { $terminal = 'reached'; break }
+            if ($null -ne $lastStatus -and $lastStatus -like '*Could not reach*') { $terminal = 'blocked'; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($terminal -eq '') { throw "The viewer did not finish the Walk to command. Last status: $lastStatus" }
+        Write-Output ("GUI_WALK_TO_OK " + $terminal)
+        Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-walk-to.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }
@@ -2743,6 +2813,11 @@ try {
             if ($null -eq $nearbyMenu) { Start-Sleep -Milliseconds 300 }
         }
         if ($null -eq $nearbyMenu) { throw "The nearby person context menu did not open." }
+        $walkToCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'Walk to')
+        if ($null -eq $desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $walkToCondition)) {
+            throw "The nearby person context menu did not offer Walk to."
+        }
         [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
         Write-Output 'GUI_NEARBY_MENU_OK'
     }
@@ -2761,6 +2836,26 @@ try {
     Start-Sleep -Milliseconds 700
     if ($filterValue.Current.Value -ne '') { throw "The nearby filter was not cleared." }
     Write-Output 'GUI_NEARBY_FILTER_OK'
+
+    # The local map can zoom beyond the native tile resolution so nearby people separate.
+    $nearbyZoomIn = Wait-UiaByName $root 'Zoom nearby map in' 8
+    $nearbyZoomOut = Wait-UiaByName $root 'Zoom nearby map out' 8
+    if ($null -eq $nearbyZoomIn -or $null -eq $nearbyZoomOut) { throw "The nearby map zoom controls were not found." }
+    $nearbyZoomStatus = Read-UiaTextById $root 'LocalMapZoomStatus' 5
+    if ($nearbyZoomStatus -notmatch '^\s*1') { throw "The nearby map did not start at 1x: $nearbyZoomStatus" }
+    $nearbyZoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 300
+    $nearbyZoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 500
+    $nearbyZoomStatus = Read-UiaTextById $root 'LocalMapZoomStatus' 5
+    if ($nearbyZoomStatus -notmatch '^\s*4') { throw "The nearby map did not zoom to 4x: $nearbyZoomStatus" }
+    $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 300
+    $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 500
+    $nearbyZoomStatus = Read-UiaTextById $root 'LocalMapZoomStatus' 5
+    if ($nearbyZoomStatus -notmatch '^\s*1') { throw "The nearby map did not return to 1x: $nearbyZoomStatus" }
+    Write-Output 'GUI_LOCAL_MAP_ZOOM_OK'
 
     # Drag the local map and confirm its centre moved; the Center button returns it.
     $localMapCenterButton = Wait-UiaByName $root 'Center local map on me' 8

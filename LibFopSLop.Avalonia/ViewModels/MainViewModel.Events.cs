@@ -335,6 +335,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var previous = RegionName;
             RegionName = entered.Name;
+            BeginPresenceSeeding();
             ForceParcelRefresh();
             if (State == SessionState.Connected)
             {

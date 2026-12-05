@@ -848,6 +848,7 @@ Source: `LibFopSLop.Client/MovementClient.cs`
 |---|---|
 | `public Task<LocalTeleportResult> TeleportWithinRegionAsync(Vector3 position, Vector3? lookAt = null, CancellationToken cancellationToken = default)` | Local teleport inside the 256 m region; requires `TeleportLocal`; clears held input (stand first). |
 | `public Task SetInputAsync(MovementControls controls, CancellationToken cancellationToken = default)` | Replaces held controls until next input/stop/sit/stand/disconnect; `None` releases. |
+| `public Task WalkToAsync(Vector3 globalPosition, CancellationToken cancellationToken = default)` | **Best-effort direct walk** toward a grid-global point; turns each tick, crosses region borders, completes within 1.5 m horizontally. No pathfinding around obstacles; cancellation stops the approach. |
 | `public Task PulseAsync(MovementControls controls, TimeSpan duration, CancellationToken cancellationToken = default)` | Holds input for 100 ms .. 5 s. |
 | `public Task JumpAsync(CancellationToken cancellationToken = default)` | 200 ms `Up` pulse. |
 | `public Task StopAsync(CancellationToken cancellationToken = default)` | Clears input and sends stop. |
