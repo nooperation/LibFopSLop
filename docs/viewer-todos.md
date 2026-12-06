@@ -14,14 +14,18 @@ No open UI work items.
   residents remain as a fallback until its root circuit supplies full avatar updates, and stale
   regions are pruned on the radar tick instead of clearing the whole list. Walk to and Follow keep
   the last leg alive and allow a 15-second tracking gap during the interest-list handoff, so a
-  border crossing no longer reports the target as lost. Known neighbour endpoints are cached and
-  reused when entering a region; returning to a previously visited region reopens its child
-  circuits even when the simulator does not repeat EnableSimulator. Teleport completion also
-  ignores stale region-entry events from the region being left. The focused
-  `-OnlyCrossRegionNearby` check walked to a resident across the border, reached them, and found
-  them plus the local residents in Nearby after crossing (`GUI_CROSS_REGION_NEARBY_OK`); the live
-  `cross-region-walk` probe now asserts the peer's region is reconnected after teleporting away
-  and back.
+  border crossing no longer reports the target as lost. Known neighbour endpoints and names are
+  cached and reused when entering a region; the region being left is cached from the old root
+  circuit, so crossing into a new region reconnects the source region as a child neighbor.
+  Returning to a previously visited region also reopens its child circuits even when the simulator
+  does not repeat EnableSimulator. Restored links publish the normal announced/ready events, so
+  the Nearby summary and regional row labels refresh. Teleport completion also ignores stale
+  region-entry events from the region being left. The focused `-OnlyCrossRegionNearby` check
+  walked to a resident across the border, reached them, found them plus local residents in Nearby,
+  and verified the source region was reconnected and had visible residents
+  (`GUI_CROSS_REGION_NEARBY_OK`, `GUI_CROSS_REGION_SOURCE_OK`,
+  `GUI_CROSS_REGION_SOURCE_NEARBY_OK`). The live `cross-region-walk` probe asserts both the source
+  region (after crossing) and the peer's region (after teleporting away and back) reconnect.
 - Every theme now owns a complete viewer and chat palette. Preferences → **Chat colors** edits
   message text, timestamps, context labels, history text, sender colors for every chat kind,
   message backgrounds, and the interface/window/control colors for one theme at a time. Each row has
@@ -79,7 +83,8 @@ No open UI work items.
   Groups tab, Find on map), `GUI_PROFILE_MAP_OK`, `GUI_MAP_DETAIL_ZOOM_OK`, and the Chat colors tab;
   `-OnlyWalkTo` reported `GUI_WALK_TO_OK reached`; `-OnlyFollow` passed all three follow checks;
   `-OnlyThemeColors` selected Custom, changed message text to #00FF00, and verified it persisted;
-  `-OnlyCrossRegionNearby` walked across the border and preserved the peer in Nearby;
+  `-OnlyCrossRegionNearby` walked across the border, preserved the peer in Nearby, and reconnected
+  the source region with its residents visible;
   `-OnlyProfileLeave` passed through the new Groups tab; `-OnlyRequestDialogs` passed both incoming
   dialog checks; and `-OnlyPresence` passed. The live `cross-region-walk` probe passes normal
   movement and Walk to across Ahern→Dore and asserts the peer's region is reconnected after

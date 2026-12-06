@@ -635,6 +635,13 @@ try {
 
     if ($OnlyCrossRegionNearby) {
         Start-Sleep -Seconds 2
+        $sourceRegion = [System.Uri]::UnescapeDataString(($profile.Location -split '/')[0].Trim())
+        if ([string]::IsNullOrWhiteSpace($sourceRegion) -or $sourceRegion -eq 'last') {
+            $currentSummary = Read-UiaTextById (Get-UiaRoot $viewer) 'RegionSummary' 10
+            if ($null -ne $currentSummary -and $currentSummary -match '^(.+?)\s+\d+,\s*\d+,\s*\d+') {
+                $sourceRegion = $Matches[1].Trim()
+            }
+        }
         $neighborArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-neighbor', '--location', $profile.Location)
         $neighborPeer = Start-Process -FilePath 'dotnet' -ArgumentList $neighborArgs -PassThru -NoNewWindow `
             -RedirectStandardOutput $neighborLog -RedirectStandardError $neighborErr
@@ -758,6 +765,42 @@ try {
         if ($visibleCount -eq 0) { throw "The nearby people list was empty after crossing the region." }
         if (-not $closeResidentVisible) { throw "The nearby people list did not show anyone close after crossing the region." }
         Write-Output ('GUI_CROSS_REGION_NEARBY_OK count=' + $visibleCount + ' target=' + $peerName)
+
+        $sourceSummary = ''
+        $sourceReconnected = $false
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline) {
+            $root = Get-UiaRoot $viewer
+            $sourceSummary = Read-UiaTextById $root 'NearbyRegionsSummary' 1
+            if ($null -ne $sourceSummary -and $sourceSummary -like ('*' + $sourceRegion + '*')) {
+                $sourceReconnected = $true
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $sourceReconnected) {
+            throw "The region we came from was not reconnected. Summary: $sourceSummary Source: $sourceRegion"
+        }
+        Write-Output ('GUI_CROSS_REGION_SOURCE_OK ' + $sourceRegion)
+
+        $sourceRowVisible = $false
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline) {
+            $root = Get-UiaRoot $viewer
+            $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+            if ($null -ne $nearbyList) {
+                $items = $nearbyList.FindAll([System.Windows.Automation.TreeScope]::Children, $nearbyItemCondition)
+                foreach ($item in $items) {
+                    if ($item.Current.Name -like ('*' + $sourceRegion + '*')) { $sourceRowVisible = $true; break }
+                }
+            }
+            if ($sourceRowVisible) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $sourceRowVisible) {
+            throw "Nearby did not show anyone from the region we came from: $sourceRegion"
+        }
+        Write-Output ('GUI_CROSS_REGION_SOURCE_NEARBY_OK ' + $sourceRegion)
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-cross-region-nearby.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Write-Output 'GUI_LIVE_SMOKE_PASSED'

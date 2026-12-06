@@ -16,6 +16,7 @@ namespace LibFopSLop.Client
         // Endpoints survive a region change so a region this avatar has already visited can reopen its
         // child circuits. Simulators do not always repeat EnableSimulator after the avatar returns.
         private readonly ConcurrentDictionary<ulong, SimulatorEndpoint> _knownNeighborEndpoints = new();
+        private readonly ConcurrentDictionary<ulong, (string Name, ulong Flags)> _knownNeighborNames = new();
         private int _maximumNeighborRegions = DefaultMaximumNeighborLinks;
 
         /// <summary>The active region identity, or null before entry.</summary>
@@ -119,6 +120,11 @@ namespace LibFopSLop.Client
                 _knownNeighborEndpoints[simulator.RegionHandle] = simulator;
             }
 
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[neighbor announced] {simulator.RegionHandle:x} {simulator.EndPoint}");
+            }
+
             _events.TryWrite(new NeighborRegionAnnouncedEvent(simulator.RegionHandle, simulator.EndPoint));
             _ = OpenNeighborAsync(simulator);
         }
@@ -142,6 +148,11 @@ namespace LibFopSLop.Client
                     && _neighbors.ContainsKey(simulator.RegionHandle) == false)
                 .OrderBy(simulator => RegionGridDistance(current, simulator.RegionHandle))
                 .ToArray();
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[neighbor restore] current={current:x} cached={_knownNeighborEndpoints.Count} candidates={candidates.Length} open={_neighbors.Count}");
+            }
+
             foreach (var simulator in candidates)
             {
                 if (_neighbors.Count >= _maximumNeighborRegions)
@@ -149,7 +160,7 @@ namespace LibFopSLop.Client
                     break;
                 }
 
-                _ = OpenNeighborAsync(simulator);
+                _ = OpenNeighborAsync(simulator, announceRestore: true);
             }
         }
 
@@ -328,7 +339,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task OpenNeighborAsync(SimulatorEndpoint simulator)
+        private async Task OpenNeighborAsync(SimulatorEndpoint simulator, bool announceRestore = false)
         {
             if (_login is not { } login || _closing == true)
             {
@@ -354,6 +365,11 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[neighbor open] {simulator.RegionHandle:x} {simulator.EndPoint}");
+            }
+
             IDatagramTransport transport;
             try
             {
@@ -367,8 +383,17 @@ namespace LibFopSLop.Client
             }
 
             var regionHandle = simulator.RegionHandle;
+            Action<ClientEvent> publish = update =>
+            {
+                if (update is NeighborRegionReadyEvent ready && string.IsNullOrWhiteSpace(ready.RegionName) == false)
+                {
+                    _knownNeighborNames[ready.RegionHandle] = (ready.RegionName, ready.RegionFlags);
+                }
+
+                _events.TryWrite(update);
+            };
             var link = NeighborRegionLink.Start(transport, simulator.EndPoint, regionHandle, login.CircuitCode,
-                login.Agent, login.Session, _services.Time, _started, _stopToken, update => _events.TryWrite(update),
+                login.Agent, login.Session, _services.Time, _started, _stopToken, publish,
                 packet => _inbox.Writer.TryWrite(new NeighborPacket(regionHandle, packet)), CloseNeighbor);
             if (_neighbors.TryAdd(simulator.RegionHandle, link) == false)
             {
@@ -377,6 +402,16 @@ namespace LibFopSLop.Client
             }
 
             _pendingNeighbors.TryRemove(simulator.RegionHandle, out _);
+            if (announceRestore == true)
+            {
+                // A restored link is opened without a fresh EnableSimulator, so the viewmodel needs the
+                // same announced/ready notifications to refresh Nearby and the region summary.
+                _events.TryWrite(new NeighborRegionAnnouncedEvent(regionHandle, simulator.EndPoint));
+                if (_knownNeighborNames.TryGetValue(regionHandle, out var known) == true)
+                {
+                    _events.TryWrite(new NeighborRegionReadyEvent(regionHandle, known.Name, known.Flags));
+                }
+            }
         }
 
         private sealed record NeighborPacket(ulong RegionHandle, Packet Packet) : Input;
@@ -537,6 +572,11 @@ namespace LibFopSLop.Client
         {
             if (_neighbors.TryRemove(regionHandle, out var link) == true)
             {
+                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                {
+                    Console.Error.WriteLine($"[neighbor close] {regionHandle:x} {code}");
+                }
+
                 _ = link.DisposeAsync();
                 _events.TryWrite(new NeighborRegionClosedEvent(regionHandle, code));
             }

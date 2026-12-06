@@ -234,6 +234,11 @@ namespace LibFopSLop.Client
                     IsEstateManager = handshake.IsEstateManager;
                     Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session), true, true);
                     _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags));
+                    if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                    {
+                        Console.Error.WriteLine($"[neighbor ready] {RegionHandle:x} {RegionName} {EndPoint}");
+                    }
+
                     break;
                 case MessageId.ConfirmEnableSimulator:
                     if (SimMessages.TryReadConfirmEnableSimulator(packet.Body, out var agent, out var session) == true

@@ -76,6 +76,15 @@ namespace LibFopSLop.Client
                 Objects.Reset();
                 ResetRegionScopedSessionState();
 
+                // The region being left becomes a neighbor of the destination. The destination
+                // simulator does not reliably announce it, so cache its root endpoint for the
+                // neighbor restore that runs when the new region is ready.
+                _knownNeighborEndpoints[previous.RegionHandle] = new SimulatorEndpoint(previous.RegionHandle, previous.Simulator);
+                if (string.IsNullOrWhiteSpace(_regionName) == false)
+                {
+                    _knownNeighborNames[previous.RegionHandle] = (_regionName, _regionFlags);
+                }
+
                 var next = new LoginData(previous.Agent, previous.Session, previous.CircuitCode, simulator.EndPoint, simulator.RegionHandle, seed)
                 {
                     Inventory = previous.Inventory,

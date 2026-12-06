@@ -76,6 +76,7 @@ namespace LibFopSLop.LiveTests.Features
                 code = "NeighborsAfterCrossing",
                 neighbors = owner.Regions.Neighbors,
             }));
+            await WaitForNeighborAsync(owner, current.Handle, TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
 
             // Put the owner back in the original region and walk to the peer, who stayed across the border.
             await owner.Teleport.ToRegionAsync(current.Handle, ownerStart.Position, heading, token).ConfigureAwait(false);
