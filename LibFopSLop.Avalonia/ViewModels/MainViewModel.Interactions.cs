@@ -398,6 +398,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task AcceptTeleportOfferAsync(TeleportMessageEvent offer)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -519,6 +520,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                StopResidentPursuitForManualMovement();
                 var region = await client.Map.GetRegionAsync(request.SimName, _sessionLifetime.Token).ConfigureAwait(true);
                 var handle = RegionsClient.HandleFromGlobal(region.X * 256.0, region.Y * 256.0);
                 await client.Teleport.ToRegionAsync(handle, request.Position, request.LookAt, _sessionLifetime.Token).ConfigureAwait(true);

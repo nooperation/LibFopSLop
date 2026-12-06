@@ -660,6 +660,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _worldTimer.Stop();
             _radarTimer.Stop();
             _heldMovementControls = MovementControls.None;
+            StopResidentPursuitSilently();
             EndGroupRosterSync();
             ResetRoster();
             _sessionLifetime.Cancel();

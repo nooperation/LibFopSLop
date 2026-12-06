@@ -588,6 +588,9 @@ public partial class MainWindow : Window
         menu.Items.Add(CreateMenuItem(
             "Walk to",
             () => RunInBackground(() => _viewModel!.WalkToAgentAsync(person.AgentId, person.FormattedName))));
+        menu.Items.Add(CreateMenuItem(
+            "Follow",
+            () => RunInBackground(() => _viewModel!.FollowAgentAsync(person.AgentId, person.FormattedName))));
         menu.Items.Add(new Separator());
         AddResidentActions(menu, person.AgentId, person.Name, isObject: false);
         menu.Open(NearbyList);

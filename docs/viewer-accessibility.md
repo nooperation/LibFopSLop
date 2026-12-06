@@ -173,13 +173,15 @@ text says when a cap is active. The anonymous estimate dots cover regions this a
 connected to; the current region and every connected neighbouring region are excluded so their
 live named dots are never doubled by estimates. The Nearby mini map shares the world-map layer
 settings and markers, shows the current region name, and merges anonymous estimate dots for the
-surrounding 3×3 regions with the named nearby avatars from every connected region. Panning the
-local map fetches the population around the new centre, so remote-region estimate dots are
-available as you inspect another area; the named nearby rows remain the accessible source for the
-avatars around you. The compact mini map has **Zoom nearby map in** and **Zoom nearby map out**
-buttons with 1×, 2×, 4×, and 8× levels, plus a **Center local map on me** button. The mouse wheel over
-the local map also steps those levels. Zoom only scales the drawing beyond the native map tile so
-nearby people separate; the zoom level is also included in the Center button's help text and
+surrounding 3×3 regions with the named nearby avatars from every connected region. When the mini
+map is zoomed out below 1×, the estimate request widens to the surrounding 5×5 regions so the
+larger visible area is not mostly empty. Panning the local map fetches the population around the
+new centre, so remote-region estimate dots are available as you inspect another area; the named
+nearby rows remain the accessible source for the avatars around you. The compact mini map has
+**Zoom nearby map in** and **Zoom nearby map out** buttons with 1/8×, 1/4×, 1/2×, 1×, 2×, 4×, and
+8× levels, plus a **Center local map on me** button. The mouse wheel over the local map also steps
+those levels. Zoom only scales the drawing over the native map tile so nearby people separate or a
+wider area is visible; the zoom level is also included in the Center button's help text and
 announced when it changes. The world map's Zoom in button continues past its most detailed tile
 level into the same 2×, 4×, and 8× detail magnification, and its Zoom text announces the active
 detail level. The map picture itself is not required to
@@ -194,12 +196,13 @@ simulators that were already announced.
 ## Profiles, groups, and picks
 
 Open your own profile from **My profile** in the toolbar, **View → My profile**, or Ctrl+Shift+P.
-The profile window has About, First Life, Picks, and Notes tabs. The name is selectable text, the
-resident UUID is a read-only selectable box, and the online state appears at the top right in green
-or red. The About tab keeps the picture on the left and fills the space beside it with three boxes:
-**Member since** (the date plus a plain-language age and total days), **Account** (the profile
-service's customer type), and **Partner** (a link with the standard resident context menu). The
-Groups list and detail pane now live below that section in About; the separate Groups tab is gone.
+The profile window has About, Groups, Picks, First Life, and Notes tabs in that order. The name is
+selectable text, the resident UUID is a read-only selectable box, and the online state appears at
+the top right in green or red. The About tab keeps the picture on the left; beside it, a **Profile
+details** panel lists **Member since** (the date plus a plain-language age and total days),
+**Account** (the profile service's customer type), and **Partner** (a link with the standard
+resident context menu) as labelled rows, followed by a separate **About** description panel and,
+on your own profile, a privacy panel. The Groups list and detail pane have their own second tab.
 On your own profile the About and First Life descriptions are editable; the picture buttons open a
 file picker and upload a resized JPEG 2000 image. Privacy checkboxes control hiding your age and
 allowing search results. Private notes are editable only by you.
@@ -403,13 +406,21 @@ it is active. Rows have no Chat or Profile
 buttons; right-click a row, or focus it and press Shift+F10, for the same resident actions as the
 chat transcript:
 
-- Walk to, View profile, Send IM, Add friend, Teleport to, Offer teleport, and Request teleport.
+- Walk to, Follow, View profile, Send IM, Add friend, Teleport to, Offer teleport, and Request
+  teleport.
 - Report abuse, Block, and Copy name, URL, or mention URI.
 
-**Walk to** is best-effort: the viewer turns and walks in a straight line toward the person's current
-position and does not navigate around walls, water, or other geometry. It stands you first if you
-are seated and refuses while flying. If the avatar stops advancing for a few seconds it cancels and
-announces that the path is blocked. Starting another walk or using the movement controls cancels it.
+**Walk to** is best-effort: the viewer turns and walks in a straight line toward the person's
+current position and does not navigate around walls, water, or other geometry. It keeps reading the
+target's live position, so moving targets are tracked until you are within 1.5 m; it then stops and
+announces that you reached them. **Follow** uses the same tracking but keeps running after you catch
+up, resuming when the person moves away again. While following, a **Following name** status with a
+**Stop** button appears in the bottom bar and is announced; it is hidden while no follow is active.
+Both modes stand you first if you are seated and refuse while flying. If the avatar stops advancing
+for a few seconds they cancel and announce that the path is blocked. Starting another walk or
+follow, using any movement control, jumping, flying, sitting, or teleporting cancels the active
+pursuit. Follow also stops with a "lost track" message when the person leaves the tracked nearby
+regions.
 
 The movement pad below the nearby list is intentionally compact: one two-row arrow/turn pad with
 hold-to-move Up and Down in its right column, then a single row with Jump, Fly, Run, and a combined

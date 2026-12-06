@@ -152,7 +152,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private static double EffectiveMagnification(double magnification)
         {
-            return Math.Clamp(magnification, 1.0, 16.0);
+            return Math.Clamp(magnification, 0.125, 16.0);
         }
 
         private double CurrentScale => MapTileMath.PixelsPerRegion(MapTileMath.ClampZoom(Zoom)) * EffectiveMagnification(Magnification);

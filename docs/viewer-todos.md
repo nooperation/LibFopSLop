@@ -22,33 +22,43 @@ No open UI work items.
   actions. The focused `-OnlyProfileLeave` check opens a person profile through that menu.
 - The profile window was rebuilt: selectable name and read-only UUID box, red/green online state,
   action buttons for Find on map, Offer teleport, Add/Remove friend, Pay, Instant message, and Block,
-  member-since/account/partner cards, and the Groups list moved into About. Find on map works for
-  yourself and friends who share their map location. Accepting a friendship offer refreshes an open
-  Friends list. The full smoke verifies the profile cards, UUID, groups in About, and Find on map.
+  and a new About layout with labelled detail rows for member since, account, and partner in a
+  **Profile details** panel beside the picture, then the About description and privacy panels. The
+  Groups list moved back into its own second tab, followed by Picks, First Life, and Notes. Find on
+  map works for yourself and friends who share their map location. Accepting a friendship offer
+  refreshes an open Friends list. The full smoke verifies the tab order, profile details, UUID,
+  Groups tab, and Find on map.
 - The mini map mouse wheel steps its detail zoom. The world map zooms three more steps beyond its
   most detailed tile level (2×, 4×, 8×); the focused `-OnlyMap` check reports
   `GUI_MAP_DETAIL_ZOOM_OK Zoom 1 of 8, detail 8×`.
-- The Nearby mini map zooms beyond native tile resolution with 1×, 2×, 4×, and 8× controls, keeping
-  dots and labels legible while the tile background scales. The focused full smoke checks the zoom
-  status change and restore (`GUI_LOCAL_MAP_ZOOM_OK`).
-- Nearby people have a **Walk to** menu action backed by `MovementClient.WalkToAsync`: a best-effort
-  straight walk with live turning, grid-global destination conversion across region borders, and a
-  1.5 m arrival radius. The viewer stands a seated avatar, refuses while flying, and cancels when no
-  progress is made for three seconds. It does not pathfind around world geometry. The live `walk-to`
-  probe walked 4.8 m to its target; the focused `-OnlyWalkTo` check selected Walk to on a nearby row
-  and reported `GUI_WALK_TO_OK reached`, and the full smoke verifies the menu entry. The
-  `cross-region-walk` probe now confirms both ordinary held movement and Walk to cross the
-  Ahern/Dore border; Walk to finished 1.3–1.4 m from the peer in two consecutive runs.
+- The Nearby mini map zooms from 1/8× through 8× (1/8×, 1/4×, 1/2×, 1×, 2×, 4×, 8×), keeping dots
+  and labels legible while the tile background scales; when zoomed below 1× the anonymous estimate
+  layer widens to a 5×5 region block. The full smoke checks the 1×/4×/1/8× status changes and the
+  return to 1× (`GUI_LOCAL_MAP_ZOOM_OK`).
+- Nearby people have **Walk to** and **Follow** menu actions backed by the library's
+  `WalkToAsync`: best-effort straight walking with live turning and grid-global destination
+  conversion across region borders. Both re-read the person's live position and keep walking while
+  they move; Walk to stops within 1.5 m and announces arrival, while Follow stays active, idles when
+  close, and resumes when they move away. Follow shows a **Following name** status with a **Stop**
+  button in the bottom bar, visible only while following. The viewer stands a seated avatar, refuses
+  while flying, cancels when no progress is made for three seconds, and stops either mode on manual
+  movement, jump, flight, sit, or teleport. The live `walk-to` probe walked 4.8 m to its target; the
+  focused `-OnlyWalkTo` check reported `GUI_WALK_TO_OK reached`, and the new `-OnlyFollow` check
+  verified the marker, the Stop button, and cancellation by the Jump control
+  (`GUI_FOLLOW_MARKER_OK`, `GUI_FOLLOW_STOP_OK`, `GUI_FOLLOW_MANUAL_STOP_OK`). The
+  `cross-region-walk` probe confirms both ordinary held movement and Walk to cross the Ahern/Dore
+  border; Walk to finished 0.98–1.41 m from the peer in three consecutive runs.
 - Region presence announcements now seed silently after login or a region crossing. Initial residents
   extend a short quiet period, and only later arrivals/departures produce "Add player:" / "Remove
   player:" lines. The focused `-OnlyPresence` check still sees a genuine peer login/logout.
-- Final 2026-12-05 verification: 147 viewer tests and 1,111 core tests passed; the full GUI smoke
-  passed including `GUI_LOCAL_MAP_ZOOM_OK`, the Walk to menu check, `GUI_PROFILE_MAP_OK`,
-  `GUI_PROFILE_DETAILS_OK`, and `GUI_MAP_DETAIL_ZOOM_OK`; `-OnlyWalkTo` reported
-  `GUI_WALK_TO_OK reached`; `-OnlyRequestDialogs` passed both incoming dialog checks;
-  `-OnlyPresence` passed; and the live `walk-to` probe moved 4.8 m. The live `cross-region-walk`
-  probe passed twice with both normal movement and Walk to crossing Ahern→Dore, and
-  `neighbor-observation` still passed.
+- Final 2026-12-05 verification: 153 viewer tests and 1,111 core tests passed; the full GUI smoke
+  passed including `GUI_LOCAL_MAP_ZOOM_OK` (through 1/8×), `GUI_PROFILE_DETAILS_OK` (tab order,
+  Groups tab, Find on map), `GUI_PROFILE_MAP_OK`, and `GUI_MAP_DETAIL_ZOOM_OK`; `-OnlyWalkTo`
+  reported `GUI_WALK_TO_OK reached`; `-OnlyFollow` passed all three follow checks;
+  `-OnlyProfileLeave` passed through the new Groups tab; `-OnlyRequestDialogs` passed both incoming
+  dialog checks; and `-OnlyPresence` passed. The live `cross-region-walk` probe passed three times
+  with both normal movement and Walk to crossing Ahern→Dore, and `neighbor-observation` still
+  passed.
 
 ## Recently completed UI verification (2026-12-04)
 

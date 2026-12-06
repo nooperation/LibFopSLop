@@ -8,9 +8,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 {
     public sealed partial class MainViewModel
     {
+        private const float ResidentArrivalDistance = 1.5f;
+        private const float ResidentFollowResumeDistance = 2.5f;
+        private const float ResidentRetargetDistance = 1.0f;
         private readonly SemaphoreSlim _movementGate = new(1, 1);
         private readonly SemaphoreSlim _heldMovementGate = new(1, 1);
-        private CancellationTokenSource? _walkToCancellation;
+        private ResidentPursuit? _residentPursuit;
+        private bool _isFollowingResident;
+        private string _followedResidentName = string.Empty;
         private MovementControls _heldMovementControls;
         private bool _isFlying;
         private bool _isRunning;
@@ -42,6 +47,29 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _movementStatus;
             private set => SetProperty(ref _movementStatus, value);
         }
+
+        public bool IsFollowingResident
+        {
+            get => _isFollowingResident;
+            private set
+            {
+                if (SetProperty(ref _isFollowingResident, value))
+                {
+                    OnPropertyChanged(nameof(FollowStatusText));
+                    OnPropertyChanged(nameof(StopFollowingAccessibleName));
+                }
+            }
+        }
+
+        public string FollowStatusText => _followedResidentName.Length == 0
+            ? "Following resident"
+            : $"Following {_followedResidentName}";
+
+        public string StopFollowingAccessibleName => _followedResidentName.Length == 0
+            ? "Stop following"
+            : $"Stop following {_followedResidentName}";
+
+        public RelayCommand StopFollowingCommand { get; private set; } = null!;
 
         public string MovementModeText => $"{(IsFlying ? "Flying" : "Walking")}, {(IsRunning ? "running" : "not running")}{(IsSeated ? ", seated" : string.Empty)}.";
 
@@ -127,6 +155,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             LocalTeleportCommand = new AsyncRelayCommand(LocalTeleportAsync, () => IsConnected, ReportError);
             RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected, ReportError);
             HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected, ReportError);
+            StopFollowingCommand = new RelayCommand(StopFollowing);
         }
 
         private void RefreshMovementCommandStates()
@@ -159,6 +188,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Adds a held movement control; movement continues until the matching release.</summary>
         public void BeginMovementHold(MovementControls controls)
         {
+            StopResidentPursuitForManualMovement();
             _ = SetMovementHoldAsync(controls, pressed: true);
         }
 
@@ -270,18 +300,37 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// Best-effort direct walk toward a nearby resident. There is no navmesh, so the library turns
-        /// and walks in a straight line; the progress monitor stops when the avatar stops advancing.
+        /// and walks in a straight line. The target's live position is re-read while walking, so a target
+        /// who moves is followed until the avatar is close; manual movement cancels the walk.
         /// </summary>
-        public async Task WalkToAgentAsync(Guid agentId, string name)
+        public Task WalkToAgentAsync(Guid agentId, string name)
         {
-            if (IsConnected == false || _session.Client is not { } client)
+            return StartResidentPursuitAsync(agentId, name, ResidentPursuitMode.WalkTo);
+        }
+
+        /// <summary>Follows a nearby resident until the user stops or performs a movement action.</summary>
+        public Task FollowAgentAsync(Guid agentId, string name)
+        {
+            return StartResidentPursuitAsync(agentId, name, ResidentPursuitMode.Follow);
+        }
+
+        public void StopFollowing()
+        {
+            if (_residentPursuit is { Mode: ResidentPursuitMode.Follow } pursuit)
+            {
+                StopResidentPursuit(pursuit, $"Stopped following {pursuit.Name}.");
+            }
+        }
+
+        private async Task StartResidentPursuitAsync(Guid agentId, string name, ResidentPursuitMode mode)
+        {
+            var client = _session.Client;
+            if (IsConnected == false || client is null)
             {
                 return;
             }
 
-            if (_avatarMap.TryGetValue(agentId, out var avatar) == false
-                || avatar.Position is not { } position
-                || avatar.RegionHandle == 0)
+            if (TryGetResidentGlobalPosition(agentId, out _) == false)
             {
                 Announcer.Announce($"The position of {name} is not known yet.", AnnouncementPriority.Polite);
                 return;
@@ -289,16 +338,22 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (IsFlying == true)
             {
-                Announcer.Announce($"Land before walking to {name}.", AnnouncementPriority.Polite);
+                Announcer.Announce(
+                    mode == ResidentPursuitMode.Follow ? $"Land before following {name}." : $"Land before walking to {name}.",
+                    AnnouncementPriority.Polite);
                 return;
             }
 
-            var (globalX, globalY) = RegionDistance.GlobalFromRegion(avatar.RegionHandle, position);
-            var target = new Vector3((float)globalX, (float)globalY, position.Z);
+            if (_residentPursuit is { } previous)
+            {
+                StopResidentPursuit(previous, null);
+            }
+
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
-            var previous = Interlocked.Exchange(ref _walkToCancellation, cancellation);
-            previous?.Cancel();
-            var blocked = false;
+            var pursuit = new ResidentPursuit(agentId, name, mode, cancellation);
+            _residentPursuit = pursuit;
+            SetFollowedResident(mode == ResidentPursuitMode.Follow ? name : string.Empty);
+            IsFollowingResident = mode == ResidentPursuitMode.Follow;
             try
             {
                 if (IsSeated == true)
@@ -312,96 +367,324 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     if (IsSeated == true)
                     {
-                        Announcer.Announce($"Stand up before walking to {name}.", AnnouncementPriority.Polite);
+                        pursuit.FinalMessage = mode == ResidentPursuitMode.Follow
+                            ? $"Stand up before following {name}."
+                            : $"Stand up before walking to {name}.";
                         return;
                     }
                 }
 
                 await client.Movement.SetInputAsync(MovementControls.None, cancellation.Token).ConfigureAwait(true);
-                StatusDetail = $"Walking to {name}.";
-                Announcer.Announce($"Walking to {name}.", AnnouncementPriority.Polite);
-                var walk = client.Movement.WalkToAsync(target, cancellation.Token);
-                var bestDistance = double.MaxValue;
-                var started = DateTimeOffset.UtcNow;
-                var lastProgress = started;
-                while (walk.IsCompleted == false)
-                {
-                    await Task.Delay(500, cancellation.Token).ConfigureAwait(true);
-                    if (walk.IsCompleted)
-                    {
-                        break;
-                    }
-
-                    if (client.Avatar.Location is not { } location)
-                    {
-                        continue;
-                    }
-
-                    var (selfX, selfY) = RegionDistance.GlobalFromRegion(location.RegionHandle, location.Position);
-                    var deltaX = selfX - target.X;
-                    var deltaY = selfY - target.Y;
-                    var distance = Math.Sqrt(deltaX * deltaX + deltaY * deltaY);
-                    var now = DateTimeOffset.UtcNow;
-                    if (distance <= 1.5)
-                    {
-                        continue;
-                    }
-
-                    if (distance < bestDistance - 0.25)
-                    {
-                        bestDistance = distance;
-                        lastProgress = now;
-                    }
-                    else if (now - started > TimeSpan.FromSeconds(4) && now - lastProgress > TimeSpan.FromSeconds(3))
-                    {
-                        blocked = true;
-                        await cancellation.CancelAsync().ConfigureAwait(true);
-                        break;
-                    }
-                }
-
-                await walk.ConfigureAwait(true);
-                if (blocked == false)
-                {
-                    MovementStatus = $"Reached {name}.";
-                    StatusDetail = $"Reached {name}.";
-                    Announcer.Announce($"Reached {name}.", AnnouncementPriority.Polite);
-                }
+                var startMessage = mode == ResidentPursuitMode.Follow ? $"Following {name}." : $"Walking to {name}.";
+                MovementStatus = startMessage;
+                StatusDetail = startMessage;
+                Announcer.Announce(startMessage, AnnouncementPriority.Polite);
+                await RunResidentPursuitAsync(client, pursuit).ConfigureAwait(true);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
-                if (blocked == true)
-                {
-                    MovementStatus = $"Could not reach {name}; the path is blocked.";
-                    StatusDetail = MovementStatus;
-                    Announcer.Announce(
-                        $"Could not walk to {name}; the path is blocked. Move closer or walk around the obstacle.",
-                        AnnouncementPriority.Polite);
-                }
             }
             catch (AvatarSeatingException exception) when (exception.Code == "SitApproachInterrupted")
             {
-                MovementStatus = $"Stopped walking to {name}.";
-                StatusDetail = MovementStatus;
-                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+                pursuit.FinalMessage = mode == ResidentPursuitMode.Follow
+                    ? $"Stopped following {name}."
+                    : $"Stopped walking to {name}.";
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                pursuit.FinalMessage = mode == ResidentPursuitMode.Follow
+                    ? $"Stopped following {name}."
+                    : $"Stopped walking to {name}.";
                 AddSystemMessage(ErrorText.Describe(exception), ChatMessageKind.Error);
             }
             finally
             {
-                if (ReferenceEquals(_walkToCancellation, cancellation) == true)
+                var current = ReferenceEquals(_residentPursuit, pursuit);
+                if (current == true)
                 {
-                    _walkToCancellation = null;
+                    _residentPursuit = null;
+                    IsFollowingResident = false;
+                    SetFollowedResident(string.Empty);
+                    if (pursuit.FinalMessage is { Length: > 0 } message)
+                    {
+                        MovementStatus = message;
+                        StatusDetail = message;
+                        Announcer.Announce(message, AnnouncementPriority.Polite);
+                    }
                 }
 
                 cancellation.Dispose();
             }
         }
 
+        private async Task RunResidentPursuitAsync(SecondLifeClient client, ResidentPursuit pursuit)
+        {
+            var token = pursuit.Cancellation.Token;
+            var lastSeen = DateTimeOffset.UtcNow;
+            var idle = false;
+            while (token.IsCancellationRequested == false)
+            {
+                if (TryGetResidentGlobalPosition(pursuit.AgentId, out var target) == false)
+                {
+                    if (DateTimeOffset.UtcNow - lastSeen > TimeSpan.FromSeconds(3))
+                    {
+                        pursuit.FinalMessage = $"Lost track of {pursuit.Name}.";
+                        return;
+                    }
+
+                    await Task.Delay(250, token).ConfigureAwait(true);
+                    continue;
+                }
+
+                lastSeen = DateTimeOffset.UtcNow;
+                var distance = HorizontalDistanceToSelf(client, target);
+                if (pursuit.Mode == ResidentPursuitMode.WalkTo)
+                {
+                    if (distance <= ResidentArrivalDistance)
+                    {
+                        pursuit.FinalMessage = $"Reached {pursuit.Name}.";
+                        return;
+                    }
+
+                    idle = false;
+                }
+                else if (distance <= ResidentArrivalDistance)
+                {
+                    if (idle == false)
+                    {
+                        await client.Movement.SetInputAsync(MovementControls.None, token).ConfigureAwait(true);
+                        idle = true;
+                        var closeMessage = $"Following {pursuit.Name}.";
+                        MovementStatus = closeMessage;
+                        StatusDetail = closeMessage;
+                    }
+
+                    await Task.Delay(250, token).ConfigureAwait(true);
+                    continue;
+                }
+                else if (idle == true && distance <= ResidentFollowResumeDistance)
+                {
+                    await Task.Delay(250, token).ConfigureAwait(true);
+                    continue;
+                }
+                else
+                {
+                    idle = false;
+                }
+
+                var outcome = await RunResidentWalkLegAsync(client, pursuit, target, token).ConfigureAwait(true);
+                if (outcome == ResidentWalkLegOutcome.Blocked)
+                {
+                    pursuit.FinalMessage = pursuit.Mode == ResidentPursuitMode.Follow
+                        ? $"Could not follow {pursuit.Name}; the path is blocked."
+                        : $"Could not reach {pursuit.Name}; the path is blocked.";
+                    return;
+                }
+            }
+        }
+
+        private async Task<ResidentWalkLegOutcome> RunResidentWalkLegAsync(SecondLifeClient client, ResidentPursuit pursuit, Vector3 target, CancellationToken token)
+        {
+            using var legCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var walk = client.Movement.WalkToAsync(target, legCancellation.Token);
+            var started = DateTimeOffset.UtcNow;
+            (double X, double Y)? lastSelf = null;
+            var lastProgress = started;
+            try
+            {
+                while (walk.IsCompleted == false)
+                {
+                    await Task.Delay(250, token).ConfigureAwait(true);
+                    if (walk.IsCompleted == true)
+                    {
+                        break;
+                    }
+
+                    if (TryGetResidentGlobalPosition(pursuit.AgentId, out var current) == false)
+                    {
+                        await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
+                        return ResidentWalkLegOutcome.Completed;
+                    }
+
+                    if (HorizontalDistance(current, target) > ResidentRetargetDistance)
+                    {
+                        await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
+                        return ResidentWalkLegOutcome.TargetMoved;
+                    }
+
+                    if (HorizontalDistanceToSelf(client, current) <= ResidentArrivalDistance)
+                    {
+                        await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
+                        return ResidentWalkLegOutcome.Arrived;
+                    }
+
+                    if (client.Avatar.Location is { } location)
+                    {
+                        var (selfX, selfY) = RegionDistance.GlobalFromRegion(location.RegionHandle, location.Position);
+                        var now = DateTimeOffset.UtcNow;
+                        if (lastSelf is null || Math.Abs(selfX - lastSelf.Value.X) + Math.Abs(selfY - lastSelf.Value.Y) > 0.25)
+                        {
+                            lastSelf = (selfX, selfY);
+                            lastProgress = now;
+                        }
+                        else if (now - started > TimeSpan.FromSeconds(4) && now - lastProgress > TimeSpan.FromSeconds(3))
+                        {
+                            await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
+                            return ResidentWalkLegOutcome.Blocked;
+                        }
+                    }
+                }
+
+                await walk.ConfigureAwait(true);
+                return ResidentWalkLegOutcome.Completed;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested == false)
+            {
+                return ResidentWalkLegOutcome.TargetMoved;
+            }
+        }
+
+        private static async Task CancelWalkLegAsync(CancellationTokenSource legCancellation, Task walk)
+        {
+            await legCancellation.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await walk.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        private void StopResidentPursuitForManualMovement()
+        {
+            if (_residentPursuit is not { } pursuit)
+            {
+                return;
+            }
+
+            var message = pursuit.Mode == ResidentPursuitMode.Follow
+                ? $"Stopped following {pursuit.Name}."
+                : $"Stopped walking to {pursuit.Name}.";
+            StopResidentPursuit(pursuit, message);
+        }
+
+        private static void StopResidentPursuit(ResidentPursuit pursuit, string? message)
+        {
+            pursuit.FinalMessage = message;
+            pursuit.Cancellation.Cancel();
+        }
+
+        private void StopResidentPursuitSilently()
+        {
+            if (_residentPursuit is { } pursuit)
+            {
+                StopResidentPursuit(pursuit, null);
+            }
+
+            IsFollowingResident = false;
+            SetFollowedResident(string.Empty);
+        }
+
+        private void SetFollowedResident(string name)
+        {
+            if (_followedResidentName == name)
+            {
+                return;
+            }
+
+            _followedResidentName = name;
+            OnPropertyChanged(nameof(FollowStatusText));
+            OnPropertyChanged(nameof(StopFollowingAccessibleName));
+        }
+
+        private bool TryGetResidentGlobalPosition(Guid agentId, out Vector3 globalPosition)
+        {
+            globalPosition = default;
+            if (_avatarPositions.TryGetValue(agentId, out var entity) && entity.Position is { } local)
+            {
+                var handle = entity.RegionHandle == 0
+                    ? _session.Client?.Regions.Current?.Handle ?? 0
+                    : entity.RegionHandle;
+                globalPosition = ToGlobal(handle, local);
+                return true;
+            }
+
+            foreach (var (regionHandle, avatars) in _coarseRegions)
+            {
+                if (avatars.TryGetValue(agentId, out var coarse) == true)
+                {
+                    globalPosition = ToGlobal(regionHandle, new Vector3(coarse.X, coarse.Y, coarse.Z * 4f));
+                    return true;
+                }
+            }
+
+            if (_avatarMap.TryGetValue(agentId, out var avatar) == true
+                && avatar.Position is { } radarPosition
+                && avatar.RegionHandle != 0)
+            {
+                globalPosition = ToGlobal(avatar.RegionHandle, radarPosition);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static Vector3 ToGlobal(ulong regionHandle, Vector3 position)
+        {
+            var (x, y) = RegionDistance.GlobalFromRegion(regionHandle, position);
+            return new Vector3((float)x, (float)y, position.Z);
+        }
+
+        private double HorizontalDistanceToSelf(SecondLifeClient client, Vector3 target)
+        {
+            if (client.Avatar.Location is not { } location)
+            {
+                return double.MaxValue;
+            }
+
+            var (selfX, selfY) = RegionDistance.GlobalFromRegion(location.RegionHandle, location.Position);
+            return HorizontalDistance(selfX, selfY, target);
+        }
+
+        private static double HorizontalDistance(Vector3 left, Vector3 right)
+        {
+            return HorizontalDistance(left.X, left.Y, right);
+        }
+
+        private static double HorizontalDistance(double x, double y, Vector3 target)
+        {
+            var deltaX = x - target.X;
+            var deltaY = y - target.Y;
+            return Math.Sqrt(deltaX * deltaX + deltaY * deltaY);
+        }
+
+        private enum ResidentPursuitMode
+        {
+            WalkTo,
+            Follow,
+        }
+
+        private enum ResidentWalkLegOutcome
+        {
+            Completed,
+            TargetMoved,
+            Arrived,
+            Blocked,
+        }
+
+        private sealed class ResidentPursuit(Guid agentId, string name, ResidentPursuitMode mode, CancellationTokenSource cancellation)
+        {
+            public Guid AgentId { get; } = agentId;
+            public string Name { get; } = name;
+            public ResidentPursuitMode Mode { get; } = mode;
+            public CancellationTokenSource Cancellation { get; } = cancellation;
+            public string? FinalMessage { get; set; }
+        }
+
         private async Task PulseMovementAsync(MovementControls controls, string direction)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -431,6 +714,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task JumpAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -450,6 +734,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task ToggleFlyAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -472,6 +757,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task ToggleRunAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -494,6 +780,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task StandAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -515,6 +802,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task SitGroundAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -540,6 +828,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task TeleportToRegionPointAsync(string regionName, double x, double y, double z)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null || string.IsNullOrWhiteSpace(regionName))
             {
@@ -568,6 +857,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task TeleportToAgentAsync(Guid agentId, string name)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null || agentId == Guid.Empty || agentId == _selfId)
             {
@@ -614,6 +904,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task TeleportToLocalMapPointAsync(double regionX, double regionY)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             var location = client?.Avatar.Location;
             var region = client?.Regions.Current;
@@ -650,6 +941,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task LocalTeleportAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -682,6 +974,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task TeleportToDestinationAsync(string destination)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {
@@ -713,6 +1006,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task GoHomeAsync()
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {

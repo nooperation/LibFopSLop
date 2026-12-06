@@ -45,4 +45,16 @@ public sealed class MapTileMathTests
     {
         Assert.Equal(expected, MapTileMath.ClampZoom(input));
     }
+
+    [Theory]
+    [InlineData(8, "8×")]
+    [InlineData(2, "2×")]
+    [InlineData(1, "1×")]
+    [InlineData(0.5, "1/2×")]
+    [InlineData(0.25, "1/4×")]
+    [InlineData(0.125, "1/8×")]
+    public void MagnificationFormatIncludesZoomedOutFractions(double magnification, string expected)
+    {
+        Assert.Equal(expected, MapTileMath.FormatMagnification(magnification));
+    }
 }

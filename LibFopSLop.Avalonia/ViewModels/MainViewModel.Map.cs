@@ -13,8 +13,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private double _localMapRegionX;
         private double _localMapRegionY;
         private bool _localMapFollowsSelf = true;
-        private int _localMapZoomIndex;
-        private static readonly double[] s_localMapZoomLevels = [1, 2, 4, 8];
+        private int _localMapZoomIndex = 3;
+        private static readonly double[] s_localMapZoomLevels = [0.125, 0.25, 0.5, 1, 2, 4, 8];
         private IReadOnlyList<MapDot> _remoteMapDots = Array.Empty<MapDot>();
         private DateTimeOffset _remoteMapDotsFetchedAt;
         private double _remoteMapDotsCenterX;
@@ -34,7 +34,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Extra scale over native map tiles so the local map can show street-level separation.</summary>
         public double LocalMapMagnification => s_localMapZoomLevels[_localMapZoomIndex];
 
-        public string LocalMapZoomText => $"{LocalMapMagnification:0}×";
+        public string LocalMapZoomText => MapTileMath.FormatMagnification(LocalMapMagnification);
 
         public IReadOnlyList<MapDot> MapDots
         {
@@ -262,10 +262,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var gridX = (int)Math.Floor(centerX);
                 var gridY = (int)Math.Floor(centerY);
-                var handles = new List<ulong>(9);
-                for (var offsetY = -1; offsetY <= 1; offsetY++)
+                // The zoomed-out mini map shows more than a 3x3 block, so fetch a wider band of
+                // anonymous estimates there; named connected-region dots always come from live rows.
+                var radius = LocalMapMagnification < 1 ? 2 : 1;
+                var handles = new List<ulong>((radius * 2 + 1) * (radius * 2 + 1));
+                for (var offsetY = -radius; offsetY <= radius; offsetY++)
                 {
-                    for (var offsetX = -1; offsetX <= 1; offsetX++)
+                    for (var offsetX = -radius; offsetX <= radius; offsetX++)
                     {
                         var x = gridX + offsetX;
                         var y = gridY + offsetY;
@@ -292,7 +295,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var y = item.Y / 256.0;
                     var dotGridX = (int)Math.Floor(x);
                     var dotGridY = (int)Math.Floor(y);
-                    if (Math.Abs(dotGridX - gridX) > 1 || Math.Abs(dotGridY - gridY) > 1)
+                    if (Math.Abs(dotGridX - gridX) > radius || Math.Abs(dotGridY - gridY) > radius)
                     {
                         continue;
                     }

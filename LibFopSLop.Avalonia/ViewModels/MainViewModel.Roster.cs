@@ -1414,6 +1414,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task SitOnObjectAsync(Guid objectId, string displayName)
         {
+            StopResidentPursuitForManualMovement();
             var client = _session.Client;
             if (client is null)
             {

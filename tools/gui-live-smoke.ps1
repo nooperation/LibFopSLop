@@ -27,6 +27,7 @@ param(
     [switch]$OnlyMap,
     [switch]$OnlyNeighbors,
     [switch]$OnlyWalkTo,
+    [switch]$OnlyFollow,
     [switch]$OnlyRequestDialogs,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
@@ -684,6 +685,105 @@ try {
         if ($terminal -eq '') { throw "The viewer did not finish the Walk to command. Last status: $lastStatus" }
         Write-Output ("GUI_WALK_TO_OK " + $terminal)
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-walk-to.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyFollow) {
+        Start-Sleep -Seconds 2
+        # A peer guarantees a nearby row to follow.
+        $watchArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-watch', '--location', $profile.Location)
+        $watcher = Start-Process -FilePath 'dotnet' -ArgumentList $watchArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+        $watching = $false
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            if ($watcher.HasExited) { throw "The follow peer exited before it was ready." }
+            if (Test-Path $watchLog) {
+                $watchText = Get-Content $watchLog -Raw
+                if ($watchText -like '*"code":"Watching"*') { $watching = $true; break }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $watching) { throw "The follow peer did not become ready." }
+
+        function Start-FollowFromNearby {
+            $root = Get-UiaRoot $viewer
+            $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+            if ($null -eq $nearbyList) { throw "The nearby people list was not found for the follow check." }
+            $nearbyItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::ListItem)
+            $nearbyItem = $null
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline) {
+                $items = $nearbyList.FindAll([System.Windows.Automation.TreeScope]::Children, $nearbyItemCondition)
+                if ($items.Count -gt 0) { $nearbyItem = $items[0]; break }
+                Start-Sleep -Milliseconds 500
+            }
+            if ($null -eq $nearbyItem) { throw "The nearby list had no resident to follow." }
+            [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+            $nearbyItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            $nearbyItem.SetFocus()
+            Start-Sleep -Milliseconds 400
+            [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+            $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+            $followMenu = $null
+            $deadline = (Get-Date).AddSeconds(8)
+            while ((Get-Date) -lt $deadline -and $null -eq $followMenu) {
+                $followMenu = $desktop.FindFirst(
+                    [System.Windows.Automation.TreeScope]::Descendants,
+                    (New-Object System.Windows.Automation.PropertyCondition(
+                        [System.Windows.Automation.AutomationElement]::NameProperty, 'Follow')))
+                if ($null -eq $followMenu) { Start-Sleep -Milliseconds 300 }
+            }
+            if ($null -eq $followMenu) { throw "The Follow menu item did not open." }
+            $followMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+
+        function Wait-FollowMarker([bool]$expected) {
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $deadline) {
+                $root = Get-UiaRoot $viewer
+                $marker = Find-UiaByAutomationId $root 'FollowStatus'
+                if ($expected -and $null -ne $marker) { return (Read-UiaTextElement $marker 'FollowStatus') }
+                if (-not $expected -and $null -eq $marker) { return '' }
+                Start-Sleep -Milliseconds 300
+            }
+            return $null
+        }
+
+        Start-FollowFromNearby
+        $followText = Wait-FollowMarker $true
+        if ($null -eq $followText -or $followText -notlike 'Following *') {
+            throw "The follow status marker was not shown. Last value: $followText"
+        }
+        Write-Output ("GUI_FOLLOW_MARKER_OK " + $followText)
+
+        $stopFollowing = Find-UiaByAutomationId (Get-UiaRoot $viewer) 'StopFollowing'
+        if ($null -eq $stopFollowing) { throw "The Stop following button was not found." }
+        $stopFollowing.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($null -eq (Wait-FollowMarker $false)) { throw "The follow status marker remained after Stop." }
+        $stoppedText = Read-UiaTextById (Get-UiaRoot $viewer) 'StatusDetail' 10
+        if ($stoppedText -notlike '*Stopped following*') {
+            throw "The viewer did not report that following stopped. Last status: $stoppedText"
+        }
+        Write-Output 'GUI_FOLLOW_STOP_OK'
+
+        Start-FollowFromNearby
+        if ($null -eq (Wait-FollowMarker $true)) { throw "The follow status marker did not return." }
+        $jump = Find-UiaByTypeAndName (Get-UiaRoot $viewer) ([System.Windows.Automation.ControlType]::Button) 'Jump'
+        if ($null -eq $jump) { throw "The Jump button was not found for the manual-movement follow check." }
+        $jump.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if ($null -eq (Wait-FollowMarker $false)) { throw "Manual movement did not stop following." }
+        $manualText = Read-UiaTextById (Get-UiaRoot $viewer) 'StatusDetail' 10
+        if ($manualText -notlike '*Stopped following*') {
+            throw "The viewer did not report that manual movement stopped following. Last status: $manualText"
+        }
+        Write-Output 'GUI_FOLLOW_MANUAL_STOP_OK'
+
+        Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-follow.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
@@ -2448,6 +2548,10 @@ try {
         if ($null -eq (Find-UiaByName $profileRoot 'Add friend') -and $null -eq (Find-UiaByName $profileRoot 'Remove friend')) {
             throw "The resident profile friend action was not found."
         }
+        $groupsTab = Wait-UiaByName $profileRoot 'Groups tab' 15
+        if ($null -eq $groupsTab) { throw "The profile Groups tab was not found." }
+        $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
         $profileGroups = Wait-UiaByName $profileRoot 'Profile groups' 15
         if ($null -eq $profileGroups) { throw "The profile groups list was not found." }
         Start-Sleep -Milliseconds 800
@@ -2968,9 +3072,21 @@ try {
     $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 300
     $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 300
+    $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 300
+    $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 300
+    $nearbyZoomOut.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 500
     $nearbyZoomStatus = Read-UiaTextById $root 'LocalMapZoomStatus' 5
-    if ($nearbyZoomStatus -notmatch '^\s*1') { throw "The nearby map did not return to 1x: $nearbyZoomStatus" }
+    if ($nearbyZoomStatus -notmatch '^1/8') { throw "The nearby map did not zoom out to 1/8: $nearbyZoomStatus" }
+    for ($i = 0; $i -lt 3; $i++) {
+        $nearbyZoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 300
+    }
+    $nearbyZoomStatus = Read-UiaTextById $root 'LocalMapZoomStatus' 5
+    if ($nearbyZoomStatus -notmatch '^1[^/]') { throw "The nearby map did not return to 1x: $nearbyZoomStatus" }
     Write-Output 'GUI_LOCAL_MAP_ZOOM_OK'
 
     # Drag the local map and confirm its centre moved; the Center button returns it.
@@ -3575,8 +3691,19 @@ try {
     if ($null -eq (Wait-UiaByName $profileRoot 'Partner' 10)) { throw "The profile partner box was not found." }
     $findOnMap = Wait-UiaByName $profileRoot 'Find on map' 10
     if ($null -eq $findOnMap -or $findOnMap.Current.IsEnabled -eq $false) { throw "The self profile Find on map action was not available." }
-    if ($null -ne (Find-UiaByName $profileRoot 'Groups tab')) { throw "The removed profile Groups tab is still present." }
-    if ($null -eq (Wait-UiaByName $profileRoot 'Profile groups' 15)) { throw "The profile groups list was not moved into the About tab." }
+    $previousTabLeft = $null
+    foreach ($tabName in @('About tab', 'Groups tab', 'Picks tab', 'First life tab', 'Notes tab')) {
+        $tab = Wait-UiaByName $profileRoot $tabName 10
+        if ($null -eq $tab) { throw "The profile '$tabName' tab was not found." }
+        if ($null -ne $previousTabLeft -and $tab.Current.BoundingRectangle.Left -le $previousTabLeft) {
+            throw "The profile tabs are not in the requested order."
+        }
+        $previousTabLeft = $tab.Current.BoundingRectangle.Left
+    }
+    $groupsTab = Wait-UiaByName $profileRoot 'Groups tab' 10
+    $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 500
+    if ($null -eq (Wait-UiaByName $profileRoot 'Profile groups' 15)) { throw "The profile groups list was not found in the Groups tab." }
     $findOnMap.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     $profileMap = Wait-WindowTitle $viewer 'Map' 15
     if ($profileMap -eq [IntPtr]::Zero) { throw "Find on map did not open the world map." }

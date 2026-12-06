@@ -83,80 +83,104 @@
     <TabControl AutomationProperties.Name="Profile sections">
       <TabItem Header="About" AutomationProperties.Name="About tab">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="12">
-            <Grid ColumnDefinitions="196,*">
-              <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
-                <Border Classes="panel" Padding="4" IsVisible="{Binding HasAvatarImage}">
-                  <Button Classes="imageButton"
-                          Click="OnAvatarImageClick"
-                          ToolTip.Tip="Click to enlarge"
-                          AutomationProperties.Name="{Binding AvatarImageAlt}"
-                          AutomationProperties.HelpText="Opens a larger view of the profile picture.">
-                    <Image Source="{Binding AvatarImage}"
-                           Width="176"
-                           Height="176"
-                           Stretch="Uniform"
-                           AutomationProperties.AccessibilityView="Raw" />
-                  </Button>
-                </Border>
-                <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoAvatarImage}">
-                  <TextBlock Text="No profile picture available."
-                             Classes="muted"
-                             TextWrapping="Wrap"
-                             AutomationProperties.Name="No profile picture available" />
-                </Border>
-                <TextBlock Text="{Binding ImageStatus}"
+          <Grid Margin="8" ColumnDefinitions="196,*">
+            <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
+              <Border Classes="panel" Padding="4" IsVisible="{Binding HasAvatarImage}">
+                <Button Classes="imageButton"
+                        Click="OnAvatarImageClick"
+                        ToolTip.Tip="Click to enlarge"
+                        AutomationProperties.Name="{Binding AvatarImageAlt}"
+                        AutomationProperties.HelpText="Opens a larger view of the profile picture.">
+                  <Image Source="{Binding AvatarImage}"
+                         Width="176"
+                         Height="176"
+                         Stretch="Uniform"
+                         AutomationProperties.AccessibilityView="Raw" />
+                </Button>
+              </Border>
+              <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoAvatarImage}">
+                <TextBlock Text="No profile picture available."
                            Classes="muted"
-                           FontSize="12"
                            TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" />
-                <Button Content="Upload picture…" Command="{Binding UploadAvatarImageCommand}"
-                        IsVisible="{Binding IsSelf}" />
-                <Button Content="Remove picture" Command="{Binding RemoveAvatarImageCommand}"
-                        IsVisible="{Binding IsSelf}" />
-              </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="8">
-                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
-                  <Border Classes="panel" Padding="10">
-                    <StackPanel Spacing="3">
-                      <TextBlock Text="Member since" Classes="muted" FontSize="11" />
-                      <TextBlock Text="{Binding MemberSince}" TextWrapping="Wrap"
-                                 AutomationProperties.Name="{Binding MemberSince}" />
-                    </StackPanel>
-                  </Border>
-                  <Border Grid.Column="1" Classes="panel" Padding="10">
-                    <StackPanel Spacing="3">
-                      <TextBlock Text="Account" Classes="muted" FontSize="11" />
-                      <TextBlock Text="{Binding AccountType}" TextWrapping="Wrap"
-                                 AutomationProperties.Name="{Binding AccountType}" />
-                    </StackPanel>
-                  </Border>
-                  <Border Grid.Column="2" Classes="panel" Padding="10">
-                    <StackPanel Spacing="3">
-                      <TextBlock Text="Partner" Classes="muted" FontSize="11" />
-                      <TextBlock Text="{Binding PartnerText}" IsVisible="{Binding HasNoPartner}" />
-                      <HyperlinkButton x:Name="PartnerLink"
-                                       Content="{Binding PartnerText}"
-                                       IsVisible="{Binding HasPartner}"
-                                       Click="OnPartnerClick"
-                                       ContextRequested="OnPartnerContextRequested"
-                                       AutomationProperties.Name="{Binding PartnerText}"
-                                       AutomationProperties.HelpText="Open the partner profile, or right-click for resident actions." />
-                    </StackPanel>
-                  </Border>
-                </Grid>
-                <TextBox Text="{Binding About, Mode=TwoWay}"
-                         IsReadOnly="{Binding IsAboutReadOnly}"
-                         AcceptsReturn="True"
+                           AutomationProperties.Name="No profile picture available" />
+              </Border>
+              <TextBlock Text="{Binding ImageStatus}"
+                         Classes="muted"
+                         FontSize="12"
                          TextWrapping="Wrap"
-                         MinHeight="170"
-                         AutomationProperties.Name="Profile description"
-                         AutomationProperties.HelpText="For your own profile this text is editable. Use Save description to publish changes." />
-                <Button Content="Save description" Command="{Binding SaveAboutCommand}"
-                        IsVisible="{Binding CanEditAbout}"
-                        HorizontalAlignment="Left" />
-                <StackPanel IsVisible="{Binding IsSelf}" Spacing="4">
-                  <TextBlock Text="Privacy" FontWeight="SemiBold" />
+                         AutomationProperties.LiveSetting="Polite" />
+              <Button Content="Upload picture…" Command="{Binding UploadAvatarImageCommand}"
+                      IsVisible="{Binding IsSelf}" />
+              <Button Content="Remove picture" Command="{Binding RemoveAvatarImageCommand}"
+                      IsVisible="{Binding IsSelf}" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Spacing="10">
+              <Border Classes="panel" Padding="14">
+                <StackPanel Spacing="10">
+                  <TextBlock Text="Profile details"
+                             FontSize="16"
+                             FontWeight="SemiBold"
+                             AutomationProperties.HeadingLevel="2" />
+                  <Grid ColumnDefinitions="110,*"
+                        RowDefinitions="Auto,Auto,Auto"
+                        RowSpacing="10">
+                    <TextBlock Text="Member since" Classes="muted" FontSize="12" VerticalAlignment="Top" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding MemberSince}"
+                               TextWrapping="Wrap"
+                               AutomationProperties.Name="{Binding MemberSince}" />
+                    <TextBlock Grid.Row="1" Text="Account" Classes="muted" FontSize="12" VerticalAlignment="Top" />
+                    <TextBlock Grid.Row="1"
+                               Grid.Column="1"
+                               Text="{Binding AccountType}"
+                               TextWrapping="Wrap"
+                               AutomationProperties.Name="{Binding AccountType}" />
+                    <TextBlock Grid.Row="2" Text="Partner" Classes="muted" FontSize="12" VerticalAlignment="Top" />
+                    <TextBlock Grid.Row="2"
+                               Grid.Column="1"
+                               Text="{Binding PartnerText}"
+                               IsVisible="{Binding HasNoPartner}" />
+                    <HyperlinkButton Grid.Row="2"
+                                     Grid.Column="1"
+                                     x:Name="PartnerLink"
+                                     Content="{Binding PartnerText}"
+                                     IsVisible="{Binding HasPartner}"
+                                     HorizontalAlignment="Left"
+                                     Click="OnPartnerClick"
+                                     ContextRequested="OnPartnerContextRequested"
+                                     AutomationProperties.Name="{Binding PartnerText}"
+                                     AutomationProperties.HelpText="Open the partner profile, or right-click for resident actions." />
+                  </Grid>
+                </StackPanel>
+              </Border>
+
+              <Border Classes="panel" Padding="14">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="About"
+                             FontSize="16"
+                             FontWeight="SemiBold"
+                             AutomationProperties.HeadingLevel="2" />
+                  <TextBox Text="{Binding About, Mode=TwoWay}"
+                           IsReadOnly="{Binding IsAboutReadOnly}"
+                           AcceptsReturn="True"
+                           TextWrapping="Wrap"
+                           MinHeight="210"
+                           AutomationProperties.Name="Profile description"
+                           AutomationProperties.HelpText="For your own profile this text is editable. Use Save description to publish changes." />
+                  <Button Content="Save description"
+                          Command="{Binding SaveAboutCommand}"
+                          IsVisible="{Binding CanEditAbout}"
+                          HorizontalAlignment="Left" />
+                </StackPanel>
+              </Border>
+
+              <Border Classes="panel" Padding="14" IsVisible="{Binding IsSelf}">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Privacy"
+                             FontSize="16"
+                             FontWeight="SemiBold"
+                             AutomationProperties.HeadingLevel="2" />
                   <CheckBox Content="Hide my age from my profile"
                             IsChecked="{Binding HideAge}"
                             IsEnabled="{Binding CanEditHideAge}"
@@ -170,37 +194,44 @@
                             IsChecked="{Binding AllowPublish}"
                             IsEnabled="{Binding CanEditAllowPublish}"
                             AutomationProperties.Name="Allow profile in search results" />
-                  <Button Content="Save privacy settings" Command="{Binding SavePrivacyCommand}"
+                  <Button Content="Save privacy settings"
+                          Command="{Binding SavePrivacyCommand}"
                           HorizontalAlignment="Left" />
                 </StackPanel>
-              </StackPanel>
-            </Grid>
-
-            <Separator />
-            <TextBlock Text="Groups" FontSize="18" FontWeight="SemiBold"
-                       AutomationProperties.HeadingLevel="2" />
-            <TextBlock Text="{Binding GroupsSummary}" Classes="muted" />
-            <Grid ColumnDefinitions="270,*">
-              <Border Classes="panel" Padding="4" Margin="0,0,10,0">
-                <ListBox ItemsSource="{Binding ProfileGroups}"
-                         SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
-                         Classes="roster"
-                         MaxHeight="260"
-                         AutomationProperties.Name="Profile groups"
-                         AutomationProperties.HelpText="Select a group to read its picture, charter, membership, and actions.">
-                  <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:ProfileGroupItemViewModel">
-                      <StackPanel Spacing="1">
-                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                                   AutomationProperties.Name="{Binding AccessibleName}" />
-                        <TextBlock Text="Group" Classes="muted" FontSize="12" />
-                      </StackPanel>
-                    </DataTemplate>
-                  </ListBox.ItemTemplate>
-                </ListBox>
               </Border>
+            </StackPanel>
+          </Grid>
+        </ScrollViewer>
+      </TabItem>
 
-              <StackPanel Grid.Column="1" Spacing="8">
+      <TabItem Header="Groups" AutomationProperties.Name="Groups tab">
+        <DockPanel Margin="8">
+          <TextBlock DockPanel.Dock="Top"
+                     Text="{Binding GroupsSummary}"
+                     Classes="muted"
+                     Margin="0,0,0,8" />
+          <Grid ColumnDefinitions="270,*">
+            <Border Classes="panel" Padding="4" Margin="0,0,10,0">
+              <ListBox ItemsSource="{Binding ProfileGroups}"
+                       SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
+                       Classes="roster"
+                       MaxHeight="420"
+                       AutomationProperties.Name="Profile groups"
+                       AutomationProperties.HelpText="Select a group to read its picture, charter, membership, and actions.">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ProfileGroupItemViewModel">
+                    <StackPanel Spacing="1">
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                 AutomationProperties.Name="{Binding AccessibleName}" />
+                      <TextBlock Text="Group" Classes="muted" FontSize="12" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+
+            <ScrollViewer Grid.Column="1">
+              <StackPanel Spacing="8">
                 <TextBlock Text="{Binding SelectedGroupName}" FontSize="20" FontWeight="SemiBold"
                            AutomationProperties.HeadingLevel="2" />
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasSelectedGroupImage}"
@@ -240,53 +271,9 @@
                          MinHeight="140"
                          AutomationProperties.Name="Selected group charter" />
               </StackPanel>
-            </Grid>
-          </StackPanel>
-        </ScrollViewer>
-      </TabItem>
-
-      <TabItem Header="First Life" AutomationProperties.Name="First life tab">
-        <ScrollViewer>
-          <DockPanel Margin="8">
-            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-              <Button Content="Save first life" Command="{Binding SaveFirstLifeCommand}"
-                      IsVisible="{Binding IsSelf}" />
-            </StackPanel>
-            <Grid ColumnDefinitions="196,*">
-              <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
-                <Border Classes="panel" Padding="4" IsVisible="{Binding HasFirstLifeImage}">
-                  <Button Classes="imageButton"
-                          Click="OnFirstLifeImageClick"
-                          ToolTip.Tip="Click to enlarge"
-                          AutomationProperties.Name="{Binding FirstLifeImageAlt}"
-                          AutomationProperties.HelpText="Opens a larger view of the first life picture.">
-                    <Image Source="{Binding FirstLifeImage}"
-                           Width="176"
-                           Height="176"
-                           Stretch="Uniform"
-                           AutomationProperties.AccessibilityView="Raw" />
-                  </Button>
-                </Border>
-                <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoFirstLifeImage}">
-                  <TextBlock Text="No first life picture available."
-                             Classes="muted"
-                             TextWrapping="Wrap"
-                             AutomationProperties.Name="No first life picture available" />
-                </Border>
-                <Button Content="Upload first life picture…" Command="{Binding UploadFirstLifeImageCommand}"
-                        IsVisible="{Binding IsSelf}" />
-                <Button Content="Remove first life picture" Command="{Binding RemoveFirstLifeImageCommand}"
-                        IsVisible="{Binding IsSelf}" />
-              </StackPanel>
-              <TextBox Grid.Column="1"
-                       Text="{Binding FirstLifeAbout, Mode=TwoWay}"
-                       IsReadOnly="{Binding IsFirstLifeReadOnly}"
-                       AcceptsReturn="True"
-                       TextWrapping="Wrap"
-                       AutomationProperties.Name="First life description" />
-            </Grid>
-          </DockPanel>
-        </ScrollViewer>
+            </ScrollViewer>
+          </Grid>
+        </DockPanel>
       </TabItem>
 
       <TabItem Header="Picks" AutomationProperties.Name="Picks tab">
@@ -348,6 +335,50 @@
             </ScrollViewer>
           </Grid>
         </DockPanel>
+      </TabItem>
+
+      <TabItem Header="First Life" AutomationProperties.Name="First life tab">
+        <ScrollViewer>
+          <DockPanel Margin="8">
+            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+              <Button Content="Save first life" Command="{Binding SaveFirstLifeCommand}"
+                      IsVisible="{Binding IsSelf}" />
+            </StackPanel>
+            <Grid ColumnDefinitions="196,*">
+              <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
+                <Border Classes="panel" Padding="4" IsVisible="{Binding HasFirstLifeImage}">
+                  <Button Classes="imageButton"
+                          Click="OnFirstLifeImageClick"
+                          ToolTip.Tip="Click to enlarge"
+                          AutomationProperties.Name="{Binding FirstLifeImageAlt}"
+                          AutomationProperties.HelpText="Opens a larger view of the first life picture.">
+                    <Image Source="{Binding FirstLifeImage}"
+                           Width="176"
+                           Height="176"
+                           Stretch="Uniform"
+                           AutomationProperties.AccessibilityView="Raw" />
+                  </Button>
+                </Border>
+                <Border Classes="panel" Padding="12" IsVisible="{Binding HasNoFirstLifeImage}">
+                  <TextBlock Text="No first life picture available."
+                             Classes="muted"
+                             TextWrapping="Wrap"
+                             AutomationProperties.Name="No first life picture available" />
+                </Border>
+                <Button Content="Upload first life picture…" Command="{Binding UploadFirstLifeImageCommand}"
+                        IsVisible="{Binding IsSelf}" />
+                <Button Content="Remove first life picture" Command="{Binding RemoveFirstLifeImageCommand}"
+                        IsVisible="{Binding IsSelf}" />
+              </StackPanel>
+              <TextBox Grid.Column="1"
+                       Text="{Binding FirstLifeAbout, Mode=TwoWay}"
+                       IsReadOnly="{Binding IsFirstLifeReadOnly}"
+                       AcceptsReturn="True"
+                       TextWrapping="Wrap"
+                       AutomationProperties.Name="First life description" />
+            </Grid>
+          </DockPanel>
+        </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Notes" AutomationProperties.Name="Notes tab">

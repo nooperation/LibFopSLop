@@ -58,5 +58,17 @@ namespace LibFopSLop.Avalonia.Services
 
             return Math.Clamp(coordinate, 0, 1_048_000);
         }
+
+        /// <summary>Formats extra map magnification, including the mini map's zoomed-out fractions.</summary>
+        public static string FormatMagnification(double magnification)
+        {
+            if (magnification >= 1)
+            {
+                return FormattableString.Invariant($"{magnification:0}×");
+            }
+
+            var denominator = (int)Math.Round(1 / magnification);
+            return FormattableString.Invariant($"1/{denominator}×");
+        }
     }
 }
