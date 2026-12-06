@@ -624,12 +624,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (changed.Entity.Id == _selfId)
             {
+                if (changed.Change == SceneChange.Removed)
+                {
+                    _avatarAppearanceMaterials.Remove(changed.Entity.Id);
+                    _avatarAppearanceScales.Remove(changed.Entity.Id);
+                    RenderScene.Remove(changed.Entity.Id);
+                    return;
+                }
+
+                UpsertRenderAvatar(changed.Entity, isSelf: true);
                 return;
             }
 
             if (changed.Change == SceneChange.Removed)
             {
+                _avatarAppearanceMaterials.Remove(changed.Entity.Id);
+                _avatarAppearanceScales.Remove(changed.Entity.Id);
                 var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
+                RenderScene.Remove(changed.Entity.Id);
                 if (_avatarMap.Remove(changed.Entity.Id, out var removed))
                 {
                     NearbyAvatars.Remove(removed);
@@ -653,10 +665,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var entity = changed.Entity;
                 if (entity.ParentLocalId != 0)
                 {
-                    if (_session.Client is { } client
-                        && ScenePositionResolver.ResolveSeatedAvatarPosition(entity, client.Objects.GetObserved()) is { } seatedPosition)
+                    var transform = _session.Client is { } client
+                        ? ScenePositionResolver.ResolveSeatedAvatarTransform(entity, client.Objects.GetObserved())
+                        : null;
+                    if (transform is { } seatedTransform)
                     {
-                        entity = entity with { Position = seatedPosition };
+                        entity = entity with
+                        {
+                            Position = seatedTransform.Position,
+                            Rotation = seatedTransform.Rotation,
+                        };
                     }
                     else if (_avatarPositions.TryGetValue(entity.Id, out var previous)
                         && previous.Position is { } previousPosition)
@@ -668,6 +686,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var isNew = _avatarPositions.ContainsKey(entity.Id) == false;
                 _avatarPositions[entity.Id] = entity;
+                UpsertRenderAvatar(entity, isSelf: false);
                 if (isNew && _presenceSeeding == true)
                 {
                     // Keep the quiet period open while the region's initial avatars are still arriving.

@@ -9,6 +9,9 @@ namespace LibFopSLop.Client
     /// <param name="Position">Region-local for unparented entities, parent-relative otherwise. Null when not decoded.</param>
     public sealed record SceneEntity(Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3? Position)
     {
+        /// <summary>Region-local for unparented entities, parent-relative otherwise; null when not decoded.</summary>
+        public Quaternion? Rotation { get; init; }
+
         /// <summary>Script name-value pairs from NameValuePair or a full ObjectUpdate; avatars use the same store.</summary>
         public IReadOnlyDictionary<string, string>? NameValues { get; init; }
         public IReadOnlyCollection<string>? ReadOnlyNameValues { get; init; }
@@ -65,7 +68,11 @@ namespace LibFopSLop.Client
                             if (_entities.TryGetValue((region, delta.Id), out var prior) && prior.IsAvatar == delta.IsAvatar
                                 && IsNewer(packet.Sequence, prior.Sequence))
                             {
-                                Apply(prior, prior.Entity with { Position = delta.Position }, delta.IsAvatar, packet.Sequence, full: false);
+                                Apply(prior, prior.Entity with
+                                {
+                                    Position = delta.Position,
+                                    Rotation = delta.Rotation ?? prior.Entity.Rotation,
+                                }, delta.IsAvatar, packet.Sequence, full: false);
                             }
                         }
                     }
@@ -112,7 +119,11 @@ namespace LibFopSLop.Client
                 position = previous.Entity.Position;
             }
 
-            Apply(previous, new SceneEntity(entry.Id, region, entry.LocalId, entry.ParentId, position), entry.IsAvatar, sequence, full: true);
+            var rotation = entry.Rotation ?? previous?.Entity.Rotation;
+            Apply(previous, new SceneEntity(entry.Id, region, entry.LocalId, entry.ParentId, position)
+            {
+                Rotation = rotation,
+            }, entry.IsAvatar, sequence, full: true);
         }
 
         private void Apply(TrackedEntity? previous, SceneEntity entity, bool avatar, uint sequence, bool full)
@@ -132,7 +143,9 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (previous.Entity.Position != entity.Position || previous.Entity.ParentLocalId != entity.ParentLocalId)
+            if (previous.Entity.Position != entity.Position
+                || previous.Entity.Rotation != entity.Rotation
+                || previous.Entity.ParentLocalId != entity.ParentLocalId)
             {
                 Publish(SceneChange.Moved, entity, previous.Entity, avatar);
             }

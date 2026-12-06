@@ -8,6 +8,7 @@ namespace LibFopSLop.Protocol.Wire
         AgentAnimation = 0x05,
         AgentRequestSit = 0x06,
         AgentSit = 0x07,
+        LayerData = 0x0B,
         ObjectPropertiesFamily = 0xFF0A,
         ObjectUpdate = 0x0C,
         ClassifiedInfoUpdate = 0x2D,

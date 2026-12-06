@@ -34,6 +34,24 @@ public sealed class ScenePositionResolverTests
     }
 
     [Fact]
+    public void SeatedAvatarRotationIncludesRotatedSeatAndAvatarHeading()
+    {
+        var seatRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+        var avatarRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2);
+        var seat = Snapshot(localId: 500, parentLocalId: 0, new Vector3(100, 100, 20), seatRotation);
+        var avatar = new SceneEntity(Guid.NewGuid(), 0, 600, 500, new Vector3(0, 0, 1))
+        {
+            Rotation = avatarRotation,
+        };
+
+        var transform = ScenePositionResolver.ResolveSeatedAvatarTransform(avatar, [seat]);
+
+        Assert.NotNull(transform);
+        Assert.True(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(seatRotation * avatarRotation), transform.Value.Rotation)) > 0.999f);
+        Assert.Equal(new Vector3(100, 100, 21), transform.Value.Position);
+    }
+
+    [Fact]
     public void MissingSeatReturnsNull()
     {
         var avatar = new SceneEntity(Guid.NewGuid(), 0, 600, 999, new Vector3(0, 0, 1));

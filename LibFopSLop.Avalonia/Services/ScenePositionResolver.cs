@@ -13,9 +13,18 @@ namespace LibFopSLop.Avalonia.Services
             SceneEntity avatar,
             IEnumerable<WorldObjectSnapshot> observed)
         {
+            return ResolveSeatedAvatarTransform(avatar, observed)?.Position;
+        }
+
+        public static (Vector3 Position, Quaternion Rotation)? ResolveSeatedAvatarTransform(
+            SceneEntity avatar,
+            IEnumerable<WorldObjectSnapshot> observed)
+        {
             if (avatar.ParentLocalId == 0)
             {
-                return avatar.Position;
+                return avatar.Position is { } position
+                    ? (position, avatar.Rotation ?? Quaternion.Identity)
+                    : null;
             }
 
             var byLocal = observed
@@ -29,7 +38,10 @@ namespace LibFopSLop.Avalonia.Services
 
             var (seatPosition, seatRotation) = ResolveWorldTransform(seat, byLocal, []);
             var localOffset = avatar.Position ?? Vector3.Zero;
-            return seatPosition + Vector3.Transform(localOffset, seatRotation);
+            var localRotation = avatar.Rotation ?? Quaternion.Identity;
+            return (
+                seatPosition + Vector3.Transform(localOffset, seatRotation),
+                Quaternion.Normalize(seatRotation * localRotation));
         }
 
         private static (Vector3 Position, Quaternion Rotation) ResolveWorldTransform(

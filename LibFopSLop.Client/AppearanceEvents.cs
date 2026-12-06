@@ -13,8 +13,13 @@ namespace LibFopSLop.Client
         public Guid ItemId => ObjectId;
     }
 
-    /// <summary>Accepted self AvatarAppearance message: the simulator's outfit version, flags, hover offset and attachments.</summary>
-    public sealed record SelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<AvatarAttachment> Attachments);
+    /// <summary>Accepted self AvatarAppearance message, including the texture entry and visual parameters.</summary>
+    public sealed record SelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<AvatarAttachment> Attachments)
+    {
+        public ReadOnlyMemory<byte> TextureEntry { get; init; }
+
+        public ReadOnlyMemory<byte> VisualParameters { get; init; }
+    }
 
     public sealed record SelfAppearanceReceivedEvent(SelfAppearance Appearance) : ClientEvent;
 }

@@ -90,6 +90,8 @@ namespace LibFopSLop.Client
         /// <summary>The region-local root id of this avatar, 0 until its first ObjectUpdate arrives.</summary>
         internal uint SelfAvatarLocalId => _avatarLocalId;
 
+        internal Vector3 CurrentHeading => _motion.Heading;
+
         internal AvatarLocation? CurrentLocation
         {
             get

@@ -33,6 +33,9 @@ namespace LibFopSLop.Client
         /// <summary>Last observed region-local position, or null before the simulator sends this avatar.</summary>
         public AvatarLocation? Location => GetConnectedSession().CurrentLocation;
 
+        /// <summary>The current heading maintained by the existing movement controller.</summary>
+        public System.Numerics.Vector3 Heading => GetConnectedSession().CurrentHeading;
+
         /// <summary>The region-local root id of this avatar, 0 until its first ObjectUpdate arrives.</summary>
         public uint LocalId => GetConnectedSession().SelfAvatarLocalId;
 

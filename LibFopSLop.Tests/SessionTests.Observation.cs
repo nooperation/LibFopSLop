@@ -103,7 +103,11 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, Full(42, avatarId, 47, 100));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 105, Full(43, objectId, 9, 120));
                 var added = await ExpectEventAsync<AvatarChangedEvent>(avatarOnly, _ => true);
-                Assert.Equal(new AvatarChangedEvent(SceneChange.Added, new SceneEntity(avatarId, GridFixture.RegionHandle, 42, 0, new Vector3(100, 0, 0)), null), added);
+                var expectedAvatar = new SceneEntity(avatarId, GridFixture.RegionHandle, 42, 0, new Vector3(100, 0, 0))
+                {
+                    Rotation = Quaternion.Identity,
+                };
+                Assert.Equal(new AvatarChangedEvent(SceneChange.Added, expectedAvatar, null), added);
                 Assert.True(await all.MoveNextAsync());
                 Assert.Equal(added, all.Current);
                 Assert.True(await all.MoveNextAsync());
@@ -119,11 +123,23 @@ namespace LibFopSLop.Tests
                 terse[12] = 42;
                 terse[17] = 1;
                 BinaryPrimitives.WriteSingleLittleEndian(terse.AsSpan(34), 130);
+                BinaryPrimitives.WriteUInt16LittleEndian(terse.AsSpan(58), 32768);
+                BinaryPrimitives.WriteUInt16LittleEndian(terse.AsSpan(60), 32768);
+                BinaryPrimitives.WriteUInt16LittleEndian(terse.AsSpan(62), ushort.MaxValue);
+                BinaryPrimitives.WriteUInt16LittleEndian(terse.AsSpan(64), 32768);
                 grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 106, terse);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 107, Full(42, avatarId, 47, 130));
                 grid.Simulator.Send(MessageId.KillObject, 108, [2, 42, 0, 0, 0, 43, 0, 0, 0]);
-                Assert.Equal(added with { Change = SceneChange.Moved, Entity = added.Entity with { Position = new Vector3(130, 0, 0) }, Previous = added.Entity },
-                    await ExpectEventAsync<AvatarChangedEvent>(avatarOnly, _ => true));
+                var movedAvatar = await ExpectEventAsync<AvatarChangedEvent>(avatarOnly, _ => true);
+                Assert.Equal(SceneChange.Moved, movedAvatar.Change);
+                Assert.Equal(new Vector3(130, 0, 0), movedAvatar.Entity.Position);
+                Assert.Equal(added.Entity, movedAvatar.Previous);
+                var rotatedHeading = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI);
+                Assert.True(MathF.Abs(Quaternion.Dot(rotatedHeading, movedAvatar.Entity.Rotation!.Value)) > 0.999f);
+                var resetAvatar = await ExpectEventAsync<AvatarChangedEvent>(avatarOnly, _ => true);
+                Assert.Equal(SceneChange.Moved, resetAvatar.Change);
+                Assert.Equal(Quaternion.Identity, resetAvatar.Entity.Rotation);
+                Assert.Equal(movedAvatar.Entity, resetAvatar.Previous);
                 Assert.Equal(SceneChange.Updated, (await ExpectEventAsync<AvatarChangedEvent>(avatarOnly, _ => true)).Change);
                 Assert.Equal(SceneChange.Removed, (await ExpectEventAsync<AvatarChangedEvent>(avatarOnly, _ => true)).Change);
                 var worldRemoved = await ExpectEventAsync<WorldObjectChangedEvent>(all, update => update.Change == SceneChange.Removed);

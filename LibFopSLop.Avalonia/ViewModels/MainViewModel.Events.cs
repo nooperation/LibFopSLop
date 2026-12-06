@@ -43,13 +43,31 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case AvatarChangedEvent avatarChanged:
                     HandleAvatarChanged(avatarChanged);
                     break;
+                case ObjectChangedEvent objectChanged:
+                    HandleRenderObjectChanged(objectChanged);
+                    break;
+                case ObjectMaterialOverrideEvent materialOverride:
+                    HandleRenderMaterialOverride(materialOverride);
+                    break;
+                case TerrainPatchReceivedEvent terrainPatch:
+                    HandleTerrainPatch(terrainPatch);
+                    break;
+                case SimulatorFeaturesReceivedEvent:
+                    if (_session.Client is { } featureClient)
+                    {
+                        RefreshTerrainMaterial(featureClient);
+                    }
+                    break;
+                case AvatarPositionEvent:
+                    RefreshRenderCamera();
+                    break;
                 case CoarseLocationsUpdatedEvent coarse:
                     HandleCoarseLocations(coarse);
                     break;
                 case SceneClearedEvent:
                     // A region crossing can deliver this after the new region's avatar updates. The
-                    // radar prunes avatars whose region is no longer current or connected, so leave
-                    // the list intact here instead of blanking it during the handoff.
+                    // radar and renderer are reset by RegionEntered instead, so leave current rows
+                    // intact here instead of blanking them during the handoff.
                     break;
 
                 case NearbyChatEvent chat:
@@ -294,7 +312,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleInventoryNotification();
                     break;
 
-                case SelfAppearanceReceivedEvent:
+                case AvatarAppearanceReceivedEvent avatarAppearance:
+                    ApplyAvatarAppearance(
+                        avatarAppearance.AvatarId,
+                        avatarAppearance.Appearance.TextureEntry,
+                        avatarAppearance.Appearance.VisualParameters);
+                    break;
+                case SelfAppearanceReceivedEvent selfAppearance:
+                    ApplyAvatarAppearance(
+                        _selfId,
+                        selfAppearance.Appearance.TextureEntry,
+                        selfAppearance.Appearance.VisualParameters);
                     StatusDetail = "Appearance applied.";
                     break;
                 case HomeLocationUpdatedEvent home:
@@ -337,6 +365,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var previous = RegionName;
             RegionName = entered.Name;
+            RenderScene.Clear();
+            _avatarAppearanceMaterials.Clear();
+            _avatarAppearanceScales.Clear();
             BeginPresenceSeeding();
             ForceParcelRefresh();
             if (State == SessionState.Connected)

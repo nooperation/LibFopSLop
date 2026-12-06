@@ -747,6 +747,22 @@ namespace LibFopSLop.Client
                 case MessageId.ChatFromSimulator when _receiveNearbyChat && _movement is not null:
                     PublishChat(packet.Body);
                     break;
+                case MessageId.LayerData when _circuitConfirmed == true && _closing == false:
+                    if (SimMessages.TryReadTerrainPatches(packet.Body, out var terrainPatches) == true)
+                    {
+                        foreach (var patch in terrainPatches)
+                        {
+                            _events.TryWrite(new TerrainPatchReceivedEvent(
+                                login.RegionHandle,
+                                patch.LayerType,
+                                patch.PatchX,
+                                patch.PatchY,
+                                patch.Size,
+                                patch.Heights));
+                        }
+                    }
+
+                    break;
                 case MessageId.ObjectUpdate when _circuitConfirmed:
                     Objects.Observe(packet, login.RegionHandle);
                     ApplyPostponedAttachedSounds();

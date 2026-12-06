@@ -1,4 +1,5 @@
 using System.Text;
+using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -56,6 +57,26 @@ namespace LibFopSLop.Tests
             Assert.Equal(first, new Guid(encoded.AsSpan(17, 16), bigEndian: true));
             Assert.Equal((byte)0, encoded[33]);
             Assert.Equal(faces, SimTextureEntries.Decode(encoded, faces.Length));
+        }
+
+        [Fact]
+        public void PublicSurfaceCodecReusesTextureEntryDecoderAndExposesRenderFlags()
+        {
+            var texture = Guid.NewGuid();
+            var material = Guid.NewGuid();
+            var encoded = SimTextureEntries.Encode([
+                new SimTextureFace(texture, 10, 20, 30, 40, 1.5f, 2.5f, 100, -200, 500, 0xE2, 0, 128, material),
+            ]);
+
+            var face = Assert.Single(ObjectSurfaceCodec.DecodeTextureEntry(encoded, 1));
+
+            Assert.Equal((texture, material), (face.TextureId, face.MaterialId));
+            Assert.Equal((10, 20, 30, 40), (face.Red, face.Green, face.Blue, face.Alpha));
+            Assert.Equal((1.5f, 2.5f, (short)100, (short)-200, (short)500), (face.ScaleS, face.ScaleT, face.OffsetS, face.OffsetT, face.Rotation));
+            Assert.True(face.Fullbright);
+            Assert.Equal((byte)3, face.Shiny);
+            Assert.Equal((byte)2, face.Bumpmap);
+            Assert.Equal((byte)128, face.Glow);
         }
 
         [Theory]

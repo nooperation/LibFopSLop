@@ -48,6 +48,9 @@ namespace LibFopSLop.Tests
             Assert.Equal(0x0000_0200_0000_0000UL, handshake.RegionFlagsExtended);
             Assert.Equal(1UL, handshake.RegionProtocols);
             Assert.True(handshake.SupportsServerBake);
+            Assert.Equal(Enumerable.Range(1, 8).Select(index => new Guid(index, 0, 0, new byte[8])), handshake.TerrainTextureIds);
+            Assert.Equal(new[] { 10f, 20f, 30f, 40f }, handshake.TerrainHeightStarts);
+            Assert.Equal(new[] { 5f, 6f, 7f, 8f }, handshake.TerrainHeightRanges);
 
             // A legacy simulator that stops after RegionInfo leaves the optional fields null.
             var legacy = BuildFullHandshake(includeRegionId: false);
@@ -71,14 +74,14 @@ namespace LibFopSLop.Tests
             writer.Write(25.5f);
             writer.Write(1.75f);
             writer.Write(new Guid("33333333-3333-3333-3333-333333333333").ToByteArray(bigEndian: true));
-            for (var index = 0; index < 8; index++)
+            for (var index = 1; index <= 8; index++)
             {
-                writer.Write(new byte[16]);
+                writer.Write(new Guid(index, 0, 0, new byte[8]).ToByteArray(bigEndian: true));
             }
 
-            for (var index = 0; index < 8; index++)
+            foreach (var height in new[] { 10f, 20f, 30f, 40f, 5f, 6f, 7f, 8f })
             {
-                writer.Write(0f);
+                writer.Write(height);
             }
 
             if (includeRegionId == true)

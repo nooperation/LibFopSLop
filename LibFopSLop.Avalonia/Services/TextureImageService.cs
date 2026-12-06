@@ -80,6 +80,43 @@ namespace LibFopSLop.Avalonia.Services
             return data?.ToArray();
         }
 
+        public static DecodedTexture? DecodeTextureToRgba(byte[] texture)
+        {
+            if (texture.Length == 0)
+            {
+                return null;
+            }
+
+            using var input = new MemoryStream(texture, writable: false);
+            using var source = J2kImage.DecodeToImage<SKBitmap>(input);
+            if (source is null || source.Width <= 0 || source.Height <= 0)
+            {
+                return null;
+            }
+
+            var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+            using var converted = new SKBitmap(info);
+            if (source.CopyTo(converted, SKColorType.Rgba8888) == false)
+            {
+                return null;
+            }
+
+            var pixels = converted.Bytes;
+            var hasAlpha = false;
+            for (var index = 3; index < pixels.Length; index += 4)
+            {
+                if (pixels[index] != byte.MaxValue)
+                {
+                    hasAlpha = true;
+                    break;
+                }
+            }
+
+            return new DecodedTexture(converted.Width, converted.Height, pixels, hasAlpha);
+        }
+
+        public sealed record DecodedTexture(int Width, int Height, byte[] Rgba, bool HasAlpha);
+
         private static async Task<TextureDownload?> DownloadAndDecodeAsync(SecondLifeClient client, Guid assetId)
         {
             try

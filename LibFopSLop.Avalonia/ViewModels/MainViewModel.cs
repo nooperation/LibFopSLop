@@ -23,6 +23,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly ViewerSettings _settings;
         private readonly SlSessionService _session = new();
         private readonly DispatcherTimer _worldTimer;
+        private readonly DispatcherTimer _worldCameraTimer;
         private readonly ConversationViewModel _nearbyConversation;
 
         private CancellationTokenSource? _connectCancellation;
@@ -103,7 +104,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             _session.SubscriptionFaulted += OnSubscriptionFaulted;
 
             _worldTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _worldTimer.Tick += (_, _) => UpdateWorldState();
+            _worldTimer.Tick += (_, _) =>
+            {
+                UpdateWorldState();
+                RefreshRenderObjectLods();
+            };
+
+            _worldCameraTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _worldCameraTimer.Tick += (_, _) => RefreshRenderCamera();
 
             _radarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             _radarTimer.Tick += (_, _) => RefreshRadar();
@@ -111,6 +119,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             InitializeMovementCommands();
             InitializeLocalMap();
+            InitializeRenderFixtureIfRequested();
         }
 
         public AnnouncementService Announcer { get; }
@@ -573,8 +582,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
                 _worldTimer.Start();
+                _worldCameraTimer.Start();
                 _radarTimer.Start();
                 UpdateWorldState();
+                RefreshRenderCamera();
+                RefreshRenderObjects();
                 Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
                 _settings.PathAccountName = _selfLegacyName;
                 InventoryCache.ConfigureAccount(_selfLegacyName);
@@ -658,7 +670,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void EndSessionState(string detail, bool preserveChat = false)
         {
             _worldTimer.Stop();
+            _worldCameraTimer.Stop();
             _radarTimer.Stop();
+            RenderScene.Clear();
+            _avatarAppearanceMaterials.Clear();
+            _avatarAppearanceScales.Clear();
             _heldMovementControls = MovementControls.None;
             StopResidentPursuitSilently();
             EndGroupRosterSync();
@@ -1192,8 +1208,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _disposed = true;
             _worldTimer.Stop();
+            _worldCameraTimer.Stop();
             _radarTimer.Stop();
             _groupRosterSyncTimer.Stop();
+            RenderScene.Clear();
             _session.ClientEventReceived -= OnClientEvent;
             _session.SubscriptionFaulted -= OnSubscriptionFaulted;
             _connectCancellation?.Cancel();

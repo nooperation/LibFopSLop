@@ -199,6 +199,10 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<FrozenStateChangedEvent>(client, token);
             Subscribe<AvatarPositionEvent>(client, token);
             Subscribe<AvatarChangedEvent>(client, token, capacity: 16384);
+            Subscribe<ObjectChangedEvent>(client, token, capacity: 16384);
+            Subscribe<ObjectMaterialOverrideEvent>(client, token);
+            Subscribe<TerrainPatchReceivedEvent>(client, token, capacity: 4096);
+            Subscribe<SimulatorFeaturesReceivedEvent>(client, token);
             Subscribe<CoarseLocationsUpdatedEvent>(client, token);
             Subscribe<SceneClearedEvent>(client, token);
             Subscribe<TeleportProgressEvent>(client, token);

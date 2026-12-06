@@ -42,6 +42,18 @@ namespace LibFopSLop.Protocol
         /// <summary>Parses one binary LLSD value, skipping the optional header line when present.</summary>
         public static LlsdXml.Value Read(ReadOnlySpan<byte> payload)
         {
+            var value = ReadPrefix(payload, out var bytesRead);
+            if (bytesRead != payload.Length)
+            {
+                throw new ParseException("TrailingBytes");
+            }
+
+            return value;
+        }
+
+        /// <summary>Parses the first binary LLSD value and reports its byte length for container formats with trailing blocks.</summary>
+        public static LlsdXml.Value ReadPrefix(ReadOnlySpan<byte> payload, out int bytesRead)
+        {
             var offset = 0;
             if (payload.Length > 0 && payload[0] == (byte)'<')
             {
@@ -61,11 +73,7 @@ namespace LibFopSLop.Protocol
             }
 
             var value = ReadValue(payload, ref offset, 0);
-            if (offset != payload.Length)
-            {
-                throw new ParseException("TrailingBytes");
-            }
-
+            bytesRead = offset;
             return value;
         }
 

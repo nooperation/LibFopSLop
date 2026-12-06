@@ -12,7 +12,12 @@ namespace LibFopSLop.Protocol.Wire
     }
 
     /// <summary>The agent's own appearance message: the simulator's record of the outfit and hover state.</summary>
-    public readonly record struct SimSelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<SimAvatarAttachment> Attachments);
+    public readonly record struct SimSelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<SimAvatarAttachment> Attachments)
+    {
+        public ReadOnlyMemory<byte> TextureEntry { get; init; }
+
+        public ReadOnlyMemory<byte> VisualParameters { get; init; }
+    }
 
     public static partial class SimMessages
     {
@@ -100,7 +105,11 @@ namespace LibFopSLop.Protocol.Wire
                 }
             }
 
-            appearance = new SimSelfAppearance(appearanceVersion, cofVersion, flags, hoverHeight, rows.AsReadOnly());
+            appearance = new SimSelfAppearance(appearanceVersion, cofVersion, flags, hoverHeight, rows.AsReadOnly())
+            {
+                TextureEntry = textures.ToArray(),
+                VisualParameters = parameters.ToArray(),
+            };
             return true;
         }
 

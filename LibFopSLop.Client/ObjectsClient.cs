@@ -371,6 +371,40 @@ namespace LibFopSLop.Client
 
     public sealed record ObjectSurfaceUpdatedEvent(ObjectSurface Surface) : ClientEvent;
 
+    public static class ObjectSurfaceCodec
+    {
+        public const int MaximumFaceCount = 45;
+
+        public static IReadOnlyList<ObjectSurfaceFace> DecodeTextureEntry(ReadOnlySpan<byte> textureEntry, int faceCount)
+        {
+            try
+            {
+                return Array.AsReadOnly(SimTextureEntries
+                    .Decode(textureEntry, faceCount)
+                    .Select(face => new ObjectSurfaceFace(
+                        face.TextureId,
+                        face.Red,
+                        face.Green,
+                        face.Blue,
+                        face.Alpha,
+                        face.ScaleS,
+                        face.ScaleT,
+                        face.OffsetS,
+                        face.OffsetT,
+                        face.Rotation,
+                        face.BumpShinyFullbright,
+                        face.MediaFlags,
+                        face.Glow,
+                        face.MaterialId))
+                    .ToArray());
+            }
+            catch (SimTextureEntryException error)
+            {
+                throw new ObjectException(error.Code);
+            }
+        }
+    }
+
     public sealed class ObjectException(string code, Guid? objectId = null) : Exception(code)
     {
         public string Code { get; } = code;

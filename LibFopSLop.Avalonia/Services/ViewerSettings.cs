@@ -71,6 +71,7 @@ namespace LibFopSLop.Avalonia.Services
         // World
         /// <summary>Neighbouring simulators kept connected for live resident and object updates; zero disables them.</summary>
         public int NeighborRegionLimit { get; set; }
+        public int WorldQualityLevel { get; set; } = 1;
 
         // Chat
         public bool SendTypingIndicators { get; set; } = true;
@@ -186,6 +187,7 @@ namespace LibFopSLop.Avalonia.Services
             settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);
             settings.NeighborRegionLimit = Math.Clamp(settings.NeighborRegionLimit, 0, 8);
+            settings.WorldQualityLevel = Math.Clamp(settings.WorldQualityLevel, 0, 2);
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
             settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);
             settings.StartLocation = string.IsNullOrWhiteSpace(settings.StartLocation) ? "last" : settings.StartLocation.Trim();

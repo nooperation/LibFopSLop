@@ -1,0 +1,705 @@
+using System.Numerics;
+
+namespace LibFopSLop.Avalonia.World
+{
+    public readonly record struct WorldVertex(Vector3 Position, Vector3 Normal, Vector2 TextureCoordinate, Vector4 Color)
+    {
+        public int MaterialSlot { get; init; }
+
+        public Vector2 TextureCoordinate1 { get; init; }
+
+        public Vector2 TextureCoordinate2 { get; init; }
+
+        public Vector2 TextureCoordinate3 { get; init; }
+
+        public Guid ObjectId { get; init; }
+    }
+
+    public sealed record WorldMesh(
+        WorldVertex[] Vertices,
+        uint[] Indices,
+        IReadOnlyList<WorldDrawBatch> Batches,
+        IReadOnlyDictionary<Guid, WorldTextureAsset> Textures,
+        long Generation);
+
+    public static class SecondLifeCoordinates
+    {
+        private static readonly Matrix4x4 s_toRender = new(
+            1, 0, 0, 0,
+            0, 0, -1, 0,
+            0, 1, 0, 0,
+            0, 0, 0, 1);
+
+        public static Vector3 ToRenderPosition(Vector3 position)
+        {
+            return Vector3.Transform(position, s_toRender);
+        }
+
+        public static Vector3 ToRenderDirection(Vector3 direction)
+        {
+            return Vector3.TransformNormal(direction, s_toRender);
+        }
+
+        public static Matrix4x4 ResolveObjectTransform(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            ArgumentNullException.ThrowIfNull(byLocalId);
+
+            var rigidTransform = ResolveRigidTransform(worldObject, byLocalId, []);
+            return Matrix4x4.CreateScale(worldObject.Scale) * rigidTransform;
+        }
+
+        private static Matrix4x4 ResolveRigidTransform(
+            WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> byLocalId,
+            HashSet<uint> visited)
+        {
+            var local = Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
+                * Matrix4x4.CreateTranslation(worldObject.Position);
+            if (visited.Add(worldObject.LocalId) == false)
+            {
+                return Matrix4x4.Identity;
+            }
+
+            try
+            {
+                if (worldObject.ParentLocalId == 0 || byLocalId.TryGetValue(worldObject.ParentLocalId, out var parent) == false)
+                {
+                    return local;
+                }
+
+                return local * ResolveRigidTransform(parent, byLocalId, visited);
+            }
+            finally
+            {
+                visited.Remove(worldObject.LocalId);
+            }
+        }
+    }
+
+    public static class WorldMeshBuilder
+    {
+        private const float TerrainCellSize = 1f;
+
+        public static int SelectMeshLod(WorldSceneObject worldObject, Vector3 cameraPosition)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+
+            var radius = Math.Max(worldObject.Scale.Length() * 0.5f, 0.1f);
+            var distance = Math.Max(Vector3.Distance(cameraPosition, worldObject.Position), radius);
+            var projectedSize = radius / (distance * MathF.Tan(MathF.PI / 6f));
+            if (projectedSize >= 0.35f)
+            {
+                return 3;
+            }
+
+            if (projectedSize >= 0.12f)
+            {
+                return 2;
+            }
+
+            if (projectedSize >= 0.04f)
+            {
+                return 1;
+            }
+
+            return 0;
+        }
+
+        public static WorldMesh Build(WorldSceneSnapshot scene, Vector3 cameraPosition, float drawDistance)
+        {
+            ArgumentNullException.ThrowIfNull(scene);
+
+            var vertices = new List<WorldVertex>();
+            var indices = new List<uint>();
+            var slots = new List<MaterialSlot>();
+            var maximumDistanceSquared = drawDistance * drawDistance;
+            var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
+            var terrainByCoordinate = scene.Terrain.ToDictionary(patch => (patch.PatchX, patch.PatchY));
+            var terrainStep = TerrainDetailStep(drawDistance);
+            var terrainSlot = slots.Count;
+            slots.Add(new MaterialSlot(
+                new WorldSurfaceMaterial { Color = Vector4.One },
+                true,
+                scene.TerrainMaterial.LegacyTextureIds.Take(4).ToArray(),
+                scene.TerrainMaterial.HeightStarts,
+                scene.TerrainMaterial.HeightRanges));
+
+            foreach (var patch in scene.Terrain)
+            {
+                var patchCenter = new Vector3(
+                    patch.PatchX * patch.Size + patch.Size / 2f,
+                    patch.PatchY * patch.Size + patch.Size / 2f,
+                    0);
+                if (HorizontalDistanceSquared(cameraPosition, patchCenter) <= maximumDistanceSquared)
+                {
+                    AddTerrain(vertices, indices, patch, terrainByCoordinate, terrainStep, terrainSlot);
+                }
+            }
+
+            foreach (var worldObject in scene.Objects)
+            {
+                var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
+                if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+                {
+                    continue;
+                }
+
+                var faceMaterials = worldObject.FaceMaterials.Count == 0
+                    ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
+                    : worldObject.FaceMaterials;
+                var firstMaterialSlot = slots.Count;
+                foreach (var material in faceMaterials)
+                {
+                    slots.Add(new MaterialSlot(ResolveTextureAlpha(material, scene.Textures), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()));
+                }
+
+                var firstVertex = vertices.Count;
+                var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                if (worldObject.Geometry is not null)
+                {
+                    AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
+                }
+                else if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    WorldAvatarMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
+                }
+                else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+                {
+                    WorldFoliageMeshBuilder.Add(vertices, indices, worldObject, transform);
+                    SetMaterialSlot(vertices, firstVertex, firstMaterialSlot);
+                }
+                else
+                {
+                    WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
+                }
+
+                SetObjectId(vertices, firstVertex, worldObject.Id);
+            }
+
+            if (vertices.Count == 0)
+            {
+                AddCheckerboard(vertices, indices, cameraPosition);
+                slots[terrainSlot] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+            }
+
+            return BuildBatches(vertices, indices, slots, scene.Textures, scene.Generation, cameraPosition);
+        }
+
+        private static void AddObjectMesh(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldSceneObject worldObject,
+            Matrix4x4 transform,
+            int firstMaterialSlot,
+            int materialCount)
+        {
+            var mesh = worldObject.Geometry!;
+            var textureCoordinates1 = mesh.TextureCoordinates1;
+            var textureCoordinates2 = mesh.TextureCoordinates2;
+            var textureCoordinates3 = mesh.TextureCoordinates3;
+            if (mesh.Positions.Length == 0
+                || mesh.Normals.Length != mesh.Positions.Length
+                || mesh.TextureCoordinates.Length != mesh.Positions.Length
+                || (textureCoordinates1 is not null && textureCoordinates1.Length != mesh.Positions.Length)
+                || (textureCoordinates2 is not null && textureCoordinates2.Length != mesh.Positions.Length)
+                || (textureCoordinates3 is not null && textureCoordinates3.Length != mesh.Positions.Length))
+            {
+                return;
+            }
+
+            var firstVertex = checked((uint)vertices.Count);
+            Matrix4x4.Invert(transform, out var inverse);
+            var normalTransform = Matrix4x4.Transpose(inverse);
+            for (var index = 0; index < mesh.Positions.Length; index++)
+            {
+                var position = Vector3.Transform(mesh.Positions[index], transform);
+                var normal = Vector3.TransformNormal(mesh.Normals[index], normalTransform);
+                if (normal.LengthSquared() < 0.000001f)
+                {
+                    normal = Vector3.UnitZ;
+                }
+
+                var face = mesh.MaterialSlots is { Length: > 0 } materialSlots && index < materialSlots.Length
+                    ? materialSlots[index]
+                    : 0;
+                vertices.Add(new WorldVertex(
+                    SecondLifeCoordinates.ToRenderPosition(position),
+                    Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
+                    mesh.TextureCoordinates[index],
+                    Vector4.One)
+                {
+                    TextureCoordinate1 = textureCoordinates1 is not null ? textureCoordinates1[index] : Vector2.Zero,
+                    TextureCoordinate2 = textureCoordinates2 is not null ? textureCoordinates2[index] : Vector2.Zero,
+                    TextureCoordinate3 = textureCoordinates3 is not null ? textureCoordinates3[index] : Vector2.Zero,
+                    MaterialSlot = firstMaterialSlot + Math.Clamp(face, 0, Math.Max(0, materialCount - 1)),
+                });
+            }
+
+            foreach (var index in mesh.Indices)
+            {
+                if (index < mesh.Positions.Length)
+                {
+                    indices.Add(firstVertex + index);
+                }
+            }
+        }
+
+        private static Vector3 ResolveWorldPosition(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, byLocalId);
+            return Vector3.Transform(Vector3.Zero, transform);
+        }
+
+        private static void AddTerrain(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldTerrainPatch patch,
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+            int detailStep,
+            int materialSlot)
+        {
+            var hasEast = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY, patch.Size);
+            var hasNorth = HasCompatibleTerrainPatch(terrain, patch.PatchX, patch.PatchY + 1, patch.Size);
+            var maximumLocalX = hasEast == true ? patch.Size : patch.Size - 1;
+            var maximumLocalY = hasNorth == true ? patch.Size : patch.Size - 1;
+            var localXCoordinates = BuildTerrainCoordinates(maximumLocalX, detailStep);
+            var localYCoordinates = BuildTerrainCoordinates(maximumLocalY, detailStep);
+            var rowWidth = localXCoordinates.Count;
+            var firstVertex = checked((uint)vertices.Count);
+            var color = new Vector4(0.25f, 0.48f, 0.2f, 1f);
+            var patchOriginX = patch.PatchX * patch.Size;
+            var patchOriginY = patch.PatchY * patch.Size;
+
+            foreach (var localY in localYCoordinates)
+            {
+                foreach (var localX in localXCoordinates)
+                {
+                    var globalX = patchOriginX + localX;
+                    var globalY = patchOriginY + localY;
+                    var left = SampleTerrainHeight(terrain, patch, globalX - 1, globalY);
+                    var right = SampleTerrainHeight(terrain, patch, globalX + 1, globalY);
+                    var down = SampleTerrainHeight(terrain, patch, globalX, globalY - 1);
+                    var up = SampleTerrainHeight(terrain, patch, globalX, globalY + 1);
+                    var normal = Vector3.Normalize(new Vector3(left - right, down - up, 2f));
+                    var position = new Vector3(
+                        globalX * TerrainCellSize,
+                        globalY * TerrainCellSize,
+                        SampleTerrainHeight(terrain, patch, globalX, globalY));
+                    vertices.Add(new WorldVertex(
+                        SecondLifeCoordinates.ToRenderPosition(position),
+                        Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
+                        new Vector2(globalX / 16f, globalY / 16f),
+                        color)
+                    {
+                        MaterialSlot = materialSlot,
+                    });
+                }
+            }
+
+            for (var y = 0; y < localYCoordinates.Count - 1; y++)
+            {
+                for (var x = 0; x < localXCoordinates.Count - 1; x++)
+                {
+                    var lowerLeft = firstVertex + checked((uint)(y * rowWidth + x));
+                    var lowerRight = lowerLeft + 1;
+                    var upperLeft = lowerLeft + checked((uint)rowWidth);
+                    var upperRight = upperLeft + 1;
+                    indices.Add(lowerLeft);
+                    indices.Add(lowerRight);
+                    indices.Add(upperRight);
+                    indices.Add(lowerLeft);
+                    indices.Add(upperRight);
+                    indices.Add(upperLeft);
+                }
+            }
+        }
+
+        private static WorldMesh BuildBatches(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            IReadOnlyList<MaterialSlot> slots,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
+            long generation,
+            Vector3 cameraPosition)
+        {
+            var groups = new Dictionary<BatchKey, BatchAccumulator>();
+            for (var index = 0; index + 2 < indices.Count; index += 3)
+            {
+                var firstVertex = vertices[checked((int)indices[index])];
+                var slotIndex = Math.Clamp(firstVertex.MaterialSlot, 0, slots.Count - 1);
+                var slot = slots[slotIndex];
+                var transparentIdentity = slot.Material.AlphaMode == WorldAlphaMode.Blend ? slotIndex : -1;
+                var key = new BatchKey(slot.Material, slot.IsTerrain, string.Join(";", slot.TerrainTextureIds), transparentIdentity);
+                if (groups.TryGetValue(key, out var group) == false)
+                {
+                    group = new BatchAccumulator(slot);
+                    groups[key] = group;
+                }
+
+                for (var offset = 0; offset < 3; offset++)
+                {
+                    var vertexIndex = indices[index + offset];
+                    group.Indices.Add(vertexIndex);
+                    group.PositionSum += vertices[checked((int)vertexIndex)].Position;
+                    group.PositionCount++;
+                }
+            }
+
+            var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
+            var ordered = groups.Values
+                .OrderBy(group => group.Slot.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
+                .ThenByDescending(group => group.Slot.Material.AlphaMode == WorldAlphaMode.Blend
+                    ? Vector3.DistanceSquared(group.Center, cameraRenderPosition)
+                    : 0)
+                .ToArray();
+            var sortedIndices = new List<uint>(indices.Count);
+            var batches = new List<WorldDrawBatch>(ordered.Length);
+            foreach (var group in ordered)
+            {
+                var start = sortedIndices.Count;
+                sortedIndices.AddRange(group.Indices);
+                var center = group.Center;
+                var maximumDistanceSquared = 0f;
+                foreach (var vertexIndex in group.Indices)
+                {
+                    var offset = vertices[checked((int)vertexIndex)].Position - center;
+                    maximumDistanceSquared = MathF.Max(maximumDistanceSquared, offset.LengthSquared());
+                }
+
+                batches.Add(new WorldDrawBatch(
+                    start,
+                    group.Indices.Count,
+                    group.Slot.Material,
+                    center,
+                    group.Slot.IsTerrain,
+                    group.Slot.TerrainTextureIds,
+                    group.Slot.TerrainHeightStarts,
+                    group.Slot.TerrainHeightRanges)
+                {
+                    BoundingRadius = MathF.Sqrt(maximumDistanceSquared),
+                });
+            }
+
+            return new WorldMesh(vertices.ToArray(), sortedIndices.ToArray(), batches, textures, generation);
+        }
+
+        private static WorldSurfaceMaterial ResolveTextureAlpha(
+            WorldSurfaceMaterial material,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            if (material.AlphaMode != WorldAlphaMode.Opaque
+                || textures.TryGetValue(material.TextureId, out var texture) == false
+                || texture.HasAlpha == false)
+            {
+                return material;
+            }
+
+            return material with { AlphaMode = WorldAlphaMode.Blend };
+        }
+
+        private static void SetMaterialSlot(List<WorldVertex> vertices, int firstVertex, int materialSlot)
+        {
+            for (var index = firstVertex; index < vertices.Count; index++)
+            {
+                vertices[index] = vertices[index] with { MaterialSlot = materialSlot };
+            }
+        }
+
+        private static void SetObjectId(List<WorldVertex> vertices, int firstVertex, Guid objectId)
+        {
+            for (var index = firstVertex; index < vertices.Count; index++)
+            {
+                vertices[index] = vertices[index] with { ObjectId = objectId };
+            }
+        }
+
+        private static bool HasCompatibleTerrainPatch(
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+            int patchX,
+            int patchY,
+            int size)
+        {
+            return terrain.TryGetValue((patchX, patchY), out var neighbor) == true && neighbor.Size == size;
+        }
+
+        private static List<int> BuildTerrainCoordinates(int maximum, int detailStep)
+        {
+            var coordinates = new List<int>(maximum / detailStep + 2);
+            for (var coordinate = 0; coordinate <= maximum; coordinate += detailStep)
+            {
+                coordinates.Add(coordinate);
+            }
+            if (coordinates[^1] != maximum)
+            {
+                coordinates.Add(maximum);
+            }
+
+            return coordinates;
+        }
+
+        private static float SampleTerrainHeight(
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+            WorldTerrainPatch fallback,
+            int globalX,
+            int globalY)
+        {
+            var patchX = Math.DivRem(globalX, fallback.Size, out var localX);
+            var patchY = Math.DivRem(globalY, fallback.Size, out var localY);
+            if (localX < 0)
+            {
+                patchX--;
+                localX += fallback.Size;
+            }
+            if (localY < 0)
+            {
+                patchY--;
+                localY += fallback.Size;
+            }
+
+            if (terrain.TryGetValue((patchX, patchY), out var patch) == true && patch.Size == fallback.Size)
+            {
+                return patch.HeightAt(localX, localY);
+            }
+
+            var fallbackX = Math.Clamp(globalX - fallback.PatchX * fallback.Size, 0, fallback.Size - 1);
+            var fallbackY = Math.Clamp(globalY - fallback.PatchY * fallback.Size, 0, fallback.Size - 1);
+            return fallback.HeightAt(fallbackX, fallbackY);
+        }
+
+        private static int TerrainDetailStep(float drawDistance)
+        {
+            if (drawDistance >= 192f)
+            {
+                return 4;
+            }
+            if (drawDistance >= 96f)
+            {
+                return 2;
+            }
+
+            return 1;
+        }
+
+        private static void AddCheckerboard(List<WorldVertex> vertices, List<uint> indices, Vector3 center)
+        {
+            const int cells = 8;
+            const float cellSize = 2f;
+            var start = center - new Vector3(cells * cellSize / 2f, cells * cellSize / 2f, center.Z - 0.05f);
+            for (var y = 0; y < cells; y++)
+            {
+                for (var x = 0; x < cells; x++)
+                {
+                    var x0 = start.X + x * cellSize;
+                    var y0 = start.Y + y * cellSize;
+                    var x1 = x0 + cellSize;
+                    var y1 = y0 + cellSize;
+                    var textureOffset = new Vector2(x & 1, y & 1);
+                    AddQuad(
+                        vertices,
+                        indices,
+                        new Vector3(x0, y0, start.Z),
+                        new Vector3(x1, y0, start.Z),
+                        new Vector3(x1, y1, start.Z),
+                        new Vector3(x0, y1, start.Z),
+                        Vector3.UnitZ,
+                        Vector4.One,
+                        textureOffset);
+                }
+            }
+        }
+
+        private static void AddBox(List<WorldVertex> vertices, List<uint> indices, Matrix4x4 transform, Vector4 color)
+        {
+            var corners = new[]
+            {
+                new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, -0.5f, -0.5f),
+                new Vector3(0.5f, 0.5f, -0.5f), new Vector3(-0.5f, 0.5f, -0.5f),
+                new Vector3(-0.5f, -0.5f, 0.5f), new Vector3(0.5f, -0.5f, 0.5f),
+                new Vector3(0.5f, 0.5f, 0.5f), new Vector3(-0.5f, 0.5f, 0.5f),
+            };
+            var faces = new[]
+            {
+                (0, 3, 2, 1, -Vector3.UnitZ), (4, 5, 6, 7, Vector3.UnitZ),
+                (0, 1, 5, 4, -Vector3.UnitY), (3, 7, 6, 2, Vector3.UnitY),
+                (0, 4, 7, 3, -Vector3.UnitX), (1, 2, 6, 5, Vector3.UnitX),
+            };
+
+            foreach (var (a, b, c, d, normal) in faces)
+            {
+                AddTransformedQuad(vertices, indices, corners[a], corners[b], corners[c], corners[d], normal, transform, color);
+            }
+        }
+
+        private static void AddCylinder(List<WorldVertex> vertices, List<uint> indices, Matrix4x4 transform, Vector4 color)
+        {
+            const int segments = 12;
+            for (var segment = 0; segment < segments; segment++)
+            {
+                var angle0 = segment * MathF.Tau / segments;
+                var angle1 = (segment + 1) * MathF.Tau / segments;
+                var p0 = new Vector3(MathF.Cos(angle0) * 0.5f, MathF.Sin(angle0) * 0.5f, -0.5f);
+                var p1 = new Vector3(MathF.Cos(angle1) * 0.5f, MathF.Sin(angle1) * 0.5f, -0.5f);
+                var p2 = p1 with { Z = 0.5f };
+                var p3 = p0 with { Z = 0.5f };
+                var normal = Vector3.Normalize(new Vector3(p0.X + p1.X, p0.Y + p1.Y, 0));
+                AddTransformedQuad(vertices, indices, p0, p1, p2, p3, normal, transform, color);
+                AddTransformedTriangle(vertices, indices, Vector3.Zero with { Z = -0.5f }, p1, p0, -Vector3.UnitZ, transform, color);
+                AddTransformedTriangle(vertices, indices, Vector3.Zero with { Z = 0.5f }, p3, p2, Vector3.UnitZ, transform, color);
+            }
+        }
+
+        private static void AddSphere(List<WorldVertex> vertices, List<uint> indices, Matrix4x4 transform, Vector4 color)
+        {
+            const int rings = 8;
+            const int segments = 12;
+            var firstVertex = checked((uint)vertices.Count);
+            for (var ring = 0; ring <= rings; ring++)
+            {
+                var latitude = -MathF.PI / 2 + ring * MathF.PI / rings;
+                var z = MathF.Sin(latitude) * 0.5f;
+                var radius = MathF.Cos(latitude) * 0.5f;
+                for (var segment = 0; segment <= segments; segment++)
+                {
+                    var longitude = segment * MathF.Tau / segments;
+                    var local = new Vector3(MathF.Cos(longitude) * radius, MathF.Sin(longitude) * radius, z);
+                    AddTransformedVertex(vertices, local, Vector3.Normalize(local), new Vector2(-1, -1), transform, color);
+                }
+            }
+
+            for (var ring = 0; ring < rings; ring++)
+            {
+                for (var segment = 0; segment < segments; segment++)
+                {
+                    var a = firstVertex + checked((uint)(ring * (segments + 1) + segment));
+                    var b = a + 1;
+                    var c = a + checked((uint)(segments + 1));
+                    var d = c + 1;
+                    indices.Add(a);
+                    indices.Add(b);
+                    indices.Add(d);
+                    indices.Add(a);
+                    indices.Add(d);
+                    indices.Add(c);
+                }
+            }
+        }
+
+        private static void AddTransformedQuad(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 d,
+            Vector3 normal,
+            Matrix4x4 transform,
+            Vector4 color)
+        {
+            var first = checked((uint)vertices.Count);
+            AddTransformedVertex(vertices, a, normal, new Vector2(-1, -1), transform, color);
+            AddTransformedVertex(vertices, b, normal, new Vector2(-1, -1), transform, color);
+            AddTransformedVertex(vertices, c, normal, new Vector2(-1, -1), transform, color);
+            AddTransformedVertex(vertices, d, normal, new Vector2(-1, -1), transform, color);
+            indices.Add(first);
+            indices.Add(first + 1);
+            indices.Add(first + 2);
+            indices.Add(first);
+            indices.Add(first + 2);
+            indices.Add(first + 3);
+        }
+
+        private static void AddTransformedTriangle(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 normal,
+            Matrix4x4 transform,
+            Vector4 color)
+        {
+            var first = checked((uint)vertices.Count);
+            AddTransformedVertex(vertices, a, normal, new Vector2(-1, -1), transform, color);
+            AddTransformedVertex(vertices, b, normal, new Vector2(-1, -1), transform, color);
+            AddTransformedVertex(vertices, c, normal, new Vector2(-1, -1), transform, color);
+            indices.Add(first);
+            indices.Add(first + 1);
+            indices.Add(first + 2);
+        }
+
+        private static void AddTransformedVertex(
+            List<WorldVertex> vertices,
+            Vector3 position,
+            Vector3 normal,
+            Vector2 textureCoordinate,
+            Matrix4x4 transform,
+            Vector4 color)
+        {
+            var scenePosition = Vector3.Transform(position, transform);
+            var sceneNormal = Vector3.Normalize(Vector3.TransformNormal(normal, transform));
+            vertices.Add(new WorldVertex(
+                SecondLifeCoordinates.ToRenderPosition(scenePosition),
+                Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(sceneNormal)),
+                textureCoordinate,
+                color));
+        }
+
+        private static void AddQuad(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 d,
+            Vector3 normal,
+            Vector4 color,
+            Vector2 textureOffset)
+        {
+            var first = checked((uint)vertices.Count);
+            vertices.Add(new WorldVertex(SecondLifeCoordinates.ToRenderPosition(a), SecondLifeCoordinates.ToRenderDirection(normal), textureOffset, color));
+            vertices.Add(new WorldVertex(SecondLifeCoordinates.ToRenderPosition(b), SecondLifeCoordinates.ToRenderDirection(normal), textureOffset + Vector2.UnitX, color));
+            vertices.Add(new WorldVertex(SecondLifeCoordinates.ToRenderPosition(c), SecondLifeCoordinates.ToRenderDirection(normal), textureOffset + Vector2.One, color));
+            vertices.Add(new WorldVertex(SecondLifeCoordinates.ToRenderPosition(d), SecondLifeCoordinates.ToRenderDirection(normal), textureOffset + Vector2.UnitY, color));
+            indices.Add(first);
+            indices.Add(first + 1);
+            indices.Add(first + 2);
+            indices.Add(first);
+            indices.Add(first + 2);
+            indices.Add(first + 3);
+        }
+
+        private sealed record MaterialSlot(
+            WorldSurfaceMaterial Material,
+            bool IsTerrain,
+            IReadOnlyList<Guid> TerrainTextureIds,
+            IReadOnlyList<float> TerrainHeightStarts,
+            IReadOnlyList<float> TerrainHeightRanges);
+
+        private readonly record struct BatchKey(
+            WorldSurfaceMaterial Material,
+            bool IsTerrain,
+            string TerrainTextureKey,
+            int TransparentIdentity);
+
+        private sealed class BatchAccumulator(MaterialSlot slot)
+        {
+            public MaterialSlot Slot { get; } = slot;
+
+            public List<uint> Indices { get; } = [];
+
+            public Vector3 PositionSum { get; set; }
+
+            public int PositionCount { get; set; }
+
+            public Vector3 Center => PositionCount == 0 ? Vector3.Zero : PositionSum / PositionCount;
+        }
+
+        private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
+        {
+            var x = left.X - right.X;
+            var y = left.Y - right.Y;
+            return x * x + y * y;
+        }
+    }
+}

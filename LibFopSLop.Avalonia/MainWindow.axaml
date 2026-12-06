@@ -293,146 +293,220 @@
 
         <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" />
 
-        <Grid Grid.Column="2" RowDefinitions="Auto,Auto,Auto,*,Auto" Margin="0,8,0,8">
-          <Border Grid.Row="0"
-                  Classes="panel"
-                  IsVisible="{Binding SelectedConversation.HasChatHeader}"
-                  Padding="8,4"
-                  Margin="0,0,0,4"
-                  CornerRadius="6">
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <TextBlock Text="{Binding SelectedConversation.Title}" FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="{Binding SelectedConversation.KindDescription}" Classes="muted"
-                           FontSize="11" VerticalAlignment="Center" />
-              </StackPanel>
-              <ToggleButton Grid.Column="1" Classes="compact"
-                            Content="{Binding SelectedConversation.ParticipantsButtonText}"
-                            IsChecked="{Binding SelectedConversation.IsParticipantsVisible, Mode=TwoWay}"
-                            IsVisible="{Binding SelectedConversation.HasParticipants}"
-                            AutomationProperties.Name="Show chat participants"
-                            AutomationProperties.HelpText="Shows or hides the residents currently in this group chat or conference." />
-              <Button Grid.Column="2" Classes="compact" Content="Group info"
-                      IsVisible="{Binding SelectedConversation.IsGroupChat}"
-                      Click="OnChatGroupInfoClick"
-                      AutomationProperties.Name="Open group info for this group chat" />
-            </Grid>
-          </Border>
+        <TabControl Grid.Column="2"
+                    Margin="0,8,0,8"
+                    SelectedIndex="0"
+                    AutomationProperties.Name="Center view">
+          <TabItem Header="Chat" AutomationProperties.Name="Chat view">
+            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+              <Border Grid.Row="0"
+                      Classes="panel"
+                      IsVisible="{Binding SelectedConversation.HasChatHeader}"
+                      Padding="8,4"
+                      Margin="0,0,0,4"
+                      CornerRadius="6">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding SelectedConversation.Title}" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding SelectedConversation.KindDescription}" Classes="muted"
+                               FontSize="11" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <ToggleButton Grid.Column="1" Classes="compact"
+                                Content="{Binding SelectedConversation.ParticipantsButtonText}"
+                                IsChecked="{Binding SelectedConversation.IsParticipantsVisible, Mode=TwoWay}"
+                                IsVisible="{Binding SelectedConversation.HasParticipants}"
+                                AutomationProperties.Name="Show chat participants"
+                                AutomationProperties.HelpText="Shows or hides the residents currently in this group chat or conference." />
+                  <Button Grid.Column="2" Classes="compact" Content="Group info"
+                          IsVisible="{Binding SelectedConversation.IsGroupChat}"
+                          Click="OnChatGroupInfoClick"
+                          AutomationProperties.Name="Open group info for this group chat" />
+                </Grid>
+              </Border>
 
-          <Border Grid.Row="1"
-                  Classes="panel"
-                  IsVisible="{Binding IsTranscriptFindVisible}"
-                  Padding="8"
-                  Margin="0,0,0,4"
-                  CornerRadius="8">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBox x:Name="TranscriptFindBox"
-                       Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
-                       PlaceholderText="Find in chat (Escape clears)"
-                       FontSize="12"
-                       AutomationProperties.Name="Find in transcript"
-                       AutomationProperties.HelpText="Filters the messages in the selected chat. Escape clears the filter and closes the find box."
-                       KeyDown="OnTranscriptFilterKeyDown" />
-              <Button Grid.Column="1" Classes="compact" Content="Clear" Margin="8,0,0,0"
-                      Click="OnTranscriptFindClearClick"
-                      AutomationProperties.Name="Clear transcript filter" />
-            </Grid>
-          </Border>
+              <Border Grid.Row="1"
+                      Classes="panel"
+                      IsVisible="{Binding IsTranscriptFindVisible}"
+                      Padding="8"
+                      Margin="0,0,0,4"
+                      CornerRadius="8">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBox x:Name="TranscriptFindBox"
+                           Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
+                           PlaceholderText="Find in chat (Escape clears)"
+                           FontSize="12"
+                           AutomationProperties.Name="Find in transcript"
+                           AutomationProperties.HelpText="Filters the messages in the selected chat. Escape clears the filter and closes the find box."
+                           KeyDown="OnTranscriptFilterKeyDown" />
+                  <Button Grid.Column="1" Classes="compact" Content="Clear" Margin="8,0,0,0"
+                          Click="OnTranscriptFindClearClick"
+                          AutomationProperties.Name="Clear transcript filter" />
+                </Grid>
+              </Border>
 
-          <Border Grid.Row="2"
-                  Classes="panel"
-                  IsVisible="{Binding SelectedConversation.ShowParticipants}"
-                  Padding="8"
-                  Margin="0,0,0,4">
-            <StackPanel Spacing="4">
-              <TextBlock Text="Participants" FontWeight="SemiBold" />
-              <ListBox ItemsSource="{Binding SelectedConversation.Participants}"
-                       MaxHeight="180"
-                       Classes="roster condensed"
-                       ContextRequested="OnChatParticipantsContextRequested"
-                       AutomationProperties.Name="Chat participants"
-                       AutomationProperties.HelpText="Right-click a participant for resident actions.">
-                <ListBox.Styles>
-                  <Style Selector="ListBoxItem">
-                    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
-                  </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:ChatParticipantViewModel">
-                    <TextBlock Text="{Binding DisplayName}"
-                               TextTrimming="CharacterEllipsis"
-                               AutomationProperties.Name="{Binding AccessibleName}" />
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-            </StackPanel>
-          </Border>
+              <Border Grid.Row="2"
+                      Classes="panel"
+                      IsVisible="{Binding SelectedConversation.ShowParticipants}"
+                      Padding="8"
+                      Margin="0,0,0,4">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Participants" FontWeight="SemiBold" />
+                  <ListBox ItemsSource="{Binding SelectedConversation.Participants}"
+                           MaxHeight="180"
+                           Classes="roster condensed"
+                           ContextRequested="OnChatParticipantsContextRequested"
+                           AutomationProperties.Name="Chat participants"
+                           AutomationProperties.HelpText="Right-click a participant for resident actions.">
+                    <ListBox.Styles>
+                      <Style Selector="ListBoxItem">
+                        <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+                      </Style>
+                    </ListBox.Styles>
+                    <ListBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:ChatParticipantViewModel">
+                        <TextBlock Text="{Binding DisplayName}"
+                                   TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.Name="{Binding AccessibleName}" />
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
+                </StackPanel>
+              </Border>
 
-          <Grid Grid.Row="3" Background="{DynamicResource ViewerChatBackground}">
-            <ScrollViewer x:Name="TranscriptScroller"
-                          VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled"
-                          AutomationProperties.Name="{Binding SelectedConversation.TranscriptName}">
-              <SelectableTextBlock x:Name="ChatTranscript"
-                                   TextWrapping="Wrap"
-                                   Padding="16,10"
-                                   Focusable="True"
-                                   IsTabStop="True"
-                                   Tapped="OnChatTranscriptTapped"
-                                   PointerMoved="OnChatTranscriptPointerMoved"
-                                   ContextRequested="OnChatTranscriptContextRequested"
-                                   AutomationProperties.Name="{Binding SelectedConversation.TranscriptName}"
-                                   AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
-            </ScrollViewer>
-            <TextBlock Text="{Binding SelectedConversation.EmptyState}"
-                       IsVisible="{Binding SelectedConversation.IsEmpty}"
-                       Classes="muted"
-                       TextWrapping="Wrap"
-                       Margin="16"
-                       VerticalAlignment="Center"
-                       AutomationProperties.Name="Empty transcript" />
-            <TextBlock Text="{Binding SelectedConversation.TypingText}"
-                       IsVisible="{Binding SelectedConversation.HasTyping}"
-                       Classes="muted"
-                       AutomationProperties.LiveSetting="Polite"
-                       Margin="16,4"
-                       VerticalAlignment="Bottom"
-                       FontStyle="Italic" />
-          </Grid>
-
-          <Border Grid.Row="4" Classes="panel" Padding="12" CornerRadius="0,0,8,8">
-            <StackPanel Spacing="6">
-              <TextBlock Text="{Binding InputLabel}" FontWeight="SemiBold" AutomationProperties.Name="Message destination" />
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBox x:Name="Composer"
-                         Text="{Binding InputText, Mode=TwoWay}"
-                         AcceptsReturn="False"
-                         TextWrapping="Wrap"
-                         MinHeight="56"
-                         MaxHeight="140"
-                         VerticalContentAlignment="Top"
-                         AutomationProperties.AutomationId="MessageComposer"
-                         AutomationProperties.Name="{Binding InputLabel}"
-                         AutomationProperties.HelpText="Type a message and press Enter to send. Start with a slash for commands. Press F1 for keyboard shortcuts."
-                         KeyDown="OnComposerKeyDown" />
-                <Button Grid.Column="1"
-                        Content="Send"
-                        Command="{Binding SendCommand}"
-                        IsDefault="True"
-                        Margin="8,0,0,0"
-                        MinWidth="90"
-                        VerticalAlignment="Stretch"
-                        AutomationProperties.Name="Send message"
-                        AutomationProperties.HelpText="Sends the typed message to the selected conversation." />
+              <Grid Grid.Row="3" Background="{DynamicResource ViewerChatBackground}">
+                <ScrollViewer x:Name="TranscriptScroller"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              AutomationProperties.Name="{Binding SelectedConversation.TranscriptName}">
+                  <SelectableTextBlock x:Name="ChatTranscript"
+                                       TextWrapping="Wrap"
+                                       Padding="16,10"
+                                       Focusable="True"
+                                       IsTabStop="True"
+                                       Tapped="OnChatTranscriptTapped"
+                                       PointerMoved="OnChatTranscriptPointerMoved"
+                                       ContextRequested="OnChatTranscriptContextRequested"
+                                       AutomationProperties.Name="{Binding SelectedConversation.TranscriptName}"
+                                       AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
+                </ScrollViewer>
+                <TextBlock Text="{Binding SelectedConversation.EmptyState}"
+                           IsVisible="{Binding SelectedConversation.IsEmpty}"
+                           Classes="muted"
+                           TextWrapping="Wrap"
+                           Margin="16"
+                           VerticalAlignment="Center"
+                           AutomationProperties.Name="Empty transcript" />
+                <TextBlock Text="{Binding SelectedConversation.TypingText}"
+                           IsVisible="{Binding SelectedConversation.HasTyping}"
+                           Classes="muted"
+                           AutomationProperties.LiveSetting="Polite"
+                           Margin="16,4"
+                           VerticalAlignment="Bottom"
+                           FontStyle="Italic" />
               </Grid>
-              <TextBlock Text="Enter sends · drag to select across messages · click a sender name for their profile · Ctrl+F finds · F8 focuses this box"
-                         Classes="muted"
-                         FontSize="12"
-                         TextWrapping="Wrap" />
-            </StackPanel>
-          </Border>
-        </Grid>
+
+              <Border Grid.Row="4" Classes="panel" Padding="12" CornerRadius="0,0,8,8">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="{Binding InputLabel}" FontWeight="SemiBold" AutomationProperties.Name="Message destination" />
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBox x:Name="Composer"
+                             Text="{Binding InputText, Mode=TwoWay}"
+                             AcceptsReturn="False"
+                             TextWrapping="Wrap"
+                             MinHeight="56"
+                             MaxHeight="140"
+                             VerticalContentAlignment="Top"
+                             AutomationProperties.AutomationId="MessageComposer"
+                             AutomationProperties.Name="{Binding InputLabel}"
+                             AutomationProperties.HelpText="Type a message and press Enter to send. Start with a slash for commands. Press F1 for keyboard shortcuts."
+                             KeyDown="OnComposerKeyDown" />
+                    <Button Grid.Column="1"
+                            Content="Send"
+                            Command="{Binding SendCommand}"
+                            IsDefault="True"
+                            Margin="8,0,0,0"
+                            MinWidth="90"
+                            VerticalAlignment="Stretch"
+                            AutomationProperties.Name="Send message"
+                            AutomationProperties.HelpText="Sends the typed message to the selected conversation." />
+                  </Grid>
+                  <TextBlock Text="Enter sends · drag to select across messages · click a sender name for their profile · Ctrl+F finds · F8 focuses this box"
+                             Classes="muted"
+                             FontSize="12"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </Grid>
+          </TabItem>
+
+          <TabItem Header="World" AutomationProperties.Name="3D world view">
+            <Grid Background="#1F2933">
+              <controls:WorldViewport x:Name="WorldViewport"
+                                      Scene="{Binding RenderScene}"
+                                      Camera="{Binding RenderCamera}"
+                                      QualityLevel="{Binding WorldQualityLevel, Mode=TwoWay}"
+                                      HorizontalAlignment="Stretch"
+                                      VerticalAlignment="Stretch"
+                                      ToolTip.Tip="Left-click a prim to select it. Right- or middle-drag to orbit; use the wheel to zoom."
+                                      AutomationProperties.Name="Current region 3D view" />
+              <Border IsVisible="{Binding HasInitializationError, ElementName=WorldViewport}"
+                      Background="#E61F2933"
+                      CornerRadius="8"
+                      Padding="16"
+                      MaxWidth="420"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center"
+                      ToolTip.Tip="{Binding FailureDetail, ElementName=WorldViewport}">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="3D unavailable"
+                             Foreground="White"
+                             FontWeight="SemiBold"
+                             AutomationProperties.LiveSetting="Polite" />
+                  <TextBlock Text="{Binding FailureDetail, ElementName=WorldViewport}"
+                             Foreground="#DDE7F0"
+                             FontSize="12"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+              <ComboBox SelectedIndex="{Binding QualityLevel, ElementName=WorldViewport, Mode=TwoWay}"
+                        Margin="8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        AutomationProperties.Name="3D quality preset"
+                        ToolTip.Tip="Controls world draw distance and terrain detail.">
+                <ComboBoxItem Content="Low" />
+                <ComboBoxItem Content="Balanced" />
+                <ComboBoxItem Content="High" />
+              </ComboBox>
+              <Border IsVisible="{Binding HasSelectedObject, ElementName=WorldViewport}"
+                      Background="#CC131A22"
+                      CornerRadius="5"
+                      Padding="8,4"
+                      Margin="8"
+                      HorizontalAlignment="Left"
+                      VerticalAlignment="Top"
+                      AutomationProperties.LiveSetting="Polite">
+                <TextBlock Text="{Binding SelectedObjectText, ElementName=WorldViewport}"
+                           Foreground="White"
+                           FontSize="12"
+                           AutomationProperties.Name="Selected world object" />
+              </Border>
+              <Border IsVisible="{Binding !HasInitializationError, ElementName=WorldViewport}"
+                      Background="#99131A22"
+                      CornerRadius="5"
+                      Padding="7,3"
+                      Margin="8"
+                      HorizontalAlignment="Left"
+                      VerticalAlignment="Bottom">
+                <TextBlock Text="{Binding StatusText, ElementName=WorldViewport}"
+                           Foreground="#DDE7F0"
+                           FontSize="11"
+                           AutomationProperties.Name="3D renderer status" />
+              </Border>
+            </Grid>
+          </TabItem>
+        </TabControl>
 
         <GridSplitter Grid.Column="3" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" />
 

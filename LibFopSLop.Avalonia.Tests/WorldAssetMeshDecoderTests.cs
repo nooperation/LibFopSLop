@@ -1,0 +1,432 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Numerics;
+using CoreJ2K;
+using CoreJ2K.j2k.util;
+using LibFopSLop.Avalonia.World;
+using LibFopSLop.Protocol;
+using SkiaSharp;
+
+namespace LibFopSLop.Avalonia.Tests;
+
+public sealed class WorldAssetMeshDecoderTests
+{
+    private static readonly Guid s_gltfTextureId = Guid.Parse("9B2A6E5F-4C3D-4A1B-8C7D-6E5F4A3B2C1D");
+
+    [Fact]
+    public void MeshAssetDecodesQuantizedGeometryAndTextureCoordinates()
+    {
+        var asset = CreateMeshAsset();
+
+        var mesh = SecondLifeAssetMeshDecoder.DecodeMesh(asset);
+
+        Assert.Equal(3, mesh.Positions.Length);
+        Assert.Equal(new uint[] { 0, 1, 2 }, mesh.Indices);
+        Assert.InRange(mesh.Positions[0].X, -0.50001f, -0.49999f);
+        Assert.InRange(mesh.Positions[0].Y, -0.50001f, -0.49999f);
+        Assert.InRange(mesh.Positions[0].Z, -0.00001f, 0.00001f);
+        Assert.Equal(0.5f, mesh.Positions[1].X);
+        Assert.Equal(0.5f, mesh.Positions[2].Y);
+        Assert.Equal(new[] { 0, 0, 0 }, mesh.MaterialSlots);
+        Assert.All(mesh.Normals, normal => Assert.True(normal.Z > 0.99f));
+    }
+
+    [Fact]
+    public void MeshAssetSelectsTheRequestedLodAndDefaultsToMedium()
+    {
+        var asset = CreateMeshAsset();
+
+        var medium = SecondLifeAssetMeshDecoder.DecodeMesh(asset);
+        var high = SecondLifeAssetMeshDecoder.DecodeMesh(asset, 3);
+
+        Assert.Equal(-0.5f, medium.Positions[0].X);
+        Assert.Equal(2, high.Positions[0].X);
+    }
+
+    [Fact]
+    public void GltfAssetDecodesExternalBuffersNodeTransformsAndSecondLifeCoordinates()
+    {
+        var fixture = CreateGltfAsset();
+        var bufferId = Assert.Single(SecondLifeGltfMeshDecoder.ReadBufferAssetIds(fixture.Asset));
+        var imageId = Assert.Single(SecondLifeGltfMeshDecoder.ReadImageAssetIds(fixture.Asset));
+
+        var mesh = SecondLifeGltfMeshDecoder.Decode(fixture.Asset, [fixture.Buffer]);
+
+        Assert.Equal(fixture.BufferId, bufferId);
+        Assert.Equal(s_gltfTextureId, imageId);
+        Assert.Equal(new uint[] { 0, 1, 2 }, mesh.Indices);
+        Assert.Equal(2, mesh.Positions[0].X);
+        Assert.Equal(-3, mesh.Positions[0].Y);
+        Assert.InRange(mesh.Positions[0].Z, 1.99999f, 2.00001f);
+        Assert.Equal(new[] { 0, 0, 0 }, mesh.MaterialSlots);
+        var textureCoordinates1 = Assert.IsType<Vector2[]>(mesh.TextureCoordinates1);
+        Assert.Equal(new Vector2(0.25f, 0.5f), textureCoordinates1[0]);
+        Assert.Equal(new Vector2(0.75f, 0.75f), textureCoordinates1[1]);
+        var textureCoordinates2 = Assert.IsType<Vector2[]>(mesh.TextureCoordinates2);
+        Assert.Equal(new Vector2(0.1f, 0.8f), textureCoordinates2[0]);
+        var textureCoordinates3 = Assert.IsType<Vector2[]>(mesh.TextureCoordinates3);
+        Assert.Equal(new Vector2(0.4f, 0.7f), textureCoordinates3[0]);
+        var material = Assert.Single(mesh.Materials);
+        Assert.Equal(1, material.TextureCoordinateSet);
+        Assert.Equal(3, material.NormalTextureCoordinateSet);
+        Assert.Equal(s_gltfTextureId, material.TextureId);
+        Assert.Equal(s_gltfTextureId, material.NormalTextureId);
+        Assert.Equal(0.6f, material.NormalScale);
+        Assert.Equal(s_gltfTextureId, material.PbrMetallicRoughnessTextureId);
+        Assert.Equal(2, material.PbrMetallicRoughnessTextureCoordinateSet);
+        Assert.Equal(s_gltfTextureId, material.PbrEmissiveTextureId);
+        Assert.Equal(2, material.PbrEmissiveTextureCoordinateSet);
+        Assert.Equal(s_gltfTextureId, material.OcclusionTextureId);
+        Assert.Equal(3, material.OcclusionTextureCoordinateSet);
+        Assert.Equal(new WorldTextureTransform(new Vector2(4, 5), new Vector2(0.1f, 0.2f), 0.25f), material.OcclusionTextureTransform);
+        Assert.Equal(0.4f, material.OcclusionStrength);
+        Assert.Equal(new Vector4(0.2f, 0.3f, 0.4f, 0.5f), material.Color);
+        Assert.Equal(new Vector2(2, 3), material.TextureScale);
+        Assert.Equal(new Vector2(0.25f, 0.5f), material.TextureOffset);
+        Assert.Equal(0.5f, material.TextureRotation);
+        Assert.Equal(0.25f, material.Metallic);
+        Assert.Equal(0.75f, material.Roughness);
+        Assert.Equal(new Vector3(0.1f, 0.2f, 0.3f), material.EmissiveColor);
+        Assert.Equal(WorldAlphaMode.Mask, material.AlphaMode);
+        Assert.Equal(0.25f, material.AlphaCutoff);
+        Assert.True(material.DoubleSided);
+        Assert.All(mesh.Normals, normal => Assert.True(float.IsFinite(normal.X) && float.IsFinite(normal.Y) && float.IsFinite(normal.Z)));
+    }
+
+    [Fact]
+    public void GltfMaterialRejectsTextureCoordinateSetsBeyondUv3()
+    {
+        var fixture = CreateGltfAsset();
+        var invalidAsset = System.Text.Encoding.UTF8.GetString(fixture.Asset)
+            .Replace("\"texCoord\":3", "\"texCoord\":4", StringComparison.Ordinal);
+
+        var exception = Assert.Throws<FormatException>(() =>
+            SecondLifeGltfMeshDecoder.Decode(System.Text.Encoding.UTF8.GetBytes(invalidAsset), [fixture.Buffer]));
+
+        Assert.Equal("GltfTextureCoordinateSetUnsupported", exception.Message);
+    }
+
+    [Fact]
+    public void SculptTextureDecodesTopologyAndHonorsInvertAndMirrorFlags()
+    {
+        using var bitmap = new SKBitmap(32, 32);
+        for (var y = 0; y < bitmap.Height; y++)
+        {
+            for (var x = 0; x < bitmap.Width; x++)
+            {
+                bitmap.SetPixel(x, y, new SKColor(
+                    (byte)(x * 255 / (bitmap.Width - 1)),
+                    (byte)(y * 255 / (bitmap.Height - 1)),
+                    128));
+            }
+        }
+
+        var parameters = new ParameterList
+        {
+            ["rate"] = "2.0",
+            ["file_format"] = "off",
+            ["Mct"] = "on",
+        };
+        var texture = J2kImage.ToBytes(bitmap, parameters);
+
+        var regular = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3);
+        var inverted = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3 | 0x40);
+        var mirrored = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3 | 0x80);
+        var sphere = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 1);
+
+        Assert.Equal(1024, regular.Positions.Length);
+        Assert.Equal(5766, regular.Indices.Length);
+        Assert.Equal(regular.Indices, inverted.Indices);
+        Assert.True(inverted.Positions[0].X > regular.Positions[0].X + 0.8f);
+        Assert.InRange(System.Numerics.Vector3.Distance(regular.Positions[0], mirrored.Positions[0]), 0, 0.04f);
+        Assert.All(sphere.Positions.Take(32), position => Assert.InRange(position.X, sphere.Positions[0].X - 0.08f, sphere.Positions[0].X + 0.08f));
+        Assert.All(sphere.Positions.Skip(31 * 32).Take(32), position => Assert.InRange(position.X, sphere.Positions[31 * 32].X - 0.08f, sphere.Positions[31 * 32].X + 0.08f));
+        Assert.All(regular.Positions, position =>
+        {
+            Assert.InRange(position.X, -0.51f, 0.51f);
+            Assert.InRange(position.Y, -0.51f, 0.51f);
+            Assert.InRange(position.Z, -0.51f, 0.51f);
+        });
+    }
+
+    [Fact]
+    public void SceneRejectsGeometryForAReplacedAsset()
+    {
+        var scene = new WorldScene();
+        var objectId = Guid.NewGuid();
+        var firstAsset = Guid.NewGuid();
+        var secondAsset = Guid.NewGuid();
+        var worldObject = new WorldSceneObject(
+            objectId,
+            1,
+            0,
+            System.Numerics.Vector3.Zero,
+            System.Numerics.Quaternion.Identity,
+            System.Numerics.Vector3.One,
+            WorldPrimitiveShape.Box,
+            System.Numerics.Vector4.One)
+        {
+            GeometryAssetId = firstAsset,
+        };
+        scene.AddOrUpdate(worldObject);
+        scene.AddOrUpdate(worldObject with { GeometryAssetId = secondAsset });
+        var geometry = new WorldObjectMesh(
+            [System.Numerics.Vector3.Zero],
+            [System.Numerics.Vector3.UnitZ],
+            [System.Numerics.Vector2.Zero],
+            []);
+
+        var applied = scene.ApplyGeometry(objectId, firstAsset, geometry);
+
+        Assert.False(applied);
+        Assert.Null(Assert.Single(scene.Capture().Objects).Geometry);
+    }
+
+    [Fact]
+    public void SceneRejectsGeometryForAReplacedLodOrRegionGeneration()
+    {
+        var objectId = Guid.NewGuid();
+        var assetId = Guid.NewGuid();
+        var scene = new WorldScene();
+        var worldObject = new WorldSceneObject(
+            objectId,
+            1,
+            0,
+            Vector3.Zero,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One)
+        {
+            GeometryAssetId = assetId,
+            GeometryLod = 3,
+        };
+        scene.AddOrUpdate(worldObject);
+        var requestedGeneration = scene.Capture().Generation;
+        var geometry = new WorldObjectMesh([], [], [], []);
+        scene.AddOrUpdate(worldObject with { GeometryLod = 2 });
+
+        Assert.False(scene.ApplyGeometry(objectId, assetId, geometry, 3, requestedGeneration));
+
+        scene.Clear();
+        scene.AddOrUpdate(worldObject with { GeometryLod = 2 });
+        Assert.False(scene.ApplyGeometry(objectId, assetId, geometry, 2, requestedGeneration));
+        Assert.Null(Assert.Single(scene.Capture().Objects).Geometry);
+    }
+
+    [Fact]
+    public void ApplyingDecodedGeometryPublishesItsMaterialsToTheSceneObject()
+    {
+        var objectId = Guid.NewGuid();
+        var assetId = Guid.NewGuid();
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldSceneObject(
+            objectId,
+            1,
+            0,
+            Vector3.Zero,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One)
+        {
+            GeometryAssetId = assetId,
+        });
+        var materials = new[] { new WorldSurfaceMaterial { TextureId = s_gltfTextureId } };
+        var geometry = new WorldObjectMesh([], [], [], []) { Materials = materials };
+
+        Assert.True(scene.ApplyGeometry(objectId, assetId, geometry));
+
+        Assert.Equal(materials, Assert.Single(scene.Capture().Objects).FaceMaterials);
+    }
+
+    private static (byte[] Asset, Guid BufferId, byte[] Buffer) CreateGltfAsset()
+    {
+        var bufferId = Guid.NewGuid();
+        var buffer = new byte[114];
+        WriteFloat(buffer, 0, 1);
+        WriteFloat(buffer, 4, 0);
+        WriteFloat(buffer, 8, 0);
+        WriteFloat(buffer, 12, 0);
+        WriteFloat(buffer, 16, 1);
+        WriteFloat(buffer, 20, 0);
+        WriteFloat(buffer, 24, 0);
+        WriteFloat(buffer, 28, 0);
+        WriteFloat(buffer, 32, 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(36, 2), 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(38, 2), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(40, 2), 2);
+        WriteFloat(buffer, 42, 0.25f);
+        WriteFloat(buffer, 46, 0.5f);
+        WriteFloat(buffer, 50, 0.75f);
+        WriteFloat(buffer, 54, 0.25f);
+        WriteFloat(buffer, 58, 0.5f);
+        WriteFloat(buffer, 62, 0.75f);
+        WriteFloat(buffer, 66, 0.1f);
+        WriteFloat(buffer, 70, 0.2f);
+        WriteFloat(buffer, 74, 0.3f);
+        WriteFloat(buffer, 78, 0.4f);
+        WriteFloat(buffer, 82, 0.5f);
+        WriteFloat(buffer, 86, 0.6f);
+        WriteFloat(buffer, 90, 0.4f);
+        WriteFloat(buffer, 94, 0.3f);
+        WriteFloat(buffer, 98, 0.2f);
+        WriteFloat(buffer, 102, 0.1f);
+        WriteFloat(buffer, 106, 0.8f);
+        WriteFloat(buffer, 110, 0.7f);
+        var asset = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            asset = new { version = "2.0" },
+            buffers = new[] { new { uri = bufferId.ToString("D"), byteLength = buffer.Length } },
+            images = new[] { new { uri = s_gltfTextureId.ToString("D") } },
+            textures = new[] { new { source = 0 } },
+            materials = new[]
+            {
+                new
+                {
+                    pbrMetallicRoughness = new
+                    {
+                        baseColorFactor = new[] { 0.2f, 0.3f, 0.4f, 0.5f },
+                        baseColorTexture = new
+                        {
+                            index = 0,
+                            texCoord = 0,
+                            extensions = new
+                            {
+                                KHR_texture_transform = new
+                                {
+                                    offset = new[] { 0.25f, 0.5f },
+                                        scale = new[] { 2f, 3f },
+                                        rotation = 0.5f,
+                                        texCoord = 1,
+                                    },
+                            },
+                        },
+                        metallicFactor = 0.25f,
+                        roughnessFactor = 0.75f,
+                            metallicRoughnessTexture = new { index = 0, texCoord = 2 },
+                        },
+                        normalTexture = new { index = 0, scale = 0.6f, texCoord = 3 },
+                        occlusionTexture = new
+                        {
+                            index = 0,
+                            texCoord = 2,
+                            strength = 0.4f,
+                        extensions = new
+                        {
+                            KHR_texture_transform = new
+                            {
+                                offset = new[] { 0.1f, 0.2f },
+                                    scale = new[] { 4f, 5f },
+                                    rotation = 0.25f,
+                                    texCoord = 3,
+                                },
+                        },
+                    },
+                    emissiveTexture = new { index = 0, texCoord = 2 },
+                    emissiveFactor = new[] { 0.1f, 0.2f, 0.3f },
+                    alphaMode = "MASK",
+                    alphaCutoff = 0.25f,
+                    doubleSided = true,
+                },
+            },
+            bufferViews = new[]
+            {
+                new { buffer = 0, byteOffset = 0, byteLength = 36 },
+                new { buffer = 0, byteOffset = 36, byteLength = 6 },
+                    new { buffer = 0, byteOffset = 42, byteLength = 24 },
+                    new { buffer = 0, byteOffset = 66, byteLength = 24 },
+                    new { buffer = 0, byteOffset = 90, byteLength = 24 },
+                },
+                accessors = new[]
+                {
+                    new { bufferView = 0, componentType = 5126, count = 3, type = "VEC3" },
+                    new { bufferView = 1, componentType = 5123, count = 3, type = "SCALAR" },
+                    new { bufferView = 2, componentType = 5126, count = 3, type = "VEC2" },
+                    new { bufferView = 3, componentType = 5126, count = 3, type = "VEC2" },
+                    new { bufferView = 4, componentType = 5126, count = 3, type = "VEC2" },
+                },
+                meshes = new[]
+                {
+                    new { primitives = new[] { new { attributes = new { POSITION = 0, TEXCOORD_1 = 2, TEXCOORD_2 = 3, TEXCOORD_3 = 4 }, indices = 1, material = 0, mode = 4 } } },
+            },
+            nodes = new[] { new { mesh = 0, translation = new[] { 1f, 2f, 3f } } },
+            scenes = new[] { new { nodes = new[] { 0 } } },
+            scene = 0,
+        });
+
+        return (asset, bufferId, buffer);
+    }
+
+    private static void WriteFloat(byte[] target, int offset, float value)
+    {
+        BinaryPrimitives.WriteInt32LittleEndian(target.AsSpan(offset, 4), BitConverter.SingleToInt32Bits(value));
+    }
+
+    private static byte[] CreateMeshAsset()
+    {
+        var medium = CreateMeshLodBlock(-0.5, 0.5);
+        var high = CreateMeshLodBlock(2, 3);
+        var header = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        {
+            ["medium_lod"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["offset"] = new LlsdXml.Scalar<int>(0),
+                ["size"] = new LlsdXml.Scalar<int>(medium.Length),
+            }),
+            ["high_lod"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["offset"] = new LlsdXml.Scalar<int>(medium.Length),
+                ["size"] = new LlsdXml.Scalar<int>(high.Length),
+            }),
+        });
+        return [.. LlsdBinary.Write(header, includeHeader: false), .. medium, .. high];
+    }
+
+    private static byte[] CreateMeshLodBlock(double minimumX, double maximumX)
+    {
+        var positions = new byte[18];
+        WriteVector(positions, 0, 0, 0, 32768);
+        WriteVector(positions, 6, 65535, 0, 32768);
+        WriteVector(positions, 12, 0, 65535, 32768);
+        var triangle = new byte[6];
+        BinaryPrimitives.WriteUInt16LittleEndian(triangle.AsSpan(0, 2), 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(triangle.AsSpan(2, 2), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(triangle.AsSpan(4, 2), 2);
+        var face = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        {
+            ["Position"] = Binary(positions),
+            ["TriangleList"] = Binary(triangle),
+            ["PositionDomain"] = Domain([minimumX, -0.5, -0.5], [maximumX, 0.5, 0.5]),
+        });
+        var body = LlsdBinary.Write(new LlsdXml.Array([face]), includeHeader: false);
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            zlib.Write(body);
+        }
+
+        return output.ToArray();
+    }
+
+    private static LlsdXml.Map Domain(double[] minimum, double[] maximum)
+    {
+        return new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        {
+            ["Min"] = new LlsdXml.Array(minimum.Select(value => (LlsdXml.Value)new LlsdXml.Scalar<double>(value)).ToArray()),
+            ["Max"] = new LlsdXml.Array(maximum.Select(value => (LlsdXml.Value)new LlsdXml.Scalar<double>(value)).ToArray()),
+        });
+    }
+
+    private static LlsdXml.Scalar<ReadOnlyMemory<byte>> Binary(byte[] bytes)
+    {
+        return new LlsdXml.Scalar<ReadOnlyMemory<byte>>(bytes);
+    }
+
+    private static void WriteVector(byte[] target, int offset, ushort x, ushort y, ushort z)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(target.AsSpan(offset, 2), x);
+        BinaryPrimitives.WriteUInt16LittleEndian(target.AsSpan(offset + 2, 2), y);
+        BinaryPrimitives.WriteUInt16LittleEndian(target.AsSpan(offset + 4, 2), z);
+    }
+}

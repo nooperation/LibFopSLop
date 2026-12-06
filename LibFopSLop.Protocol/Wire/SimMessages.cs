@@ -18,6 +18,9 @@ namespace LibFopSLop.Protocol.Wire
         public string? ProductName { get; init; }
         public ulong? RegionFlagsExtended { get; init; }
         public ulong? RegionProtocols { get; init; }
+        public IReadOnlyList<Guid> TerrainTextureIds { get; init; } = Array.Empty<Guid>();
+        public IReadOnlyList<float> TerrainHeightStarts { get; init; } = Array.Empty<float>();
+        public IReadOnlyList<float> TerrainHeightRanges { get; init; } = Array.Empty<float>();
 
         /// <summary>Bit 0 of RegionProtocols is the server-side bake protocol the appearance code needs.</summary>
         public bool SupportsServerBake => RegionProtocols is { } protocols && (protocols & 1) != 0;
@@ -218,24 +221,31 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             const int TerrainTextureCount = 8;
+            var terrainTextures = new Guid[TerrainTextureCount];
             for (var index = 0; index < TerrainTextureCount; index++)
             {
-                if (reader.TryGuid(out _) == false)
+                if (reader.TryGuid(out terrainTextures[index]) == false)
                 {
                     return false;
                 }
             }
 
             const int TerrainHeightCount = 8;
+            var terrainHeights = new float[TerrainHeightCount];
             for (var index = 0; index < TerrainHeightCount; index++)
             {
-                if (reader.TryFloat32(out _) == false)
+                if (reader.TryFloat32(out terrainHeights[index]) == false)
                 {
                     return false;
                 }
             }
 
-            var snapshot = new SimRegionHandshake(regionFlags, simAccess, simName, simOwner, isEstateManager, waterHeight, billableFactor, cacheId);
+            var snapshot = new SimRegionHandshake(regionFlags, simAccess, simName, simOwner, isEstateManager, waterHeight, billableFactor, cacheId)
+            {
+                TerrainTextureIds = Array.AsReadOnly(terrainTextures),
+                TerrainHeightStarts = Array.AsReadOnly(terrainHeights[..4]),
+                TerrainHeightRanges = Array.AsReadOnly(terrainHeights[4..]),
+            };
             // The template reader permits missing trailing blocks for older simulators.
             if (reader.AtEnd == false)
             {

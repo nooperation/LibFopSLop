@@ -1,9 +1,11 @@
 # FopSLop Viewer
 
-FopSLop Viewer is a modern Second Life text client built with Avalonia and LibFopSLop. It is
-designed for keyboard-only use and for people who use a screen reader. It does not render the 3D
-world; profile pictures and Second Life map tiles are shown as images, while the rest of the grid's
-conversations and actions are presented as text.
+FopSLop Viewer is a modern Second Life client built with Avalonia and LibFopSLop. It is designed
+for keyboard-only use and for people who use a screen reader. The optional **World** tab provides a
+desktop OpenGL view of nearby terrain, prims, supported mesh/sculpt/GLTF geometry, and low-poly avatar
+proxies that use baked head/upper/lower textures when available; Chat remains the default center tab.
+Profile pictures and Second Life map tiles are shown as images, while conversations and actions are
+also presented as text.
 
 The main window puts the two things that matter most in the centre of the experience:
 
@@ -227,12 +229,27 @@ design.
 
 ## Deliberate limits
 
-- No 3D rendering or voice. Profile pictures, group insignias, pick snapshots, and map tiles are
-  decoded and shown; object images and media textures are not. Sound assets can be previewed locally
-  and played in world, and animations can be played or stopped, but the viewer does not render a 3D
-  avatar. Objects are described as text and IDs. Some regions do not grant ViewerAsset, so textures
-  fall back to the public Second Life asset CDN by UUID, and personal/Library assets fall back to the
-  authorized inventory transfer path where the grid allows it.
+- The optional desktop OpenGL World tab renders nearby terrain, prims, tracked avatar proxies,
+  classic mesh and sculpt geometry, and static GLTF mesh primitives with node transforms. Classic mesh
+  LOD is selected from an estimated projected object size. Avatar appearance texture entries and visual
+  parameters are retained; baked head, upper, and lower texture slots are mapped onto the proxy, and
+  the viewer-ordered Height and Thickness parameters modestly scale its proportions. This is only a
+  proxy-level approximation: visual-parameter morphs, rigged meshes, skeleton transforms, wearables, and
+  animation are unsupported. Static GLTF materials load UUID-based base-color, normal,
+  metallic-roughness, emissive, and occlusion textures, including texture transforms, occlusion
+  strength, alpha mode, double-sided state, and independent UV0–UV3 selection per texture channel.
+  Derivative-based tangent-space normal mapping is enabled where standard derivatives are available,
+  with a visual fallback on older GLES profiles. Direct lighting uses a lightweight Cook–Torrance/GGX
+  approximation with a single directional light and ambient term; environment maps, reflection probes,
+  per-region lights, skinned GLTF, shadows, and complete transparency/material parity remain unsupported. Click
+  selection is available.
+  Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
+  validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
+  assets can be previewed
+  locally and played in world, and animations can be played or stopped. Some regions do not grant
+  ViewerAsset, so textures fall back to the public Second Life asset CDN by UUID, and personal/Library
+  assets fall back to the authorized inventory transfer path where the grid allows it.
+- No voice. Some region assets and visual effects remain unsupported as listed above.
 - No MFA or terms-acceptance flow. Those logins are reported with an explanation.
 - Uploads accept caller-encoded assets only: JPEG2000 for textures and snapshots, Ogg Vorbis for
   sounds, and Second Life `.anim` for animations. The viewer does not convert images or capture

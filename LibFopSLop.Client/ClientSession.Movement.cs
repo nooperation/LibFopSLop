@@ -25,6 +25,11 @@ namespace LibFopSLop.Client
             private bool _flying;
 
             public bool Flying => _flying;
+            public Vector3 Heading => new(
+                MathF.Cos(_pitch) * MathF.Cos(_yaw),
+                MathF.Cos(_pitch) * MathF.Sin(_yaw),
+                MathF.Sin(_pitch));
+
             /// <summary>RenderFarClip equivalent sent as AgentUpdate.Far; the viewer default is 256 m.</summary>
             public float DrawDistance => _drawDistance;
             private float _drawDistance = 256f;

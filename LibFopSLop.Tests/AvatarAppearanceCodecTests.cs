@@ -19,6 +19,8 @@ namespace LibFopSLop.Tests
             Assert.Equal(77, appearance.CofVersion);
             Assert.Equal(0x0000_002Au, appearance.Flags);
             Assert.Equal(new Vector3(0, 0, 0.75f), appearance.HoverHeight);
+            Assert.Equal(new byte[] { 0x7F }, appearance.TextureEntry.ToArray());
+            Assert.Equal(new byte[] { 1, 2 }, appearance.VisualParameters.ToArray());
             var attachment = Assert.Single(appearance.Attachments);
             Assert.Equal(s_attachment, attachment.ObjectId);
             Assert.Equal(5, attachment.AttachmentPoint);
