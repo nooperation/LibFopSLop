@@ -10,6 +10,18 @@ No open UI work items.
 
 ## Recently completed UI verification (2026-12-05)
 
+- Crossing a region no longer blanks Nearby. The destination region's last child-snapshot
+  residents remain as a fallback until its root circuit supplies full avatar updates, and stale
+  regions are pruned on the radar tick instead of clearing the whole list. Walk to and Follow keep
+  the last leg alive and allow a 15-second tracking gap during the interest-list handoff, so a
+  border crossing no longer reports the target as lost. Known neighbour endpoints are cached and
+  reused when entering a region; returning to a previously visited region reopens its child
+  circuits even when the simulator does not repeat EnableSimulator. Teleport completion also
+  ignores stale region-entry events from the region being left. The focused
+  `-OnlyCrossRegionNearby` check walked to a resident across the border, reached them, and found
+  them plus the local residents in Nearby after crossing (`GUI_CROSS_REGION_NEARBY_OK`); the live
+  `cross-region-walk` probe now asserts the peer's region is reconnected after teleporting away
+  and back.
 - Every theme now owns a complete viewer and chat palette. Preferences → **Chat colors** edits
   message text, timestamps, context labels, history text, sender colors for every chat kind,
   message backgrounds, and the interface/window/control colors for one theme at a time. Each row has
@@ -67,10 +79,12 @@ No open UI work items.
   Groups tab, Find on map), `GUI_PROFILE_MAP_OK`, `GUI_MAP_DETAIL_ZOOM_OK`, and the Chat colors tab;
   `-OnlyWalkTo` reported `GUI_WALK_TO_OK reached`; `-OnlyFollow` passed all three follow checks;
   `-OnlyThemeColors` selected Custom, changed message text to #00FF00, and verified it persisted;
+  `-OnlyCrossRegionNearby` walked across the border and preserved the peer in Nearby;
   `-OnlyProfileLeave` passed through the new Groups tab; `-OnlyRequestDialogs` passed both incoming
-  dialog checks; and `-OnlyPresence` passed. The live `cross-region-walk` probe passed three times
-  with both normal movement and Walk to crossing Ahern→Dore, and `neighbor-observation` still
-  passed.
+  dialog checks; and `-OnlyPresence` passed. The live `cross-region-walk` probe passes normal
+  movement and Walk to across Ahern→Dore and asserts the peer's region is reconnected after
+  teleporting away and back; `neighbor-observation` still passes. The focused cross-region walk-to
+  check is best-effort because the viewer does not pathfind, so terrain can block a rerun.
 
 ## Recently completed UI verification (2026-12-04)
 

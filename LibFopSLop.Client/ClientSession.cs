@@ -1045,6 +1045,7 @@ namespace LibFopSLop.Client
 
             _ready = true;
             _everReady = true;
+            RestoreKnownNeighbors();
             Publish(ConnectionStage.RegionEntered);
             _events.TryWrite(new RegionEnteredEvent(_regionName, login.RegionHandle) { Flags = _regionFlags });
             if (_avatarPosition is { } position)

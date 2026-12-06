@@ -12,6 +12,10 @@ namespace LibFopSLop.Client
         private const int DefaultMaximumNeighborLinks = 8;
         private readonly ConcurrentDictionary<ulong, NeighborRegionLink> _neighbors = new();
         private readonly ConcurrentDictionary<ulong, SimulatorEndpoint> _pendingNeighbors = new();
+
+        // Endpoints survive a region change so a region this avatar has already visited can reopen its
+        // child circuits. Simulators do not always repeat EnableSimulator after the avatar returns.
+        private readonly ConcurrentDictionary<ulong, SimulatorEndpoint> _knownNeighborEndpoints = new();
         private int _maximumNeighborRegions = DefaultMaximumNeighborLinks;
 
         /// <summary>The active region identity, or null before entry.</summary>
@@ -110,8 +114,43 @@ namespace LibFopSLop.Client
         /// <summary>Applies EnableSimulator from either the UDP form or its EventQueueGet LLSD form.</summary>
         internal void ObserveEnableSimulatorLlsd(SimulatorEndpoint simulator)
         {
+            if (simulator.RegionHandle != 0)
+            {
+                _knownNeighborEndpoints[simulator.RegionHandle] = simulator;
+            }
+
             _events.TryWrite(new NeighborRegionAnnouncedEvent(simulator.RegionHandle, simulator.EndPoint));
             _ = OpenNeighborAsync(simulator);
+        }
+
+        /// <summary>
+        /// Reopens child circuits that were announced before a region change. The simulator may not send
+        /// EnableSimulator again when an avatar returns, so without this Nearby loses every neighboring
+        /// region after crossing or teleporting away and back.
+        /// </summary>
+        private void RestoreKnownNeighbors()
+        {
+            if (_login is not { } login || _maximumNeighborRegions <= 0)
+            {
+                return;
+            }
+
+            var current = login.RegionHandle;
+            var candidates = _knownNeighborEndpoints.Values
+                .Where(simulator => simulator.RegionHandle != current
+                    && RegionGridDistance(current, simulator.RegionHandle) == 1
+                    && _neighbors.ContainsKey(simulator.RegionHandle) == false)
+                .OrderBy(simulator => RegionGridDistance(current, simulator.RegionHandle))
+                .ToArray();
+            foreach (var simulator in candidates)
+            {
+                if (_neighbors.Count >= _maximumNeighborRegions)
+                {
+                    break;
+                }
+
+                _ = OpenNeighborAsync(simulator);
+            }
         }
 
         /// <summary>

@@ -426,7 +426,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (TryGetResidentGlobalPosition(pursuit.AgentId, out var target) == false)
                 {
-                    if (DateTimeOffset.UtcNow - lastSeen > TimeSpan.FromSeconds(3))
+                    // A border crossing briefly removes the target from the old child snapshot and
+                    // from the new root interest list. Give the new region time to publish them
+                    // instead of stopping at the border.
+                    if (DateTimeOffset.UtcNow - lastSeen > TimeSpan.FromSeconds(15))
                     {
                         pursuit.FinalMessage = $"Lost track of {pursuit.Name}.";
                         return;
@@ -500,24 +503,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                         break;
                     }
 
-                    if (TryGetResidentGlobalPosition(pursuit.AgentId, out var current) == false)
+                    var tracked = TryGetResidentGlobalPosition(pursuit.AgentId, out var current);
+                    if (tracked == true)
                     {
-                        await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
-                        return ResidentWalkLegOutcome.Completed;
+                        if (HorizontalDistance(current, target) > ResidentRetargetDistance)
+                        {
+                            await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
+                            return ResidentWalkLegOutcome.TargetMoved;
+                        }
+
+                        if (HorizontalDistanceToSelf(client, current) <= ResidentArrivalDistance)
+                        {
+                            await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
+                            return ResidentWalkLegOutcome.Arrived;
+                        }
                     }
 
-                    if (HorizontalDistance(current, target) > ResidentRetargetDistance)
-                    {
-                        await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
-                        return ResidentWalkLegOutcome.TargetMoved;
-                    }
-
-                    if (HorizontalDistanceToSelf(client, current) <= ResidentArrivalDistance)
-                    {
-                        await CancelWalkLegAsync(legCancellation, walk).ConfigureAwait(true);
-                        return ResidentWalkLegOutcome.Arrived;
-                    }
-
+                    // Keep walking to the last known target while a crossing briefly hides it; the
+                    // outer loop owns the lost-target grace period.
                     if (client.Avatar.Location is { } location)
                     {
                         var (selfX, selfY) = RegionDistance.GlobalFromRegion(location.RegionHandle, location.Position);

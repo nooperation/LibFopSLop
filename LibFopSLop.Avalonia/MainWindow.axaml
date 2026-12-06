@@ -79,7 +79,8 @@
                   AutomationProperties.HelpText="Shows the parcel name, position, covenant, objects, access, media, and environment settings.">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <TextBlock Text="Region:" Classes="muted" VerticalAlignment="Center" />
-              <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center"
+                         AutomationProperties.AutomationId="RegionSummary" />
               <TextBlock Text="{Binding PositionText}" Classes="muted" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
@@ -411,6 +412,7 @@
                          MinHeight="56"
                          MaxHeight="140"
                          VerticalContentAlignment="Top"
+                         AutomationProperties.AutomationId="MessageComposer"
                          AutomationProperties.Name="{Binding InputLabel}"
                          AutomationProperties.HelpText="Type a message and press Enter to send. Start with a slash for commands. Press F1 for keyboard shortcuts."
                          KeyDown="OnComposerKeyDown" />
@@ -526,6 +528,13 @@
                     Margin="0,8,0,0"
                     AutomationProperties.Name="Movement controls">
               <StackPanel Spacing="3">
+                <TextBlock Text="{Binding MovementStatus}"
+                           Classes="muted"
+                           FontSize="11"
+                           TextWrapping="Wrap"
+                           AutomationProperties.AutomationId="MovementStatus"
+                           AutomationProperties.LiveSetting="Polite"
+                           AutomationProperties.Name="{Binding MovementStatus, StringFormat='Movement: {0}'}" />
                 <Grid ColumnDefinitions="Auto,Auto,Auto,Auto"
                       RowDefinitions="Auto,Auto"
                       HorizontalAlignment="Center"

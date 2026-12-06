@@ -13,6 +13,7 @@ namespace LibFopSLop.LiveTests.Features
             await owner.Teleport.ToRegionAsync(ahern, new Vector3(128, 128, 40), Vector3.UnitY, token).ConfigureAwait(false);
             await peer.Teleport.ToRegionAsync(ahern, new Vector3(140, 140, 40), Vector3.UnitY, token).ConfigureAwait(false);
             await WaitForRegionHandleAsync(owner, ahern, TimeSpan.FromSeconds(20), token).ConfigureAwait(false);
+            await WaitForRegionHandleAsync(peer, ahern, TimeSpan.FromSeconds(20), token).ConfigureAwait(false);
             await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
 
             var current = owner.Regions.Current ?? throw new LiveCheckException("CrossRegionOwnerRegionMissing");
@@ -68,10 +69,25 @@ namespace LibFopSLop.LiveTests.Features
                 handle = crossedRegion,
             }));
 
+            await Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "cross-region-walk",
+                code = "NeighborsAfterCrossing",
+                neighbors = owner.Regions.Neighbors,
+            }));
+
             // Put the owner back in the original region and walk to the peer, who stayed across the border.
             await owner.Teleport.ToRegionAsync(current.Handle, ownerStart.Position, heading, token).ConfigureAwait(false);
             await WaitForRegionHandleAsync(owner, current.Handle, TimeSpan.FromSeconds(20), token).ConfigureAwait(false);
-            await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "cross-region-walk",
+                code = "NeighborsAfterReturn",
+                neighbors = owner.Regions.Neighbors,
+            }));
+            await WaitForNeighborAsync(owner, neighbor, TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
 
             var peerLocation = peer.Avatar.Location ?? throw new LiveCheckException("CrossRegionPeerLocationMissing");
             var peerTarget = new Vector3(
@@ -195,6 +211,26 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             return (new Vector3(128, near, height), -Vector3.UnitY);
+        }
+
+        private static async Task WaitForNeighborAsync(
+            SecondLifeClient client,
+            ulong regionHandle,
+            TimeSpan timeout,
+            CancellationToken token)
+        {
+            var deadline = DateTimeOffset.UtcNow + timeout;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                if (client.Regions.Neighbors.Contains(regionHandle) == true)
+                {
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+            }
+
+            throw new LiveCheckException("NeighborRegionNotRestored:" + regionHandle);
         }
 
         private static async Task WaitForRegionHandleAsync(

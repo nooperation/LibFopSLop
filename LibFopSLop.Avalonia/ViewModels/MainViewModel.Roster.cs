@@ -358,6 +358,43 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var neighborRegions = client.Regions.Neighbors.ToHashSet();
                 var seenAvatars = new HashSet<Guid>();
                 var seenObjects = new HashSet<Guid>();
+                if (currentRegion != 0)
+                {
+                    // Child-region coarse rows become the current region's fallback after a crossing.
+                    // Keep the destination snapshot briefly so the targeted resident stays visible
+                    // and trackable until the root circuit sends full avatar updates.
+                    var now = DateTimeOffset.UtcNow;
+                    foreach (var handle in _coarseRegions.Keys.ToArray())
+                    {
+                        var isCurrent = handle == currentRegion;
+                        var isNeighbor = neighborRegions.Contains(handle);
+                        var staleCurrent = isCurrent
+                            && _coarseRegionUpdatedAt.TryGetValue(handle, out var updatedAt)
+                            && now - updatedAt > TimeSpan.FromSeconds(30);
+                        if ((isCurrent == false && isNeighbor == false) || staleCurrent)
+                        {
+                            _coarseRegions.Remove(handle);
+                            _coarseRegionUpdatedAt.Remove(handle);
+                        }
+                    }
+
+                    // A region change does not blank the radar; entries from regions that are no longer
+                    // current or connected are dropped on this tick, after the new region has had a
+                    // chance to publish its own avatar updates.
+                    foreach (var staleId in _avatarPositions
+                        .Where(pair => pair.Value.RegionHandle != currentRegion
+                            && neighborRegions.Contains(pair.Value.RegionHandle) == false)
+                        .Select(pair => pair.Key)
+                        .ToArray())
+                    {
+                        _avatarPositions.Remove(staleId);
+                        if (_avatarMap.Remove(staleId, out var staleAvatar) == true)
+                        {
+                            NearbyAvatars.Remove(staleAvatar);
+                            FilteredNearbyAvatars.Remove(staleAvatar);
+                        }
+                    }
+                }
 
                 foreach (var entity in _avatarPositions.Values)
                 {
@@ -389,10 +426,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 // Neighbour simulators report their residents through CoarseLocationUpdate on the
-                // child circuit. Use those live, named rows when no full avatar update is available.
+                // child circuit. Use those live, named rows when no full avatar update is available;
+                // the snapshot for a region that just became current remains the fallback until the
+                // root circuit replaces it with full updates.
                 foreach (var pair in _coarseRegions)
                 {
-                    if (neighborRegions.Contains(pair.Key) == false)
+                    if (pair.Key != currentRegion && neighborRegions.Contains(pair.Key) == false)
                     {
                         continue;
                     }
@@ -710,20 +749,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
             }
-        }
-
-        private void ClearAvatarRadar()
-        {
-            ClearNeighborRegionTracking();
-            BeginPresenceSeeding();
-            _avatarPositions.Clear();
-            _avatarMap.Clear();
-            _avatarPresenceInitialized = false;
-            NearbyAvatars.Clear();
-            FilteredNearbyAvatars.Clear();
-            FilteredNearbyObjects.Clear();
-            ClearMapProjection();
-            NotifyRosterSummaries();
         }
 
         private static void RemoveStale<T>(

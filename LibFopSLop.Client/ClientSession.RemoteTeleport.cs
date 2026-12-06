@@ -116,7 +116,7 @@ namespace LibFopSLop.Client
             Interlocked.Exchange(ref _pendingTeleportHandle, destinationHandle ?? 0);
             using var subscription = _events.Subscribe<RegionEnteredEvent>(16);
             using var pumpStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
-            var pump = PumpRegionEnteredAsync(subscription, entered, pumpStop.Token);
+            var pump = PumpRegionEnteredAsync(subscription, entered, destinationHandle, pumpStop.Token);
             try
             {
                 ReserveTeleportSlot();
@@ -165,12 +165,23 @@ namespace LibFopSLop.Client
             _teleportRequests.Enqueue(now);
         }
 
-        private async Task PumpRegionEnteredAsync(EventSubscription<RegionEnteredEvent> subscription, TaskCompletionSource<RegionEnteredEvent> entered, CancellationToken token)
+        private async Task PumpRegionEnteredAsync(
+            EventSubscription<RegionEnteredEvent> subscription,
+            TaskCompletionSource<RegionEnteredEvent> entered,
+            ulong? destinationHandle,
+            CancellationToken token)
         {
             try
             {
                 await foreach (var update in subscription.ReadAllAsync(token).ConfigureAwait(false))
                 {
+                    // A late region-entry event from the previous region must not complete a new
+                    // teleport request; the caller waits for the requested destination.
+                    if (destinationHandle is { } expected && update.RegionHandle != expected)
+                    {
+                        continue;
+                    }
+
                     entered.TrySetResult(update);
                     return;
                 }

@@ -26,6 +26,7 @@ param(
     [string]$LandmarkName = 'Derpyland Square',
     [switch]$OnlyMap,
     [switch]$OnlyNeighbors,
+    [switch]$OnlyCrossRegionNearby,
     [switch]$OnlyWalkTo,
     [switch]$OnlyFollow,
     [switch]$OnlyThemeColors,
@@ -628,6 +629,137 @@ try {
         Write-Output 'GUI_NEIGHBOR_NEARBY_OK'
         $neighborShot = Save-Screenshot $viewer.MainWindowHandle ('fopslop-live-neighbors-' + $AccountIndex + '.png')
         Write-Output ("SCREENSHOT " + $neighborShot)
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyCrossRegionNearby) {
+        Start-Sleep -Seconds 2
+        $neighborArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-neighbor', '--location', $profile.Location)
+        $neighborPeer = Start-Process -FilePath 'dotnet' -ArgumentList $neighborArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $neighborLog -RedirectStandardError $neighborErr
+        $positioned = $false
+        $neighborRegion = ''
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+            if ($neighborPeer.HasExited) {
+                $peerError = if (Test-Path $neighborErr) { Get-Content $neighborErr -Raw } else { '' }
+                throw ("The cross-region peer exited before positioning. " + $peerError)
+            }
+            if (Test-Path $neighborLog) {
+                foreach ($line in (Get-Content $neighborLog)) {
+                    if ($line -like '*"code":"Positioned"*') {
+                        $payload = $line | ConvertFrom-Json
+                        $neighborRegion = [string]$payload.region
+                        $positioned = $true
+                        break
+                    }
+                }
+            }
+            if ($positioned) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $positioned) { throw "The cross-region peer did not report its position." }
+        Write-Output ('GUI_CROSS_REGION_PEER_POSITIONED ' + $neighborRegion)
+
+        $root = Get-UiaRoot $viewer
+        $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+        if ($null -eq $nearbyList) { throw "The nearby people list was not found for the cross-region check." }
+        $nearbyItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+        $neighborRow = $null
+        $peerName = ''
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+            $items = $nearbyList.FindAll([System.Windows.Automation.TreeScope]::Children, $nearbyItemCondition)
+            foreach ($item in $items) {
+                $names = New-Object System.Collections.Generic.List[string]
+                $names.Add($item.Current.Name)
+                foreach ($descendant in $item.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if ([string]::IsNullOrWhiteSpace($descendant.Current.Name) -eq $false) { $names.Add($descendant.Current.Name) }
+                }
+                $joined = $names -join ' | '
+                if ($joined -match ' m · ' -or ($neighborRegion.Length -gt 0 -and $joined -like ('*' + $neighborRegion + '*'))) {
+                    $neighborRow = $item
+                    $peerName = ($item.Current.Name -split ',')[0].Trim()
+                    break
+                }
+            }
+            if ($null -ne $neighborRow) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($null -eq $neighborRow) { throw "The nearby list did not show the cross-region resident." }
+
+        [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+        $neighborRow.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $neighborRow.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $walkToMenu = $null
+        $deadline = (Get-Date).AddSeconds(8)
+        while ((Get-Date) -lt $deadline -and $null -eq $walkToMenu) {
+            $walkToMenu = $desktop.FindFirst(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'Walk to')))
+            if ($null -eq $walkToMenu) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $walkToMenu) { throw "The Walk to menu item did not open for the cross-region check." }
+        $walkToMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+
+        $crossed = $false
+        $reached = $false
+        $movementStatus = ''
+        $regionSummary = ''
+        $deadline = (Get-Date).AddSeconds(120)
+        while ((Get-Date) -lt $deadline) {
+            $root = Get-UiaRoot $viewer
+            $movementStatus = Read-UiaTextById $root 'MovementStatus' 1
+            $regionSummary = Read-UiaTextById $root 'RegionSummary' 1
+            if ($null -ne $regionSummary -and $regionSummary -like ('*' + $neighborRegion + '*')) { $crossed = $true }
+            if ($null -ne $movementStatus -and $movementStatus -like '*Reached *') { $reached = $true; break }
+            if ($null -ne $movementStatus -and $movementStatus -like '*Could not reach*') { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $crossed) {
+            throw "The viewer did not enter the peer's region. Region: $regionSummary Movement: $movementStatus"
+        }
+        if (-not $reached) {
+            throw "The viewer crossed the border but did not reach the peer. Movement: $movementStatus"
+        }
+        Write-Output ('GUI_CROSS_REGION_WALK_OK ' + $regionSummary + ' | ' + $movementStatus)
+
+        $root = Get-UiaRoot $viewer
+        $regionSummary = Read-UiaTextById $root 'RegionSummary' 10
+        if ($null -eq $regionSummary -or $regionSummary -notlike ('*' + $neighborRegion + '*')) {
+            throw "The viewer left the peer's region before the nearby check. Region: $regionSummary"
+        }
+        Write-Output ('GUI_CROSS_REGION_ENTERED_OK ' + $regionSummary)
+
+        $nearbyList = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Nearby people'
+        $closeResidentVisible = $false
+        $visibleCount = 0
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline) {
+            $items = $nearbyList.FindAll([System.Windows.Automation.TreeScope]::Children, $nearbyItemCondition)
+            $visibleCount = $items.Count
+            foreach ($item in $items) {
+                # The walk ends within 1.5 m of the target; a row that close proves the list kept
+                # the resident after the crossing even when display-name resolution changes.
+                if ($item.Current.Name -match '(\d+)\s+meters?\s+away') {
+                    if ([int]$Matches[1] -le 5) { $closeResidentVisible = $true; break }
+                }
+            }
+            if ($closeResidentVisible) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($visibleCount -eq 0) { throw "The nearby people list was empty after crossing the region." }
+        if (-not $closeResidentVisible) { throw "The nearby people list did not show anyone close after crossing the region." }
+        Write-Output ('GUI_CROSS_REGION_NEARBY_OK count=' + $visibleCount + ' target=' + $peerName)
+        Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-cross-region-nearby.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }
@@ -3893,7 +4025,22 @@ try {
         if (-not $watching) { throw "The peer watcher did not become ready." }
 
         $root = Get-UiaRoot $viewer
-        $composer = Find-UiaEditByName $root 'Message to nearby chat'
+        $conversations = Find-UiaByTypeAndName $root ([System.Windows.Automation.ControlType]::List) 'Conversations'
+        if ($null -ne $conversations) {
+            $conversationItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::ListItem)
+            foreach ($conversationItem in $conversations.FindAll([System.Windows.Automation.TreeScope]::Children, $conversationItemCondition)) {
+                if ($conversationItem.Current.Name.StartsWith('Nearby', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
+                    $conversationItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                    Start-Sleep -Milliseconds 700
+                    break
+                }
+            }
+        }
+        $root = Get-UiaRoot $viewer
+        $composer = Find-UiaByAutomationId $root 'MessageComposer'
         if ($null -eq $composer) { throw "The message composer edit control was not found." }
         [GuiSmokeNative]::SetForegroundWindow($viewer.MainWindowHandle) | Out-Null
         try { $composer.SetFocus() } catch { }

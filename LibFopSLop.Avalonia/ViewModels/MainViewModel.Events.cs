@@ -47,7 +47,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleCoarseLocations(coarse);
                     break;
                 case SceneClearedEvent:
-                    ClearAvatarRadar();
+                    // A region crossing can deliver this after the new region's avatar updates. The
+                    // radar prunes avatars whose region is no longer current or connected, so leave
+                    // the list intact here instead of blanking it during the handoff.
                     break;
 
                 case NearbyChatEvent chat:

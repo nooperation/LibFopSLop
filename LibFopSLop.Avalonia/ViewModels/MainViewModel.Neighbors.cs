@@ -8,6 +8,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private readonly Dictionary<ulong, string> _neighborRegionNames = [];
         private readonly Dictionary<ulong, IReadOnlyDictionary<Guid, CoarseAvatarLocation>> _coarseRegions = [];
+        private readonly Dictionary<ulong, DateTimeOffset> _coarseRegionUpdatedAt = [];
 
         /// <summary>The current and connected neighbouring regions as 256-metre grid cells.</summary>
         public IReadOnlySet<(int X, int Y)> ConnectedRegionGrids
@@ -120,8 +121,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleNeighborClosed(NeighborRegionClosedEvent closed)
         {
             _neighborRegionNames.Remove(closed.RegionHandle);
-            _coarseRegions.Remove(closed.RegionHandle);
-            RemoveAvatarsFromRegion(closed.RegionHandle);
+
+            // Keep the last coarse snapshot for this tick. When the avatar crosses into this region,
+            // the same handle is now the current region and its residents stay visible until the
+            // root circuit's full avatar updates arrive. The radar prunes anything that is no longer
+            // current or connected.
             _remoteMapDotsFetchedAt = default;
             RefreshNeighborViews();
             RequestRemoteMapDotsForLocalMap();
@@ -161,6 +165,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .Where(avatar => avatar.AgentId != Guid.Empty)
                 .GroupBy(avatar => avatar.AgentId)
                 .ToDictionary(group => group.Key, group => group.First());
+            _coarseRegionUpdatedAt[locations.RegionHandle] = DateTimeOffset.UtcNow;
         }
 
         private void RefreshNeighborViews()
@@ -169,27 +174,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshRadar();
         }
 
-        private void RemoveAvatarsFromRegion(ulong regionHandle)
-        {
-            foreach (var pair in _avatarPositions
-                .Where(candidate => candidate.Value.RegionHandle == regionHandle)
-                .ToArray())
-            {
-                _avatarPositions.Remove(pair.Key);
-                if (_avatarMap.Remove(pair.Key, out var avatar))
-                {
-                    NearbyAvatars.Remove(avatar);
-                    FilteredNearbyAvatars.Remove(avatar);
-                }
-            }
-
-            NotifyRosterSummaries();
-        }
-
         private void ClearNeighborRegionTracking()
         {
             _neighborRegionNames.Clear();
             _coarseRegions.Clear();
+            _coarseRegionUpdatedAt.Clear();
             OnPropertyChanged(nameof(NearbyRegionsSummary));
             OnPropertyChanged(nameof(ConnectedRegionGrids));
         }

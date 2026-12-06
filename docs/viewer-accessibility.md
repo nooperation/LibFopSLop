@@ -422,11 +422,12 @@ follow, using any movement control, jumping, flying, sitting, or teleporting can
 pursuit. Follow also stops with a "lost track" message when the person leaves the tracked nearby
 regions.
 
-The movement pad below the nearby list is intentionally compact: one two-row arrow/turn pad with
-hold-to-move Up and Down in its right column, then a single row with Jump, Fly, Run, and a combined
-Sit/Stand button. Fly and Run are toggles; the combined button changes label and accessible name
-with seated state. Movement mode and hold status are announced as events rather than shown as
-persistent text. While flying, forward and backward use level flight axes; use Up/Down for altitude.
+The movement pad below the nearby list is intentionally compact: a small persistent movement
+status line, then one two-row arrow/turn pad with hold-to-move Up and Down in its right column, then
+a single row with Jump, Fly, Run, and a combined Sit/Stand button. Fly and Run are toggles; the
+combined button changes label and accessible name with seated state. The status line reports walking,
+following, arrival, and blocked paths, and is also announced as an event. While flying, forward and
+backward use level flight axes; use Up/Down for altitude.
 
 Nearby objects open in a dedicated **Nearby objects** window (View → Nearby objects). It lists one
 compact row per root object with its name, distance, owner link, and a Touch button when touchable.
