@@ -21,6 +21,12 @@ namespace LibFopSLop.Avalonia.Models
                 CultureInfo.InvariantCulture,
                 $"{RegionName}, region {GridX}, {GridY}, position {LocalX:0}, {LocalY:0}, {LocalZ:0}");
 
-        public string MapMarkerLabel => $"Landmark: {Name}";
+        /// <summary>Optional dot label; resident map focus uses a friend label instead of "Landmark".</summary>
+        public string? MarkerLabel { get; init; }
+
+        /// <summary>Draws the target with the friend colour instead of the landmark colour.</summary>
+        public bool IsFriend { get; init; }
+
+        public string MapMarkerLabel => MarkerLabel ?? $"Landmark: {Name}";
     }
 }

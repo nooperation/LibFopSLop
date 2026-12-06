@@ -449,7 +449,8 @@
                     Margin="0,0,0,8"
                     AutomationProperties.Name="Local map">
               <Grid Height="220">
-                <controls:MapTileView Height="220"
+                <controls:MapTileView x:Name="LocalMapView"
+                                      Height="220"
                                       HorizontalAlignment="Stretch"
                                       TileService="{Binding MapTiles}"
                                       CenterRegionX="{Binding LocalMapRegionX, Mode=TwoWay}"

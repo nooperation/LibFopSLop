@@ -27,6 +27,7 @@ param(
     [switch]$OnlyMap,
     [switch]$OnlyNeighbors,
     [switch]$OnlyWalkTo,
+    [switch]$OnlyRequestDialogs,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
     [switch]$OnlyGroupModeration,
@@ -684,6 +685,85 @@ try {
         Write-Output ("GUI_WALK_TO_OK " + $terminal)
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-walk-to.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyRequestDialogs) {
+        Start-Sleep -Seconds 2
+        # Read the signed-in resident's public UUID from the self profile.
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'My profile'
+        $profileWindow = Wait-WindowTitle $viewer 'Profile' 20
+        if ($profileWindow -eq [IntPtr]::Zero) { throw "The self profile did not open for the request-dialog check." }
+        $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
+        $uuidBox = Wait-UiaByName $profileRoot 'Resident UUID' 15
+        if ($null -eq $uuidBox) { throw "The self profile UUID box was not found." }
+        $selfId = $uuidBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $parsedId = [Guid]::Empty
+        if (-not [Guid]::TryParse($selfId, [ref]$parsedId)) { throw "The self profile UUID was not a valid resident id." }
+        Close-NativeWindow $profileWindow
+
+        Remove-Item $watchLog, $watchErr -ErrorAction SilentlyContinue
+        $requestArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-teleport-request', '--target', $selfId, '--location', $profile.Location)
+        $watcher = Start-Process -FilePath 'dotnet' -ArgumentList $requestArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+        $requestSent = $false
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+            if ($watcher.HasExited) {
+                $requestError = if (Test-Path $watchErr) { Get-Content $watchErr -Raw } else { '' }
+                throw ("The teleport-request peer exited before sending. " + $requestError)
+            }
+            if (Test-Path $watchLog) {
+                $requestText = Get-Content $watchLog -Raw
+                if ($requestText -like '*"code":"Sent"*') { $requestSent = $true; break }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $requestSent) { throw "The teleport-request peer did not send its request." }
+        $teleportDialog = Wait-WindowTitle $viewer 'Teleport request' 25
+        if ($teleportDialog -eq [IntPtr]::Zero) { throw "The incoming teleport request did not show a dialog." }
+        $teleportDialogRoot = [System.Windows.Automation.AutomationElement]::FromHandle($teleportDialog)
+        if ($null -eq (Wait-UiaByName $teleportDialogRoot 'Block' 10)) {
+            throw "The teleport request dialog did not offer Block."
+        }
+        $teleportDecline = Wait-UiaByName $teleportDialogRoot 'Decline' 10
+        if ($null -eq $teleportDecline) { throw "The teleport request dialog did not offer Decline." }
+        $teleportDecline.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Seconds 1
+        if (-not $watcher.HasExited) { try { $watcher.Kill() } catch { } }
+        Write-Output 'GUI_TELEPORT_REQUEST_DIALOG_OK'
+
+        Remove-Item $watchLog, $watchErr -ErrorAction SilentlyContinue
+        $friendArgs = @('run', '--project', $liveProject, '--no-build', '--', '--feature', 'gui-peer-friend-offer', '--target', $selfId, '--location', $profile.Location)
+        $watcher = Start-Process -FilePath 'dotnet' -ArgumentList $friendArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+        $friendSent = $false
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+            if ($watcher.HasExited) {
+                $friendError = if (Test-Path $watchErr) { Get-Content $watchErr -Raw } else { '' }
+                throw ("The friend-offer peer exited before sending. " + $friendError)
+            }
+            if (Test-Path $watchLog) {
+                $friendText = Get-Content $watchLog -Raw
+                if ($friendText -like '*"code":"Sent"*') { $friendSent = $true; break }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $friendSent) { throw "The friend-offer peer did not send its offer." }
+        $friendDialog = Wait-WindowTitle $viewer 'Friendship offer' 25
+        if ($friendDialog -eq [IntPtr]::Zero) { throw "The incoming friendship offer did not show a dialog." }
+        $friendDialogRoot = [System.Windows.Automation.AutomationElement]::FromHandle($friendDialog)
+        if ($null -eq (Wait-UiaByName $friendDialogRoot 'Block' 10)) {
+            throw "The friendship offer dialog did not offer Block."
+        }
+        $friendDecline = Wait-UiaByName $friendDialogRoot 'Decline' 10
+        if ($null -eq $friendDecline) { throw "The friendship offer dialog did not offer Decline." }
+        $friendDecline.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Seconds 1
+        Write-Output 'GUI_FRIEND_OFFER_DIALOG_OK'
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
     }
@@ -1736,6 +1816,25 @@ try {
             $mapZoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
             Start-Sleep -Milliseconds 400
         }
+
+        # At the most detailed tile level the map keeps magnifying the drawing so it can match
+        # the mini map's maximum detail. Confirm the extra three zoom steps are reachable.
+        $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline) {
+            if ($mapZoomIn.Current.IsEnabled) {
+                $mapZoomIn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Milliseconds 350
+            }
+            else {
+                break
+            }
+        }
+        $detailZoomText = Read-UiaTextById $mapRoot 'MapZoomText' 6
+        if ($detailZoomText -notlike '*detail 8*') {
+            throw "The world map did not reach its maximum detail zoom: $detailZoomText"
+        }
+        Write-Output ("GUI_MAP_DETAIL_ZOOM_OK " + $detailZoomText)
+
         Start-Sleep -Seconds 2
         Save-Screenshot $map 'fopslop-live-map-ahern.png' | ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Write-Output 'GUI_MAP_AHERN_OK'
@@ -2322,17 +2421,34 @@ try {
         }
         if ($null -eq $firstResult) { throw "The people search returned no results." }
         $firstResult.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        Start-Sleep -Milliseconds 500
-        $profileAction = Wait-UiaByName $searchRoot 'Profile' 10
-        if ($null -eq $profileAction) { throw "The Profile action was not available for the person result." }
-        $profileAction.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        [GuiSmokeNative]::SetForegroundWindow($searchWindow) | Out-Null
+        $firstResult.SetFocus()
+        Start-Sleep -Milliseconds 400
+        [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $profileMenuItem = $null
+        $deadline = (Get-Date).AddSeconds(8)
+        while ((Get-Date) -lt $deadline -and $null -eq $profileMenuItem) {
+            $profileMenuItem = $desktop.FindFirst(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'View profile')))
+            if ($null -eq $profileMenuItem) { Start-Sleep -Milliseconds 300 }
+        }
+        if ($null -eq $profileMenuItem) { throw "The person result context menu did not offer View profile." }
+        $profileMenuItem.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         $profileWindow = Wait-WindowTitle $viewer 'Profile' 20
         if ($profileWindow -eq [IntPtr]::Zero) { throw "The resident profile window did not open." }
         $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
-        $groupsTab = Wait-UiaByName $profileRoot 'Groups tab' 10
-        if ($null -eq $groupsTab) { throw "The profile Groups tab was not found." }
-        $groupsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        $profileGroups = Wait-UiaByName $profileRoot 'Profile groups' 10
+        foreach ($actionName in @('Offer teleport', 'Pay', 'Instant message', 'Block')) {
+            if ($null -eq (Wait-UiaByName $profileRoot $actionName 10)) {
+                throw "The resident profile action '$actionName' was not found."
+            }
+        }
+        if ($null -eq (Find-UiaByName $profileRoot 'Add friend') -and $null -eq (Find-UiaByName $profileRoot 'Remove friend')) {
+            throw "The resident profile friend action was not found."
+        }
+        $profileGroups = Wait-UiaByName $profileRoot 'Profile groups' 15
         if ($null -eq $profileGroups) { throw "The profile groups list was not found." }
         Start-Sleep -Milliseconds 800
         $profileGroupItems = $profileGroups.FindAll([System.Windows.Automation.TreeScope]::Children, $listItemCondition)
@@ -3453,7 +3569,21 @@ try {
     $profileRoot = [System.Windows.Automation.AutomationElement]::FromHandle($profileWindow)
     if ($null -eq (Wait-UiaByName $profileRoot 'About tab' 15)) { throw "The profile About tab was not found." }
     if ($null -eq (Wait-UiaByName $profileRoot 'Profile description' 15)) { throw "The profile editor field was not found." }
+    if ($null -eq (Wait-UiaByName $profileRoot 'Resident UUID' 10)) { throw "The profile UUID box was not found." }
+    if ($null -eq (Wait-UiaByName $profileRoot 'Member since' 10)) { throw "The profile member-since box was not found." }
+    if ($null -eq (Wait-UiaByName $profileRoot 'Account' 10)) { throw "The profile account box was not found." }
+    if ($null -eq (Wait-UiaByName $profileRoot 'Partner' 10)) { throw "The profile partner box was not found." }
+    $findOnMap = Wait-UiaByName $profileRoot 'Find on map' 10
+    if ($null -eq $findOnMap -or $findOnMap.Current.IsEnabled -eq $false) { throw "The self profile Find on map action was not available." }
+    if ($null -ne (Find-UiaByName $profileRoot 'Groups tab')) { throw "The removed profile Groups tab is still present." }
+    if ($null -eq (Wait-UiaByName $profileRoot 'Profile groups' 15)) { throw "The profile groups list was not moved into the About tab." }
+    $findOnMap.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $profileMap = Wait-WindowTitle $viewer 'Map' 15
+    if ($profileMap -eq [IntPtr]::Zero) { throw "Find on map did not open the world map." }
+    Write-Output 'GUI_PROFILE_MAP_OK'
+    Close-NativeWindow $profileMap
     Write-Output 'GUI_PROFILE_OK'
+    Write-Output 'GUI_PROFILE_DETAILS_OK'
     Close-NativeWindow $profileWindow
 
     Start-Sleep -Milliseconds 800

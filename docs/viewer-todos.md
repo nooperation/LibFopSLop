@@ -10,6 +10,24 @@ No open UI work items.
 
 ## Recently completed UI verification (2026-12-05)
 
+- Incoming friendships, teleport offers, and teleport requests now share a three-way dialog with
+  Accept, Decline, and Block. A teleport request offers the sender a lure back when accepted; Block
+  declines first where a transaction exists and then server-mutes the resident. Outgoing friend,
+  teleport-offer, and teleport-request actions prompt for an optional reason before sending. The
+  focused `-OnlyRequestDialogs` check verified both an incoming teleport request and an incoming
+  friendship offer show Block and Decline (`GUI_TELEPORT_REQUEST_DIALOG_OK`,
+  `GUI_FRIEND_OFFER_DIALOG_OK`).
+- Directory search people rows use profile pictures or initials and the standard resident context
+  menu instead of per-row Instant message and Profile buttons. Other search categories keep their
+  actions. The focused `-OnlyProfileLeave` check opens a person profile through that menu.
+- The profile window was rebuilt: selectable name and read-only UUID box, red/green online state,
+  action buttons for Find on map, Offer teleport, Add/Remove friend, Pay, Instant message, and Block,
+  member-since/account/partner cards, and the Groups list moved into About. Find on map works for
+  yourself and friends who share their map location. Accepting a friendship offer refreshes an open
+  Friends list. The full smoke verifies the profile cards, UUID, groups in About, and Find on map.
+- The mini map mouse wheel steps its detail zoom. The world map zooms three more steps beyond its
+  most detailed tile level (2×, 4×, 8×); the focused `-OnlyMap` check reports
+  `GUI_MAP_DETAIL_ZOOM_OK Zoom 1 of 8, detail 8×`.
 - The Nearby mini map zooms beyond native tile resolution with 1×, 2×, 4×, and 8× controls, keeping
   dots and labels legible while the tile background scales. The focused full smoke checks the zoom
   status change and restore (`GUI_LOCAL_MAP_ZOOM_OK`).
@@ -18,13 +36,19 @@ No open UI work items.
   1.5 m arrival radius. The viewer stands a seated avatar, refuses while flying, and cancels when no
   progress is made for three seconds. It does not pathfind around world geometry. The live `walk-to`
   probe walked 4.8 m to its target; the focused `-OnlyWalkTo` check selected Walk to on a nearby row
-  and reported `GUI_WALK_TO_OK reached`, and the full smoke verifies the menu entry.
+  and reported `GUI_WALK_TO_OK reached`, and the full smoke verifies the menu entry. The
+  `cross-region-walk` probe now confirms both ordinary held movement and Walk to cross the
+  Ahern/Dore border; Walk to finished 1.3–1.4 m from the peer in two consecutive runs.
 - Region presence announcements now seed silently after login or a region crossing. Initial residents
   extend a short quiet period, and only later arrivals/departures produce "Add player:" / "Remove
   player:" lines. The focused `-OnlyPresence` check still sees a genuine peer login/logout.
-- Final 2026-12-05 verification: 147 viewer tests and 1,109 core tests passed; the full GUI smoke
-  passed including `GUI_LOCAL_MAP_ZOOM_OK` and the Walk to menu check; `-OnlyWalkTo` reported
-  `GUI_WALK_TO_OK reached`; `-OnlyPresence` passed; and the live `walk-to` probe moved 4.8 m.
+- Final 2026-12-05 verification: 147 viewer tests and 1,111 core tests passed; the full GUI smoke
+  passed including `GUI_LOCAL_MAP_ZOOM_OK`, the Walk to menu check, `GUI_PROFILE_MAP_OK`,
+  `GUI_PROFILE_DETAILS_OK`, and `GUI_MAP_DETAIL_ZOOM_OK`; `-OnlyWalkTo` reported
+  `GUI_WALK_TO_OK reached`; `-OnlyRequestDialogs` passed both incoming dialog checks;
+  `-OnlyPresence` passed; and the live `walk-to` probe moved 4.8 m. The live `cross-region-walk`
+  probe passed twice with both normal movement and Walk to crossing Ahern→Dore, and
+  `neighbor-observation` still passed.
 
 ## Recently completed UI verification (2026-12-04)
 

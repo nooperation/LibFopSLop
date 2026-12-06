@@ -69,6 +69,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _suppressRegionReload;
         private bool _agentDotLimitHit;
         private bool _showEstimatedResidentDots = true;
+        private int _detailZoomIndex;
+        private static readonly double[] s_detailZoomLevels = [1, 2, 4, 8];
         private CancellationTokenSource? _agentLocationCancellation;
         private double _targetMarkerX = double.NaN;
         private double _targetMarkerY = double.NaN;
@@ -81,8 +83,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             FindCommand = new AsyncRelayCommand(FindRegionAsync, () => !IsBusy && SearchText.Trim().Length > 0, ReportError);
             TeleportCommand = new AsyncRelayCommand(TeleportAsync, () => IsBusy == false, ReportError);
             // A lower tile level shows fewer regions at a larger scale, so zooming in decreases it.
-            ZoomInCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel - 1), () => ZoomLevel > MapTileMath.MinimumZoom);
-            ZoomOutCommand = new RelayCommand(() => ZoomLevel = MapTileMath.ClampZoom(ZoomLevel + 1), () => ZoomLevel < MapTileMath.MaximumZoom);
+            // At the most detailed tile level, further zoom steps magnify the drawing itself.
+            ZoomInCommand = new RelayCommand(ZoomIn, () => ZoomLevel > MapTileMath.MinimumZoom || _detailZoomIndex < s_detailZoomLevels.Length - 1);
+            ZoomOutCommand = new RelayCommand(ZoomOut, () => _detailZoomIndex > 0 || ZoomLevel < MapTileMath.MaximumZoom);
             CenterOnMeCommand = new RelayCommand(CenterOnSelf, () => _owner.SelfMapRegionX > 0 || _owner.SelfMapRegionY > 0);
             PanLeftCommand = new RelayCommand(() => CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX - PanStep));
             PanRightCommand = new RelayCommand(() => CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX + PanStep));
@@ -161,6 +164,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var next = MapTileMath.ClampZoom(value);
                 if (SetProperty(ref _zoomLevel, next))
                 {
+                    if (_detailZoomIndex != 0)
+                    {
+                        _detailZoomIndex = 0;
+                        OnPropertyChanged(nameof(MapMagnification));
+                    }
+
                     OnPropertyChanged(nameof(ZoomText));
                     OnPropertyChanged(nameof(MapSummary));
                     OnPropertyChanged(nameof(MapDetailsText));
@@ -180,7 +189,50 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public string ZoomText => $"Zoom {ZoomLevel} of {MapTileMath.MaximumZoom}";
+        public double MapMagnification => s_detailZoomLevels[_detailZoomIndex];
+
+        public string ZoomText => _detailZoomIndex == 0
+            ? $"Zoom {ZoomLevel} of {MapTileMath.MaximumZoom}"
+            : $"Zoom {ZoomLevel} of {MapTileMath.MaximumZoom}, detail {MapMagnification:0}×";
+
+        private void ZoomIn()
+        {
+            if (ZoomLevel > MapTileMath.MinimumZoom)
+            {
+                ZoomLevel = MapTileMath.ClampZoom(ZoomLevel - 1);
+                return;
+            }
+
+            SetDetailZoom(_detailZoomIndex + 1);
+        }
+
+        private void ZoomOut()
+        {
+            if (_detailZoomIndex > 0)
+            {
+                SetDetailZoom(_detailZoomIndex - 1);
+                return;
+            }
+
+            ZoomLevel = MapTileMath.ClampZoom(ZoomLevel + 1);
+        }
+
+        private void SetDetailZoom(int index)
+        {
+            var next = Math.Clamp(index, 0, s_detailZoomLevels.Length - 1);
+            if (next == _detailZoomIndex)
+            {
+                return;
+            }
+
+            _detailZoomIndex = next;
+            OnPropertyChanged(nameof(MapMagnification));
+            OnPropertyChanged(nameof(ZoomText));
+            OnPropertyChanged(nameof(MapSummary));
+            OnPropertyChanged(nameof(MapDetailsText));
+            ZoomInCommand.RaiseCanExecuteChanged();
+            ZoomOutCommand.RaiseCanExecuteChanged();
+        }
 
         public string MapSummary
         {
@@ -466,7 +518,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_landmarkTarget is { } target)
             {
-                MapDots = [new MapDot(target.MapRegionX, target.MapRegionY, target.MapMarkerLabel, IsLandmark: true)];
+                MapDots =
+                [
+                    new MapDot(
+                        target.MapRegionX,
+                        target.MapRegionY,
+                        target.MapMarkerLabel,
+                        IsFriend: target.IsFriend,
+                        IsLandmark: target.IsFriend == false),
+                ];
             }
             else
             {
@@ -538,7 +598,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             TargetX = target.LocalX.ToString("0", CultureInfo.InvariantCulture);
             TargetY = target.LocalY.ToString("0", CultureInfo.InvariantCulture);
             TargetZ = target.LocalZ.ToString("0", CultureInfo.InvariantCulture);
-            MapDots = [new MapDot(target.MapRegionX, target.MapRegionY, target.MapMarkerLabel, IsLandmark: true)];
+            MapDots =
+            [
+                new MapDot(
+                    target.MapRegionX,
+                    target.MapRegionY,
+                    target.MapMarkerLabel,
+                    IsFriend: target.IsFriend,
+                    IsLandmark: target.IsFriend == false),
+            ];
             TargetMarkerX = double.NaN;
             TargetMarkerY = double.NaN;
             if (ZoomLevel <= DetailZoomLevel

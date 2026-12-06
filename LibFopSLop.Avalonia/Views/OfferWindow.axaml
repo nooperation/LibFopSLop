@@ -15,6 +15,9 @@
     </StackPanel>
 
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">
+      <Button x:Name="BlockButton" Content="Block" IsVisible="False" Click="OnBlockClick" MinWidth="100"
+              AutomationProperties.Name="Block"
+              AutomationProperties.HelpText="Blocks this resident so their chat and offers stop." />
       <Button x:Name="DeclineButton" Content="Decline" IsCancel="True" Click="OnDeclineClick" MinWidth="100"
               AutomationProperties.Name="Decline" />
       <Button x:Name="AcceptButton" Content="Accept" Click="OnAcceptClick" MinWidth="100"

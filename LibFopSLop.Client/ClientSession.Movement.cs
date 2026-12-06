@@ -174,6 +174,12 @@ namespace LibFopSLop.Client
                         BeginApproach(request);
                         SendAgentUpdate(login, movement, false);
                         return;
+                    case MotionCommand.TurnTo:
+                        _yaw = MathF.Atan2(request.Target.Y, request.Target.X);
+                        _headingUpdated = now;
+                        SendAgentUpdate(login, movement, false);
+                        request.Completion.TrySetResult();
+                        return;
                     case MotionCommand.Move:
                         _heldControls = request.Controls;
                         _controlsExpire = request.Duration is { } duration ? now + duration : null;

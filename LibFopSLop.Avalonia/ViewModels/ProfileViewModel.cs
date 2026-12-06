@@ -1,6 +1,9 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Numerics;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
@@ -58,8 +61,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _about = string.Empty;
         private string _firstLifeAbout = string.Empty;
         private string _notes = string.Empty;
-        private string _memberSince = string.Empty;
+        private static readonly IBrush OnlineBrushValue = new ImmutableSolidColorBrush(Color.Parse("#45E07E"));
+        private static readonly IBrush OfflineBrushValue = new ImmutableSolidColorBrush(Color.Parse("#E55353"));
+        private static readonly IBrush UnknownBrushValue = new ImmutableSolidColorBrush(Color.Parse("#9AA7B4"));
+        private string _memberSince = "Unknown";
+        private DateTimeOffset? _memberSinceDate;
         private string _online = string.Empty;
+        private string _customerType = string.Empty;
+        private Guid _partnerId;
+        private string _partnerName = string.Empty;
+        private bool _isFriend;
         private string _status = "Loading profile…";
         private string _errorMessage = string.Empty;
         private bool _isLoading;
@@ -139,11 +150,124 @@ namespace LibFopSLop.Avalonia.ViewModels
             EditPickCommand = new AsyncRelayCommand(EditSelectedPickAsync, () => IsSelf && _selectedPickData is not null, ReportError);
             DeletePickCommand = new AsyncRelayCommand(DeletePickAsync, () => IsSelf && _selectedPickData is not null, ReportError);
 
+            FindOnMapCommand = new RelayCommand(
+                () => _ = _owner.FindResidentOnMapAsync(AgentId, DisplayName),
+                () => CanFindOnMap);
+            PayCommand = new RelayCommand(() => _owner.RequestPayAsync(AgentId, DisplayName), () => IsOtherResident);
+            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, DisplayName), () => IsOtherResident);
+            BlockCommand = new RelayCommand(
+                () => _ = _owner.BlockResidentAsync(AgentId, DisplayName),
+                () => IsOtherResident);
+
             _owner.NameFormatChanged += OnNameFormatChanged;
+            _owner.Friends.CollectionChanged += OnFriendsCollectionChanged;
         }
 
         public Guid AgentId { get; }
         public bool IsSelf { get; }
+        public bool IsOtherResident => IsSelf == false;
+        public string AgentIdText => AgentId.ToString("D");
+
+        public bool IsFriend
+        {
+            get => _isFriend;
+            private set
+            {
+                if (SetProperty(ref _isFriend, value))
+                {
+                    OnPropertyChanged(nameof(FriendActionLabel));
+                    OnPropertyChanged(nameof(CanFindOnMap));
+                    FindOnMapCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public string FriendActionLabel => IsFriend ? "Remove friend" : "Add friend";
+
+        public bool CanFindOnMap => IsSelf || (_owner.IsFriend(AgentId) && _owner.FriendSharesMap(AgentId));
+
+        public string FindOnMapHelp => IsSelf
+            ? "Centres the map on your current position."
+            : "Available when this friend shares their map location with you.";
+
+        public string AccountType => string.IsNullOrWhiteSpace(_customerType) ? "Unknown" : _customerType;
+
+        public Guid PartnerId => _partnerId;
+        public string PartnerName => _partnerName;
+        public bool HasPartner => _partnerId != Guid.Empty;
+        public bool HasNoPartner => HasPartner == false;
+        public string PartnerText => HasPartner
+            ? (string.IsNullOrWhiteSpace(_partnerName) ? "Resolving name…" : _partnerName)
+            : "None";
+
+        public string OnlineText => Online.Length == 0 ? "Status unknown" : Online;
+
+        public IBrush OnlineBrush => Online switch
+        {
+            "Online" => OnlineBrushValue,
+            "Offline" => OfflineBrushValue,
+            _ => UnknownBrushValue,
+        };
+
+        public RelayCommand FindOnMapCommand { get; }
+        public RelayCommand PayCommand { get; }
+        public RelayCommand InstantMessageCommand { get; }
+        public RelayCommand BlockCommand { get; }
+
+        public Task OfferTeleportAsync(string? reason = null)
+        {
+            return _owner.OfferTeleportToAsync(AgentId, DisplayName, reason);
+        }
+
+        public Task OfferFriendAsync(string? reason = null)
+        {
+            return _owner.OfferFriendshipAsync(AgentId, DisplayName, reason);
+        }
+
+        public async Task RemoveFriendAsync()
+        {
+            await _owner.RemoveFriendAsync(AgentId, DisplayName).ConfigureAwait(true);
+            IsFriend = _owner.IsFriend(AgentId);
+        }
+
+        public void Pay()
+        {
+            _owner.RequestPayAsync(AgentId, DisplayName);
+        }
+
+        public void SendInstantMessage()
+        {
+            _owner.OpenDirectMessage(AgentId, DisplayName);
+        }
+
+        public Task BlockAsync()
+        {
+            return _owner.BlockResidentAsync(AgentId, DisplayName);
+        }
+
+        private void UpdateFriendState()
+        {
+            IsFriend = _owner.IsFriend(AgentId);
+            OnPropertyChanged(nameof(CanFindOnMap));
+            FindOnMapCommand.RaiseCanExecuteChanged();
+        }
+
+        private void SetAccountType(string? value)
+        {
+            _customerType = value ?? string.Empty;
+            OnPropertyChanged(nameof(AccountType));
+        }
+
+        private void SetPartner(Guid partnerId, string name)
+        {
+            _partnerId = partnerId;
+            _partnerName = name;
+            OnPropertyChanged(nameof(PartnerId));
+            OnPropertyChanged(nameof(PartnerName));
+            OnPropertyChanged(nameof(HasPartner));
+            OnPropertyChanged(nameof(HasNoPartner));
+            OnPropertyChanged(nameof(PartnerText));
+        }
 
         public string DisplayName => _owner.FormatResidentName(_legacyName, _username, _profileDisplayName);
         public string IdentityDetail => string.IsNullOrWhiteSpace(_username) ? string.Empty : _username;
@@ -177,7 +301,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Online
         {
             get => _online;
-            private set => SetProperty(ref _online, value);
+            private set
+            {
+                if (SetProperty(ref _online, value))
+                {
+                    OnPropertyChanged(nameof(OnlineText));
+                    OnPropertyChanged(nameof(OnlineBrush));
+                }
+            }
         }
 
         public string Status
@@ -505,13 +636,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                     About = document.SlAboutText ?? string.Empty;
                     FirstLifeAbout = document.FlAboutText ?? string.Empty;
                     Notes = document.Notes ?? string.Empty;
-                    MemberSince = FormatMemberSince(document.MemberSince);
+                    ApplyMemberSince(ParseMemberSince(document.MemberSince));
+                    SetAccountType(document.CustomerType);
                     Online = document.Online ? "Online" : "Offline";
                     HideAge = document.HideAge ?? false;
                     AllowPublish = document.AllowPublish;
                     CanEditHideAge = document.HideAge is not null;
                     CanEditAllowPublish = true;
                     CanEditAbout = IsSelf;
+                    SetPartner(document.PartnerId, string.Empty);
                 }
                 catch (Exception)
                 {
@@ -519,18 +652,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                     About = legacy.About ?? string.Empty;
                     FirstLifeAbout = legacy.FirstLifeAbout ?? string.Empty;
                     Notes = legacy.Notes;
-                    MemberSince = legacy.MemberSince is { } since
-                        ? $"Member since {since.LocalDateTime:d}"
-                        : "Member since unknown";
+                    ApplyMemberSince(legacy.MemberSince);
+                    SetAccountType(legacy.CustomerType);
                     Online = legacy.Online is { } online ? (online ? "Online" : "Offline") : string.Empty;
                     HideAge = legacy.HideAge ?? false;
                     AllowPublish = legacy.AllowPublish ?? false;
                     CanEditHideAge = legacy.HideAge is not null;
                     CanEditAllowPublish = legacy.AllowPublish is not null;
                     CanEditAbout = IsSelf;
+                    SetPartner(legacy.PartnerId ?? Guid.Empty, string.Empty);
+                }
+
+                if (HideAge == true && IsSelf == false)
+                {
+                    MemberSince = "Hidden";
                 }
 
                 await ResolveProfileNameAsync(client, token).ConfigureAwait(true);
+                await ResolvePartnerNameAsync(client, token).ConfigureAwait(true);
+                UpdateFriendState();
                 PopulateGroups(document, legacy);
                 PopulatePicks(document);
                 _avatarImageId = document?.SlImageId ?? legacy?.ImageId ?? Guid.Empty;
@@ -1242,9 +1382,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private void OnFriendsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            UpdateFriendState();
+        }
+
         public void Detach()
         {
             _owner.NameFormatChanged -= OnNameFormatChanged;
+            _owner.Friends.CollectionChanged -= OnFriendsCollectionChanged;
             _groupLoadCancellation?.Cancel();
             _groupLoadCancellation?.Dispose();
             _pickLoadCancellation?.Cancel();
@@ -1261,16 +1407,66 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(PickSnapshotAlt));
         }
 
-        private static string FormatMemberSince(string? value)
+        private static DateTimeOffset? ParseMemberSince(string? value)
         {
-            if (string.IsNullOrWhiteSpace(value))
+            return string.IsNullOrWhiteSpace(value) == false && DateTimeOffset.TryParse(value, out var parsed) == true
+                ? parsed
+                : null;
+        }
+
+        private void ApplyMemberSince(DateTimeOffset? since)
+        {
+            _memberSinceDate = since;
+            if (since is null)
             {
-                return "Member since unknown";
+                MemberSince = "Unknown";
+                return;
             }
 
-            return DateTimeOffset.TryParse(value, out var parsed) == true
-                ? $"Member since {parsed.LocalDateTime:d}"
-                : $"Member since {value}";
+            var start = since.Value.LocalDateTime.Date;
+            var now = DateTime.Now.Date;
+            var years = now.Year - start.Year;
+            var months = now.Month - start.Month;
+            var days = now.Day - start.Day;
+            if (days < 0)
+            {
+                months--;
+                var previousMonth = new DateTime(now.Year, now.Month, 1).AddMonths(-1);
+                days += DateTime.DaysInMonth(previousMonth.Year, previousMonth.Month);
+            }
+
+            if (months < 0)
+            {
+                years--;
+                months += 12;
+            }
+
+            var totalDays = Math.Max(0, (int)(now - start).TotalDays);
+            var age = years > 0
+                ? $"{years} year{(years == 1 ? string.Empty : "s")} {months} month{(months == 1 ? string.Empty : "s")}"
+                : $"{months} month{(months == 1 ? string.Empty : "s")} {days} day{(days == 1 ? string.Empty : "s")}";
+            MemberSince = $"{start:d}\n({age}; {totalDays:N0} days)";
+        }
+
+        private async Task ResolvePartnerNameAsync(SecondLifeClient client, CancellationToken token)
+        {
+            if (_partnerId == Guid.Empty)
+            {
+                return;
+            }
+
+            try
+            {
+                var name = await client.Names.GetAsync(_partnerId, token).ConfigureAwait(true);
+                var legacy = string.IsNullOrWhiteSpace(name.Username)
+                    ? name.DisplayName
+                    : ViewerNameFormatter.LegacyFromUsername(name.Username);
+                SetPartner(_partnerId, string.IsNullOrWhiteSpace(legacy) ? "Resolving name…" : legacy);
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                SetPartner(_partnerId, "Resolving name…");
+            }
         }
 
         private void ReportError(Exception exception)

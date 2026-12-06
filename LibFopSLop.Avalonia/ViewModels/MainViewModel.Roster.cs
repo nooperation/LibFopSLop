@@ -1027,7 +1027,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task OfferTeleportToAsync(Guid agentId, string name)
+        public async Task OfferTeleportToAsync(Guid agentId, string name, string? reason = null)
         {
             var client = _session.Client;
             if (client is null)
@@ -1037,13 +1037,122 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Teleport.OfferAsync(agentId, "Would you like to teleport to me?", _sessionLifetime.Token).ConfigureAwait(true);
+                var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to teleport to me?" : reason.Trim();
+                await client.Teleport.OfferAsync(agentId, text, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Teleport offer sent to {name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Teleport offer sent to {name}.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
                 ReportError(exception);
+            }
+        }
+
+        /// <summary>True when the resident is on the viewer's friends list.</summary>
+        public bool IsFriend(Guid agentId)
+        {
+            return _friendMap.ContainsKey(agentId);
+        }
+
+        /// <summary>True when the friend's rights include sharing their map location with this account.</summary>
+        public bool FriendSharesMap(Guid agentId)
+        {
+            return _friendMap.TryGetValue(agentId, out var friend) && (friend.RightsFrom & 2) != 0;
+        }
+
+        /// <summary>Centres the map on the resident when they are visible on the map; otherwise explains why not.</summary>
+        public async Task FindResidentOnMapAsync(Guid agentId, string name)
+        {
+            if (IsConnected == false || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            if (agentId == _selfId)
+            {
+                var region = client.Regions.Current;
+                var location = client.Avatar.Location;
+                if (region is null || location is null)
+                {
+                    Announcer.Announce("Your map position is not available yet.", AnnouncementPriority.Polite);
+                    return;
+                }
+
+                var (gridX, gridY) = RegionDistance.GridFromHandle(region.Handle);
+                RequestMapFocus(new LandmarkTarget(
+                    "You",
+                    region.Name,
+                    region.Handle,
+                    gridX,
+                    gridY,
+                    location.Position.X,
+                    location.Position.Y,
+                    location.Position.Z)
+                {
+                    MarkerLabel = "Resident: You",
+                    IsFriend = true,
+                });
+                return;
+            }
+
+            if (_friendMap.TryGetValue(agentId, out var friend) == false
+                || (friend.RightsFrom & 2) == 0)
+            {
+                Announcer.Announce(
+                    $"{name} does not share their map location with you.",
+                    AnnouncementPriority.Polite);
+                return;
+            }
+
+            if (friend.GlobalLocation is null)
+            {
+                try
+                {
+                    await client.Friends.TrackAsync(agentId, _sessionLifetime.Token).ConfigureAwait(true);
+                    var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(6);
+                    while (friend.GlobalLocation is null && DateTimeOffset.UtcNow < deadline)
+                    {
+                        await Task.Delay(200, _sessionLifetime.Token).ConfigureAwait(true);
+                    }
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    ReportError(exception);
+                    return;
+                }
+            }
+
+            if (friend.GlobalLocation is not { } global)
+            {
+                Announcer.Announce($"{name}'s map location is not available right now.", AnnouncementPriority.Polite);
+                return;
+            }
+
+            var friendGridX = (int)Math.Floor(global.X / 256.0);
+            var friendGridY = (int)Math.Floor(global.Y / 256.0);
+            var localX = (float)(global.X - friendGridX * 256.0);
+            var localY = (float)(global.Y - friendGridY * 256.0);
+            var handle = RegionsClient.HandleFromGlobal(friendGridX * 256.0, friendGridY * 256.0);
+            RequestMapFocus(new LandmarkTarget(
+                name,
+                $"Region {friendGridX}, {friendGridY}",
+                handle,
+                friendGridX,
+                friendGridY,
+                localX,
+                localY,
+                0)
+            {
+                MarkerLabel = $"Resident: {name}",
+                IsFriend = true,
+            });
+        }
+
+        public async Task RemoveFriendAsync(Guid agentId, string name)
+        {
+            if (_friendMap.TryGetValue(agentId, out var friend))
+            {
+                await TerminateFriendshipAsync(friend).ConfigureAwait(true);
             }
         }
 
@@ -1544,7 +1653,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_friendMap.TryGetValue(location.PreyId, out var friend))
             {
-                friend.UpdateLocation($"Approximate location {location.GlobalX:0}, {location.GlobalY:0}", tracked: true);
+                friend.UpdateLocation($"Approximate location {location.GlobalX:0}, {location.GlobalY:0}", tracked: true, location.GlobalX, location.GlobalY);
             }
         }
 
@@ -1552,7 +1661,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_friendMap.TryGetValue(location.PreyId, out var friend))
             {
-                friend.UpdateLocation($"Near {location.GlobalX:0}, {location.GlobalY:0}", tracked: true);
+                friend.UpdateLocation($"Near {location.GlobalX:0}, {location.GlobalY:0}", tracked: true, location.GlobalX, location.GlobalY);
             }
         }
 

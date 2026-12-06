@@ -19,6 +19,15 @@ namespace LibFopSLop.Client
             }
 
             var regionHandle = context.Movement.RegionHandle;
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[eq {regionHandle:x}] {message.Name}");
+                if (message.Name == "EstablishAgentCommunication")
+                {
+                    Console.Error.WriteLine("[eac] " + LlsdXml.Write(message.Body));
+                }
+            }
+
             switch (message.Name)
             {
                 case "ParcelProperties" when SimMessages.TryReadParcelPropertiesLlsd(message.Body, out var parcel):
@@ -41,6 +50,9 @@ namespace LibFopSLop.Client
                     break;
                 case "CrossedRegion" when SimMessages.TryReadCrossedRegionLlsd(message.Body, out var crossed):
                     ObserveCrossedRegionLlsd(crossed, login);
+                    break;
+                case "EstablishAgentCommunication":
+                    ObserveEstablishAgentCommunicationLlsd(message.Body, login);
                     break;
                 case "EnableSimulator" when SimMessages.TryReadEnableSimulatorLlsd(message.Body, out var simulator):
                     ObserveEnableSimulatorLlsd(simulator);

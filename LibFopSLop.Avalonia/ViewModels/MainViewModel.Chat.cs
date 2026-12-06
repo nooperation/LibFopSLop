@@ -1349,7 +1349,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task OfferFriendshipAsync(Guid agentId, string name)
+        public async Task OfferFriendshipAsync(Guid agentId, string name, string? reason = null)
         {
             var client = _session.Client;
             if (client is null || agentId == Guid.Empty || agentId == _selfId)
@@ -1359,7 +1359,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Friends.OfferAsync(agentId, "Would you like to be friends?", _sessionLifetime.Token).ConfigureAwait(true);
+                var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to be friends?" : reason.Trim();
+                await client.Friends.OfferAsync(agentId, text, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Friendship offer sent to {name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Friendship offer sent to {name}.", AnnouncementPriority.Polite);
             }
@@ -1369,7 +1370,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task RequestTeleportFromAsync(Guid agentId, string name)
+        public async Task RequestTeleportFromAsync(Guid agentId, string name, string? reason = null)
         {
             var client = _session.Client;
             if (client is null || agentId == Guid.Empty || agentId == _selfId)
@@ -1379,9 +1380,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                var text = string.IsNullOrWhiteSpace(reason) ? "Could you please offer me a teleport?" : reason.Trim();
                 await client.Teleport.RequestFromAsync(
                     agentId,
-                    "Could you please offer me a teleport?",
+                    text,
                     _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Teleport request sent to {name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Teleport request sent to {name}.", AnnouncementPriority.Polite);
@@ -1392,7 +1394,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task BlockResidentAsync(Guid agentId, string name)
+        public async Task BlockResidentAsync(Guid agentId, string name, bool confirm = true)
         {
             var client = _session.Client;
             if (client is null || agentId == Guid.Empty || agentId == _selfId)
@@ -1400,7 +1402,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (ConfirmAsync is not null
+            if (confirm == true
+                && ConfirmAsync is not null
                 && !await ConfirmAsync("Block resident", $"Block {name}? You will no longer see their chat or instant messages.").ConfigureAwait(true))
             {
                 return;
@@ -1418,7 +1421,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task OfferFriendshipByNameAsync(string query)
+        public async Task OfferFriendshipByNameAsync(string query, string? reason = null)
         {
             var client = _session.Client;
             if (client is null || string.IsNullOrWhiteSpace(query))
@@ -1436,7 +1439,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Friends.OfferAsync(target.Id, "Would you like to be friends?", _sessionLifetime.Token).ConfigureAwait(true);
+                var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to be friends?" : reason.Trim();
+                await client.Friends.OfferAsync(target.Id, text, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Friendship offer sent to {target.Name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Friendship offer sent to {target.Name}.", AnnouncementPriority.Polite);
             }

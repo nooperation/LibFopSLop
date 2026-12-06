@@ -52,6 +52,16 @@ namespace LibFopSLop.Client
                     return;
                 }
 
+                // EventQueueGet normally acknowledges a batch on the following poll, but a transition tears this
+                // queue down first. Acknowledge the transition batch explicitly so the simulator does not redeliver
+                // it when the agent next enters the region (which would cause a phantom second crossing).
+                AcknowledgeRegionEventQueue();
+
+                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                {
+                    Console.Error.WriteLine($"[promote] {kind} to={simulator.RegionHandle:x} endpoint={simulator.EndPoint}");
+                }
+
                 _events.TryWrite(new RegionTransitionStartedEvent(kind, simulator.RegionHandle, simulator.EndPoint, position, lookAt));
                 _ready = false;
                 _regionReadyDeadline = Now + s_startupTimeout;
@@ -189,6 +199,11 @@ namespace LibFopSLop.Client
             }
 
             _teleportMoving = false;
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[teleport finish] from={login.RegionHandle:x} to={finish.Simulator.RegionHandle:x} promoting={Volatile.Read(ref _promoting)}");
+            }
+
             _ = PromoteRegionAsync("TeleportFinish", finish.Simulator, finish.SeedCapability, _avatarPosition ?? Vector3.Zero, Vector3.Zero);
         }
 
@@ -198,6 +213,12 @@ namespace LibFopSLop.Client
             if (crossed.AgentId != login.Agent || crossed.SessionId != login.Session)
             {
                 return;
+            }
+
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                var position = FormattableString.Invariant($"{crossed.Position.X:0},{crossed.Position.Y:0},{crossed.Position.Z:0}");
+                Console.Error.WriteLine($"[crossed] from={login.RegionHandle:x} to={crossed.Simulator.RegionHandle:x} position={position} promoting={Volatile.Read(ref _promoting)}");
             }
 
             _ = PromoteRegionAsync("CrossedRegion", crossed.Simulator, crossed.SeedCapability, crossed.Position, crossed.LookAt);

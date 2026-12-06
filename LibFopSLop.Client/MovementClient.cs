@@ -73,6 +73,12 @@ namespace LibFopSLop.Client
             return QueueMotionAsync(MotionCommand.Stop, false, cancellationToken);
         }
 
+        /// <summary>Turns the avatar to face a horizontal direction and sends the rotation immediately.</summary>
+        public Task TurnTowardAsync(Vector3 direction, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().TurnTowardAsync(direction, cancellationToken);
+        }
+
         /// <summary>
         /// Walks in a straight line toward a grid-global point and completes within 1.5 metres horizontally.
         /// The avatar turns toward the target each tick and crosses region borders without changing destination.

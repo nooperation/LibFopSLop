@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
 using LibFopSLop.Protocol.Wire;
@@ -113,6 +114,181 @@ namespace LibFopSLop.Client
             _ = OpenNeighborAsync(simulator);
         }
 
+        /// <summary>
+        /// Seeds a child region's capabilities from EstablishAgentCommunication. The viewer matches the announced
+        /// simulator endpoint to its neighbour list and calls setSeedCapability; without this the child region keeps
+        /// repeating the announcement and will not accept a border crossing.
+        /// </summary>
+        internal void ObserveEstablishAgentCommunicationLlsd(LlsdXml.Value body, LoginData login)
+        {
+            if (SimMessages.TryReadEstablishAgentCommunicationLlsd(body, out var message) == false || message.AgentId != login.Agent)
+            {
+                return;
+            }
+
+            foreach (var link in _neighbors.Values)
+            {
+                if (link.MatchesEndpoint(message.EndPoint) == true)
+                {
+                    SeedNeighbor(link, message.SeedCapability);
+                    return;
+                }
+            }
+
+            // The announcement can arrive before EnableSimulator opens the circuit; the repeated message will match
+            // the link once it exists.
+        }
+
+        private void SeedNeighbor(NeighborRegionLink link, Uri seedCapability)
+        {
+            if (link.TryBeginSeed(seedCapability, out var token) == false)
+            {
+                return;
+            }
+
+            if (_services.CapabilitiesHttp is not { } http)
+            {
+                link.FailSeed(seedCapability);
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var grants = await http.DiscoverCapabilitiesAsync(seedCapability, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                    if (link.CompleteSeed(seedCapability, grants) == false)
+                    {
+                        return;
+                    }
+
+                    _events.TryWrite(new NeighborCapabilitiesReceivedEvent(link.RegionHandle, grants.Names));
+                    if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                    {
+                        Console.Error.WriteLine($"[neighbor caps {link.RegionHandle:x}] {grants.Names.Count} grants");
+                    }
+
+                    if (grants.Contains("EventQueueGet") == false)
+                    {
+                        link.ResetSeed(seedCapability);
+                        return;
+                    }
+
+                    await PollNeighborEventQueueAsync(link, http, seedCapability, grants, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is GridException or OperationCanceledException or ObjectDisposedException)
+                {
+                    link.FailSeed(seedCapability);
+                    _events.TryWrite(new NeighborCapabilitiesFailedEvent(link.RegionHandle,
+                        error is GridException failure ? failure.Code.ToString() : "CapabilitiesCanceled",
+                        (error as GridException)?.HttpStatus));
+                }
+            });
+        }
+
+        /// <summary>
+        /// Keeps a child region's event queue alive. The viewer creates one event poll per region; the simulator
+        /// repeats EstablishAgentCommunication until the child's poll is running, and crossings are not handed off
+        /// while the destination region is still waiting for it.
+        /// </summary>
+        private async Task PollNeighborEventQueueAsync(NeighborRegionLink link, GridHttp http, Uri seedCapability,
+            RegionCapabilities grants, CancellationToken token)
+        {
+            LlsdXml.Value ack = new LlsdXml.Undefined();
+            var failures = 0;
+            try
+            {
+                while (token.IsCancellationRequested == false)
+                {
+                    var started = _services.Time.GetTimestamp();
+                    try
+                    {
+                        var batch = await http.PollEventQueueAsync(grants, ack, token).ConfigureAwait(false);
+                        failures = 0;
+                        var duplicate = ack is not LlsdXml.Undefined && ack.Equals(batch.Id);
+                        if (duplicate == false)
+                        {
+                            foreach (var message in batch.Messages)
+                            {
+                                if (_inbox.Writer.TryWrite(new NeighborQueueMessage(link.RegionHandle, message)) == false)
+                                {
+                                    return;
+                                }
+                            }
+                        }
+
+                        ack = batch.Id;
+                        if (duplicate == true)
+                        {
+                            await Task.Delay(TimeSpan.FromMilliseconds(100), _services.Time, token).ConfigureAwait(false);
+                        }
+                    }
+                    catch (GridException error)
+                    {
+                        var normalTimeout = _services.Time.GetElapsedTime(started) >= TimeSpan.FromSeconds(10)
+                            && (error.HttpStatus is 499 or 500 or 502 or 503 or 504 || error is { Code: GridErrorCode.TransportFailure, HttpStatus: null, RequestError: null });
+                        if (normalTimeout == true)
+                        {
+                            failures = 0;
+                            continue;
+                        }
+
+                        if (error.HttpStatus is 404 or 410)
+                        {
+                            // The region's capability node ended; a later announcement seeds a new one.
+                            link.ResetSeed(seedCapability);
+                            return;
+                        }
+
+                        if (failures >= 15)
+                        {
+                            link.ResetSeed(seedCapability);
+                            _events.TryWrite(new NeighborCapabilitiesFailedEvent(link.RegionHandle, "NeighborEventQueueFailed", error.HttpStatus));
+                            return;
+                        }
+
+                        await Task.Delay(TimeSpan.FromSeconds(1 + 3 * failures), _services.Time, token).ConfigureAwait(false);
+                        failures++;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+                // Capability HTTP is disposed during shutdown.
+            }
+        }
+
+        /// <summary>Applies the transition messages a child region puts on its own event queue.</summary>
+        private void HandleNeighborQueueMessage(ulong regionHandle, SimulatorQueueMessage message, LoginData login)
+        {
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            {
+                Console.Error.WriteLine($"[neighbor eq {regionHandle:x}] {message.Name}");
+            }
+
+            switch (message.Name)
+            {
+                case "EstablishAgentCommunication":
+                    ObserveEstablishAgentCommunicationLlsd(message.Body, login);
+                    break;
+                case "CrossedRegion" when SimMessages.TryReadCrossedRegionLlsd(message.Body, out var crossed):
+                    ObserveCrossedRegionLlsd(crossed, login);
+                    break;
+                case "TeleportFinish" when SimMessages.TryReadTeleportFinishLlsd(message.Body, out var finish):
+                    ObserveTeleportFinishLlsd(finish, login);
+                    break;
+                case "EnableSimulator" when SimMessages.TryReadEnableSimulatorLlsd(message.Body, out var simulator):
+                    ObserveEnableSimulatorLlsd(simulator);
+                    break;
+                case "DisableSimulator":
+                    CloseNeighbor(regionHandle, "NeighborDisabledBySimulator");
+                    break;
+            }
+        }
+
         private async Task OpenNeighborAsync(SimulatorEndpoint simulator)
         {
             if (_login is not { } login || _closing == true)
@@ -165,6 +341,8 @@ namespace LibFopSLop.Client
         }
 
         private sealed record NeighborPacket(ulong RegionHandle, Packet Packet) : Input;
+
+        private sealed record NeighborQueueMessage(ulong RegionHandle, SimulatorQueueMessage Message) : Input;
 
         /// <summary>Applies the neighbour traffic the viewer would process for its child-region objects and scripts.</summary>
         private void HandleNeighborPayload(Packet packet, ulong regionHandle, LoginData login)
@@ -291,6 +469,10 @@ namespace LibFopSLop.Client
             if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
             {
                 Console.Error.WriteLine($"[unrouted] {packet.Message} from {source}");
+                if (packet.Message == MessageId.RegionHandshake)
+                {
+                    Console.Error.WriteLine("[unrouted handshake] " + source);
+                }
             }
 
             if (_login is not { } login)

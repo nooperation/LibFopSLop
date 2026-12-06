@@ -49,25 +49,50 @@
                IsVisible="{Binding HasDetail}"
                AutomationProperties.Name="Search result details" />
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-        <Button Content="{Binding PrimaryLabel}" Command="{Binding PrimaryCommand}" MinWidth="140" />
+        <Button Content="{Binding PrimaryLabel}" Command="{Binding PrimaryCommand}"
+                IsVisible="{Binding ShowPrimaryAction}" MinWidth="140" />
         <Button Content="{Binding SecondaryLabel}" Command="{Binding SecondaryCommand}"
-                IsVisible="{Binding HasSecondary}" MinWidth="140" />
+                IsVisible="{Binding ShowSecondaryAction}" MinWidth="140" />
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
       </StackPanel>
     </StackPanel>
 
-    <ListBox ItemsSource="{Binding Results}"
+    <ListBox x:Name="ResultsList"
+             ItemsSource="{Binding Results}"
              SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
              Classes="roster"
+             ContextRequested="OnResultContextRequested"
              AutomationProperties.Name="Search results"
-             AutomationProperties.HelpText="Choose a result, then use the action buttons below.">
+             AutomationProperties.HelpText="Choose a result. People use the standard resident right-click menu, or Shift+F10, for profile, messaging, teleport, friend, pay, and block actions.">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:SearchResultRow">
-          <StackPanel Spacing="1">
-            <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
-                       AutomationProperties.Name="{Binding AccessibleName}" />
-            <TextBlock Text="{Binding Subtitle}" Classes="muted" FontSize="12" />
-          </StackPanel>
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Width="36" Height="36" CornerRadius="18"
+                    Background="{Binding InitialBrush}"
+                    ClipToBounds="True"
+                    Margin="0,0,8,0"
+                    IsVisible="{Binding IsPerson}">
+              <Grid>
+                <TextBlock Text="{Binding Initial}"
+                           IsVisible="{Binding HasNoAvatarImage}"
+                           Foreground="White"
+                           FontWeight="Bold"
+                           FontSize="15"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           AutomationProperties.AccessibilityView="Raw" />
+                <Image Source="{Binding AvatarImage}"
+                       IsVisible="{Binding HasAvatarImage}"
+                       Stretch="UniformToFill"
+                       AutomationProperties.Name="{Binding AvatarImageAlt}" />
+              </Grid>
+            </Border>
+            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+              <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                         AutomationProperties.Name="{Binding AccessibleName}" />
+              <TextBlock Text="{Binding Subtitle}" Classes="muted" FontSize="12" />
+            </StackPanel>
+          </Grid>
         </DataTemplate>
       </ListBox.ItemTemplate>
     </ListBox>

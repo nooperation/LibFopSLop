@@ -50,6 +50,7 @@ namespace LibFopSLop.Client
         Stand,
         Approach,
         ReleaseApproach,
+        TurnTo,
         UpdateState,
         UpdateDrawDistance,
     }

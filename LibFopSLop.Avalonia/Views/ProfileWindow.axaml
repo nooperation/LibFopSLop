@@ -12,21 +12,64 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Resident profile">
   <DockPanel Margin="20">
-    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
-      <TextBlock Text="{Binding DisplayName}" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="{Binding IdentityDetail}" IsVisible="{Binding HasIdentityDetail}"
-                 Classes="muted" FontSize="12" />
-      <StackPanel Orientation="Horizontal" Spacing="14">
-        <TextBlock Text="{Binding Online}" Classes="muted" />
-        <TextBlock Text="{Binding MemberSince}" Classes="muted" />
-        <TextBlock Text="{Binding Status}" Classes="muted"
-                   AutomationProperties.LiveSetting="Polite" />
-      </StackPanel>
-      <ProgressBar IsIndeterminate="True"
-                   IsVisible="{Binding IsLoading}"
-                   Height="6"
-                   Margin="0,2,0,2"
-                   AutomationProperties.Name="Loading profile" />
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,12">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <SelectableTextBlock Text="{Binding DisplayName}"
+                               FontSize="24"
+                               FontWeight="SemiBold"
+                               AutomationProperties.HeadingLevel="1"
+                               AutomationProperties.Name="{Binding DisplayName}" />
+          <TextBlock Text="{Binding IdentityDetail}" IsVisible="{Binding HasIdentityDetail}"
+                     Classes="muted" FontSize="12" />
+          <TextBox Text="{Binding AgentIdText}"
+                   IsReadOnly="True"
+                   Width="340"
+                   HorizontalAlignment="Left"
+                   FontSize="12"
+                   AutomationProperties.Name="Resident UUID"
+                   AutomationProperties.HelpText="Read-only resident UUID. Select and copy it." />
+        </StackPanel>
+        <StackPanel Grid.Column="1" HorizontalAlignment="Right" Spacing="4">
+          <TextBlock Text="{Binding OnlineText}"
+                     Foreground="{Binding OnlineBrush}"
+                     FontWeight="SemiBold"
+                     FontSize="15"
+                     HorizontalAlignment="Right"
+                     AutomationProperties.Name="{Binding OnlineText}" />
+          <ProgressBar IsIndeterminate="True"
+                       IsVisible="{Binding IsLoading}"
+                       Width="180"
+                       Height="6"
+                       AutomationProperties.Name="Loading profile" />
+        </StackPanel>
+      </Grid>
+      <WrapPanel Orientation="Horizontal">
+        <Button Content="Find on map"
+                Command="{Binding FindOnMapCommand}"
+                Margin="0,0,6,6"
+                AutomationProperties.HelpText="{Binding FindOnMapHelp}" />
+        <Button Content="Offer teleport"
+                Click="OnOfferTeleportClick"
+                IsVisible="{Binding IsOtherResident}"
+                Margin="0,0,6,6" />
+        <Button Content="{Binding FriendActionLabel}"
+                Click="OnFriendActionClick"
+                IsVisible="{Binding IsOtherResident}"
+                Margin="0,0,6,6" />
+        <Button Content="Pay"
+                Command="{Binding PayCommand}"
+                IsVisible="{Binding IsOtherResident}"
+                Margin="0,0,6,6" />
+        <Button Content="Instant message"
+                Command="{Binding InstantMessageCommand}"
+                IsVisible="{Binding IsOtherResident}"
+                Margin="0,0,6,6" />
+        <Button Content="Block"
+                Command="{Binding BlockCommand}"
+                IsVisible="{Binding IsOtherResident}"
+                Margin="0,0,6,6" />
+      </WrapPanel>
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
                  TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />
@@ -40,11 +83,7 @@
     <TabControl AutomationProperties.Name="Profile sections">
       <TabItem Header="About" AutomationProperties.Name="About tab">
         <ScrollViewer>
-          <DockPanel Margin="8">
-            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-              <Button Content="Save description" Command="{Binding SaveAboutCommand}"
-                      IsVisible="{Binding CanEditAbout}" />
-            </StackPanel>
+          <StackPanel Margin="8" Spacing="12">
             <Grid ColumnDefinitions="196,*">
               <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasAvatarImage}">
@@ -77,13 +116,45 @@
                         IsVisible="{Binding IsSelf}" />
               </StackPanel>
               <StackPanel Grid.Column="1" Spacing="8">
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                  <Border Classes="panel" Padding="10">
+                    <StackPanel Spacing="3">
+                      <TextBlock Text="Member since" Classes="muted" FontSize="11" />
+                      <TextBlock Text="{Binding MemberSince}" TextWrapping="Wrap"
+                                 AutomationProperties.Name="{Binding MemberSince}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Grid.Column="1" Classes="panel" Padding="10">
+                    <StackPanel Spacing="3">
+                      <TextBlock Text="Account" Classes="muted" FontSize="11" />
+                      <TextBlock Text="{Binding AccountType}" TextWrapping="Wrap"
+                                 AutomationProperties.Name="{Binding AccountType}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Grid.Column="2" Classes="panel" Padding="10">
+                    <StackPanel Spacing="3">
+                      <TextBlock Text="Partner" Classes="muted" FontSize="11" />
+                      <TextBlock Text="{Binding PartnerText}" IsVisible="{Binding HasNoPartner}" />
+                      <HyperlinkButton x:Name="PartnerLink"
+                                       Content="{Binding PartnerText}"
+                                       IsVisible="{Binding HasPartner}"
+                                       Click="OnPartnerClick"
+                                       ContextRequested="OnPartnerContextRequested"
+                                       AutomationProperties.Name="{Binding PartnerText}"
+                                       AutomationProperties.HelpText="Open the partner profile, or right-click for resident actions." />
+                    </StackPanel>
+                  </Border>
+                </Grid>
                 <TextBox Text="{Binding About, Mode=TwoWay}"
                          IsReadOnly="{Binding IsAboutReadOnly}"
                          AcceptsReturn="True"
                          TextWrapping="Wrap"
-                         MinHeight="220"
+                         MinHeight="170"
                          AutomationProperties.Name="Profile description"
                          AutomationProperties.HelpText="For your own profile this text is editable. Use Save description to publish changes." />
+                <Button Content="Save description" Command="{Binding SaveAboutCommand}"
+                        IsVisible="{Binding CanEditAbout}"
+                        HorizontalAlignment="Left" />
                 <StackPanel IsVisible="{Binding IsSelf}" Spacing="4">
                   <TextBlock Text="Privacy" FontWeight="SemiBold" />
                   <CheckBox Content="Hide my age from my profile"
@@ -104,7 +175,73 @@
                 </StackPanel>
               </StackPanel>
             </Grid>
-          </DockPanel>
+
+            <Separator />
+            <TextBlock Text="Groups" FontSize="18" FontWeight="SemiBold"
+                       AutomationProperties.HeadingLevel="2" />
+            <TextBlock Text="{Binding GroupsSummary}" Classes="muted" />
+            <Grid ColumnDefinitions="270,*">
+              <Border Classes="panel" Padding="4" Margin="0,0,10,0">
+                <ListBox ItemsSource="{Binding ProfileGroups}"
+                         SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
+                         Classes="roster"
+                         MaxHeight="260"
+                         AutomationProperties.Name="Profile groups"
+                         AutomationProperties.HelpText="Select a group to read its picture, charter, membership, and actions.">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ProfileGroupItemViewModel">
+                      <StackPanel Spacing="1">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                   AutomationProperties.Name="{Binding AccessibleName}" />
+                        <TextBlock Text="Group" Classes="muted" FontSize="12" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Border>
+
+              <StackPanel Grid.Column="1" Spacing="8">
+                <TextBlock Text="{Binding SelectedGroupName}" FontSize="20" FontWeight="SemiBold"
+                           AutomationProperties.HeadingLevel="2" />
+                <Border Classes="panel" Padding="4" IsVisible="{Binding HasSelectedGroupImage}"
+                        HorizontalAlignment="Left">
+                  <Button Classes="imageButton"
+                          Click="OnGroupImageClick"
+                          ToolTip.Tip="Click to enlarge"
+                          AutomationProperties.Name="{Binding SelectedGroupImageAlt}"
+                          AutomationProperties.HelpText="Opens a larger view of the group picture.">
+                    <Image Source="{Binding SelectedGroupImage}"
+                           Width="176"
+                           Height="176"
+                           Stretch="Uniform"
+                           AutomationProperties.AccessibilityView="Raw" />
+                  </Button>
+                </Border>
+                <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
+                <TextBlock Text="{Binding GroupStats}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding GroupMembership}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding GroupEnrollment}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding GroupStatus}" Classes="muted"
+                           AutomationProperties.LiveSetting="Polite" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="compact" Content="Open group info" Command="{Binding OpenGroupInfoCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Group chat" Command="{Binding GroupChatCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Set active" Command="{Binding ActivateGroupCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Join" Command="{Binding JoinGroupCommand}" Margin="0,0,6,6"
+                          AutomationProperties.HelpText="Join this group when enrollment is open. The joining fee is confirmed first." />
+                  <Button Classes="compact" Content="Leave" Command="{Binding LeaveGroupCommand}" Margin="0,0,6,6" />
+                  <Button Classes="compact" Content="Refresh" Command="{Binding RefreshGroupCommand}" Margin="0,0,6,6" />
+                </WrapPanel>
+                <TextBlock Text="Charter" FontWeight="SemiBold" />
+                <TextBox Text="{Binding GroupCharter}"
+                         IsReadOnly="True"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         MinHeight="140"
+                         AutomationProperties.Name="Selected group charter" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
         </ScrollViewer>
       </TabItem>
 
@@ -150,74 +287,6 @@
             </Grid>
           </DockPanel>
         </ScrollViewer>
-      </TabItem>
-
-      <TabItem Header="Groups" AutomationProperties.Name="Groups tab">
-        <DockPanel Margin="8">
-          <TextBlock DockPanel.Dock="Top" Text="{Binding GroupsSummary}" Classes="muted" Margin="0,0,0,8" />
-          <Grid ColumnDefinitions="270,*">
-            <Border Classes="panel" Padding="4" Margin="0,0,10,0">
-              <ListBox ItemsSource="{Binding ProfileGroups}"
-                       SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
-                       Classes="roster"
-                       AutomationProperties.Name="Profile groups"
-                       AutomationProperties.HelpText="Select a group to read its picture, charter, membership, and actions.">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:ProfileGroupItemViewModel">
-                    <StackPanel Spacing="1">
-                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                                 AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="Group" Classes="muted" FontSize="12" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-            </Border>
-
-            <ScrollViewer Grid.Column="1">
-              <StackPanel Spacing="8">
-                <TextBlock Text="{Binding SelectedGroupName}" FontSize="20" FontWeight="SemiBold"
-                           AutomationProperties.HeadingLevel="2" />
-                <Border Classes="panel" Padding="4" IsVisible="{Binding HasSelectedGroupImage}"
-                        HorizontalAlignment="Left">
-                  <Button Classes="imageButton"
-                          Click="OnGroupImageClick"
-                          ToolTip.Tip="Click to enlarge"
-                          AutomationProperties.Name="{Binding SelectedGroupImageAlt}"
-                          AutomationProperties.HelpText="Opens a larger view of the group picture.">
-                    <Image Source="{Binding SelectedGroupImage}"
-                           Width="176"
-                           Height="176"
-                           Stretch="Uniform"
-                           AutomationProperties.AccessibilityView="Raw" />
-                  </Button>
-                </Border>
-                <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
-                <TextBlock Text="{Binding GroupStats}" TextWrapping="Wrap" />
-                <TextBlock Text="{Binding GroupMembership}" TextWrapping="Wrap" />
-                <TextBlock Text="{Binding GroupEnrollment}" TextWrapping="Wrap" />
-                <TextBlock Text="{Binding GroupStatus}" Classes="muted"
-                           AutomationProperties.LiveSetting="Polite" />
-                <WrapPanel Orientation="Horizontal">
-                  <Button Classes="compact" Content="Open group info" Command="{Binding OpenGroupInfoCommand}" Margin="0,0,6,6" />
-                  <Button Classes="compact" Content="Group chat" Command="{Binding GroupChatCommand}" Margin="0,0,6,6" />
-                  <Button Classes="compact" Content="Set active" Command="{Binding ActivateGroupCommand}" Margin="0,0,6,6" />
-                  <Button Classes="compact" Content="Join" Command="{Binding JoinGroupCommand}" Margin="0,0,6,6"
-                          AutomationProperties.HelpText="Join this group when enrollment is open. The joining fee is confirmed first." />
-                  <Button Classes="compact" Content="Leave" Command="{Binding LeaveGroupCommand}" Margin="0,0,6,6" />
-                  <Button Classes="compact" Content="Refresh" Command="{Binding RefreshGroupCommand}" Margin="0,0,6,6" />
-                </WrapPanel>
-                <TextBlock Text="Charter" FontWeight="SemiBold" />
-                <TextBox Text="{Binding GroupCharter}"
-                         IsReadOnly="True"
-                         AcceptsReturn="True"
-                         TextWrapping="Wrap"
-                         MinHeight="190"
-                         AutomationProperties.Name="Selected group charter" />
-              </StackPanel>
-            </ScrollViewer>
-          </Grid>
-        </DockPanel>
       </TabItem>
 
       <TabItem Header="Picks" AutomationProperties.Name="Picks tab">

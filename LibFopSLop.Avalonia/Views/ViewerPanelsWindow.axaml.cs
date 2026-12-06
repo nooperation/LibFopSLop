@@ -60,7 +60,7 @@ namespace LibFopSLop.Avalonia.Views
             var menu = new ContextMenu();
             menu.Items.Add(CreateMenuItem("View profile", friend.ProfileCommand));
             menu.Items.Add(CreateMenuItem("Send IM", friend.InstantMessageCommand));
-            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = owner.OfferTeleportToAsync(friend.AgentId, friend.FormattedName)));
+            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = RequestPrompts.OfferTeleportAsync(owner, this, friend.AgentId, friend.FormattedName)));
             menu.Items.Add(CreateMenuItem("Pay", () => owner.RequestPayAsync(friend.AgentId, friend.FormattedName)));
             menu.Items.Add(CreateMenuItem("Track on map", friend.TrackCommand));
             menu.Items.Add(new Separator());

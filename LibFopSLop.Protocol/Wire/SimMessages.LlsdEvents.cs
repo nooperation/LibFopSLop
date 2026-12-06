@@ -393,6 +393,51 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
+        /// <summary>
+        /// Reads EstablishAgentCommunication. The simulator endpoint is one string, "address:port", and the seed is
+        /// the child region's agent-specific capability URL (llviewermessage.cpp:handleEstablishAgentCommunication).
+        /// </summary>
+        internal static bool TryReadEstablishAgentCommunicationLlsd(LlsdXml.Value body, out SimEstablishAgentCommunication message)
+        {
+            message = default;
+            if (body is not LlsdXml.Map map)
+            {
+                return false;
+            }
+
+            var agent = Uuid(map, "agent-id");
+            var seed = Text(map, "seed-capability");
+            if (agent == Guid.Empty
+                || Uri.TryCreate(seed, UriKind.Absolute, out var seedCapability) == false
+                || TryParseHostAndPort(Text(map, "sim-ip-and-port"), out var endpoint) == false)
+            {
+                return false;
+            }
+
+            message = new SimEstablishAgentCommunication(agent, seedCapability, endpoint);
+            return true;
+        }
+
+        private static bool TryParseHostAndPort(string text, out System.Net.IPEndPoint endpoint)
+        {
+            endpoint = default!;
+            var separator = text.LastIndexOf(':');
+            if (separator <= 0 || separator == text.Length - 1)
+            {
+                return false;
+            }
+
+            if (System.Net.IPAddress.TryParse(text[..separator], out var address) == false
+                || int.TryParse(text[(separator + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) == false
+                || port is < 1 or > ushort.MaxValue)
+            {
+                return false;
+            }
+
+            endpoint = new System.Net.IPEndPoint(address, port);
+            return true;
+        }
+
         private static bool TryEndpoint(LlsdXml.Map map, string addressKey, string portKey, out SimulatorEndpoint endpoint)
         {
             endpoint = default;

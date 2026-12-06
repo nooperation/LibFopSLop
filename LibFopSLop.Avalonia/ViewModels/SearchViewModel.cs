@@ -1,5 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Media.Immutable;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 
@@ -14,8 +17,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         Classifieds,
     }
 
-    public sealed class SearchResultRow
+    public sealed class SearchResultRow : ObservableObject
     {
+        private static readonly IBrush[] InitialBrushes =
+        [
+            new ImmutableSolidColorBrush(Color.Parse("#3D7DD8")),
+            new ImmutableSolidColorBrush(Color.Parse("#25935F")),
+            new ImmutableSolidColorBrush(Color.Parse("#B64E86")),
+            new ImmutableSolidColorBrush(Color.Parse("#8E6BC8")),
+            new ImmutableSolidColorBrush(Color.Parse("#2B8F98")),
+            new ImmutableSolidColorBrush(Color.Parse("#C0611F")),
+            new ImmutableSolidColorBrush(Color.Parse("#5E6B7A")),
+        ];
+
+        private Bitmap? _avatarImage;
+        private bool _avatarLoading;
+        private bool _avatarImageAttempted;
+
         public SearchResultRow(
             SearchCategory category,
             string title,
@@ -40,6 +58,53 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string SecondaryLabel { get; }
         public bool HasSecondary => SecondaryLabel.Length > 0;
         public string AccessibleName => $"{Title}. {Subtitle}";
+        public bool IsPerson => Category == SearchCategory.People;
+        public Guid AgentId => Payload is DirectoryPerson person ? person.AgentId : Guid.Empty;
+        public string Initial => string.IsNullOrWhiteSpace(Title) ? "?" : Title.Trim()[..1].ToUpperInvariant();
+        public IBrush InitialBrush => InitialBrushes[(AgentId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
+        public string AvatarImageAlt => $"Profile picture of {Title}";
+        public bool HasAvatarImage => AvatarImage is not null;
+        public bool HasNoAvatarImage => AvatarImage is null;
+
+        public Bitmap? AvatarImage
+        {
+            get => _avatarImage;
+            private set
+            {
+                if (SetProperty(ref _avatarImage, value))
+                {
+                    OnPropertyChanged(nameof(HasAvatarImage));
+                    OnPropertyChanged(nameof(HasNoAvatarImage));
+                }
+            }
+        }
+
+        public async Task EnsureAvatarImageAsync(SecondLifeClient client, TextureImageService textures, CancellationToken token)
+        {
+            if (IsPerson == false || AgentId == Guid.Empty || AvatarImage is not null || _avatarLoading || _avatarImageAttempted)
+            {
+                return;
+            }
+
+            _avatarLoading = true;
+            _avatarImageAttempted = true;
+            try
+            {
+                var profile = await client.Avatar.GetAgentProfileAsync(AgentId, token).ConfigureAwait(true);
+                if (profile.SlImageId != Guid.Empty)
+                {
+                    AvatarImage = await textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                // The coloured initial stays when a profile picture is unavailable.
+            }
+            finally
+            {
+                _avatarLoading = false;
+            }
+        }
     }
 
     /// <summary>Directory search over people, groups, places, events, and classifieds.</summary>
@@ -101,6 +166,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(PrimaryLabel));
                     OnPropertyChanged(nameof(SecondaryLabel));
                     OnPropertyChanged(nameof(HasSecondary));
+                    OnPropertyChanged(nameof(ShowPrimaryAction));
+                    OnPropertyChanged(nameof(ShowSecondaryAction));
                     PrimaryCommand.RaiseCanExecuteChanged();
                     SecondaryCommand.RaiseCanExecuteChanged();
                 }
@@ -110,6 +177,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string PrimaryLabel => SelectedResult?.PrimaryLabel ?? "Action";
         public string SecondaryLabel => SelectedResult?.SecondaryLabel ?? "More";
         public bool HasSecondary => SelectedResult?.HasSecondary == true;
+        public bool ShowPrimaryAction => SelectedResult is { IsPerson: false };
+        public bool ShowSecondaryAction => SelectedResult is { IsPerson: false, HasSecondary: true };
 
         public string DetailText
         {
@@ -178,6 +247,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             DetailText = string.Empty;
             Results.Clear();
             Status = $"Searching {Categories[CategoryIndex]}…";
+            var peopleRows = new List<SearchResultRow>();
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
@@ -190,7 +260,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         foreach (var person in await client.Directory.FindPeopleAsync(query, cancellationToken: token).ConfigureAwait(true))
                         {
                             var subtitle = $"{(person.Online ? "Online" : "Offline")}{(string.IsNullOrWhiteSpace(person.Group) ? string.Empty : $", {person.Group}")}";
-                            Results.Add(new SearchResultRow(SearchCategory.People, person.DisplayName, subtitle, person, "Instant message", "Profile"));
+                            var row = new SearchResultRow(SearchCategory.People, person.DisplayName, subtitle, person, "Instant message", "Profile");
+                            Results.Add(row);
+                            peopleRows.Add(row);
                         }
 
                         break;
@@ -228,6 +300,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 Status = Results.Count == 0 ? "No matches." : $"{Results.Count} result{(Results.Count == 1 ? string.Empty : "s")}.";
                 SelectedResult = Results.FirstOrDefault();
+                if (peopleRows.Count > 0)
+                {
+                    _ = LoadPeopleImagesAsync(client, peopleRows);
+                }
+
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -242,6 +319,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private async Task LoadPeopleImagesAsync(SecondLifeClient client, IReadOnlyList<SearchResultRow> rows)
+        {
+            try
+            {
+                using var gate = new SemaphoreSlim(3);
+                await Task.WhenAll(rows.Select(async row =>
+                {
+                    await gate.WaitAsync(_owner.SessionToken).ConfigureAwait(true);
+                    try
+                    {
+                        await row.EnsureAvatarImageAsync(client, _owner.Textures, _owner.SessionToken).ConfigureAwait(true);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                })).ConfigureAwait(true);
+            }
+            catch (Exception)
+            {
+                // Profile pictures are optional; the coloured initials remain.
+            }
+        }
+
         private async Task RunPrimaryAsync()
         {
             if (SelectedResult is not { } row)
@@ -251,9 +352,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             switch (row.Payload)
             {
-                case DirectoryPerson person:
-                    _owner.OpenDirectMessage(person.AgentId, person.DisplayName);
-                    break;
                 case DirectoryGroup group:
                     _owner.RequestGroupInfo(group.GroupId, group.Name);
                     break;
@@ -278,9 +376,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             switch (row.Payload)
             {
-                case DirectoryPerson person:
-                    _owner.RequestResidentProfile(person.AgentId, person.DisplayName);
-                    break;
                 case DirectoryPlace place:
                     await ShowPlaceDetailsAsync(place).ConfigureAwait(true);
                     break;

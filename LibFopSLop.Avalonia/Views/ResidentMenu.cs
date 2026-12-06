@@ -20,16 +20,16 @@ namespace LibFopSLop.Avalonia.Views
                 () => viewModel.OpenDirectMessage(agentId, name)));
             menu.Items.Add(CreateMenuItem(
                 "Add friend…",
-                () => Run(viewModel, () => viewModel.OfferFriendshipAsync(agentId, name))));
+                () => Run(viewModel, () => RequestPrompts.OfferFriendshipAsync(viewModel, owner, agentId, name))));
             menu.Items.Add(CreateMenuItem(
                 "Teleport to…",
                 () => Run(viewModel, () => viewModel.TeleportToAgentAsync(agentId, name))));
             menu.Items.Add(CreateMenuItem(
                 "Offer teleport",
-                () => Run(viewModel, () => viewModel.OfferTeleportToAsync(agentId, name))));
+                () => Run(viewModel, () => RequestPrompts.OfferTeleportAsync(viewModel, owner, agentId, name))));
             menu.Items.Add(CreateMenuItem(
                 "Request teleport",
-                () => Run(viewModel, () => viewModel.RequestTeleportFromAsync(agentId, name))));
+                () => Run(viewModel, () => RequestPrompts.RequestTeleportAsync(viewModel, owner, agentId, name))));
             menu.Items.Add(new Separator());
             menu.Items.Add(CreateMenuItem(
                 "Report abuse…",

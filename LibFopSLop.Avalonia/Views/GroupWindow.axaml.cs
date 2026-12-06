@@ -125,8 +125,8 @@ namespace LibFopSLop.Avalonia.Views
             var menu = new ContextMenu();
             menu.Items.Add(CreateMenuItem("View profile", () => owner.RequestResidentProfile(member.AgentId, member.Name)));
             menu.Items.Add(CreateMenuItem("Send IM", () => owner.OpenDirectMessage(member.AgentId, member.Name)));
-            menu.Items.Add(CreateMenuItem("Add friend", () => _ = owner.OfferFriendshipAsync(member.AgentId, member.Name)));
-            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = owner.OfferTeleportToAsync(member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("Add friend", () => _ = RequestPrompts.OfferFriendshipAsync(owner, this, member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = RequestPrompts.OfferTeleportAsync(owner, this, member.AgentId, member.Name)));
             menu.Items.Add(CreateMenuItem("Pay", () => owner.RequestPayAsync(member.AgentId, member.Name)));
             menu.Items.Add(new Separator());
             menu.Items.Add(CreateMenuItem("Eject from group", _viewModel.EjectMemberCommand));

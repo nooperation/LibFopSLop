@@ -27,7 +27,8 @@
       <StackPanel Orientation="Horizontal" Spacing="6">
         <Button Classes="compact" Content="−" Command="{Binding ZoomOutCommand}" MinWidth="34"
                 AutomationProperties.Name="Zoom out" />
-        <TextBlock Text="{Binding ZoomText}" VerticalAlignment="Center" MinWidth="78" />
+        <TextBlock Text="{Binding ZoomText}" VerticalAlignment="Center" MinWidth="78"
+                   AutomationProperties.AutomationId="MapZoomText" />
         <Button Classes="compact" Content="+" Command="{Binding ZoomInCommand}" MinWidth="34"
                 AutomationProperties.Name="Zoom in" />
         <Button Classes="compact" Content="Center on me" Command="{Binding CenterOnMeCommand}" Margin="8,0,0,0" />
@@ -102,6 +103,7 @@
                               CenterRegionX="{Binding CenterRegionX, Mode=TwoWay}"
                               CenterRegionY="{Binding CenterRegionY, Mode=TwoWay}"
                               Zoom="{Binding ZoomLevel, Mode=TwoWay}"
+                              Magnification="{Binding MapMagnification, Mode=OneWay}"
                               Dots="{Binding MapDots}"
                               Labels="{Binding MapLabels}"
                               Markers="{Binding MapMarkers}"

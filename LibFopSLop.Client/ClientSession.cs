@@ -165,6 +165,23 @@ namespace LibFopSLop.Client
             return _motion.QueueMotionAsync(command, controls, duration, enabled, token);
         }
 
+        internal Task TurnTowardAsync(Vector3 direction, CancellationToken token)
+        {
+            if (direction.LengthSquared() < 0.000001f
+                || float.IsFinite(direction.X) == false
+                || float.IsFinite(direction.Y) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(direction), direction, "A finite horizontal direction is required.");
+            }
+
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Turning requires a ready session.");
+            }
+
+            return _motion.QueueTurnToAsync(direction, token);
+        }
+
         internal Task WalkToGlobalAsync(Vector3 globalPosition, CancellationToken token)
         {
             if (float.IsFinite(globalPosition.X) == false
@@ -444,6 +461,9 @@ namespace LibFopSLop.Client
                     ObserveRegionChange(neighbor.Packet, neighborLogin);
                     ObserveRemoteTeleport(neighbor.Packet, neighborLogin);
                     HandleNeighborPayload(neighbor.Packet, neighbor.RegionHandle, neighborLogin);
+                    break;
+                case NeighborQueueMessage neighborQueue when _closing == false && _login is { } neighborQueueLogin:
+                    HandleNeighborQueueMessage(neighborQueue.RegionHandle, neighborQueue.Message, neighborQueueLogin);
                     break;
                 case Incoming incoming:
                     try
@@ -987,7 +1007,7 @@ namespace LibFopSLop.Client
 
         private void AdvanceStartup(LoginData login)
         {
-            if (!_circuitConfirmed || _ready)
+            if (!_circuitConfirmed || _ready || Volatile.Read(ref _promoting) != 0)
             {
                 return;
             }

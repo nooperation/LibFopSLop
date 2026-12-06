@@ -98,6 +98,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             ZoomLocalMapOutCommand = new RelayCommand(ZoomLocalMapOut, () => _localMapZoomIndex > 0);
         }
 
+        public void ZoomLocalMap(bool zoomIn)
+        {
+            SetLocalMapZoom(_localMapZoomIndex + (zoomIn == true ? 1 : -1));
+        }
+
         private void ZoomLocalMapIn()
         {
             SetLocalMapZoom(_localMapZoomIndex + 1);

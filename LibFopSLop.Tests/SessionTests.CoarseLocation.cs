@@ -185,9 +185,9 @@ namespace LibFopSLop.Tests
                 Assert.Equal(other, Assert.Single(update.Locations.Avatars).AgentId);
                 Assert.Equal(new CoarseAvatarLocation(prey, 50, 60, 7), update.Locations.Prey);
                 var global = update.Locations.PreyGlobalPosition!.Value;
-                var gridX = GridFixture.RegionHandle >> 32;
-                var gridY = GridFixture.RegionHandle & 0xFFFFFFFFUL;
-                Assert.Equal((gridX * 256.0 + 50, gridY * 256.0 + 60, 28.0), global);
+                var originX = GridFixture.RegionHandle >> 32;
+                var originY = GridFixture.RegionHandle & 0xFFFFFFFFUL;
+                Assert.Equal((originX + 50.0, originY + 60.0, 28.0), global);
                 var friend = await ExpectEventAsync<FriendCoarseLocationEvent>(trackedReader, item => item.PreyId == prey);
                 Assert.Equal((GridFixture.RegionHandle, global.X, global.Y, global.Z),
                     (friend.RegionHandle, friend.GlobalX, friend.GlobalY, friend.GlobalZ));

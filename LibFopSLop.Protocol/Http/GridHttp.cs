@@ -69,13 +69,23 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>Confirms a successful seed response before the caller starts the UDP circuit.</summary>
         public async Task GrantSeedAsync(LoginData login, CancellationToken ct)
         {
-            await ReadSeedAsync(login, ["ServerReleaseNotes"], ct).ConfigureAwait(false);
+            await ReadSeedAsync(login.Seed, ["ServerReleaseNotes"], ct).ConfigureAwait(false);
         }
 
-        public async Task<RegionCapabilities> DiscoverCapabilitiesAsync(LoginData login, IEnumerable<string>? additionalNames, CancellationToken ct)
+        public Task<RegionCapabilities> DiscoverCapabilitiesAsync(LoginData login, IEnumerable<string>? additionalNames, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(login);
+            return DiscoverCapabilitiesAsync(login.Seed, additionalNames, ct);
+        }
+
+        /// <summary>
+        /// Requests capabilities from a specific region seed. A child region's EstablishAgentCommunication carries
+        /// its own seed, so the viewer can seed that region without a login document.
+        /// </summary>
+        public async Task<RegionCapabilities> DiscoverCapabilitiesAsync(Uri seedCapability, IEnumerable<string>? additionalNames, CancellationToken ct)
         {
             var names = RegionCapabilities.ViewerSeedNames.Concat(additionalNames ?? []).Distinct(StringComparer.Ordinal).ToArray();
-            var seed = await ReadSeedAsync(login, names, ct).ConfigureAwait(false);
+            var seed = await ReadSeedAsync(seedCapability, names, ct).ConfigureAwait(false);
             var grants = new Dictionary<string, Uri>(StringComparer.Ordinal);
             foreach (var entry in seed.Entries)
             {
@@ -94,18 +104,18 @@ namespace LibFopSLop.Protocol.Http
             return new RegionCapabilities(grants);
         }
 
-        private async Task<LlsdXml.Map> ReadSeedAsync(LoginData login, string[] capabilities, CancellationToken ct)
+        private async Task<LlsdXml.Map> ReadSeedAsync(Uri seedCapability, string[] capabilities, CancellationToken ct)
         {
-            ArgumentNullException.ThrowIfNull(login);
+            ArgumentNullException.ThrowIfNull(seedCapability);
             ct.ThrowIfCancellationRequested();
 
-            if (!IsHttpsCapability(login.Seed))
+            if (!IsHttpsCapability(seedCapability))
             {
                 throw new GridException(GridErrorCode.InvalidSeedEndpoint);
             }
 
             var request = LlsdXml.WriteStringArray(capabilities);
-            var (response, status) = await PostXmlAsync(login.Seed, LlsdXml.MediaType, request, GridErrorCode.InvalidSeedResponse, ct).ConfigureAwait(false);
+            var (response, status) = await PostXmlAsync(seedCapability, LlsdXml.MediaType, request, GridErrorCode.InvalidSeedResponse, ct).ConfigureAwait(false);
             LlsdXml.Value value;
             try
             {

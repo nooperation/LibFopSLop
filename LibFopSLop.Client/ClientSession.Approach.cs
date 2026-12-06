@@ -23,6 +23,16 @@ namespace LibFopSLop.Client
                 return QueueMotionRequest(request);
             }
 
+            /// <summary>Turns the avatar to face a horizontal direction and sends one AgentUpdate.</summary>
+            public Task QueueTurnToAsync(Vector3 direction, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.TurnTo, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    Target = direction,
+                };
+                return QueueMotionRequest(request);
+            }
+
             /// <summary>
             /// Walks in a straight line toward a grid-global point. The target is converted into the
             /// current region's frame every tick, so a border crossing keeps the same destination.

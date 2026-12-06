@@ -1162,6 +1162,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce(message, AnnouncementPriority.Assertive);
         }
 
+        /// <summary>Adds a viewer notice to the nearby transcript for dialog and menu actions.</summary>
+        public void AddSystemNotice(string text, ChatMessageKind kind = ChatMessageKind.Notice)
+        {
+            AddSystemMessage(text, kind);
+        }
+
         private void AddSystemMessage(string text, ChatMessageKind kind, string senderName = "System")
         {
             var message = ChatMessage.Create(

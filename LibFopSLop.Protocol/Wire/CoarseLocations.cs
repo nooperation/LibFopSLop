@@ -25,9 +25,10 @@ namespace LibFopSLop.Protocol.Wire
                     return null;
                 }
 
-                var gridX = RegionHandle >> 32;
-                var gridY = RegionHandle & 0xFFFFFFFFUL;
-                return (gridX * 256.0 + prey.X, gridY * 256.0 + prey.Y, prey.Z * 4.0);
+                // A region handle stores the region's grid origin in metres in its two 32-bit halves.
+                var originX = (double)(RegionHandle >> 32);
+                var originY = (double)(RegionHandle & 0xFFFFFFFFUL);
+                return (originX + prey.X, originY + prey.Y, prey.Z * 4.0);
             }
         }
 

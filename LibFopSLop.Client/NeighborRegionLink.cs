@@ -1,5 +1,6 @@
 using System.Net;
 using System.Threading.Channels;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
 using LibFopSLop.Protocol.Wire;
 
@@ -15,6 +16,11 @@ namespace LibFopSLop.Client
 
     public sealed record NeighborRegionClosedEvent(ulong RegionHandle, string Code) : ClientEvent;
 
+    /// <summary>The child region answered its EstablishAgentCommunication seed with capability grants.</summary>
+    public sealed record NeighborCapabilitiesReceivedEvent(ulong RegionHandle, IReadOnlyList<string> Names) : ClientEvent;
+
+    public sealed record NeighborCapabilitiesFailedEvent(ulong RegionHandle, string Code, int? HttpStatus = null) : ClientEvent;
+
     /// <summary>
     /// One neighbour simulator circuit. The viewer keeps a full region object per neighbour; this link keeps only
     /// the circuit, handshake and ping replies that a border crossing needs. Capabilities are seeded on promotion.
@@ -26,6 +32,7 @@ namespace LibFopSLop.Client
 
         private readonly IDatagramTransport _transport;
         private readonly object _circuitGate = new();
+        private readonly object _seedGate = new();
         private readonly ReliableCircuit _circuit = new();
         private readonly Channel<byte[]> _outbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaximumOutputQueue) { SingleReader = true, SingleWriter = false });
         private readonly CancellationTokenSource _stop;
@@ -43,6 +50,10 @@ namespace LibFopSLop.Client
         private byte _pingId;
         private TimeSpan _lastPing;
         private int _disposed;
+        private Uri? _seed;
+        private bool _seedPending;
+        private bool _seedEstablished;
+        private CancellationTokenSource? _capabilityStop;
 
         private NeighborRegionLink(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle, uint circuitCode,
             Guid agent, Guid session, TimeProvider time, long started, CancellationToken token, Action<ClientEvent> publish,
@@ -74,6 +85,85 @@ namespace LibFopSLop.Client
         /// <summary>True when the handshake reported this agent as an estate manager.</summary>
         public bool IsEstateManager { get; private set; }
         public bool HandshakeReceived { get; private set; }
+
+        /// <summary>The child region's capability grants once its EstablishAgentCommunication seed is fetched.</summary>
+        public RegionCapabilities? Capabilities { get; private set; }
+
+        /// <summary>True when this link's endpoint is the one named by an EstablishAgentCommunication.</summary>
+        public bool MatchesEndpoint(IPEndPoint endpoint)
+        {
+            return EndPoint.Equals(endpoint);
+        }
+
+        /// <summary>
+        /// Claims the region seed for one capability and event-queue cycle. Repeated announcements of the same seed
+        /// are ignored while the cycle is pending or established; a failed cycle can be claimed again. The token is
+        /// cancelled when the link closes or the region announces a replacement seed.
+        /// </summary>
+        public bool TryBeginSeed(Uri seed, out CancellationToken token)
+        {
+            token = default;
+            lock (_seedGate)
+            {
+                if (Volatile.Read(ref _disposed) != 0 || _seedPending == true || (_seedEstablished == true && Equals(_seed, seed) == true))
+                {
+                    return false;
+                }
+
+                _capabilityStop?.Cancel();
+                _capabilityStop?.Dispose();
+                _capabilityStop = new CancellationTokenSource();
+                _seed = seed;
+                _seedPending = true;
+                token = _capabilityStop.Token;
+                return true;
+            }
+        }
+
+        public bool CompleteSeed(Uri seed, RegionCapabilities capabilities)
+        {
+            lock (_seedGate)
+            {
+                if (Equals(_seed, seed) == false)
+                {
+                    return false;
+                }
+
+                _seedPending = false;
+                _seedEstablished = true;
+                Capabilities = capabilities;
+                return true;
+            }
+        }
+
+        public void FailSeed(Uri seed)
+        {
+            lock (_seedGate)
+            {
+                if (Equals(_seed, seed) == false)
+                {
+                    return;
+                }
+
+                _seedPending = false;
+                _seed = null;
+            }
+        }
+
+        /// <summary>Lets a later EstablishAgentCommunication restart a seed whose event-queue poll ended.</summary>
+        public void ResetSeed(Uri seed)
+        {
+            lock (_seedGate)
+            {
+                if (Equals(_seed, seed) == false || _seedPending == true)
+                {
+                    return;
+                }
+
+                _seedEstablished = false;
+                _seed = null;
+            }
+        }
 
         private TimeSpan Now => _time.GetElapsedTime(_started);
 
@@ -266,6 +356,13 @@ namespace LibFopSLop.Client
             }
 
             _stop.Cancel();
+            lock (_seedGate)
+            {
+                _capabilityStop?.Cancel();
+                _capabilityStop?.Dispose();
+                _capabilityStop = null;
+            }
+
             _outbox.Writer.TryComplete();
             _transport.Dispose();
             foreach (var task in new[] { _receive, _send, _ticker })

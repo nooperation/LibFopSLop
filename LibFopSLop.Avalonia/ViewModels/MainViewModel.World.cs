@@ -115,6 +115,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case TeleportMessageKind.Request:
                     AddSystemMessage($"{message.SenderName} requests a teleport to you. {message.Text}", ChatMessageKind.Notice);
                     Announcer.Announce($"{message.SenderName} requests a teleport to you.", AnnouncementPriority.Polite);
+                    TeleportOfferReceived?.Invoke(this, message);
                     break;
                 case TeleportMessageKind.Accepted:
                     AddSystemMessage($"{message.SenderName} accepted your teleport offer.", ChatMessageKind.Notice);

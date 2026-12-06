@@ -20,7 +20,9 @@ namespace LibFopSLop.Avalonia.Views
             string acceptLabel = "Accept",
             string declineLabel = "Decline",
             bool showAccept = true,
-            bool showDecline = true)
+            bool showDecline = true,
+            bool showBlock = false,
+            string blockLabel = "Block")
             : this()
         {
             Title = title;
@@ -34,12 +36,18 @@ namespace LibFopSLop.Avalonia.Views
             AutomationProperties.SetName(DeclineButton, declineLabel);
             AcceptButton.IsVisible = showAccept;
             DeclineButton.IsVisible = showDecline;
+            BlockButton.Content = blockLabel;
+            BlockButton.IsVisible = showBlock;
+            AutomationProperties.SetName(BlockButton, blockLabel);
             if (!showAccept && showDecline)
             {
                 DeclineButton.Content = declineLabel;
                 DeclineButton.IsCancel = true;
             }
         }
+
+        /// <summary>True when the reader chose Block; the dialog closes with a decline result.</summary>
+        public bool BlockRequested { get; private set; }
 
         private void OnAcceptClick(object? sender, RoutedEventArgs e)
         {
@@ -48,6 +56,12 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnDeclineClick(object? sender, RoutedEventArgs e)
         {
+            Close(false);
+        }
+
+        private void OnBlockClick(object? sender, RoutedEventArgs e)
+        {
+            BlockRequested = true;
             Close(false);
         }
     }

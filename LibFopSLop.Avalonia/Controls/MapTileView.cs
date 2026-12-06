@@ -215,6 +215,9 @@ namespace LibFopSLop.Avalonia.Controls
         public event EventHandler<MapRegionClickedEventArgs>? RegionDoubleTapped;
         public event EventHandler? Panned;
 
+        /// <summary>Raised by the wheel when zoom gestures drive detail magnification instead of tile zoom.</summary>
+        public event EventHandler<bool>? DetailZoomRequested;
+
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
@@ -652,8 +655,19 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
         {
             base.OnPointerWheelChanged(e);
-            if (IsInteractive == false || AllowZoomGestures == false)
+            if (IsInteractive == false)
             {
+                return;
+            }
+
+            if (AllowZoomGestures == false)
+            {
+                if (e.Delta.Y != 0)
+                {
+                    DetailZoomRequested?.Invoke(this, e.Delta.Y > 0);
+                    e.Handled = true;
+                }
+
                 return;
             }
 

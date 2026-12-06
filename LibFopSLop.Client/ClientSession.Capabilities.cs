@@ -376,6 +376,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            input.Context.LastBatchId = input.Batch.Id;
             if (input.Batch.MalformedCount > 0)
             {
                 _events.TryWrite(new EventQueueDiagnosticEvent("EventQueueMalformedEntries", Count: input.Batch.MalformedCount));
@@ -403,6 +404,32 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new SimulatorEvent(message));
                 }
             }
+        }
+
+        /// <summary>
+        /// Acknowledges the batch that carried a region transition with a standalone, terminating EventQueueGet
+        /// request. The normal poll only acknowledges on its next request, which the transition cancels.
+        /// </summary>
+        private void AcknowledgeRegionEventQueue()
+        {
+            if (_regionContext is not { LastBatchId: { } ack } context
+                || _services.CapabilitiesHttp is not { } http
+                || context.Grants.Contains("EventQueueGet") == false)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await http.AcknowledgeEventQueueAsync(context.Grants, ack, timeout.Token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is GridException or OperationCanceledException or ObjectDisposedException)
+                {
+                }
+            });
         }
 
         private void StopEventQueue(string code, GridException? error = null)
@@ -445,6 +472,9 @@ namespace LibFopSLop.Client
             public Movement Movement { get; } = movement;
             public RegionCapabilities Grants { get; set; } = grants;
             public CancellationToken Token { get; } = token;
+
+            /// <summary>The most recently dispatched polled batch, used to acknowledge a transition explicitly.</summary>
+            public LlsdXml.Value? LastBatchId { get; set; }
         }
         private sealed record QueueBatch(RegionContext Context, EventQueueBatch Batch, bool Duplicate, TaskCompletionSource Consumed) : Input;
         private sealed record QueueFailure(RegionContext Context, bool Terminal, GridException Error) : Input;

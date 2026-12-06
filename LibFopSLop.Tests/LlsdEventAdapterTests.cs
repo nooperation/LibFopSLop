@@ -184,5 +184,30 @@ namespace LibFopSLop.Tests
             Assert.Equal(9001, simulator.EndPoint.Port);
             Assert.Equal(0x0100000000000000UL, simulator.RegionHandle);
         }
+
+        [Fact]
+        public void EstablishAgentCommunicationReadsSeedAndHostPortString()
+        {
+            var body = LlsdXml.Read(System.Xml.Linq.XDocument.Parse($"""
+                <llsd><map>
+                <key>agent-id</key><uuid>{GridFixture.Agent:D}</uuid>
+                <key>seed-capability</key><string>https://simhost.example:12043/cap/abc</string>
+                <key>sim-ip-and-port</key><string>203.0.113.7:13010</string>
+                </map></llsd>
+                """));
+            Assert.True(SimMessages.TryReadEstablishAgentCommunicationLlsd(body, out var message));
+            Assert.Equal(GridFixture.Agent, message.AgentId);
+            Assert.Equal("https://simhost.example:12043/cap/abc", message.SeedCapability.AbsoluteUri);
+            Assert.Equal(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("203.0.113.7"), 13010), message.EndPoint);
+
+            var missingPort = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map>
+                <key>agent-id</key><uuid>11111111-2222-3333-4444-555555555555</uuid>
+                <key>seed-capability</key><string>https://simhost.example/cap/abc</string>
+                <key>sim-ip-and-port</key><string>203.0.113.7</string>
+                </map></llsd>
+                """));
+            Assert.False(SimMessages.TryReadEstablishAgentCommunicationLlsd(missingPort, out _));
+        }
     }
 }

@@ -177,9 +177,12 @@ surrounding 3×3 regions with the named nearby avatars from every connected regi
 local map fetches the population around the new centre, so remote-region estimate dots are
 available as you inspect another area; the named nearby rows remain the accessible source for the
 avatars around you. The compact mini map has **Zoom nearby map in** and **Zoom nearby map out**
-buttons with 1×, 2×, 4×, and 8× levels, plus a **Center local map on me** button. Zoom only scales the
-drawing beyond the native map tile so nearby people separate; the zoom level is also included in the
-Center button's help text and announced when it changes. The map picture itself is not required to
+buttons with 1×, 2×, 4×, and 8× levels, plus a **Center local map on me** button. The mouse wheel over
+the local map also steps those levels. Zoom only scales the drawing beyond the native map tile so
+nearby people separate; the zoom level is also included in the Center button's help text and
+announced when it changes. The world map's Zoom in button continues past its most detailed tile
+level into the same 2×, 4×, and 8× detail magnification, and its Zoom text announces the active
+detail level. The map picture itself is not required to
 use any map action.
 
 Preferences → World → **Nearby regions to connect** chooses how many neighbouring simulators keep
@@ -191,16 +194,30 @@ simulators that were already announced.
 ## Profiles, groups, and picks
 
 Open your own profile from **My profile** in the toolbar, **View → My profile**, or Ctrl+Shift+P.
-The profile window has About, First Life, Groups, Picks, and Notes tabs. On your own profile the
-About and First Life descriptions are editable; the picture buttons open a file picker and upload a
-resized JPEG 2000 image. Privacy checkboxes control hiding your age and allowing search results.
-Private notes are editable only by you.
+The profile window has About, First Life, Picks, and Notes tabs. The name is selectable text, the
+resident UUID is a read-only selectable box, and the online state appears at the top right in green
+or red. The About tab keeps the picture on the left and fills the space beside it with three boxes:
+**Member since** (the date plus a plain-language age and total days), **Account** (the profile
+service's customer type), and **Partner** (a link with the standard resident context menu). The
+Groups list and detail pane now live below that section in About; the separate Groups tab is gone.
+On your own profile the About and First Life descriptions are editable; the picture buttons open a
+file picker and upload a resized JPEG 2000 image. Privacy checkboxes control hiding your age and
+allowing search results. Private notes are editable only by you.
 
-The Groups tab is a selectable list with a detail pane rather than a text dump. Selecting a group
-loads its picture, statistics, membership, enrollment, and charter, with actions for group info,
-chat, active group, join, leave, and refresh. The Picks tab works the same way: select a pick to load
-its snapshot, description, location, and Teleport action; on your own profile you can create, edit,
-and delete picks.
+The profile action row offers **Find on map**, **Offer teleport**, **Add friend** or **Remove
+friend**, **Pay**, **Instant message**, and **Block** for other residents. Find on map is available
+for yourself and for friends who share their map location with you; it opens the world map on their
+last reported position. Add friend and Offer teleport ask for an optional message before sending.
+The Groups section is a selectable list with a detail pane rather than a text dump. Selecting a
+group loads its picture, statistics, membership, enrollment, and charter, with actions for group
+info, chat, active group, join, leave, and refresh. The Picks tab works the same way: select a pick
+to load its snapshot, description, location, and Teleport action; on your own profile you can
+create, edit, and delete picks.
+
+Directory search people rows show the resident's profile picture or coloured initial. They have no
+dedicated Instant message or Profile buttons: select a row and use the standard resident context
+menu (right-click, or Shift+F10) for profile, messaging, teleport, friend, pay, block, and copy
+actions. Other search categories keep their action buttons.
 
 Profile and group pictures are images with accessible names. Group lists, pick lists, and their
 actions are ordinary focusable list rows and buttons, so they work with the keyboard and a screen
@@ -222,8 +239,10 @@ name and online state, and three inline checkboxes: **Online**, **Map**, and **M
 checkbox grants or removes that right immediately; a failed update restores the previous state. Each
 row's accessible name and each checkbox's accessible name identify the friend and the right. There
 are no per-row Chat or Profile buttons: right-click a friend, or focus a row and press Shift+F10,
-for View profile, Send IM, Offer teleport, Pay, Track on map, Copy name/UUID, and Remove friend. The
-separate Rights window and the former World tab are gone.
+for View profile, Send IM, Offer teleport, Pay, Track on map, Copy name/UUID, and Remove friend.
+Offer teleport asks for an optional message first. Accepting a friendship offer refreshes the roster
+immediately, so an already-open Friends list gains the new resident without reopening the window.
+The separate Rights window and the former World tab are gone.
 
 Group Info opens in a taller window with five sections in a higher-contrast card layout and an
 accent underline on the selected tab. The bottom action bar (Group chat, Make active group, Join
@@ -433,7 +452,10 @@ the shared object properties window. The objects browser no longer duplicates th
   Nothing is granted by default. Choosing "Allow checked permissions" grants only the checked
   permissions. Closing the dialog or choosing Deny sends a denial. Mute stops further prompts.
 - Script dialogs, offers, and teleport requests have explicit buttons; closing an offer counts as
-  declining. Offer and notification details are selectable text, not a read-only text box that
+  declining. Incoming friendship offers and both teleport offers and teleport requests also offer
+  **Block** alongside Accept and Decline. Blocking a friendship offer declines it first; blocking a
+  teleport offer declines the lure first. Accepting a teleport request sends the requester a teleport
+  offer back. Offer and notification details are selectable text, not a read-only text box that
   looks editable. Destructive confirmations focus No by default.
 - Simulator alerts are shown as a modal message with a single OK action.
 

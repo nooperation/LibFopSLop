@@ -308,14 +308,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             _pendingRightsTo = null;
         }
 
-        public void UpdateLocation(string text, bool tracked)
+        public System.Numerics.Vector2? GlobalLocation { get; private set; }
+
+        public void UpdateLocation(string text, bool tracked, double? globalX = null, double? globalY = null)
         {
             LocationText = text;
             IsTracked = tracked;
+            if (globalX is { } x && globalY is { } y && double.IsFinite(x) == true && double.IsFinite(y) == true)
+            {
+                GlobalLocation = new System.Numerics.Vector2((float)x, (float)y);
+            }
         }
     }
 
-    /// <summary>A group membership as shown in the Groups tab.</summary>
+    /// <summary>A group membership as shown in the profile Groups section and group lists.</summary>
     public sealed class GroupViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;

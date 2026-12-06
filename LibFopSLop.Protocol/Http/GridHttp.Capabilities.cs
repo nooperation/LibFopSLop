@@ -402,6 +402,34 @@ namespace LibFopSLop.Protocol.Http
                 entries.Count > 3 ? entries[3] : new LlsdXml.Undefined(), entries);
         }
 
+        /// <summary>
+        /// Acknowledges one final batch and ends that event queue. The viewer's normal poll acknowledges on its next
+        /// request; a region transition tears the queue down first, so this separate request prevents the simulator
+        /// from redelivering the transition event when the agent enters the region again.
+        /// </summary>
+        public async Task AcknowledgeEventQueueAsync(RegionCapabilities grants, LlsdXml.Value ack, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            ArgumentNullException.ThrowIfNull(ack);
+            ct.ThrowIfCancellationRequested();
+            var endpoint = grants.Find("EventQueueGet") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            var body = LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["ack"] = ack,
+                ["done"] = new LlsdXml.Scalar<bool>(true),
+            }));
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, LlsdXml.MediaType),
+            };
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(LlsdXml.MediaType);
+            var response = await SendAsync(request, null, ct, headersOnly: false, throwOnHttpFailure: false).ConfigureAwait(false);
+            if (response.Status is < 200 or > 299)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+            }
+        }
+
         public async Task<EventQueueBatch> PollEventQueueAsync(RegionCapabilities grants, LlsdXml.Value ack, CancellationToken ct)
         {
             var endpoint = grants.Find("EventQueueGet") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);

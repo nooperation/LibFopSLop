@@ -129,4 +129,10 @@ namespace LibFopSLop.Protocol.Wire
     internal readonly record struct SimCrossedRegion(Guid AgentId, Guid SessionId, SimulatorEndpoint Simulator, string SeedCapability, Vector3 Position, Vector3 LookAt);
 
     internal readonly record struct SimTeleportFinish(Guid AgentId, uint LocationId, SimulatorEndpoint Simulator, string SeedCapability, byte SimAccess, uint TeleportFlags);
+
+    /// <summary>
+    /// EstablishAgentCommunication: the child region's agent-specific seed and the simulator endpoint it belongs to.
+    /// The region handle is not part of this message; the viewer matches it against the neighbour it announced.
+    /// </summary>
+    internal readonly record struct SimEstablishAgentCommunication(Guid AgentId, Uri SeedCapability, IPEndPoint EndPoint);
 }

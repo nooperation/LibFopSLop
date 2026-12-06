@@ -113,6 +113,7 @@ public partial class MainWindow : Window
         viewModel.UrlFloaterReceived += OnUrlFloaterReceived;
         viewModel.Conversations.CollectionChanged += OnConversationsChanged;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        LocalMapView.DetailZoomRequested += OnLocalMapDetailZoomRequested;
 
         foreach (var conversation in viewModel.Conversations)
         {
@@ -614,16 +615,16 @@ public partial class MainWindow : Window
             () => _viewModel?.OpenDirectMessage(agentId, name)));
         menu.Items.Add(CreateMenuItem(
             isObject ? "Add owner as friend…" : "Add friend…",
-            () => RunInBackground(() => _viewModel!.OfferFriendshipAsync(agentId, name))));
+            () => RunInBackground(() => RequestPrompts.OfferFriendshipAsync(_viewModel!, this, agentId, name))));
         menu.Items.Add(CreateMenuItem(
             "Teleport to…",
             () => RunInBackground(() => _viewModel!.TeleportToAgentAsync(agentId, name))));
         menu.Items.Add(CreateMenuItem(
             "Offer teleport",
-            () => RunInBackground(() => _viewModel!.OfferTeleportToAsync(agentId, name))));
+            () => RunInBackground(() => RequestPrompts.OfferTeleportAsync(_viewModel!, this, agentId, name))));
         menu.Items.Add(CreateMenuItem(
             "Request teleport",
-            () => RunInBackground(() => _viewModel!.RequestTeleportFromAsync(agentId, name))));
+            () => RunInBackground(() => RequestPrompts.RequestTeleportAsync(_viewModel!, this, agentId, name))));
         menu.Items.Add(new Separator());
         menu.Items.Add(CreateMenuItem(
             "Report abuse…",
@@ -1127,6 +1128,28 @@ public partial class MainWindow : Window
         return await window.ShowDialog<bool>(this);
     }
 
+    private async Task<(bool Accepted, bool Blocked)> ShowOfferWithBlockAsync(
+        string title,
+        string heading,
+        string message,
+        string sender = "",
+        string acceptLabel = "Accept",
+        string declineLabel = "Decline")
+    {
+        var window = new OfferWindow(
+            title,
+            heading,
+            message,
+            sender,
+            acceptLabel,
+            declineLabel,
+            showAccept: true,
+            showDecline: true,
+            showBlock: true);
+        var accepted = await window.ShowDialog<bool>(this);
+        return (accepted, window.BlockRequested);
+    }
+
     private void OnScriptDialogReceived(object? sender, ScriptDialogRequest request)
     {
         if (_viewModel is null)
@@ -1172,6 +1195,11 @@ public partial class MainWindow : Window
     private void OnLocalMapPanned(object? sender, EventArgs e)
     {
         _viewModel?.StopLocalMapFollowingSelf();
+    }
+
+    private void OnLocalMapDetailZoomRequested(object? sender, bool zoomIn)
+    {
+        _viewModel?.ZoomLocalMap(zoomIn);
     }
 
     private async void OnLocalMapDoubleTapped(object? sender, LibFopSLop.Avalonia.Models.MapRegionClickedEventArgs e)
@@ -1333,7 +1361,15 @@ public partial class MainWindow : Window
             "Resident name (First Last)").ShowDialog<string?>(this);
         if (!string.IsNullOrWhiteSpace(name))
         {
-            await _viewModel.OfferFriendshipByNameAsync(name);
+            var reason = await RequestPrompts.AskReasonAsync(
+                this,
+                "Add friend",
+                $"Message to {name} (optional)",
+                "Would you like to be friends?");
+            if (reason is not null)
+            {
+                await _viewModel.OfferFriendshipByNameAsync(name, reason);
+            }
         }
     }
 
@@ -1433,11 +1469,18 @@ public partial class MainWindow : Window
 
         EnqueueInteraction(async () =>
         {
-            var accept = await ShowOfferAsync(
+            var (accept, block) = await ShowOfferWithBlockAsync(
                 "Friendship offer",
                 $"{offer.SenderName} wants to be your friend",
                 string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
                 offer.IsOffline ? "This offer was delivered offline." : string.Empty);
+            if (block == true)
+            {
+                await _viewModel.RespondToFriendshipOfferAsync(offer, accept: false);
+                await _viewModel.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
+                return;
+            }
+
             await _viewModel.RespondToFriendshipOfferAsync(offer, accept);
         });
     }
@@ -1538,10 +1581,38 @@ public partial class MainWindow : Window
 
         EnqueueInteraction(async () =>
         {
+            if (offer.Kind == TeleportMessageKind.Request)
+            {
+                var (sendOffer, block) = await ShowOfferWithBlockAsync(
+                    "Teleport request",
+                    $"{offer.SenderName} wants to teleport to you",
+                    string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
+                    acceptLabel: "Send teleport offer");
+                if (block == true)
+                {
+                    await _viewModel.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
+                    return;
+                }
+
+                if (sendOffer == true)
+                {
+                    await _viewModel.OfferTeleportToAsync(
+                        offer.SenderId,
+                        offer.SenderName,
+                        "Here is the teleport you requested.");
+                }
+                else
+                {
+                    _viewModel.AddSystemNotice($"Teleport request from {offer.SenderName} declined.", ChatMessageKind.System);
+                }
+
+                return;
+            }
+
             var destination = offer.RegionPosition is { } position
                 ? $"Destination: {position.X:0}, {position.Y:0}, {position.Z:0}."
                 : string.Empty;
-            var accept = await ShowOfferAsync(
+            var (accept, blocked) = await ShowOfferWithBlockAsync(
                 "Teleport offer",
                 $"{offer.SenderName} offers you a teleport",
                 string.IsNullOrWhiteSpace(offer.Text) ? destination : $"{offer.Text}\n\n{destination}",
@@ -1549,6 +1620,13 @@ public partial class MainWindow : Window
                     ? "This destination requires raising your maturity preference."
                     : string.Empty,
                 acceptLabel: "Teleport now");
+            if (blocked == true)
+            {
+                await _viewModel.DeclineTeleportOfferAsync(offer);
+                await _viewModel.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
+                return;
+            }
+
             if (accept)
             {
                 await _viewModel.AcceptTeleportOfferAsync(offer);

@@ -282,6 +282,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (accept)
                 {
                     Announcer.Announce($"You are now friends with {offer.SenderName}.", AnnouncementPriority.Polite);
+                    // Accepting forms the buddy locally; refresh the People and world roster so an
+                    // already-open friends list shows the new resident immediately.
+                    await RefreshFriendsAsync(client, _sessionLifetime.Token).ConfigureAwait(true);
                 }
             }
             catch (Exception exception)

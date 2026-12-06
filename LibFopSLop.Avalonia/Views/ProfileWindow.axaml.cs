@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
@@ -37,6 +38,68 @@ namespace LibFopSLop.Avalonia.Views
                 }
             };
             Closed += (_, _) => _viewModel.Detach();
+        }
+
+        private async void OnOfferTeleportClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            var reason = await RequestPrompts.AskReasonAsync(
+                this,
+                "Offer teleport",
+                $"Message to {_viewModel.DisplayName} (optional)",
+                "Would you like to teleport to me?");
+            if (reason is not null)
+            {
+                await _viewModel.OfferTeleportAsync(reason);
+            }
+        }
+
+        private async void OnFriendActionClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            if (_viewModel.IsFriend == true)
+            {
+                await _viewModel.RemoveFriendAsync();
+                return;
+            }
+
+            var reason = await RequestPrompts.AskReasonAsync(
+                this,
+                "Add friend",
+                $"Message to {_viewModel.DisplayName} (optional)",
+                "Would you like to be friends?");
+            if (reason is not null)
+            {
+                await _viewModel.OfferFriendAsync(reason);
+            }
+        }
+
+        private void OnPartnerClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is { HasPartner: true } viewModel)
+            {
+                _owner?.RequestResidentProfile(viewModel.PartnerId, viewModel.PartnerName);
+            }
+        }
+
+        private void OnPartnerContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            if (_owner is null || _viewModel is not { HasPartner: true } viewModel)
+            {
+                return;
+            }
+
+            var menu = ResidentMenu.Build(_owner, this, viewModel.PartnerId, viewModel.PartnerName);
+            menu.Open(PartnerLink);
+            e.Handled = true;
         }
 
         private async Task<byte[]?> PickImageBytesAsync(ProfileImageKind kind)

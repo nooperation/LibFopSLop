@@ -6,9 +6,9 @@ namespace LibFopSLop.Client
     /// <summary>Region-local avatar position plus the region handle needed to build global coordinates.</summary>
     public sealed record AvatarLocation(ulong RegionHandle, System.Numerics.Vector3 Position)
     {
-        // A region handle packs the 256 m grid cell as two 32-bit halves.
-        public double GlobalX => ((RegionHandle >> 32) & 0xFFFF_FFFF) * 256.0 + Position.X;
-        public double GlobalY => (RegionHandle & 0xFFFF_FFFF) * 256.0 + Position.Y;
+        // A region handle stores the region's grid origin in metres as two 32-bit halves.
+        public double GlobalX => ((RegionHandle >> 32) & 0xFFFF_FFFF) + Position.X;
+        public double GlobalY => (RegionHandle & 0xFFFF_FFFF) + Position.Y;
         public double GlobalZ => Position.Z;
     }
 
