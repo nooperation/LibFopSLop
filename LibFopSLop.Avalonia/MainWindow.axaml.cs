@@ -114,6 +114,7 @@ public partial class MainWindow : Window
         viewModel.Conversations.CollectionChanged += OnConversationsChanged;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
         LocalMapView.DetailZoomRequested += OnLocalMapDetailZoomRequested;
+        ViewerThemeManager.ThemeChanged += OnThemeChanged;
 
         foreach (var conversation in viewModel.Conversations)
         {
@@ -247,6 +248,13 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
+    private void OnThemeChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(
+            () => RenderTranscript(_viewModel?.SelectedConversation),
+            DispatcherPriority.Background);
+    }
+
     private void RenderTranscript(ConversationViewModel? conversation)
     {
         var preserveSelection = ReferenceEquals(_renderedConversation, conversation);
@@ -255,18 +263,31 @@ public partial class MainWindow : Window
         _renderedConversation = conversation;
         _transcriptSpans.Clear();
 
-        var normalBrush = ChatBrush("ViewerForeground", Brushes.Black);
-        var mutedBrush = ChatBrush("ViewerMutedForeground", Brushes.Gray);
-        var personBrush = ChatBrush("ViewerChatSenderPerson", Brushes.SteelBlue);
-        var objectBrush = ChatBrush("ViewerChatSenderObject", Brushes.DarkOrange);
-        var systemBrush = ChatBrush("ViewerChatSenderSystem", Brushes.Gray);
-        var lindenBrush = ChatBrush("ViewerChatSenderLinden", Brushes.Green);
-        var serverBrush = ChatBrush("ViewerChatSenderServer", Brushes.DarkOrange);
-        var errorBrush = ChatBrush("ViewerChatSenderError", Brushes.Firebrick);
+        var brushes = new TranscriptBrushes(
+            ChatBrush("ViewerChatText", Brushes.Black),
+            ChatBrush("ViewerChatTimestamp", Brushes.Gray),
+            ChatBrush("ViewerChatContext", Brushes.Gray),
+            ChatBrush("ViewerChatHistoryText", Brushes.Gray),
+            ChatBrush("ViewerChatSenderNearby", Brushes.SteelBlue),
+            ChatBrush("ViewerChatSenderWhisper", Brushes.MediumPurple),
+            ChatBrush("ViewerChatSenderShout", Brushes.DarkOrange),
+            ChatBrush("ViewerChatSenderDirect", Brushes.SeaGreen),
+            ChatBrush("ViewerChatSenderGroup", Brushes.MediumVioletRed),
+            ChatBrush("ViewerChatSenderConference", Brushes.Teal),
+            ChatBrush("ViewerChatSenderSystem", Brushes.Gray),
+            ChatBrush("ViewerChatSenderServer", Brushes.DarkOrange),
+            ChatBrush("ViewerChatSenderNotice", Brushes.Olive),
+            ChatBrush("ViewerChatSenderPresence", Brushes.SteelBlue),
+            ChatBrush("ViewerChatSenderError", Brushes.Firebrick),
+            ChatBrush("ViewerChatSenderObject", Brushes.DarkOrange),
+            ChatBrush("ViewerChatSenderLinden", Brushes.Green),
+            ChatBrush("ViewerChatOwnBackground", Brushes.Transparent),
+            ChatBrush("ViewerChatSystemBackground", Brushes.Transparent),
+            ChatBrush("ViewerChatErrorBackground", Brushes.Transparent));
 
         var transcript = new System.Text.StringBuilder();
         var runs = new List<Run>();
-        void AddText(string text, IBrush brush)
+        void AddText(string text, IBrush brush, IBrush? background = null)
         {
             if (text.Length == 0)
             {
@@ -274,7 +295,13 @@ public partial class MainWindow : Window
             }
 
             transcript.Append(text);
-            runs.Add(new Run(text) { Foreground = brush });
+            var run = new Run(text) { Foreground = brush };
+            if (background is not null)
+            {
+                run.Background = background;
+            }
+
+            runs.Add(run);
         }
 
         if (conversation is not null)
@@ -284,22 +311,25 @@ public partial class MainWindow : Window
             {
                 if (!first)
                 {
-                    AddText("\n", normalBrush);
+                    AddText("\n", brushes.Text);
                 }
 
                 first = false;
                 var messageStart = transcript.Length;
-                var messageTextBrush = message.IsHistory
-                    ? mutedBrush
-                    : message.SenderKind == ChatSenderKind.Object ? objectBrush : normalBrush;
-                AddText(message.TimestampText, mutedBrush);
-                AddText(message.ContextPrefix, mutedBrush);
+                var messageBackground = message.Kind switch
+                {
+                    ChatMessageKind.Error => brushes.ErrorBackground,
+                    ChatMessageKind.System or ChatMessageKind.Server or ChatMessageKind.Notice => brushes.SystemBackground,
+                    _ => message.IsOwn == true ? brushes.OwnBackground : null,
+                };
+                var messageTextBrush = message.IsHistory ? brushes.History : brushes.Text;
+                AddText(message.TimestampText, brushes.Timestamp, messageBackground);
+                AddText(message.ContextPrefix, brushes.Context, messageBackground);
                 var senderStart = transcript.Length;
                 AddText(
                     message.SenderLabel,
-                    message.IsHistory
-                        ? mutedBrush
-                        : ChatSenderBrush(message, personBrush, objectBrush, systemBrush, lindenBrush, serverBrush, errorBrush));
+                    message.IsHistory ? brushes.History : ChatSenderBrush(message, brushes),
+                    messageBackground);
                 var senderEnd = transcript.Length;
                 const string objectMarker = " (object)";
                 if (message.SenderKind == ChatSenderKind.Object
@@ -307,21 +337,21 @@ public partial class MainWindow : Window
                 {
                     // The object marker is part of the clickable sender target so a blank object
                     // name still has a visible way to open the owner's profile.
-                    AddText(objectMarker, messageTextBrush);
+                    AddText(objectMarker, messageTextBrush, messageBackground);
                     senderEnd = transcript.Length;
-                    AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush);
+                    AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush, messageBackground);
                 }
                 else
                 {
-                    AddText($"{message.SenderSuffix} ", messageTextBrush);
+                    AddText($"{message.SenderSuffix} ", messageTextBrush, messageBackground);
                 }
 
-                AddText(message.MessageText, messageTextBrush);
+                AddText(message.MessageText, messageTextBrush, messageBackground);
                 _transcriptSpans.Add(new ChatTranscriptSpan(messageStart, transcript.Length, senderStart, senderEnd, message));
             }
         }
 
-        ChatTranscript.Foreground = normalBrush;
+        ChatTranscript.Foreground = brushes.Text;
         if (ChatTranscript.Inlines is { } inlines)
         {
             inlines.Clear();
@@ -348,36 +378,70 @@ public partial class MainWindow : Window
         return this.TryFindResource(key, out var value) && value is IBrush brush ? brush : fallback;
     }
 
-    private static IBrush ChatSenderBrush(
-        ChatMessage message,
-        IBrush person,
-        IBrush objectBrush,
-        IBrush system,
-        IBrush linden,
-        IBrush server,
-        IBrush error)
+    private static IBrush ChatSenderBrush(ChatMessage message, TranscriptBrushes brushes)
     {
         if (message.SenderKind == ChatSenderKind.Object)
         {
-            return objectBrush;
+            return brushes.Object;
         }
 
         if (message.Kind == ChatMessageKind.Server)
         {
-            return server;
+            return brushes.Server;
         }
 
         if (message.SenderKind == ChatSenderKind.System)
         {
             return message.Kind switch
             {
-                ChatMessageKind.Error => error,
-                _ => system,
+                ChatMessageKind.Error => brushes.Error,
+                ChatMessageKind.Notice => brushes.Notice,
+                _ => brushes.System,
             };
         }
 
-        return IsLindenName(message.SenderName) ? linden : person;
+        if (IsLindenName(message.SenderName) == true)
+        {
+            return brushes.Linden;
+        }
+
+        return message.Kind switch
+        {
+            ChatMessageKind.Whisper => brushes.Whisper,
+            ChatMessageKind.Shout => brushes.Shout,
+            ChatMessageKind.Direct => brushes.Direct,
+            ChatMessageKind.Group => brushes.Group,
+            ChatMessageKind.Conference => brushes.Conference,
+            ChatMessageKind.System => brushes.System,
+            ChatMessageKind.Server => brushes.Server,
+            ChatMessageKind.Notice => brushes.Notice,
+            ChatMessageKind.Presence => brushes.Presence,
+            ChatMessageKind.Error => brushes.Error,
+            _ => brushes.Nearby,
+        };
     }
+
+    private sealed record TranscriptBrushes(
+        IBrush Text,
+        IBrush Timestamp,
+        IBrush Context,
+        IBrush History,
+        IBrush Nearby,
+        IBrush Whisper,
+        IBrush Shout,
+        IBrush Direct,
+        IBrush Group,
+        IBrush Conference,
+        IBrush System,
+        IBrush Server,
+        IBrush Notice,
+        IBrush Presence,
+        IBrush Error,
+        IBrush Object,
+        IBrush Linden,
+        IBrush OwnBackground,
+        IBrush SystemBackground,
+        IBrush ErrorBackground);
 
     private static bool IsLindenName(string name)
     {

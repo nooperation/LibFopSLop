@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -6,6 +7,13 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed class PreferencesViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
+        private ViewerColorPalette _lightColors;
+        private ViewerColorPalette _darkColors;
+        private ViewerColorPalette _highContrastColors;
+        private ViewerColorPalette _customColors;
+        private ViewerColorPalette _colorPalette;
+        private int _colorThemeIndex;
+        private string _colorErrorText = string.Empty;
         private int _themeIndex;
         private int _nameFormatIndex;
         private int _scaleIndex;
@@ -67,25 +75,92 @@ namespace LibFopSLop.Avalonia.ViewModels
                 string.Equals(name, settings.SelfVoicingVoice, StringComparison.OrdinalIgnoreCase));
             _voiceIndex = remembered <= 0 ? 0 : remembered;
 
-            ThemeOptions = ["Follow system", "Light", "Dark", "High contrast"];
+            _lightColors = (settings.LightColors ?? ViewerColorPalette.CreateLight()).Clone();
+            _darkColors = (settings.DarkColors ?? ViewerColorPalette.CreateDark()).Clone();
+            _highContrastColors = (settings.HighContrastColors ?? ViewerColorPalette.CreateHighContrast()).Clone();
+            _customColors = (settings.CustomColors ?? ViewerColorPalette.CreateCustom()).Clone();
+            _colorThemeIndex = InitialColorThemeIndex(settings);
+            _colorPalette = PaletteForColorIndex(_colorThemeIndex);
+
+            ThemeOptions = ["Follow system", "Light", "Dark", "High contrast", "Custom"];
+            ColorThemeOptions = ["Light", "Dark", "High contrast", "Custom"];
             NameFormatOptions = ["Legacy name (First Last)", "Display name (firstname.lastname)", "Display name only"];
             ScaleOptions = ["100%", "125%", "150%", "175%", "200%"];
             NeighborRegionOptions = ["None (current region only)", "1 region", "2 regions", "3 regions", "4 regions", "5 regions", "6 regions", "7 regions", "8 regions"];
             TestAnnouncementCommand = new RelayCommand(TestAnnouncement);
+            ResetColorPaletteCommand = new RelayCommand(ResetColorPalette);
+            LoadColorRows();
         }
 
         public IReadOnlyList<string> ThemeOptions { get; }
+        public IReadOnlyList<string> ColorThemeOptions { get; }
         public IReadOnlyList<string> NameFormatOptions { get; }
         public IReadOnlyList<string> ScaleOptions { get; }
         public IReadOnlyList<string> NeighborRegionOptions { get; }
         public IReadOnlyList<string> Voices { get; }
         public RelayCommand TestAnnouncementCommand { get; }
+        public RelayCommand ResetColorPaletteCommand { get; }
+        public ObservableCollection<ColorSettingViewModel> ChatTextColorRows { get; } = [];
+        public ObservableCollection<ColorSettingViewModel> ChatSenderColorRows { get; } = [];
+        public ObservableCollection<ColorSettingViewModel> ChatBackgroundColorRows { get; } = [];
+        public ObservableCollection<ColorSettingViewModel> InterfaceColorRows { get; } = [];
 
         public int ThemeIndex
         {
             get => _themeIndex;
-            set => SetProperty(ref _themeIndex, value);
+            set
+            {
+                if (SetProperty(ref _themeIndex, value) == false)
+                {
+                    return;
+                }
+
+                var target = (ViewerTheme)Math.Clamp(value, 0, 4) switch
+                {
+                    ViewerTheme.Light => 0,
+                    ViewerTheme.Dark => 1,
+                    ViewerTheme.HighContrast => 2,
+                    ViewerTheme.Custom => 3,
+                    _ => -1,
+                };
+                if (target >= 0 && target != _colorThemeIndex)
+                {
+                    ColorThemeIndex = target;
+                }
+            }
         }
+
+        public int ColorThemeIndex
+        {
+            get => _colorThemeIndex;
+            set
+            {
+                var next = Math.Clamp(value, 0, 3);
+                if (SetProperty(ref _colorThemeIndex, next) == false)
+                {
+                    return;
+                }
+
+                CommitColorRows();
+                ColorErrorText = string.Empty;
+                _colorPalette = PaletteForColorIndex(next);
+                LoadColorRows();
+            }
+        }
+
+        public string ColorErrorText
+        {
+            get => _colorErrorText;
+            private set
+            {
+                if (SetProperty(ref _colorErrorText, value))
+                {
+                    OnPropertyChanged(nameof(HasColorError));
+                }
+            }
+        }
+
+        public bool HasColorError => ColorErrorText.Length > 0;
 
         public int NameFormatIndex
         {
@@ -219,10 +294,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _speakSentMessages, value);
         }
 
-        public void Apply()
+        public bool Apply()
         {
+            if (CommitColorRows() == false)
+            {
+                return false;
+            }
+
             var settings = _owner.Settings;
-            settings.Theme = (ViewerTheme)Math.Clamp(ThemeIndex, 0, 3);
+            settings.Theme = (ViewerTheme)Math.Clamp(ThemeIndex, 0, 4);
+            settings.LightColors = _lightColors.Clone();
+            settings.DarkColors = _darkColors.Clone();
+            settings.HighContrastColors = _highContrastColors.Clone();
+            settings.CustomColors = _customColors.Clone();
             settings.NameFormat = (ViewerNameFormat)Math.Clamp(NameFormatIndex, 0, 2);
             settings.UiScale = ScaleValues[Math.Clamp(ScaleIndex, 0, ScaleValues.Length - 1)];
             settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
@@ -249,6 +333,245 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? string.Empty
                 : ChatLogDirectory;
             _owner.ApplyPreferences();
+            return true;
+        }
+
+        private static int InitialColorThemeIndex(ViewerSettings settings)
+        {
+            return settings.Theme switch
+            {
+                ViewerTheme.Light => 0,
+                ViewerTheme.Dark => 1,
+                ViewerTheme.HighContrast => 2,
+                ViewerTheme.Custom => 3,
+                _ => ViewerThemeManager.ActivePalette.IsDark == true ? 1 : 0,
+            };
+        }
+
+        private ViewerColorPalette PaletteForColorIndex(int index)
+        {
+            return index switch
+            {
+                0 => _lightColors,
+                1 => _darkColors,
+                2 => _highContrastColors,
+                _ => _customColors,
+            };
+        }
+
+        private static ViewerColorPalette DefaultPaletteForColorIndex(int index)
+        {
+            return index switch
+            {
+                0 => ViewerColorPalette.CreateLight(),
+                1 => ViewerColorPalette.CreateDark(),
+                2 => ViewerColorPalette.CreateHighContrast(),
+                _ => ViewerColorPalette.CreateCustom(),
+            };
+        }
+
+        private void LoadColorRows()
+        {
+            ChatTextColorRows.Clear();
+            ChatSenderColorRows.Clear();
+            ChatBackgroundColorRows.Clear();
+            InterfaceColorRows.Clear();
+            var defaults = DefaultPaletteForColorIndex(_colorThemeIndex);
+
+            AddColorRow(ChatTextColorRows, "Message text",
+                "Body text for nearby chat, instant messages, groups, and conferences.",
+                _colorPalette.ChatMessageText, defaults.ChatMessageText, value => _colorPalette.ChatMessageText = value);
+            AddColorRow(ChatTextColorRows, "Timestamp",
+                "The bracketed time before each message.",
+                _colorPalette.ChatTimestamp, defaults.ChatTimestamp, value => _colorPalette.ChatTimestamp = value);
+            AddColorRow(ChatTextColorRows, "Context label",
+                "The group, conference, or presence label before the sender.",
+                _colorPalette.ChatContext, defaults.ChatContext, value => _colorPalette.ChatContext = value);
+            AddColorRow(ChatTextColorRows, "History text",
+                "Messages loaded from saved or session history.",
+                _colorPalette.ChatHistoryText, defaults.ChatHistoryText, value => _colorPalette.ChatHistoryText = value);
+
+            AddColorRow(ChatSenderColorRows, "Nearby sender",
+                "Sender names for ordinary nearby chat.",
+                _colorPalette.ChatSenderNearby, defaults.ChatSenderNearby, value => _colorPalette.ChatSenderNearby = value);
+            AddColorRow(ChatSenderColorRows, "Whisper sender",
+                "Sender names for whispered chat.",
+                _colorPalette.ChatSenderWhisper, defaults.ChatSenderWhisper, value => _colorPalette.ChatSenderWhisper = value);
+            AddColorRow(ChatSenderColorRows, "Shout sender",
+                "Sender names for shouted chat.",
+                _colorPalette.ChatSenderShout, defaults.ChatSenderShout, value => _colorPalette.ChatSenderShout = value);
+            AddColorRow(ChatSenderColorRows, "Instant message sender",
+                "Sender names for direct instant messages.",
+                _colorPalette.ChatSenderDirect, defaults.ChatSenderDirect, value => _colorPalette.ChatSenderDirect = value);
+            AddColorRow(ChatSenderColorRows, "Group sender",
+                "Sender names in group chat.",
+                _colorPalette.ChatSenderGroup, defaults.ChatSenderGroup, value => _colorPalette.ChatSenderGroup = value);
+            AddColorRow(ChatSenderColorRows, "Conference sender",
+                "Sender names in ad-hoc conferences.",
+                _colorPalette.ChatSenderConference, defaults.ChatSenderConference, value => _colorPalette.ChatSenderConference = value);
+            AddColorRow(ChatSenderColorRows, "System sender",
+                "System labels such as region and viewer notices.",
+                _colorPalette.ChatSenderSystem, defaults.ChatSenderSystem, value => _colorPalette.ChatSenderSystem = value);
+            AddColorRow(ChatSenderColorRows, "Server sender",
+                "Sender names for simulator server messages.",
+                _colorPalette.ChatSenderServer, defaults.ChatSenderServer, value => _colorPalette.ChatSenderServer = value);
+            AddColorRow(ChatSenderColorRows, "Notice sender",
+                "Sender labels for object and script notices.",
+                _colorPalette.ChatSenderNotice, defaults.ChatSenderNotice, value => _colorPalette.ChatSenderNotice = value);
+            AddColorRow(ChatSenderColorRows, "Presence sender",
+                "Names in residents entering and leaving the region.",
+                _colorPalette.ChatSenderPresence, defaults.ChatSenderPresence, value => _colorPalette.ChatSenderPresence = value);
+            AddColorRow(ChatSenderColorRows, "Error sender",
+                "Error labels and object alerts.",
+                _colorPalette.ChatSenderError, defaults.ChatSenderError, value => _colorPalette.ChatSenderError = value);
+            AddColorRow(ChatSenderColorRows, "Object sender",
+                "Sender names for scripted object chat.",
+                _colorPalette.ChatSenderObject, defaults.ChatSenderObject, value => _colorPalette.ChatSenderObject = value);
+            AddColorRow(ChatSenderColorRows, "Linden sender",
+                "Linden Lab staff names in chat.",
+                _colorPalette.ChatSenderLinden, defaults.ChatSenderLinden, value => _colorPalette.ChatSenderLinden = value);
+
+            AddColorRow(ChatBackgroundColorRows, "Your message background",
+                "Tint behind messages you send.",
+                _colorPalette.ChatOwnBackground, defaults.ChatOwnBackground, value => _colorPalette.ChatOwnBackground = value);
+            AddColorRow(ChatBackgroundColorRows, "System message background",
+                "Tint behind system, server, and notice messages.",
+                _colorPalette.ChatSystemBackground, defaults.ChatSystemBackground, value => _colorPalette.ChatSystemBackground = value);
+            AddColorRow(ChatBackgroundColorRows, "Error message background",
+                "Tint behind error messages.",
+                _colorPalette.ChatErrorBackground, defaults.ChatErrorBackground, value => _colorPalette.ChatErrorBackground = value);
+
+            AddColorRow(InterfaceColorRows, "Window background",
+                "The main viewer window and dialog background.",
+                _colorPalette.WindowBackground, defaults.WindowBackground, value => _colorPalette.WindowBackground = value);
+            AddColorRow(InterfaceColorRows, "Panel background",
+                "Chat, nearby, inventory, and header panels.",
+                _colorPalette.PanelBackground, defaults.PanelBackground, value => _colorPalette.PanelBackground = value);
+            AddColorRow(InterfaceColorRows, "Panel border",
+                "Borders around panels and toolbars.",
+                _colorPalette.PanelBorder, defaults.PanelBorder, value => _colorPalette.PanelBorder = value);
+            AddColorRow(InterfaceColorRows, "Card background",
+                "Background inside section cards.",
+                _colorPalette.CardBackground, defaults.CardBackground, value => _colorPalette.CardBackground = value);
+            AddColorRow(InterfaceColorRows, "Card border",
+                "Borders around section cards.",
+                _colorPalette.CardBorder, defaults.CardBorder, value => _colorPalette.CardBorder = value);
+            AddColorRow(InterfaceColorRows, "Text",
+                "Default text throughout the viewer.",
+                _colorPalette.Foreground, defaults.Foreground, value => _colorPalette.Foreground = value);
+            AddColorRow(InterfaceColorRows, "Muted text",
+                "Secondary text, captions, and timestamps.",
+                _colorPalette.MutedForeground, defaults.MutedForeground, value => _colorPalette.MutedForeground = value);
+            AddColorRow(InterfaceColorRows, "Accent",
+                "Links, headings, focus, and selected controls.",
+                _colorPalette.Accent, defaults.Accent, value => _colorPalette.Accent = value);
+            AddColorRow(InterfaceColorRows, "Error text",
+                "Error labels outside the chat transcript.",
+                _colorPalette.ErrorForeground, defaults.ErrorForeground, value => _colorPalette.ErrorForeground = value);
+            AddColorRow(InterfaceColorRows, "Warning text",
+                "Warning labels outside the chat transcript.",
+                _colorPalette.WarningForeground, defaults.WarningForeground, value => _colorPalette.WarningForeground = value);
+            AddColorRow(InterfaceColorRows, "Success text",
+                "Success labels outside the chat transcript.",
+                _colorPalette.SuccessForeground, defaults.SuccessForeground, value => _colorPalette.SuccessForeground = value);
+            AddColorRow(InterfaceColorRows, "Chat background",
+                "The transcript and chat list background.",
+                _colorPalette.ChatBackground, defaults.ChatBackground, value => _colorPalette.ChatBackground = value);
+            AddColorRow(InterfaceColorRows, "Your chat background",
+                "The highlighted row for your own conversation.",
+                _colorPalette.ChatMineBackground, defaults.ChatMineBackground, value => _colorPalette.ChatMineBackground = value);
+            AddColorRow(InterfaceColorRows, "Unread background",
+                "The unread conversation and selection tint.",
+                _colorPalette.UnreadBackground, defaults.UnreadBackground, value => _colorPalette.UnreadBackground = value);
+            AddColorRow(InterfaceColorRows, "Selection background",
+                "Selected list rows and text selection.",
+                _colorPalette.SelectionBackground, defaults.SelectionBackground, value => _colorPalette.SelectionBackground = value);
+            AddColorRow(InterfaceColorRows, "Focus border",
+                "Keyboard focus outlines.",
+                _colorPalette.FocusBorder, defaults.FocusBorder, value => _colorPalette.FocusBorder = value);
+            AddColorRow(InterfaceColorRows, "Danger background",
+                "Destructive or blocked-action surfaces.",
+                _colorPalette.DangerBackground, defaults.DangerBackground, value => _colorPalette.DangerBackground = value);
+            AddColorRow(InterfaceColorRows, "Control background",
+                "Buttons, text boxes, combo boxes, and list surfaces.",
+                _colorPalette.ControlBackground, defaults.ControlBackground, value => _colorPalette.ControlBackground = value);
+            AddColorRow(InterfaceColorRows, "Control text",
+                "Text inside buttons, text boxes, and combo boxes.",
+                _colorPalette.ControlForeground, defaults.ControlForeground, value => _colorPalette.ControlForeground = value);
+            AddColorRow(InterfaceColorRows, "Control border",
+                "Borders around buttons and input controls.",
+                _colorPalette.ControlBorder, defaults.ControlBorder, value => _colorPalette.ControlBorder = value);
+            AddColorRow(InterfaceColorRows, "Control hover",
+                "Button and input hover background.",
+                _colorPalette.ControlHoverBackground, defaults.ControlHoverBackground, value => _colorPalette.ControlHoverBackground = value);
+            AddColorRow(InterfaceColorRows, "Control pressed",
+                "Button and input pressed background.",
+                _colorPalette.ControlPressedBackground, defaults.ControlPressedBackground, value => _colorPalette.ControlPressedBackground = value);
+            AddColorRow(InterfaceColorRows, "Menu background",
+                "Drop-down menus and tooltips.",
+                _colorPalette.MenuBackground, defaults.MenuBackground, value => _colorPalette.MenuBackground = value);
+            AddColorRow(InterfaceColorRows, "Menu text",
+                "Text in drop-down menus and tooltips.",
+                _colorPalette.MenuForeground, defaults.MenuForeground, value => _colorPalette.MenuForeground = value);
+        }
+
+        private static void AddColorRow(
+            ObservableCollection<ColorSettingViewModel> rows,
+            string label,
+            string helpText,
+            string? value,
+            string? defaultValue,
+            Action<string> setter)
+        {
+            var fallback = defaultValue ?? "#000000";
+            rows.Add(new ColorSettingViewModel(label, helpText, value ?? fallback, fallback, setter));
+        }
+
+        private bool CommitColorRows()
+        {
+            var valid = true;
+            foreach (var row in AllColorRows())
+            {
+                if (row.Commit() == false)
+                {
+                    valid = false;
+                }
+            }
+
+            ColorErrorText = valid == true ? string.Empty : "Fix the highlighted colors before saving.";
+            return valid;
+        }
+
+        private IEnumerable<ColorSettingViewModel> AllColorRows()
+        {
+            return ChatTextColorRows
+                .Concat(ChatSenderColorRows)
+                .Concat(ChatBackgroundColorRows)
+                .Concat(InterfaceColorRows);
+        }
+
+        private void ResetColorPalette()
+        {
+            var defaults = DefaultPaletteForColorIndex(_colorThemeIndex);
+            switch (_colorThemeIndex)
+            {
+                case 0:
+                    _lightColors = defaults;
+                    break;
+                case 1:
+                    _darkColors = defaults;
+                    break;
+                case 2:
+                    _highContrastColors = defaults;
+                    break;
+                default:
+                    _customColors = defaults;
+                    break;
+            }
+
+            _colorPalette = defaults;
+            ColorErrorText = string.Empty;
+            LoadColorRows();
         }
 
         private void TestAnnouncement()

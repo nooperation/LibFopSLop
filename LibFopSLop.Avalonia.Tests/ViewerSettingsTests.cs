@@ -1,3 +1,5 @@
+using System.Reflection;
+using Avalonia.Media;
 using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -42,6 +44,58 @@ public sealed class ViewerSettingsTests
         Assert.True(settings.ShowTimestamps);
         Assert.True(settings.AutoScrollTranscript);
         Assert.False(settings.AnnounceOnlyWhenUnfocused);
+    }
+
+    [Fact]
+    public void EachThemeHasItsOwnCompletePalette()
+    {
+        var settings = new ViewerSettings();
+        Assert.False(settings.LightColors.IsDark);
+        Assert.True(settings.DarkColors.IsDark);
+        Assert.True(settings.HighContrastColors.IsDark);
+        Assert.True(settings.CustomColors.IsDark);
+        Assert.NotEqual(settings.LightColors.ChatMessageText, settings.DarkColors.ChatMessageText);
+        Assert.NotEqual(settings.LightColors.WindowBackground, settings.DarkColors.WindowBackground);
+    }
+
+    [Fact]
+    public void PaletteFillPopulatesEveryColor()
+    {
+        var defaults = ViewerColorPalette.CreateDark();
+        var filled = ViewerColorPalette.Fill(new ViewerColorPalette(), defaults);
+        var colorProperties = typeof(ViewerColorPalette)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property => property.PropertyType == typeof(string));
+        foreach (var property in colorProperties)
+        {
+            Assert.Equal(property.GetValue(defaults), property.GetValue(filled));
+        }
+    }
+
+    [Fact]
+    public void PaletteFillRepairsMissingAndInvalidColors()
+    {
+        var defaults = ViewerColorPalette.CreateDark();
+        var palette = new ViewerColorPalette
+        {
+            WindowBackground = null,
+            Foreground = "not-a-color",
+            ChatSenderWhisper = "#123456",
+        };
+
+        var filled = ViewerColorPalette.Fill(palette, defaults);
+        Assert.Equal(defaults.WindowBackground, filled.WindowBackground);
+        Assert.Equal(defaults.Foreground, filled.Foreground);
+        Assert.Equal("#123456", filled.ChatSenderWhisper);
+    }
+
+    [Fact]
+    public void PaletteColorFormatsAndNormalizesHex()
+    {
+        Assert.Equal("#112233", PaletteColor.Format(Color.Parse("#112233")));
+        Assert.Equal("#80112233", PaletteColor.Format(Color.Parse("#80112233")));
+        Assert.Equal("#112233", PaletteColor.Normalize(" #112233 ", "#000000"));
+        Assert.Equal("#000000", PaletteColor.Normalize("not-a-color", "#000000"));
     }
 
     [Fact]

@@ -22,8 +22,10 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnSaveClick(object? sender, RoutedEventArgs e)
         {
-            _viewModel?.Apply();
-            Close(true);
+            if (_viewModel is null || _viewModel.Apply() == true)
+            {
+                Close(true);
+            }
         }
 
         private void OnCancelClick(object? sender, RoutedEventArgs e)

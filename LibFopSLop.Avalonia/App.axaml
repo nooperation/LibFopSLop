@@ -19,17 +19,38 @@
           <SolidColorBrush x:Key="ViewerSuccessForeground" Color="#1B6E3C" />
           <SolidColorBrush x:Key="ViewerChatBackground" Color="#FFFFFF" />
           <SolidColorBrush x:Key="ViewerChatMineBackground" Color="#E8F1FD" />
-          <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#FFF7E0" />
-          <SolidColorBrush x:Key="ViewerChatSenderPerson" Color="#0B5CAD" />
-          <SolidColorBrush x:Key="ViewerChatSenderObject" Color="#8A4B00" />
-          <SolidColorBrush x:Key="ViewerChatSenderSystem" Color="#4B5563" />
-          <SolidColorBrush x:Key="ViewerChatSenderLinden" Color="#146C43" />
-          <SolidColorBrush x:Key="ViewerChatSenderServer" Color="#A04300" />
-          <SolidColorBrush x:Key="ViewerChatSenderError" Color="#A4262C" />
           <SolidColorBrush x:Key="ViewerUnreadBackground" Color="#DCE9FB" />
           <SolidColorBrush x:Key="ViewerSelectionBackground" Color="#CBE1FA" />
           <SolidColorBrush x:Key="ViewerFocusBorder" Color="#0F6CBD" />
           <SolidColorBrush x:Key="ViewerDangerBackground" Color="#FDECEC" />
+          <SolidColorBrush x:Key="ViewerControlBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ViewerControlForeground" Color="#1B1B1F" />
+          <SolidColorBrush x:Key="ViewerControlBorder" Color="#C9CDD6" />
+          <SolidColorBrush x:Key="ViewerControlHoverBackground" Color="#E8EEF7" />
+          <SolidColorBrush x:Key="ViewerControlPressedBackground" Color="#D7E4F4" />
+          <SolidColorBrush x:Key="ViewerMenuBackground" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="ViewerMenuForeground" Color="#1B1B1F" />
+          <SolidColorBrush x:Key="ViewerChatText" Color="#1B1B1F" />
+          <SolidColorBrush x:Key="ViewerChatTimestamp" Color="#5F6775" />
+          <SolidColorBrush x:Key="ViewerChatContext" Color="#46505F" />
+          <SolidColorBrush x:Key="ViewerChatHistoryText" Color="#6B7280" />
+          <SolidColorBrush x:Key="ViewerChatSenderNearby" Color="#0B5CAD" />
+          <SolidColorBrush x:Key="ViewerChatSenderPerson" Color="#0B5CAD" />
+          <SolidColorBrush x:Key="ViewerChatSenderWhisper" Color="#6B3FA0" />
+          <SolidColorBrush x:Key="ViewerChatSenderShout" Color="#8A4B00" />
+          <SolidColorBrush x:Key="ViewerChatSenderDirect" Color="#146C43" />
+          <SolidColorBrush x:Key="ViewerChatSenderGroup" Color="#8A2D68" />
+          <SolidColorBrush x:Key="ViewerChatSenderConference" Color="#0F6E78" />
+          <SolidColorBrush x:Key="ViewerChatSenderSystem" Color="#4B5563" />
+          <SolidColorBrush x:Key="ViewerChatSenderServer" Color="#8A4B00" />
+          <SolidColorBrush x:Key="ViewerChatSenderNotice" Color="#6B5200" />
+          <SolidColorBrush x:Key="ViewerChatSenderPresence" Color="#3F5F7F" />
+          <SolidColorBrush x:Key="ViewerChatSenderError" Color="#A4262C" />
+          <SolidColorBrush x:Key="ViewerChatSenderObject" Color="#8A4B00" />
+          <SolidColorBrush x:Key="ViewerChatSenderLinden" Color="#146C43" />
+          <SolidColorBrush x:Key="ViewerChatOwnBackground" Color="#140F6CBD" />
+          <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#14E0A800" />
+          <SolidColorBrush x:Key="ViewerChatErrorBackground" Color="#18C0392B" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
           <SolidColorBrush x:Key="ViewerWindowBackground" Color="#16181D" />
@@ -45,17 +66,38 @@
           <SolidColorBrush x:Key="ViewerSuccessForeground" Color="#7DDCA4" />
           <SolidColorBrush x:Key="ViewerChatBackground" Color="#1E2128" />
           <SolidColorBrush x:Key="ViewerChatMineBackground" Color="#24344A" />
-          <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#2B2A20" />
-          <SolidColorBrush x:Key="ViewerChatSenderPerson" Color="#7DB8FF" />
-          <SolidColorBrush x:Key="ViewerChatSenderObject" Color="#FFC46B" />
-          <SolidColorBrush x:Key="ViewerChatSenderSystem" Color="#AAB1BE" />
-          <SolidColorBrush x:Key="ViewerChatSenderLinden" Color="#7DDCA4" />
-          <SolidColorBrush x:Key="ViewerChatSenderServer" Color="#FFB07A" />
-          <SolidColorBrush x:Key="ViewerChatSenderError" Color="#FF8A80" />
           <SolidColorBrush x:Key="ViewerUnreadBackground" Color="#2C3E57" />
           <SolidColorBrush x:Key="ViewerSelectionBackground" Color="#34506F" />
           <SolidColorBrush x:Key="ViewerFocusBorder" Color="#6EA8FE" />
           <SolidColorBrush x:Key="ViewerDangerBackground" Color="#3A2224" />
+          <SolidColorBrush x:Key="ViewerControlBackground" Color="#262A33" />
+          <SolidColorBrush x:Key="ViewerControlForeground" Color="#F2F3F5" />
+          <SolidColorBrush x:Key="ViewerControlBorder" Color="#4A5160" />
+          <SolidColorBrush x:Key="ViewerControlHoverBackground" Color="#303642" />
+          <SolidColorBrush x:Key="ViewerControlPressedBackground" Color="#3A424F" />
+          <SolidColorBrush x:Key="ViewerMenuBackground" Color="#23262E" />
+          <SolidColorBrush x:Key="ViewerMenuForeground" Color="#F2F3F5" />
+          <SolidColorBrush x:Key="ViewerChatText" Color="#F2F3F5" />
+          <SolidColorBrush x:Key="ViewerChatTimestamp" Color="#B7BEC9" />
+          <SolidColorBrush x:Key="ViewerChatContext" Color="#CDD3DC" />
+          <SolidColorBrush x:Key="ViewerChatHistoryText" Color="#9AA3B1" />
+          <SolidColorBrush x:Key="ViewerChatSenderNearby" Color="#7DB8FF" />
+          <SolidColorBrush x:Key="ViewerChatSenderPerson" Color="#7DB8FF" />
+          <SolidColorBrush x:Key="ViewerChatSenderWhisper" Color="#C9A7FF" />
+          <SolidColorBrush x:Key="ViewerChatSenderShout" Color="#FFC46B" />
+          <SolidColorBrush x:Key="ViewerChatSenderDirect" Color="#7DDCA4" />
+          <SolidColorBrush x:Key="ViewerChatSenderGroup" Color="#F2A7D4" />
+          <SolidColorBrush x:Key="ViewerChatSenderConference" Color="#7FE0E8" />
+          <SolidColorBrush x:Key="ViewerChatSenderSystem" Color="#CDD3DC" />
+          <SolidColorBrush x:Key="ViewerChatSenderServer" Color="#FFB07A" />
+          <SolidColorBrush x:Key="ViewerChatSenderNotice" Color="#FDE68A" />
+          <SolidColorBrush x:Key="ViewerChatSenderPresence" Color="#A9C7E8" />
+          <SolidColorBrush x:Key="ViewerChatSenderError" Color="#FF8A80" />
+          <SolidColorBrush x:Key="ViewerChatSenderObject" Color="#FFC46B" />
+          <SolidColorBrush x:Key="ViewerChatSenderLinden" Color="#7DDCA4" />
+          <SolidColorBrush x:Key="ViewerChatOwnBackground" Color="#332F5B8C" />
+          <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#33B8860B" />
+          <SolidColorBrush x:Key="ViewerChatErrorBackground" Color="#33B22222" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <LinearGradientBrush x:Key="ViewerBrandGradient" StartPoint="0%,0%" EndPoint="100%,0%">

@@ -11,6 +11,41 @@
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Preferences">
+  <Window.Resources>
+    <DataTemplate x:Key="ColorSettingRow" x:DataType="vm:ColorSettingViewModel">
+      <Grid ColumnDefinitions="190,110,32,*" ColumnSpacing="8" Margin="0,2">
+        <TextBlock Text="{Binding Label}"
+                   VerticalAlignment="Center"
+                   TextWrapping="Wrap" />
+        <TextBox Grid.Column="1"
+                 Text="{Binding Value, Mode=TwoWay}"
+                 FontFamily="Consolas"
+                 VerticalAlignment="Center"
+                 AutomationProperties.Name="{Binding AccessibleName}"
+                 AutomationProperties.HelpText="{Binding HelpText}" />
+        <Border Grid.Column="2"
+                Width="28"
+                Height="28"
+                CornerRadius="4"
+                BorderBrush="{DynamicResource ViewerControlBorder}"
+                BorderThickness="1"
+                Background="{Binding Preview}"
+                VerticalAlignment="Center"
+                ToolTip.Tip="{Binding Value}"
+                AutomationProperties.Name="{Binding AccessibleName}"
+                AutomationProperties.HelpText="{Binding Value}" />
+        <StackPanel Grid.Column="3" Spacing="1" VerticalAlignment="Center">
+          <TextBlock Text="{Binding HelpText}" Classes="muted" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding InvalidText}"
+                     IsVisible="{Binding HasInvalidText}"
+                     Classes="error"
+                     FontSize="11"
+                     TextWrapping="Wrap"
+                     AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+      </Grid>
+    </DataTemplate>
+  </Window.Resources>
   <DockPanel Margin="20">
     <TextBlock DockPanel.Dock="Top"
                Text="Preferences"
@@ -24,6 +59,13 @@
                 HorizontalAlignment="Right"
                 Spacing="8"
                 Margin="0,12,0,0">
+      <TextBlock Text="{Binding ColorErrorText}"
+                 IsVisible="{Binding HasColorError}"
+                 Classes="error"
+                 VerticalAlignment="Center"
+                 TextWrapping="Wrap"
+                 MaxWidth="320"
+                 AutomationProperties.LiveSetting="Assertive" />
       <Button Content="Test announcement"
               Command="{Binding TestAnnouncementCommand}"
               AutomationProperties.HelpText="Speaks a test sentence using the saved self-voicing settings and updates the live region." />
@@ -40,7 +82,11 @@
             <ComboBox ItemsSource="{Binding ThemeOptions}"
                       SelectedIndex="{Binding ThemeIndex}"
                       AutomationProperties.Name="Theme"
-                      AutomationProperties.HelpText="Choose follow system, light, dark, or high contrast." />
+                      AutomationProperties.HelpText="Choose follow system, light, dark, high contrast, or the custom theme." />
+            <TextBlock Text="Each theme keeps its own chat and interface colours. Choose Custom to use the editable custom palette, or edit a built-in palette on the Chat colours tab."
+                       Classes="muted"
+                       TextWrapping="Wrap"
+                       FontSize="12" />
             <TextBlock Text="Resident names" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding NameFormatOptions}"
                       SelectedIndex="{Binding NameFormatIndex}"
@@ -64,6 +110,63 @@
             <CheckBox Content="Automatically scroll to new messages"
                       IsChecked="{Binding AutoScroll}"
                       AutomationProperties.Name="Automatically scroll transcripts" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Chat colors" AutomationProperties.Name="Chat colors preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="Palette" Classes="subheading" />
+            <TextBlock Classes="muted" TextWrapping="Wrap">
+              Each theme keeps its own colors. Choose which theme to edit here; the active theme is
+              selected on the Appearance tab. Use the Custom theme on the Appearance tab to apply the
+              custom palette.
+            </TextBlock>
+            <TextBlock Text="Edit colors for" FontWeight="SemiBold" />
+            <Grid ColumnDefinitions="*,Auto">
+              <ComboBox ItemsSource="{Binding ColorThemeOptions}"
+                        SelectedIndex="{Binding ColorThemeIndex}"
+                        AutomationProperties.Name="Edit colors for theme"
+                        AutomationProperties.HelpText="Choose the light, dark, high contrast, or custom palette to edit." />
+              <Button Grid.Column="1"
+                      Content="Reset to defaults"
+                      Command="{Binding ResetColorPaletteCommand}"
+                      Margin="8,0,0,0"
+                      AutomationProperties.Name="Reset theme colors to defaults"
+                      AutomationProperties.HelpText="Resets every color in the selected theme." />
+            </Grid>
+            <TextBlock Text="{Binding ColorErrorText}"
+                       IsVisible="{Binding HasColorError}"
+                       Classes="error"
+                       TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Assertive" />
+
+            <TextBlock Text="Chat text" Classes="subheading" />
+            <ItemsControl ItemsSource="{Binding ChatTextColorRows}"
+                          ItemTemplate="{StaticResource ColorSettingRow}"
+                          AutomationProperties.Name="Chat text colors" />
+
+            <TextBlock Text="Sender colors" Classes="subheading" />
+            <ItemsControl ItemsSource="{Binding ChatSenderColorRows}"
+                          ItemTemplate="{StaticResource ColorSettingRow}"
+                          AutomationProperties.Name="Chat sender colors" />
+
+            <TextBlock Text="Message backgrounds" Classes="subheading" />
+            <ItemsControl ItemsSource="{Binding ChatBackgroundColorRows}"
+                          ItemTemplate="{StaticResource ColorSettingRow}"
+                          AutomationProperties.Name="Chat message background colors" />
+
+            <Expander Header="Interface colors">
+              <StackPanel Spacing="6" Margin="0,6,0,0">
+                <TextBlock Text="Window surfaces, text, controls, menus, and selection. These colors also drive the button, text box, combo box, list, menu, and tooltip control chrome."
+                           Classes="muted"
+                           TextWrapping="Wrap" />
+                <ItemsControl ItemsSource="{Binding InterfaceColorRows}"
+                              ItemTemplate="{StaticResource ColorSettingRow}"
+                              AutomationProperties.Name="Interface colors" />
+              </StackPanel>
+            </Expander>
           </StackPanel>
         </ScrollViewer>
       </TabItem>

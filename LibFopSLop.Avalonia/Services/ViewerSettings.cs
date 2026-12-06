@@ -10,6 +10,7 @@ namespace LibFopSLop.Avalonia.Services
         Light,
         Dark,
         HighContrast,
+        Custom,
     }
 
     public enum ViewerNameFormat
@@ -38,6 +39,12 @@ namespace LibFopSLop.Avalonia.Services
 
         // Appearance
         public ViewerTheme Theme { get; set; } = ViewerTheme.System;
+
+        /// <summary>Per-theme colour sets. A theme selected in Preferences applies its own palette.</summary>
+        public ViewerColorPalette LightColors { get; set; } = ViewerColorPalette.CreateLight();
+        public ViewerColorPalette DarkColors { get; set; } = ViewerColorPalette.CreateDark();
+        public ViewerColorPalette HighContrastColors { get; set; } = ViewerColorPalette.CreateHighContrast();
+        public ViewerColorPalette CustomColors { get; set; } = ViewerColorPalette.CreateCustom();
         public ViewerNameFormat NameFormat { get; set; } = ViewerNameFormat.DisplayNameWithUsername;
         public double UiScale { get; set; } = 1.0;
         public bool ShowTimestamps { get; set; } = true;
@@ -75,10 +82,31 @@ namespace LibFopSLop.Avalonia.Services
         public string PathAccountName { get; set; } = string.Empty;
 
         [JsonIgnore]
-        public static string SettingsDirectory => ViewerPaths.RootDirectory;
+        public static string SettingsDirectory
+        {
+            get
+            {
+                var directory = Path.GetDirectoryName(SettingsPath);
+                return string.IsNullOrEmpty(directory) ? ViewerPaths.RootDirectory : directory;
+            }
+        }
 
         [JsonIgnore]
-        public static string SettingsPath => ViewerPaths.SettingsPath;
+        public static string SettingsPath
+        {
+            get
+            {
+#if DEBUG
+                // The live GUI smoke can isolate preference changes from the developer's saved settings.
+                var testPath = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_SETTINGS");
+                if (string.IsNullOrWhiteSpace(testPath) == false)
+                {
+                    return testPath;
+                }
+#endif
+                return ViewerPaths.SettingsPath;
+            }
+        }
 
         [JsonIgnore]
         public string ResolvedChatLogDirectory =>
@@ -127,6 +155,31 @@ namespace LibFopSLop.Avalonia.Services
 
         public double EffectiveUiScale => Math.Clamp(UiScale, 0.8, 2.5);
 
+        /// <summary>Resolves the active palette. Follow-system themes use the named light or dark set.</summary>
+        public ViewerColorPalette PaletteFor(ViewerTheme theme, bool systemDark)
+        {
+            return theme switch
+            {
+                ViewerTheme.Light => LightColors,
+                ViewerTheme.Dark => DarkColors,
+                ViewerTheme.HighContrast => HighContrastColors,
+                ViewerTheme.Custom => CustomColors,
+                _ => systemDark == true ? DarkColors : LightColors,
+            };
+        }
+
+        /// <summary>The palette shown in the preferences colour editor for a named theme.</summary>
+        public ViewerColorPalette EditingPalette(ViewerTheme theme)
+        {
+            return theme switch
+            {
+                ViewerTheme.Light => LightColors,
+                ViewerTheme.Dark => DarkColors,
+                ViewerTheme.HighContrast => HighContrastColors,
+                _ => CustomColors,
+            };
+        }
+
         private static ViewerSettings Sanitize(ViewerSettings settings)
         {
             settings.UiScale = settings.EffectiveUiScale;
@@ -136,6 +189,10 @@ namespace LibFopSLop.Avalonia.Services
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
             settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);
             settings.StartLocation = string.IsNullOrWhiteSpace(settings.StartLocation) ? "last" : settings.StartLocation.Trim();
+            settings.LightColors = ViewerColorPalette.Fill(settings.LightColors, ViewerColorPalette.CreateLight());
+            settings.DarkColors = ViewerColorPalette.Fill(settings.DarkColors, ViewerColorPalette.CreateDark());
+            settings.HighContrastColors = ViewerColorPalette.Fill(settings.HighContrastColors, ViewerColorPalette.CreateHighContrast());
+            settings.CustomColors = ViewerColorPalette.Fill(settings.CustomColors, ViewerColorPalette.CreateCustom());
             return settings;
         }
     }

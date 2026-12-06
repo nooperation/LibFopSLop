@@ -32,13 +32,45 @@ public partial class App : Application
             {
                 settings.NeighborRegionLimit = Math.Clamp(neighborLimit, 0, 8);
             }
+
+            // Theme screenshots and colour checks can select a theme without changing the saved preference.
+            var themeOverride = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_THEME");
+            if (string.IsNullOrWhiteSpace(themeOverride) == false
+                && Enum.TryParse<ViewerTheme>(themeOverride, ignoreCase: true, out var testTheme) == true)
+            {
+                settings.Theme = testTheme;
+            }
 #endif
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
             var window = new MainWindow { DataContext = viewModel };
+#if DEBUG
+            // The focused theme-color smoke uses an isolated settings file; remove it when the app exits.
+            var testSettingsPath = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_SETTINGS");
+            if (string.IsNullOrWhiteSpace(testSettingsPath) == false)
+            {
+                desktop.Exit += (_, _) =>
+                {
+                    try
+                    {
+                        File.Delete(testSettingsPath);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                };
+            }
+#endif
             Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) => ApplyWindowTheme(openedWindow));
-            ApplyTheme(settings.Theme, window);
-            viewModel.PreferencesApplied += (_, _) => ApplyTheme(settings.Theme, window);
+            ApplyTheme(settings, window);
+            viewModel.PreferencesApplied += (_, _) => ApplyTheme(settings, window);
+            ActualThemeVariantChanged += (_, _) =>
+            {
+                if (settings.Theme == ViewerTheme.System)
+                {
+                    ApplyTheme(settings, window);
+                }
+            };
             desktop.MainWindow = window;
 #if DEBUG
             TryAutoLogin(viewModel);
@@ -97,33 +129,26 @@ public partial class App : Application
     }
 #endif
 
-    /// <summary>Applies the saved theme to the whole application and the high-contrast window class.</summary>
-    public static void ApplyTheme(ViewerTheme theme, Window? window = null)
+    /// <summary>Applies the selected theme's palette to the whole application and the high-contrast class.</summary>
+    public static void ApplyTheme(ViewerSettings settings, Window? window = null)
     {
         if (Current is null)
         {
             return;
         }
 
-        _currentTheme = theme;
-        Current.RequestedThemeVariant = theme switch
-        {
-            ViewerTheme.Light => ThemeVariant.Light,
-            ViewerTheme.Dark => ThemeVariant.Dark,
-            ViewerTheme.HighContrast => ThemeVariant.Dark,
-            _ => ThemeVariant.Default,
-        };
-
+        _currentTheme = settings.Theme;
+        ViewerThemeManager.Apply(settings);
         foreach (var openWindow in Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
                      ? desktop.Windows
                      : (IEnumerable<Window>)Array.Empty<Window>())
         {
-            SetHighContrast(openWindow, theme == ViewerTheme.HighContrast);
+            SetHighContrast(openWindow, settings.Theme == ViewerTheme.HighContrast);
         }
 
         if (window is not null)
         {
-            SetHighContrast(window, theme == ViewerTheme.HighContrast);
+            SetHighContrast(window, settings.Theme == ViewerTheme.HighContrast);
         }
     }
 

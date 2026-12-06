@@ -474,10 +474,22 @@ the shared object properties window. The objects browser no longer duplicates th
 
 Preferences → Appearance offers:
 
-- Follow the system theme, light, dark, or high contrast.
+- Follow the system theme, light, dark, high contrast, or the editable **Custom** theme.
 - Text size from 100% to 200%.
 - Transcript timestamps, 24-hour clock, and seconds.
 - Automatic scrolling of transcripts.
+
+Preferences → **Chat colors** edits the colors for one theme at a time. Every theme owns a complete
+palette: message text, timestamp, context label, history text, sender colors for nearby, whisper,
+shout, instant message, group, conference, system, server, notice, presence, error, scripted object,
+and Linden chat, plus your-message, system-message, and error-message backgrounds. An **Interface
+colors** section edits window, panel, card, text, accent, control, menu, selection, and status
+colors. Each color row has a selectable hex value (#RRGGBB or #AARRGGBB), a live swatch, and a
+description; invalid values are reported inline and block Save until corrected. **Reset to defaults**
+restores the selected theme. The transcript re-renders immediately when the theme is applied, so
+switching from a light to a dark palette cannot leave old dark sender colors on a dark background.
+The Custom theme chooses light or dark Fluent control chrome from its window background, and the
+palette also supplies the button, text box, combo box, list, menu, and tooltip colors.
 
 High contrast uses black surfaces, white text, and stronger borders while keeping the Fluent control
 chrome in its dark variant. The high-contrast window class is applied to windows opened after

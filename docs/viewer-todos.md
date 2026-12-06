@@ -1,4 +1,4 @@
-# FopSLop Viewer — open TODOs
+﻿# FopSLop Viewer — open TODOs
 
 Only open, blocked, or recurring work is listed here. Completed work is removed rather than kept as
 history; use git history for the implementation record. Protocol and live-test coverage TODOs remain
@@ -10,6 +10,17 @@ No open UI work items.
 
 ## Recently completed UI verification (2026-12-05)
 
+- Every theme now owns a complete viewer and chat palette. Preferences → **Chat colors** edits
+  message text, timestamps, context labels, history text, sender colors for every chat kind,
+  message backgrounds, and the interface/window/control colors for one theme at a time. Each row has
+  a hex value, live swatch, and inline validation; Reset restores the selected theme. The **Custom**
+  theme was added to the Appearance dropdown, and Custom/Light/Dark/High contrast palettes persist
+  separately in settings. The transcript re-renders when the palette is applied, which fixes the
+  dark-theme case where light-palette sender/body colors stayed on a dark background. Fluent button,
+  input, list, menu, and tooltip brushes now follow the same palette; the Custom base control chrome
+  is chosen from the window background's luminance. The focused `-OnlyThemeColors` check selected
+  Custom, changed message text to #00FF00, saved, reopened, and verified both the persisted value and
+  the editor's Custom selection.
 - Incoming friendships, teleport offers, and teleport requests now share a three-way dialog with
   Accept, Decline, and Block. A teleport request offers the sender a lure back when accepted; Block
   declines first where a transaction exists and then server-mutes the resident. Outgoing friend,
@@ -51,10 +62,11 @@ No open UI work items.
 - Region presence announcements now seed silently after login or a region crossing. Initial residents
   extend a short quiet period, and only later arrivals/departures produce "Add player:" / "Remove
   player:" lines. The focused `-OnlyPresence` check still sees a genuine peer login/logout.
-- Final 2026-12-05 verification: 153 viewer tests and 1,111 core tests passed; the full GUI smoke
+- Final 2026-12-05 verification: 157 viewer tests and 1,111 core tests passed; the full GUI smoke
   passed including `GUI_LOCAL_MAP_ZOOM_OK` (through 1/8×), `GUI_PROFILE_DETAILS_OK` (tab order,
-  Groups tab, Find on map), `GUI_PROFILE_MAP_OK`, and `GUI_MAP_DETAIL_ZOOM_OK`; `-OnlyWalkTo`
-  reported `GUI_WALK_TO_OK reached`; `-OnlyFollow` passed all three follow checks;
+  Groups tab, Find on map), `GUI_PROFILE_MAP_OK`, `GUI_MAP_DETAIL_ZOOM_OK`, and the Chat colors tab;
+  `-OnlyWalkTo` reported `GUI_WALK_TO_OK reached`; `-OnlyFollow` passed all three follow checks;
+  `-OnlyThemeColors` selected Custom, changed message text to #00FF00, and verified it persisted;
   `-OnlyProfileLeave` passed through the new Groups tab; `-OnlyRequestDialogs` passed both incoming
   dialog checks; and `-OnlyPresence` passed. The live `cross-region-walk` probe passed three times
   with both normal movement and Walk to crossing Ahern→Dore, and `neighbor-observation` still

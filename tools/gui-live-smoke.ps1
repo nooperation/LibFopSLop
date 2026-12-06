@@ -28,6 +28,7 @@ param(
     [switch]$OnlyNeighbors,
     [switch]$OnlyWalkTo,
     [switch]$OnlyFollow,
+    [switch]$OnlyThemeColors,
     [switch]$OnlyRequestDialogs,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
@@ -518,12 +519,22 @@ try {
         # Opt the GUI session into neighbouring simulator circuits without changing saved preferences.
         $env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS = '8'
     }
+    $themeSettingsPath = $null
+    if ($OnlyThemeColors) {
+        # Keep palette edits out of the developer's saved settings. The fixed name is overwritten
+        # on each run because the focused check exits the script before the outer cleanup runs.
+        $themeSettingsPath = Join-Path ([System.IO.Path]::GetTempPath()) 'fopslop-theme-settings.json'
+        Remove-Item -LiteralPath $themeSettingsPath -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath $themeSettingsPath -Value '{}' -Encoding utf8
+        $env:LIBFOPSLOP_VIEWER_TEST_SETTINGS = $themeSettingsPath
+        $env:LIBFOPSLOP_VIEWER_TEST_THEME = 'Dark'
+    }
     try {
         $viewer = Start-Process -FilePath $viewerExe -PassThru `
             -RedirectStandardOutput $viewerLog -RedirectStandardError $viewerErr
     }
     finally {
-        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT, Env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS -ErrorAction SilentlyContinue
+        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT, Env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS, Env:LIBFOPSLOP_VIEWER_TEST_SETTINGS, Env:LIBFOPSLOP_VIEWER_TEST_THEME -ErrorAction SilentlyContinue
     }
 
     if (-not (Wait-ProcessWindow $viewer 20)) { throw "The viewer window did not appear." }
@@ -784,6 +795,82 @@ try {
         Write-Output 'GUI_FOLLOW_MANUAL_STOP_OK'
 
         Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-follow.png' |
+            ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
+
+    if ($OnlyThemeColors) {
+        Start-Sleep -Seconds 2
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'Preferences'
+        $preferences = Wait-WindowTitle $viewer 'Preferences' 20
+        if ($preferences -eq [IntPtr]::Zero) { throw "The preferences window did not open for the theme-color check." }
+        $preferencesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($preferences)
+
+        $themeCombo = Find-UiaByTypeAndName $preferencesRoot ([System.Windows.Automation.ControlType]::ComboBox) 'Theme'
+        if ($null -eq $themeCombo) { throw "The Theme selector was not found." }
+        $themeCombo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Milliseconds 600
+        $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+        $customTheme = Find-UiaByTypeAndName $desktop ([System.Windows.Automation.ControlType]::ListItem) 'Custom'
+        if ($null -eq $customTheme) { throw "The Custom theme option was not found." }
+        $customTheme.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+
+        $chatColorsTab = Wait-UiaByName $preferencesRoot 'Chat colors preferences' 10
+        if ($null -eq $chatColorsTab) { throw "The Chat colors preferences tab was not found." }
+        $chatColorsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+        $editThemeCombo = Find-UiaByTypeAndName $preferencesRoot ([System.Windows.Automation.ControlType]::ComboBox) 'Edit colors for theme'
+        if ($null -eq $editThemeCombo) { throw "The edit-theme selector was not found." }
+        $editThemeName = ''
+        try {
+            $selected = $editThemeCombo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            if ($selected.Count -gt 0) { $editThemeName = $selected[0].Current.Name }
+        }
+        catch { }
+        if ($editThemeName -eq '') {
+            try { $editThemeName = $editThemeCombo.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { }
+        }
+        if ($editThemeName -ne 'Custom') { throw "Selecting the Custom theme did not switch the color editor to it: $editThemeName" }
+        $messageTextColor = Find-UiaEditByName $preferencesRoot 'Message text color'
+        if ($null -eq $messageTextColor) { throw "The message-text color editor was not found." }
+        $messageTextColor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('#00FF00')
+        Start-Sleep -Milliseconds 500
+        $saveTheme = Wait-UiaByName $preferencesRoot 'Save preferences' 10
+        if ($null -eq $saveTheme) { throw "The Save preferences button was not found for the theme-color check." }
+        $saveTheme.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 1800
+
+        $root = Get-UiaRoot $viewer
+        Invoke-Menu $root 'View' 'Preferences'
+        $preferences = Wait-WindowTitle $viewer 'Preferences' 20
+        if ($preferences -eq [IntPtr]::Zero) { throw "The preferences window did not reopen after saving the theme." }
+        $preferencesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($preferences)
+        $chatColorsTab = Wait-UiaByName $preferencesRoot 'Chat colors preferences' 10
+        if ($null -eq $chatColorsTab) { throw "The Chat colors tab was missing after saving." }
+        $chatColorsTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 800
+        $editThemeCombo = Find-UiaByTypeAndName $preferencesRoot ([System.Windows.Automation.ControlType]::ComboBox) 'Edit colors for theme'
+        if ($null -eq $editThemeCombo) { throw "The edit-theme selector was missing after reopening." }
+        $editThemeName = ''
+        try {
+            $selected = $editThemeCombo.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            if ($selected.Count -gt 0) { $editThemeName = $selected[0].Current.Name }
+        }
+        catch { }
+        if ($editThemeName -eq '') {
+            try { $editThemeName = $editThemeCombo.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { }
+        }
+        if ($editThemeName -ne 'Custom') { throw "The reopened color editor was not on the saved Custom theme: $editThemeName" }
+        $messageTextColor = Find-UiaEditByName $preferencesRoot 'Message text color'
+        if ($null -eq $messageTextColor) { throw "The custom message-text color editor was not found after reopening." }
+        $savedColor = $messageTextColor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($savedColor -ne '#00FF00') { throw "The custom message-text color did not persist: $savedColor" }
+        Close-NativeWindow $preferences
+        Write-Output ("GUI_THEME_COLORS_OK " + $savedColor)
+        Save-Screenshot $viewer.MainWindowHandle 'fopslop-live-theme-colors.png' |
             ForEach-Object { Write-Output ("SCREENSHOT " + $_) }
         Write-Output 'GUI_LIVE_SMOKE_PASSED'
         exit 0
@@ -3780,6 +3867,9 @@ try {
     $worldTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $neighborRegions = Wait-UiaByName $preferencesRoot 'Nearby regions to connect' 10
     if ($null -eq $neighborRegions) { throw "The nearby-region connection preference was not found." }
+    if ($null -eq (Wait-UiaByName $preferencesRoot 'Chat colors preferences' 10)) {
+        throw "The Chat colors preferences tab was not found."
+    }
     Write-Output 'GUI_PREFERENCES_OK'
     Close-NativeWindow $preferences
 
@@ -4012,6 +4102,9 @@ catch {
     exit 1
 }
 finally {
+    if ([string]::IsNullOrWhiteSpace($themeSettingsPath) -eq $false -and (Test-Path -LiteralPath $themeSettingsPath)) {
+        Remove-Item -LiteralPath $themeSettingsPath -ErrorAction SilentlyContinue
+    }
     if ($null -ne $fixture -and -not $fixture.HasExited) {
         try { $fixture.Kill() } catch { }
     }
