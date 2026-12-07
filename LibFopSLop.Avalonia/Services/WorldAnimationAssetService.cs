@@ -77,6 +77,32 @@ namespace LibFopSLop.Avalonia.Services
                     joints = animation.Joints.Count,
                     rotationKeys = animation.Joints.Sum(joint => joint.RotationKeys.Count),
                     positionKeys = animation.Joints.Sum(joint => joint.PositionKeys.Count),
+                    positionRanges = animation.Joints
+                        .Where(joint => joint.PositionKeys.Count > 0)
+                        .Select(joint => new
+                        {
+                            joint = joint.JointName,
+                            keys = joint.PositionKeys.Count,
+                            minimum = new[]
+                            {
+                                joint.PositionKeys.Min(key => key.Position.X),
+                                joint.PositionKeys.Min(key => key.Position.Y),
+                                joint.PositionKeys.Min(key => key.Position.Z),
+                            },
+                            maximum = new[]
+                            {
+                                joint.PositionKeys.Max(key => key.Position.X),
+                                joint.PositionKeys.Max(key => key.Position.Y),
+                                joint.PositionKeys.Max(key => key.Position.Z),
+                            },
+                            first = new[]
+                            {
+                                joint.PositionKeys[0].Position.X,
+                                joint.PositionKeys[0].Position.Y,
+                                joint.PositionKeys[0].Position.Z,
+                            },
+                        })
+                        .ToArray(),
                 });
                 return animation;
             }

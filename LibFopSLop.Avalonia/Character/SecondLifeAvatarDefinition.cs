@@ -84,6 +84,16 @@ namespace LibFopSLop.Avalonia.Character
         }
     }
 
+    /// <summary>One wearable attachment point from avatar_lad.xml: the joint and offset used to place worn objects.</summary>
+    public sealed record SecondLifeAttachmentPointDefinition(
+        byte Id,
+        string Name,
+        string Joint,
+        string Location,
+        Vector3 Position,
+        Vector3 RotationDegrees,
+        bool IsHud);
+
     /// <summary>One morph target declaration on a mesh in avatar_lad.xml.</summary>
     public sealed record SecondLifeMeshMorphParameter(int Id, string Name, bool IsShared);
 
@@ -105,22 +115,28 @@ namespace LibFopSLop.Avalonia.Character
         public const string DefaultFileName = "avatar_lad.xml";
 
         private readonly Dictionary<int, SecondLifeVisualParamDefinition> _paramsById;
+        private readonly Dictionary<byte, SecondLifeAttachmentPointDefinition> _attachmentPointsById;
 
         private SecondLifeAvatarDefinition(
             SecondLifeSkeleton skeleton,
             IReadOnlyList<SecondLifeMeshDefinition> meshes,
             IReadOnlyDictionary<int, SecondLifeVisualParamDefinition> paramsById,
-            IReadOnlyList<SecondLifeVisualParamDefinition> transmittedParameters)
+            IReadOnlyList<SecondLifeVisualParamDefinition> transmittedParameters,
+            IReadOnlyList<SecondLifeAttachmentPointDefinition> attachmentPoints)
         {
             Skeleton = skeleton;
             Meshes = meshes;
             _paramsById = new Dictionary<int, SecondLifeVisualParamDefinition>(paramsById);
             TransmittedParameters = transmittedParameters;
+            AttachmentPoints = attachmentPoints;
+            _attachmentPointsById = attachmentPoints.ToDictionary(point => point.Id);
         }
 
         public SecondLifeSkeleton Skeleton { get; }
 
         public IReadOnlyList<SecondLifeMeshDefinition> Meshes { get; }
+
+        public IReadOnlyList<SecondLifeAttachmentPointDefinition> AttachmentPoints { get; }
 
         public IReadOnlyDictionary<int, SecondLifeVisualParamDefinition> ParametersById => _paramsById;
 
@@ -178,12 +194,30 @@ namespace LibFopSLop.Avalonia.Character
                 }
             }
 
+            var attachmentPoints = new List<SecondLifeAttachmentPointDefinition>();
+            foreach (var element in root.Descendants())
+            {
+                if (string.Equals(element.Name.LocalName, "attachment_point", StringComparison.Ordinal) == true)
+                {
+                    var point = ParseAttachmentPoint(element);
+                    if (point is not null)
+                    {
+                        attachmentPoints.Add(point);
+                    }
+                }
+            }
+
             var transmitted = paramsById.Values
                 .Where(parameter => parameter.IsTransmitted == true)
                 .OrderBy(parameter => parameter.Id)
                 .ToArray();
 
-            return new SecondLifeAvatarDefinition(skeleton, meshes.AsReadOnly(), paramsById, Array.AsReadOnly(transmitted));
+            return new SecondLifeAvatarDefinition(
+                skeleton,
+                meshes.AsReadOnly(),
+                paramsById,
+                Array.AsReadOnly(transmitted),
+                attachmentPoints.AsReadOnly());
         }
 
         public SecondLifeVisualParamDefinition? GetParameter(int id)
@@ -217,6 +251,35 @@ namespace LibFopSLop.Avalonia.Character
             }
 
             return null;
+        }
+
+        public SecondLifeAttachmentPointDefinition? GetAttachmentPoint(byte id)
+        {
+            return _attachmentPointsById.TryGetValue(id, out var point) == true ? point : null;
+        }
+
+        private static SecondLifeAttachmentPointDefinition? ParseAttachmentPoint(XElement element)
+        {
+            var id = SecondLifeSkeleton.ParseIntAttribute(element, "id", -1);
+            if (id <= 0 || id > byte.MaxValue)
+            {
+                return null;
+            }
+
+            var joint = SecondLifeSkeleton.ParseStringAttribute(element, "joint");
+            if (string.IsNullOrEmpty(joint) == true)
+            {
+                return null;
+            }
+
+            return new SecondLifeAttachmentPointDefinition(
+                (byte)id,
+                SecondLifeSkeleton.ParseStringAttribute(element, "name"),
+                joint,
+                SecondLifeSkeleton.ParseStringAttribute(element, "location"),
+                SecondLifeSkeleton.ParseVector3Attribute(element, "position"),
+                SecondLifeSkeleton.ParseVector3Attribute(element, "rotation"),
+                SecondLifeSkeleton.ParseBoolAttribute(element, "hud", false));
         }
 
         /// <summary>Dequantizes one AvatarAppearance VisualParam byte using that parameter's declared range.</summary>

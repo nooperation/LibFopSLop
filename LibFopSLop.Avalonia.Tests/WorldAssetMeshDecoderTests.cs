@@ -32,6 +32,17 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
+    public void MeshAssetWithDeprecatedBinaryHeaderKeepsLodOffsetsAligned()
+    {
+        var asset = CreateMeshAsset(includeHeader: true);
+
+        var mesh = SecondLifeAssetMeshDecoder.DecodeMesh(asset);
+
+        Assert.Equal(3, mesh.Positions.Length);
+        Assert.Equal(-0.5f, mesh.Positions[0].X);
+    }
+
+    [Fact]
     public void MeshAssetSelectsTheRequestedLodAndDefaultsToMedium()
     {
         var asset = CreateMeshAsset();
@@ -148,6 +159,13 @@ public sealed class WorldAssetMeshDecoderTests
         var inverted = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3 | 0x40);
         var mirrored = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3 | 0x80);
         var sphere = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 1);
+        var mapMesh = SecondLifeAssetMeshDecoder.DecodeSculptMap(texture, 3);
+        Assert.Empty(mapMesh.Positions);
+        Assert.Empty(mapMesh.Indices);
+        Assert.NotNull(mapMesh.SculptMap);
+        Assert.Equal(32, mapMesh.SculptMap.Width);
+        Assert.Equal(32, mapMesh.SculptMap.Height);
+        Assert.Equal(3, mapMesh.SculptMap.SculptType);
 
         Assert.Equal(1024, regular.Positions.Length);
         Assert.Equal(5766, regular.Indices.Length);
@@ -161,6 +179,56 @@ public sealed class WorldAssetMeshDecoderTests
             Assert.InRange(position.X, -0.51f, 0.51f);
             Assert.InRange(position.Y, -0.51f, 0.51f);
             Assert.InRange(position.Z, -0.51f, 0.51f);
+        });
+    }
+
+    [Fact]
+    public void SculptMapBuildsPathProfileGeometryWithContinuousTextureCoordinates()
+    {
+        const int size = 64;
+        var pixels = new byte[size * size * 4];
+        for (var y = 0; y < size; y++)
+        {
+            for (var x = 0; x < size; x++)
+            {
+                var offset = (y * size + x) * 4;
+                pixels[offset] = (byte)(x * 4);
+                pixels[offset + 1] = (byte)(y * 4);
+                pixels[offset + 2] = 128;
+                pixels[offset + 3] = byte.MaxValue;
+            }
+        }
+
+        var scene = new WorldScene();
+        var objectId = Guid.NewGuid();
+        var assetId = Guid.NewGuid();
+        scene.AddOrUpdate(new WorldSceneObject(
+            objectId,
+            1,
+            0,
+            Vector3.Zero,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One)
+        {
+            GeometryAssetId = assetId,
+            Geometry = new WorldObjectMesh([], [], [], [])
+            {
+                SculptMap = new WorldSculptMap(pixels, size, size, 3),
+            },
+        });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 32);
+
+        Assert.NotEmpty(mesh.Vertices);
+        Assert.True(mesh.Vertices.Select(vertex => vertex.TextureCoordinate.X).Distinct().Count() > 4);
+        Assert.All(mesh.Vertices, vertex =>
+        {
+            // The default prim uses a square profile, whose viewer texture coordinates span 0..4.
+            Assert.InRange(vertex.TextureCoordinate.X, 0, 4);
+            Assert.InRange(vertex.TextureCoordinate.Y, 0, 1);
+            Assert.True(float.IsFinite(vertex.Normal.X) && float.IsFinite(vertex.Normal.Y) && float.IsFinite(vertex.Normal.Z));
         });
     }
 
@@ -446,7 +514,7 @@ public sealed class WorldAssetMeshDecoderTests
         BinaryPrimitives.WriteInt32LittleEndian(target.AsSpan(offset, 4), BitConverter.SingleToInt32Bits(value));
     }
 
-    private static byte[] CreateMeshAsset()
+    private static byte[] CreateMeshAsset(bool includeHeader = false)
     {
         var medium = CreateMeshLodBlock(-0.5, 0.5);
         var high = CreateMeshLodBlock(2, 3);
@@ -463,7 +531,7 @@ public sealed class WorldAssetMeshDecoderTests
                 ["size"] = new LlsdXml.Scalar<int>(high.Length),
             }),
         });
-        return [.. LlsdBinary.Write(header, includeHeader: false), .. medium, .. high];
+        return [.. LlsdBinary.Write(header, includeHeader), .. medium, .. high];
     }
 
     private static byte[] CreateMeshLodBlock(double minimumX, double maximumX)

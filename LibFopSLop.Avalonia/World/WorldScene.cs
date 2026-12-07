@@ -12,6 +12,9 @@ namespace LibFopSLop.Avalonia.World
         Avatar,
     }
 
+    /// <summary>The decoded RGB sculpt map and its topology flags; the mesh is generated per prim.</summary>
+    public sealed record WorldSculptMap(byte[] Rgba, int Width, int Height, byte SculptType);
+
     public sealed record WorldObjectMesh(
         Vector3[] Positions,
         Vector3[] Normals,
@@ -20,14 +23,34 @@ namespace LibFopSLop.Avalonia.World
     {
         public int[]? MaterialSlots { get; init; }
 
+        /// <summary>When set, Positions/Indices are empty and the volume builder samples this map.</summary>
+        public WorldSculptMap? SculptMap { get; init; }
+
         public Vector2[]? TextureCoordinates1 { get; init; }
 
         public Vector2[]? TextureCoordinates2 { get; init; }
 
         public Vector2[]? TextureCoordinates3 { get; init; }
 
+        /// <summary>Classic mesh skin bindings; null for unrigged meshes and GLTF assets.</summary>
+        public WorldMeshSkin? Skin { get; init; }
+
+        /// <summary>Per-vertex classic mesh joint influences; null when the asset carries no Weights block.</summary>
+        public WorldMeshSkinWeights? SkinWeights { get; init; }
+
         public IReadOnlyList<WorldSurfaceMaterial> Materials { get; init; } = Array.Empty<WorldSurfaceMaterial>();
     }
+
+    /// <summary>The joint list, inverse bind matrices and bind-shape matrix from a mesh asset's skin block.</summary>
+    public sealed record WorldMeshSkin(
+        string[] JointNames,
+        Matrix4x4[] InverseBindMatrices,
+        Matrix4x4 BindShapeMatrix);
+
+    /// <summary>Four joint influences per vertex. JointIndices has four entries per vertex.</summary>
+    public sealed record WorldMeshSkinWeights(
+        byte[] JointIndices,
+        Vector4[] Weights);
 
     public sealed record WorldPrimitiveParameters
     {
@@ -69,6 +92,9 @@ namespace LibFopSLop.Avalonia.World
 
         public byte GeometryType { get; init; }
 
+        /// <summary>The prim's sculpt type byte; the high bits carry mesh mirror/invert flags.</summary>
+        public byte SculptType { get; init; }
+
         public int GeometryLod { get; init; } = 2;
 
         public WorldObjectMesh? Geometry { get; init; }
@@ -95,6 +121,9 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Scripted projector parameters; null for ordinary local lights.</summary>
         public WorldLightImageParameters? LightImage { get; init; }
+
+        /// <summary>Viewer attachment point for a worn object, or zero when the object is not an attachment.</summary>
+        public byte AttachmentPoint { get; init; }
     }
 
     public sealed record WorldTerrainPatch(int PatchX, int PatchY, int Size, float[] Heights)
@@ -115,6 +144,12 @@ namespace LibFopSLop.Avalonia.World
     {
         /// <summary>The region's water plane height, or null when the region reported no water.</summary>
         public float? WaterHeight { get; init; }
+
+        /// <summary>Bone-following transforms for attachment objects, keyed by object id and expressed in region coordinates.</summary>
+        public IReadOnlyDictionary<Guid, Matrix4x4> AvatarAttachmentTransforms { get; init; } = new Dictionary<Guid, Matrix4x4>();
+
+        /// <summary>Classic mesh skin palettes for attachment objects, keyed by object id and expressed in avatar-local space.</summary>
+        public IReadOnlyDictionary<Guid, Matrix4x4[]> AvatarAttachmentSkins { get; init; } = new Dictionary<Guid, Matrix4x4[]>();
     }
 
     public sealed class WorldScene
@@ -128,6 +163,8 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, WorldTextureAsset> _textures = [];
         private readonly Dictionary<Guid, long> _textureAccess = [];
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarGeometry = [];
+        private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
+        private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
         private WorldTerrainMaterial _terrainMaterial = WorldTerrainMaterial.Default;
         private float? _waterHeight;
@@ -173,6 +210,8 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometry.Remove(id);
+                _avatarAttachmentTransforms.Remove(id);
+                _avatarAttachmentSkins.Remove(id);
                 _avatarGeometryVersion++;
                 _revision++;
                 return true;
@@ -219,6 +258,73 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 return new Dictionary<Guid, WorldAvatarGeometry>(_avatarGeometry);
+            }
+        }
+
+        /// <summary>
+        /// Replaces the bone-following transforms for worn attachments. Like avatar geometry, this advances the
+        /// avatar version instead of the scene revision so animation frames do not rebuild the static mesh.
+        /// </summary>
+        public void SetAvatarAttachmentTransforms(IReadOnlyDictionary<Guid, Matrix4x4> transforms)
+        {
+            ArgumentNullException.ThrowIfNull(transforms);
+            lock (_gate)
+            {
+                if (_avatarAttachmentTransforms.Count == transforms.Count
+                    && transforms.All(pair => _avatarAttachmentTransforms.TryGetValue(pair.Key, out var current) && current == pair.Value))
+                {
+                    return;
+                }
+
+                _avatarAttachmentTransforms.Clear();
+                foreach (var pair in transforms)
+                {
+                    _avatarAttachmentTransforms[pair.Key] = pair.Value;
+                }
+
+                _avatarGeometryVersion++;
+            }
+        }
+
+        public IReadOnlyDictionary<Guid, Matrix4x4> CaptureAvatarAttachmentTransforms()
+        {
+            lock (_gate)
+            {
+                return new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms);
+            }
+        }
+
+        /// <summary>
+        /// Replaces classic mesh skin palettes for worn attachments. Palettes are avatar-local and, like
+        /// attachment transforms, advance only the avatar version.
+        /// </summary>
+        public void SetAvatarAttachmentSkins(IReadOnlyDictionary<Guid, Matrix4x4[]> skins)
+        {
+            ArgumentNullException.ThrowIfNull(skins);
+            lock (_gate)
+            {
+                if (_avatarAttachmentSkins.Count == skins.Count
+                    && skins.All(pair => _avatarAttachmentSkins.TryGetValue(pair.Key, out var current)
+                        && current.AsSpan().SequenceEqual(pair.Value)))
+                {
+                    return;
+                }
+
+                _avatarAttachmentSkins.Clear();
+                foreach (var pair in skins)
+                {
+                    _avatarAttachmentSkins[pair.Key] = pair.Value;
+                }
+
+                _avatarGeometryVersion++;
+            }
+        }
+
+        public IReadOnlyDictionary<Guid, Matrix4x4[]> CaptureAvatarAttachmentSkins()
+        {
+            lock (_gate)
+            {
+                return _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value);
             }
         }
 
@@ -400,6 +506,8 @@ namespace LibFopSLop.Avalonia.World
                 _textures.Clear();
                 _textureAccess.Clear();
                 _avatarGeometry.Clear();
+                _avatarAttachmentTransforms.Clear();
+                _avatarAttachmentSkins.Clear();
                 _avatarGeometryVersion++;
                 _textureBytes = 0;
                 _terrainMaterial = WorldTerrainMaterial.Default;
@@ -422,6 +530,8 @@ namespace LibFopSLop.Avalonia.World
                     _terrainMaterial)
                 {
                     WaterHeight = _waterHeight,
+                    AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
+                    AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
                 };
             }
         }

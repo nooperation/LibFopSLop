@@ -69,6 +69,18 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void PositionKeysOffsetTheRestPoseInsteadOfReplacingIt()
+        {
+            var skeleton = SecondLifeSkeleton.LoadDefault();
+            var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(0));
+            var sample = animation.Sample(skeleton, 0);
+            var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(ReadOnlySpan<byte>.Empty, sample);
+            var pelvis = skeleton.IndexOf("mPelvis");
+
+            Assert.InRange(pose.WorldPositions[pelvis].Z, 1.0f, 1.1f);
+        }
+
+        [Fact]
         public void InvalidAnimationVersionIsRejected()
         {
             var bytes = CreatePelvisRotationAnimation(90);

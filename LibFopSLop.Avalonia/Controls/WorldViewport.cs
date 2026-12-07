@@ -148,6 +148,8 @@ namespace LibFopSLop.Avalonia.Controls
         private int _skyTanHalfFovLocation;
         private int _skyAspectLocation;
         private uint _postProgram;
+        private uint _bloomProgram;
+        private uint _blurProgram;
         private uint _sceneFramebuffer;
         private uint _sceneColorTexture;
         private uint _sceneDepthTexture;
@@ -155,6 +157,22 @@ namespace LibFopSLop.Avalonia.Controls
         private int _sceneHeight;
         private int _postSceneTextureLocation;
         private int _postTexelSizeLocation;
+        private int _postBloomTextureLocation;
+        private int _postBloomStrengthLocation;
+        private int _bloomSceneTextureLocation;
+        private int _bloomThresholdLocation;
+        private int _bloomKneeLocation;
+        private int _blurSourceTextureLocation;
+        private int _blurTexelSizeLocation;
+        private int _blurDirectionLocation;
+        private uint _bloomFramebufferA;
+        private uint _bloomFramebufferB;
+        private uint _bloomTextureA;
+        private uint _bloomTextureB;
+        private int _bloomWidth;
+        private int _bloomHeight;
+        private bool _bloomEnabled = true;
+        private bool _waterEnabled = true;
         private uint _checkerTexture;
         private readonly Dictionary<Guid, WorldGpuTexture> _gpuTextures = [];
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
@@ -620,7 +638,8 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_vertexArray);
                 foreach (var batch in _activeMesh.Batches)
                 {
-                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
+                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false
+                        || (batch.Material.IsWater == true && _waterEnabled == false))
                     {
                         continue;
                     }
@@ -1724,6 +1743,21 @@ namespace LibFopSLop.Avalonia.Controls
                     float ambiance = clamp(extraParams.y, 0.0, 1.0);
                     return contribution * cone * projectedColor * shadowFactor + baseColor * ambiance * 0.25 * cone;
                 }
+                float terrainHash(vec2 p)
+                {
+                    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+                }
+                float terrainNoise2(vec2 p)
+                {
+                    vec2 cell = floor(p);
+                    vec2 fraction = fract(p);
+                    vec2 weight = fraction * fraction * (3.0 - 2.0 * fraction);
+                    float a = terrainHash(cell);
+                    float b = terrainHash(cell + vec2(1.0, 0.0));
+                    float c = terrainHash(cell + vec2(0.0, 1.0));
+                    float d = terrainHash(cell + vec2(1.0, 1.0));
+                    return mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y) * 2.0 - 1.0;
+                }
                 void main()
                 {
                     vec2 uv = transformUv(selectTextureCoordinate(uTextureCoordinateSet), vec4(uTextureScale, uTextureOffset), uTextureRotation);
@@ -1734,14 +1768,22 @@ namespace LibFopSLop.Avalonia.Controls
                     vec4 sampled;
                     if (uRenderMode == 1)
                     {
-                        vec2 regionPosition = clamp(vTextureCoordinate / 16.0, 0.0, 1.0);
+                        vec2 regionPosition = clamp(vec2(vPosition.x, -vPosition.z) / 256.0, 0.0, 1.0);
                         float southStart = mix(uTerrainHeightStarts.x, uTerrainHeightStarts.y, regionPosition.x);
                         float northStart = mix(uTerrainHeightStarts.z, uTerrainHeightStarts.w, regionPosition.x);
                         float southRange = mix(uTerrainHeightRanges.x, uTerrainHeightRanges.y, regionPosition.x);
                         float northRange = mix(uTerrainHeightRanges.z, uTerrainHeightRanges.w, regionPosition.x);
                         float blendStart = mix(southStart, northStart, regionPosition.y);
                         float blendRange = max(mix(southRange, northRange, regionPosition.y), 0.001);
-                        float band = clamp((vHeight - blendStart) / blendRange, 0.0, 0.999) * 3.0;
+                        // LLVLComposition adds low-frequency noise plus two octaves of high-frequency
+                        // turbulence to the height before mapping it onto four detail-texture slots.
+                        // The composition value spans 0..3, so the height/range ratio is scaled by 4.
+                        vec2 worldXZ = vec2(vPosition.x, -vPosition.z);
+                        float twiddle = (
+                            terrainNoise2(worldXZ * 0.0452) * 6.5
+                            + (terrainNoise2(worldXZ * 0.4064) * 0.5 + terrainNoise2(worldXZ * 0.2032)) * 2.25
+                        ) * 2.0;
+                        float band = clamp((vHeight + twiddle - blendStart) * 4.0 / blendRange, 0.0, 2.999);
                         vec4 first = band < 1.0 ? TEX(uTerrain0, uv) : (band < 2.0 ? TEX(uTerrain1, uv) : TEX(uTerrain2, uv));
                         vec4 second = band < 1.0 ? TEX(uTerrain1, uv) : (band < 2.0 ? TEX(uTerrain2, uv) : TEX(uTerrain3, uv));
                         vec4 terrainSample = mix(first, second, fract(band));
@@ -2098,7 +2140,9 @@ namespace LibFopSLop.Avalonia.Controls
                 """;
             var modernFragmentBody = """
                 uniform sampler2D uSceneTexture;
+                uniform sampler2D uBloomTexture;
                 uniform vec2 uTexelSize;
+                uniform float uBloomStrength;
                 in vec2 vUv;
                 out vec4 outputColor;
                 float luma(vec3 color)
@@ -2107,6 +2151,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 void main()
                 {
+                    vec3 bloom = texture(uBloomTexture, vUv).rgb * uBloomStrength;
                     vec3 rgbM = texture(uSceneTexture, vUv).rgb;
                     vec3 rgbNW = texture(uSceneTexture, vUv + vec2(-1.0, -1.0) * uTexelSize).rgb;
                     vec3 rgbNE = texture(uSceneTexture, vUv + vec2(1.0, -1.0) * uTexelSize).rgb;
@@ -2122,7 +2167,7 @@ namespace LibFopSLop.Avalonia.Controls
                     float lumaRange = lumaMax - lumaMin;
                     if (lumaRange < max(0.0312, lumaMax * 0.125))
                     {
-                        outputColor = vec4(rgbM, 1.0);
+                        outputColor = vec4(rgbM + bloom, 1.0);
                         return;
                     }
 
@@ -2139,7 +2184,7 @@ namespace LibFopSLop.Avalonia.Controls
                         texture(uSceneTexture, vUv - direction * 0.5).rgb
                         + texture(uSceneTexture, vUv + direction * 0.5).rgb);
                     float lumaB = luma(rgbB);
-                    outputColor = vec4((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB, 1.0);
+                    outputColor = vec4((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB, 1.0) + vec4(bloom, 0.0);
                 }
                 """;
             var compatibilityVertex = modernVertex
@@ -2162,6 +2207,104 @@ namespace LibFopSLop.Avalonia.Controls
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragmentBody));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
+            return shaderSources;
+        }
+
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetBloomShaderSources(GlProfileType profileType)
+        {
+            var modernVertex = """
+                in vec2 aPosition;
+                out vec2 vUv;
+                void main()
+                {
+                    vUv = aPosition * 0.5 + 0.5;
+                    gl_Position = vec4(aPosition, 0.0, 1.0);
+                }
+                """;
+            var modernFragmentBody = """
+                uniform sampler2D uSceneTexture;
+                uniform float uThreshold;
+                uniform float uKnee;
+                in vec2 vUv;
+                out vec4 outputColor;
+                void main()
+                {
+                    vec3 color = texture(uSceneTexture, vUv).rgb;
+                    float brightness = max(max(color.r, color.g), color.b);
+                    float soft = clamp(brightness - uThreshold + uKnee, 0.0, 2.0 * uKnee);
+                    soft = soft * soft / (4.0 * uKnee + 0.0001);
+                    float contribution = max(soft, brightness - uThreshold) / max(brightness, 0.0001);
+                    outputColor = vec4(color * contribution, 1.0);
+                }
+                """;
+            var compatibilityVertex = modernVertex
+                .Replace("in vec2", "attribute vec2", StringComparison.Ordinal)
+                .Replace("out vec2", "varying vec2", StringComparison.Ordinal);
+            var compatibilityFragment = modernFragmentBody
+                .Replace("in vec2", "varying vec2", StringComparison.Ordinal)
+                .Replace("out vec4 outputColor;\n", string.Empty, StringComparison.Ordinal)
+                .Replace("texture(", "texture2D(", StringComparison.Ordinal)
+                .Replace("outputColor", "gl_FragColor", StringComparison.Ordinal);
+            return BuildPostShaderVariants(profileType, modernVertex, modernFragmentBody, compatibilityVertex, compatibilityFragment);
+        }
+
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetBlurShaderSources(GlProfileType profileType)
+        {
+            var modernVertex = """
+                in vec2 aPosition;
+                out vec2 vUv;
+                void main()
+                {
+                    vUv = aPosition * 0.5 + 0.5;
+                    gl_Position = vec4(aPosition, 0.0, 1.0);
+                }
+                """;
+            var modernFragmentBody = """
+                uniform sampler2D uSourceTexture;
+                uniform vec2 uTexelSize;
+                uniform vec2 uDirection;
+                in vec2 vUv;
+                out vec4 outputColor;
+                void main()
+                {
+                    vec2 offset = uDirection * uTexelSize;
+                    vec3 color = texture(uSourceTexture, vUv).rgb * 0.227027;
+                    color += texture(uSourceTexture, vUv + offset * 1.384615).rgb * 0.316216;
+                    color += texture(uSourceTexture, vUv - offset * 1.384615).rgb * 0.316216;
+                    color += texture(uSourceTexture, vUv + offset * 3.230769).rgb * 0.070270;
+                    color += texture(uSourceTexture, vUv - offset * 3.230769).rgb * 0.070270;
+                    outputColor = vec4(color, 1.0);
+                }
+                """;
+            var compatibilityVertex = modernVertex
+                .Replace("in vec2", "attribute vec2", StringComparison.Ordinal)
+                .Replace("out vec2", "varying vec2", StringComparison.Ordinal);
+            var compatibilityFragment = modernFragmentBody
+                .Replace("in vec2", "varying vec2", StringComparison.Ordinal)
+                .Replace("out vec4 outputColor;\n", string.Empty, StringComparison.Ordinal)
+                .Replace("texture(", "texture2D(", StringComparison.Ordinal)
+                .Replace("outputColor", "gl_FragColor", StringComparison.Ordinal);
+            return BuildPostShaderVariants(profileType, modernVertex, modernFragmentBody, compatibilityVertex, compatibilityFragment);
+        }
+
+        private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> BuildPostShaderVariants(
+            GlProfileType profileType,
+            string modernVertex,
+            string modernFragmentBody,
+            string compatibilityVertex,
+            string compatibilityFragment)
+        {
+            var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>
+            {
+                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody),
+                ("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment),
+            };
+            if (profileType != GlProfileType.OpenGLES)
+            {
+                shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragmentBody));
+                shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
+            }
+
             return shaderSources;
         }
 
@@ -2267,6 +2410,56 @@ namespace LibFopSLop.Avalonia.Controls
 
             _postSceneTextureLocation = api.GetUniformLocation(_postProgram, "uSceneTexture");
             _postTexelSizeLocation = api.GetUniformLocation(_postProgram, "uTexelSize");
+            _postBloomTextureLocation = api.GetUniformLocation(_postProgram, "uBloomTexture");
+            _postBloomStrengthLocation = api.GetUniformLocation(_postProgram, "uBloomStrength");
+
+            foreach (var shaderSources in GetBloomShaderSources(profileType))
+            {
+                try
+                {
+                    _bloomProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+            foreach (var shaderSources in GetBlurShaderSources(profileType))
+            {
+                try
+                {
+                    _blurProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_bloomProgram == 0 || _blurProgram == 0)
+            {
+                Trace.TraceWarning($"Bloom pass unavailable; rendering without bloom. {string.Join(" | ", shaderErrors)}");
+                if (_bloomProgram != 0)
+                {
+                    api.DeleteProgram(_bloomProgram);
+                    _bloomProgram = 0;
+                }
+                if (_blurProgram != 0)
+                {
+                    api.DeleteProgram(_blurProgram);
+                    _blurProgram = 0;
+                }
+                return;
+            }
+
+            _bloomSceneTextureLocation = api.GetUniformLocation(_bloomProgram, "uSceneTexture");
+            _bloomThresholdLocation = api.GetUniformLocation(_bloomProgram, "uThreshold");
+            _bloomKneeLocation = api.GetUniformLocation(_bloomProgram, "uKnee");
+            _blurSourceTextureLocation = api.GetUniformLocation(_blurProgram, "uSourceTexture");
+            _blurTexelSizeLocation = api.GetUniformLocation(_blurProgram, "uTexelSize");
+            _blurDirectionLocation = api.GetUniformLocation(_blurProgram, "uDirection");
         }
 
         private bool EnsureSceneTarget(OpenGlApi api, int width, int height)
@@ -2346,18 +2539,115 @@ namespace LibFopSLop.Avalonia.Controls
             _sceneHeight = 0;
         }
 
+        private bool EnsureBloomTarget(OpenGlApi api, int width, int height)
+        {
+            if (_bloomProgram == 0 || _blurProgram == 0 || _skyVertexArray == 0
+                || api.GenFramebuffers is null || api.FramebufferTexture2D is null || api.CheckFramebufferStatus is null)
+            {
+                return false;
+            }
+
+            var bloomWidth = Math.Max(1, width / 2);
+            var bloomHeight = Math.Max(1, height / 2);
+            if (_bloomFramebufferA != 0 && _bloomFramebufferB != 0
+                && _bloomWidth == bloomWidth && _bloomHeight == bloomHeight)
+            {
+                return true;
+            }
+
+            DeleteBloomTarget(api);
+            api.GenTextures(1, out _bloomTextureA);
+            api.BindTexture(OpenGlApi.Texture2D, _bloomTextureA);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, bloomWidth, bloomHeight, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            api.GenFramebuffers(1, out _bloomFramebufferA);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferA);
+            api.FramebufferTexture2D(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.Texture2D, _bloomTextureA, 0);
+            var statusA = api.CheckFramebufferStatus(OpenGlApi.Framebuffer);
+
+            api.GenTextures(1, out _bloomTextureB);
+            api.BindTexture(OpenGlApi.Texture2D, _bloomTextureB);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, bloomWidth, bloomHeight, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            api.GenFramebuffers(1, out _bloomFramebufferB);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferB);
+            api.FramebufferTexture2D(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.Texture2D, _bloomTextureB, 0);
+            var statusB = api.CheckFramebufferStatus(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (statusA != OpenGlApi.FramebufferComplete || statusB != OpenGlApi.FramebufferComplete)
+            {
+                Trace.TraceWarning($"Bloom target unavailable: framebuffer status 0x{statusA:x}/0x{statusB:x}.");
+                DeleteBloomTarget(api);
+                return false;
+            }
+
+            _bloomWidth = bloomWidth;
+            _bloomHeight = bloomHeight;
+            return true;
+        }
+
+        private void DeleteBloomTarget(OpenGlApi api)
+        {
+            if (_bloomFramebufferA != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _bloomFramebufferA);
+            }
+            if (_bloomFramebufferB != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _bloomFramebufferB);
+            }
+            if (_bloomTextureA != 0)
+            {
+                api.DeleteTextures(1, ref _bloomTextureA);
+            }
+            if (_bloomTextureB != 0)
+            {
+                api.DeleteTextures(1, ref _bloomTextureB);
+            }
+
+            _bloomFramebufferA = 0;
+            _bloomFramebufferB = 0;
+            _bloomTextureA = 0;
+            _bloomTextureB = 0;
+            _bloomWidth = 0;
+            _bloomHeight = 0;
+        }
+
         private void DeletePostResources(OpenGlApi api)
         {
             DeleteSceneTarget(api);
+            DeleteBloomTarget(api);
             if (_postProgram != 0)
             {
                 api.DeleteProgram(_postProgram);
                 _postProgram = 0;
             }
+            if (_bloomProgram != 0)
+            {
+                api.DeleteProgram(_bloomProgram);
+                _bloomProgram = 0;
+            }
+            if (_blurProgram != 0)
+            {
+                api.DeleteProgram(_blurProgram);
+                _blurProgram = 0;
+            }
         }
 
         private void DrawPostProcess(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
         {
+            var bloom = _bloomEnabled == true && EnsureBloomTarget(api, pixelWidth, pixelHeight);
+            if (bloom == true)
+            {
+                DrawBloomPasses(api);
+            }
+
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
             api.UseProgram(_postProgram);
@@ -2369,11 +2659,60 @@ namespace LibFopSLop.Avalonia.Controls
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
             api.Uniform1i(_postSceneTextureLocation, 0);
+            api.ActiveTexture(OpenGlApi.Texture0 + 1);
+            api.BindTexture(OpenGlApi.Texture2D, bloom == true ? _bloomTextureA : _sceneColorTexture);
+            api.Uniform1i(_postBloomTextureLocation, 1);
+            api.Uniform1f(_postBloomStrengthLocation, bloom == true ? 0.3f : 0f);
             api.Uniform2f(_postTexelSizeLocation, 1f / Math.Max(1, pixelWidth), 1f / Math.Max(1, pixelHeight));
             api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            api.ActiveTexture(OpenGlApi.Texture0);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
             api.Enable(OpenGlApi.CullFaceCapability);
+        }
+
+        private void DrawBloomPasses(OpenGlApi api)
+        {
+            api.Disable(OpenGlApi.DepthTest);
+            api.Disable(OpenGlApi.CullFaceCapability);
+            api.Disable(OpenGlApi.Blend);
+            api.DepthMask(false);
+            api.BindVertexArray(_skyVertexArray);
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferA);
+            api.Viewport(0, 0, _bloomWidth, _bloomHeight);
+            api.UseProgram(_bloomProgram);
+            api.ActiveTexture(OpenGlApi.Texture0);
+            api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
+            api.Uniform1i(_bloomSceneTextureLocation, 0);
+            api.Uniform1f(_bloomThresholdLocation, 0.9f);
+            api.Uniform1f(_bloomKneeLocation, 0.1f);
+            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferB);
+            api.UseProgram(_blurProgram);
+            api.BindTexture(OpenGlApi.Texture2D, _bloomTextureA);
+            api.Uniform1i(_blurSourceTextureLocation, 0);
+            api.Uniform2f(_blurTexelSizeLocation, 1f / Math.Max(1, _bloomWidth), 1f / Math.Max(1, _bloomHeight));
+            api.Uniform2f(_blurDirectionLocation, 1f, 0f);
+            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferA);
+            api.BindTexture(OpenGlApi.Texture2D, _bloomTextureB);
+            api.Uniform2f(_blurDirectionLocation, 0f, 1f);
+            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+        }
+
+        public void SetBloomEnabled(bool enabled)
+        {
+            _bloomEnabled = enabled;
+            RequestNextFrameRendering();
+        }
+
+        public void SetWaterEnabled(bool enabled)
+        {
+            _waterEnabled = enabled;
+            RequestNextFrameRendering();
         }
 
         private void CreateShadowResources(OpenGlApi api, GlProfileType profileType)
@@ -4193,9 +4532,10 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
+            var totalBatchCount = (_activeMesh?.Batches.Count ?? 0) + (_activeAvatarMesh?.Batches.Count ?? 0);
             var batchStatus = _activeMesh is null
                 ? string.Empty
-                : $" · {_visibleBatchCount}/{_activeMesh.Batches.Count} batches visible";
+                : $" · {_visibleBatchCount}/{totalBatchCount} batches visible";
             if (_particles.EmitterCount > 0)
             {
                 batchStatus += $" · {_particles.EmitterCount} particle sources · {_particles.ParticleCount} particles";
@@ -4225,6 +4565,10 @@ namespace LibFopSLop.Avalonia.Controls
             if (_sceneFramebuffer != 0 && _postProgram != 0)
             {
                 batchStatus += " · FXAA";
+                if (_bloomEnabled == true && _bloomProgram != 0 && _blurProgram != 0)
+                {
+                    batchStatus += " · bloom";
+                }
             }
 
             _lastReportedFrames = frames;

@@ -168,10 +168,13 @@ namespace LibFopSLop.Avalonia.Character
             for (var index = 0; index < Bones.Count; index++)
             {
                 var bone = Bones[index];
-                var animatedPosition = animation?.PositionFor(index);
+                var animatedPosition = animation?.PositionFor(index) ?? Vector3.Zero;
                 var animatedRotation = animation?.RotationFor(index);
-                var position = animatedPosition
-                    ?? (bone.Position + (positionOffsets is null ? Vector3.Zero : positionOffsets[index]));
+                // .anm position keys are root-motion offsets from the joint's rest position; they are
+                // added to (not substituted for) the skeleton position and visual-parameter deltas.
+                var position = bone.Position
+                    + (positionOffsets is null ? Vector3.Zero : positionOffsets[index])
+                    + animatedPosition;
                 var scale = bone.Scale + (scaleOffsets is null ? Vector3.Zero : scaleOffsets[index]);
                 pose.LocalPositions[index] = position;
                 pose.LocalScales[index] = scale;

@@ -379,6 +379,7 @@ namespace LibFopSLop.Avalonia.Services
                     worldObject.GeometryType,
                     geometryLod = worldObject.GeometryLod,
                     hasGeometry = worldObject.Geometry is not null,
+                    attachmentPoint = worldObject.AttachmentPoint,
                     hasParticles = worldObject.Particles is not null,
                     hasLight = worldObject.Light is not null,
                     position = new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
@@ -416,6 +417,26 @@ namespace LibFopSLop.Avalonia.Services
                     bytes = texture.Rgba.Length,
                 })
                 .ToArray();
+            var terrainMinHeight = scene.Terrain.Count == 0 ? 0f : scene.Terrain.Min(patch => patch.Heights.Min());
+            var terrainMaxHeight = scene.Terrain.Count == 0 ? 0f : scene.Terrain.Max(patch => patch.Heights.Max());
+            var cameraPatch = scene.Terrain.FirstOrDefault(patch =>
+                camera.X >= patch.PatchX * patch.Size
+                && camera.X < (patch.PatchX + 1) * patch.Size
+                && camera.Y >= patch.PatchY * patch.Size
+                && camera.Y < (patch.PatchY + 1) * patch.Size);
+            float? cameraTerrainHeight = cameraPatch is null
+                ? null
+                : cameraPatch.HeightAt(
+                    Math.Clamp((int)MathF.Floor(camera.X - cameraPatch.PatchX * cameraPatch.Size), 0, cameraPatch.Size - 1),
+                    Math.Clamp((int)MathF.Floor(camera.Y - cameraPatch.PatchY * cameraPatch.Size), 0, cameraPatch.Size - 1));
+            var nearestTerrainPatch = scene.Terrain
+                .OrderBy(patch =>
+                {
+                    var x = (patch.PatchX + 0.5f) * patch.Size - camera.X;
+                    var y = (patch.PatchY + 0.5f) * patch.Size - camera.Y;
+                    return x * x + y * y;
+                })
+                .FirstOrDefault();
 
             return new
             {
@@ -425,9 +446,53 @@ namespace LibFopSLop.Avalonia.Services
                 shapeCounts,
                 meshObjects,
                 terrainPatches = scene.Terrain.Count,
+                terrainMinHeight,
+                terrainMaxHeight,
+                terrainCameraHeight = cameraTerrainHeight,
+                terrainCamera = new[] { camera.X, camera.Y, camera.Z },
+                terrainPatchSample = scene.Terrain
+                    .OrderBy(patch => patch.PatchX)
+                    .ThenBy(patch => patch.PatchY)
+                    .Take(4)
+                    .Select(patch => new[] { patch.PatchX, patch.PatchY, patch.Size })
+                    .ToArray(),
+                terrainPatchXRange = scene.Terrain.Count == 0
+                    ? Array.Empty<int>()
+                    : new[] { scene.Terrain.Min(patch => patch.PatchX), scene.Terrain.Max(patch => patch.PatchX) },
+                terrainPatchYRange = scene.Terrain.Count == 0
+                    ? Array.Empty<int>()
+                    : new[] { scene.Terrain.Min(patch => patch.PatchY), scene.Terrain.Max(patch => patch.PatchY) },
+                terrainNearestPatch = nearestTerrainPatch is null
+                    ? null
+                    : new
+                    {
+                        x = nearestTerrainPatch.PatchX,
+                        y = nearestTerrainPatch.PatchY,
+                        size = nearestTerrainPatch.Size,
+                        center = new[]
+                        {
+                            (nearestTerrainPatch.PatchX + 0.5f) * nearestTerrainPatch.Size,
+                            (nearestTerrainPatch.PatchY + 0.5f) * nearestTerrainPatch.Size,
+                        },
+                    },
+                terrainPatchesAboveWater = scene.WaterHeight is { } waterHeight
+                    ? scene.Terrain.Count(patch => patch.Heights.Any(height => height > waterHeight))
+                    : 0,
                 waterHeight = scene.WaterHeight,
                 avatars,
                 nearbyObjects,
+                attachmentTransforms = scene.AvatarAttachmentTransforms
+                    .Select(pair =>
+                    {
+                        var position = Vector3.Transform(Vector3.Zero, pair.Value);
+                        return new
+                        {
+                            objectId = pair.Key,
+                            position = new[] { position.X, position.Y, position.Z },
+                        };
+                    })
+                    .OrderBy(entry => entry.position[0])
+                    .ToArray(),
                 geometryObjects,
                 terrainMaterial = new
                 {
@@ -690,6 +755,21 @@ namespace LibFopSLop.Avalonia.Services
                         var pointShadowsEnabled = root.TryGetProperty("enabled", out var enabledProperty) == true
                             && enabledProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetPointShadowsEnabled(pointShadowsEnabled);
+                        break;
+                    case "bloom":
+                        var bloomEnabled = root.TryGetProperty("enabled", out var bloomProperty) == true
+                            && bloomProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().SetBloomEnabled(bloomEnabled);
+                        break;
+                    case "attachmentBones":
+                        var attachmentBonesEnabled = root.TryGetProperty("enabled", out var attachmentProperty) == true
+                            && attachmentProperty.ValueKind == JsonValueKind.True;
+                        _viewModel.SetAttachmentBonesEnabled(attachmentBonesEnabled);
+                        break;
+                    case "water":
+                        var waterEnabled = root.TryGetProperty("enabled", out var waterProperty) == true
+                            && waterProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().SetWaterEnabled(waterEnabled);
                         break;
                     default:
                         throw new ArgumentException($"Unknown input action '{action}'.");

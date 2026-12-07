@@ -28,6 +28,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
+        private static readonly IReadOnlyDictionary<Guid, Matrix4x4> s_emptyAttachmentTransforms = new Dictionary<Guid, Matrix4x4>();
+        private bool _attachmentBonesEnabled = true;
 
         private enum AvatarLocomotion
         {
@@ -579,11 +581,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var now = Stopwatch.GetTimestamp();
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
+            var attachmentTransforms = new Dictionary<Guid, Matrix4x4>();
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
-                    || avatar.AvatarGeometry is not { VertexCount: > 0 }
-                    || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false
                     || _avatarAppearanceOptions.TryGetValue(avatar.Id, out var options) == false
                     || _avatarAppearanceParameters.TryGetValue(avatar.Id, out var parameters) == false)
                 {
@@ -597,6 +599,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     SetAvatarLocomotion(avatar.Id, AvatarLocomotion.Idle, 0);
                 }
 
+                SecondLifeAnimationSample? blended = null;
                 if (_avatarAnimationPlaybacks.TryGetValue(avatar.Id, out var playback) == false)
                 {
                     if (_avatarAnimationInFlight.Contains(avatar.Id) == false
@@ -605,21 +608,34 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         RequestAvatarAnimations(avatar.Id, Array.Empty<AvatarAnimationSignal>());
                     }
-
-                    continue;
                 }
-
-                var elapsed = (float)Stopwatch.GetElapsedTime(playback.StartedTimestamp, now).TotalSeconds;
-                var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities)>(playback.Animations.Count);
-                foreach (var animation in playback.Animations)
+                else
                 {
-                    samples.Add((
-                        animation.Sample(skeleton, animation.ResolveTime(elapsed)),
-                        animation.GetJointPriorities(skeleton)));
+                    var elapsed = (float)Stopwatch.GetElapsedTime(playback.StartedTimestamp, now).TotalSeconds;
+                    var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities)>(playback.Animations.Count);
+                    foreach (var animation in playback.Animations)
+                    {
+                        samples.Add((
+                            animation.Sample(skeleton, animation.ResolveTime(elapsed)),
+                            animation.GetJointPriorities(skeleton)));
+                    }
+
+                    blended = SecondLifeAnimation.Blend(samples);
                 }
 
-                var blended = SecondLifeAnimation.Blend(samples);
-                if (blended is null)
+                try
+                {
+                    var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(parameters, blended);
+                    CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, attachmentTransforms);
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+                {
+                    Debug.WriteLine($"Could not pose avatar {avatar.Id}: {exception.Message}");
+                }
+
+                if (blended is null
+                    || avatar.AvatarGeometry is not { VertexCount: > 0 }
+                    || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false)
                 {
                     continue;
                 }
@@ -640,6 +656,66 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Debug.WriteLine($"Could not animate avatar {avatar.Id}: {exception.Message}");
                 }
             }
+
+            ResolveAttachmentChildren(scene.Objects, objectsByLocalId, attachmentTransforms);
+            RenderScene.SetAvatarAttachmentTransforms(_attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms);
+        }
+
+        /// <summary>Enables or disables pose-following for worn attachments; used by diagnostics A/B captures.</summary>
+        public void SetAttachmentBonesEnabled(bool enabled)
+        {
+            _attachmentBonesEnabled = enabled;
+        }
+
+        private static void CollectAttachmentTransforms(
+            WorldSceneSnapshot scene,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldSceneObject avatar,
+            SecondLifeSkeletonPose pose,
+            Dictionary<Guid, Matrix4x4> transforms)
+        {
+            var avatarTransform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
+            foreach (var worldObject in scene.Objects)
+            {
+                if (worldObject.AttachmentPoint == 0 || worldObject.ParentLocalId != avatar.LocalId)
+                {
+                    continue;
+                }
+
+                var attachmentPoint = SecondLifeAvatarGeometryBuilder.GetAttachmentPoint(worldObject.AttachmentPoint);
+                if (attachmentPoint is null)
+                {
+                    continue;
+                }
+
+                transforms[worldObject.Id] = WorldAttachmentTransforms.Compose(worldObject, attachmentPoint, pose, avatarTransform);
+            }
+        }
+
+        private static void ResolveAttachmentChildren(
+            IReadOnlyList<WorldSceneObject> objects,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            Dictionary<Guid, Matrix4x4> transforms)
+        {
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (var worldObject in objects)
+                {
+                    if (transforms.ContainsKey(worldObject.Id) == true
+                        || worldObject.ParentLocalId == 0
+                        || objectsByLocalId.TryGetValue(worldObject.ParentLocalId, out var parent) == false
+                        || transforms.TryGetValue(parent.Id, out var parentTransform) == false)
+                    {
+                        continue;
+                    }
+
+                    transforms[worldObject.Id] = WorldAttachmentTransforms.ComposeChild(worldObject, parentTransform);
+                    changed = true;
+                }
+            }
+            while (changed == true);
         }
 
         private void RefreshRenderObjects()
@@ -1070,6 +1146,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Variant = worldObject.GenericData.Span.Length > 0 ? worldObject.GenericData.Span[0] : (byte)0,
                 GeometryAssetId = sculpt?.TextureId ?? Guid.Empty,
                 GeometryType = sculpt?.SculptType ?? 0,
+                SculptType = sculpt?.SculptType ?? 0,
                 FaceMaterials = DecodeFaceMaterials(worldObject, color, materialOverride),
                 Particles = worldObject.ParticleSystem is { } particleSystem ? ToRenderParticles(particleSystem) : null,
                 Light = worldObject.ExtraParams?.Light is { } light ? ToRenderLight(light) : null,
@@ -1080,6 +1157,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 LightImage = worldObject.ExtraParams?.LightImage is { } lightImage
                     ? new WorldLightImageParameters(lightImage.TextureId, lightImage.Direction)
                     : null,
+                AttachmentPoint = worldObject.AttachmentState is { } attachmentState && attachmentState != 0
+                    ? AttachmentStateCodec.DecodePoint(attachmentState)
+                    : (byte)0,
             };
         }
 

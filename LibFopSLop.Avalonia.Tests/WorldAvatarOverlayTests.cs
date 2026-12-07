@@ -57,6 +57,79 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AttachmentTransformsDoNotAdvanceTheSceneRevision()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2));
+            var revision = scene.Capture().Revision;
+            var version = scene.AvatarGeometryVersion;
+            var transform = Matrix4x4.CreateTranslation(1, 2, 3);
+
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4> { [attachmentId] = transform });
+
+            var snapshot = scene.Capture();
+            Assert.Equal(revision, snapshot.Revision);
+            Assert.Equal(version + 1, scene.AvatarGeometryVersion);
+            Assert.Equal(transform, snapshot.AvatarAttachmentTransforms[attachmentId]);
+            Assert.Equal((byte)2, snapshot.Objects.Single(worldObject => worldObject.Id == attachmentId).AttachmentPoint);
+        }
+
+        [Fact]
+        public void StaticMeshSkipsAttachmentsAndOverlayUsesThePosedTransform()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 6));
+            var transform = Matrix4x4.CreateTranslation(10, 10, 25);
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4> { [attachmentId] = transform });
+            var snapshot = scene.Capture();
+
+            var staticMesh = WorldMeshBuilder.Build(snapshot, new Vector3(10, 10, 25), 64, 0, false);
+            var overlay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), new Vector3(10, 10, 25), 64);
+
+            Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == attachmentId);
+            Assert.NotEmpty(overlay.Vertices);
+            Assert.All(overlay.Vertices, vertex => Assert.Equal(attachmentId, vertex.ObjectId));
+            Assert.NotEmpty(overlay.Batches);
+            var center = overlay.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / overlay.Vertices.Length;
+            Assert.InRange(center.X, 9.5f, 10.5f);
+            Assert.InRange(center.Y, 24.5f, 25.5f);
+            Assert.InRange(center.Z, -10.5f, -9.5f);
+        }
+
+        [Fact]
+        public void OverlayAppliesAlphaFromLoadedAvatarTextures()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var textureId = Guid.NewGuid();
+            var avatar = CreateAvatar(avatarId) with
+            {
+                FaceMaterials = Enumerable.Range(0, 21)
+                    .Select(index => new WorldSurfaceMaterial
+                    {
+                        TextureId = index is 8 or 9 ? textureId : Guid.NewGuid(),
+                    })
+                    .ToArray(),
+            };
+            scene.AddOrUpdate(avatar);
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.ApplyTexture(new WorldTextureAsset(textureId, 1, 1, [255, 255, 255, 128], HasAlpha: true));
+
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), Vector3.Zero, 64);
+
+            Assert.All(
+                overlay.Batches.Where(batch => batch.Material.TextureId == textureId),
+                batch => Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode));
+            Assert.DoesNotContain(overlay.Batches, batch => batch.Material.TextureId == textureId && batch.Material.AlphaMode == WorldAlphaMode.Opaque);
+        }
+
+        [Fact]
         public void EmptyAvatarGeometryDoesNotProduceAnOverlayBatch()
         {
             var scene = new WorldScene();
@@ -69,6 +142,22 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Empty(overlay.Vertices);
             Assert.Empty(overlay.Indices);
             Assert.Empty(overlay.Batches);
+        }
+
+        private static WorldSceneObject CreateAttachment(Guid attachmentId, byte attachmentPoint)
+        {
+            return new WorldSceneObject(
+                attachmentId,
+                43,
+                42,
+                Vector3.Zero,
+                Quaternion.Identity,
+                new Vector3(0.5f),
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                AttachmentPoint = attachmentPoint,
+            };
         }
 
         private static WorldSceneObject CreateAvatar(Guid avatarId)

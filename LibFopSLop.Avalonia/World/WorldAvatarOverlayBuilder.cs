@@ -104,15 +104,29 @@ namespace LibFopSLop.Avalonia.World
                 foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
                 {
                     groups.Add(new AvatarBatchGroup(
-                        faceMaterials[pair.Key],
+                        ResolveAlpha(faceMaterials[pair.Key], scene.Textures),
                         pair.Value,
                         renderCenter,
-                        boundingRadius));
+                        boundingRadius,
+                        avatar.Id));
                 }
             }
 
+            foreach (var attachment in scene.Objects)
+            {
+                if (attachment.AttachmentPoint == 0)
+                {
+                    continue;
+                }
+
+                var transform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform) == true
+                    ? posedTransform
+                    : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
+                AddAttachment(vertices, groups, attachment, transform, scene.Textures, cameraPosition, maximumDistanceSquared);
+            }
+
             var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
-            var ordered = groups
+            var ordered = MergeGroups(groups)
                 .OrderBy(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
                 .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend
                     ? Vector3.DistanceSquared(group.Center, cameraRenderPosition)
@@ -146,11 +160,164 @@ namespace LibFopSLop.Avalonia.World
                 scene.Generation);
         }
 
+        private static WorldSurfaceMaterial ResolveAlpha(
+            WorldSurfaceMaterial material,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            if (material.AlphaMode == WorldAlphaMode.Opaque
+                && textures.TryGetValue(material.TextureId, out var texture) == true
+                && texture.HasAlpha == true)
+            {
+                return material with { AlphaMode = WorldAlphaMode.Blend };
+            }
+
+            return material;
+        }
+
+        private static void AddAttachment(
+            List<WorldVertex> vertices,
+            List<AvatarBatchGroup> groups,
+            WorldSceneObject worldObject,
+            Matrix4x4 transform,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
+            Vector3 cameraPosition,
+            float maximumDistanceSquared)
+        {
+            var worldPosition = Vector3.Transform(Vector3.Zero, transform);
+            if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+            {
+                return;
+            }
+
+            var faceMaterials = worldObject.FaceMaterials.Count == 0
+                ? new[] { new WorldSurfaceMaterial { Color = worldObject.Color } }
+                : worldObject.FaceMaterials;
+            var tempVertices = new List<WorldVertex>();
+            var tempIndices = new List<uint>();
+            if (worldObject.Geometry is { SculptMap: { } sculptMap })
+            {
+                WorldVolumeMeshBuilder.AddSculpt(
+                    tempVertices,
+                    tempIndices,
+                    worldObject,
+                    sculptMap,
+                    transform,
+                    0,
+                    faceMaterials.Count);
+            }
+            else if (worldObject.Geometry is not null)
+            {
+                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count);
+            }
+            else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+            {
+                WorldFoliageMeshBuilder.Add(tempVertices, tempIndices, worldObject, transform);
+            }
+            else
+            {
+                WorldVolumeMeshBuilder.Add(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count);
+            }
+
+            if (tempVertices.Count == 0 || tempIndices.Count < 3)
+            {
+                return;
+            }
+
+            var firstVertex = checked((uint)vertices.Count);
+            var center = Vector3.Zero;
+            var maximumDistanceFromCenter = 0f;
+            foreach (var vertex in tempVertices)
+            {
+                center += vertex.Position;
+            }
+            center /= tempVertices.Count;
+            foreach (var vertex in tempVertices)
+            {
+                maximumDistanceFromCenter = MathF.Max(maximumDistanceFromCenter, Vector3.DistanceSquared(vertex.Position, center));
+                vertices.Add(vertex with { ObjectId = worldObject.Id });
+            }
+
+            var faceIndexes = new Dictionary<int, List<uint>>();
+            for (var index = 0; index + 2 < tempIndices.Count; index += 3)
+            {
+                var first = tempIndices[index];
+                if (first >= tempVertices.Count)
+                {
+                    continue;
+                }
+
+                var face = Math.Clamp(tempVertices[checked((int)first)].MaterialSlot, 0, faceMaterials.Count - 1);
+                if (faceIndexes.TryGetValue(face, out var faceList) == false)
+                {
+                    faceList = [];
+                    faceIndexes[face] = faceList;
+                }
+
+                for (var corner = 0; corner < 3; corner++)
+                {
+                    var vertex = tempIndices[index + corner];
+                    if (vertex < tempVertices.Count)
+                    {
+                        faceList.Add(firstVertex + vertex);
+                    }
+                }
+            }
+
+            var boundingRadius = MathF.Max(0.5f, MathF.Sqrt(maximumDistanceFromCenter) + 0.25f);
+            foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
+            {
+                groups.Add(new AvatarBatchGroup(
+                    ResolveAlpha(faceMaterials[pair.Key], textures),
+                    pair.Value,
+                    center,
+                    boundingRadius,
+                    worldObject.Id));
+            }
+        }
+
+        private static List<AvatarBatchGroup> MergeGroups(List<AvatarBatchGroup> groups)
+        {
+            var byKey = new Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity), int>();
+            var merged = new List<AvatarBatchGroup>(groups.Count);
+            foreach (var group in groups)
+            {
+                var key = (
+                    group.Material,
+                    group.Material.AlphaMode == WorldAlphaMode.Blend ? group.ObjectId : Guid.Empty);
+                if (byKey.TryGetValue(key, out var index) == false)
+                {
+                    byKey[key] = merged.Count;
+                    merged.Add(group);
+                    continue;
+                }
+
+                var existing = merged[index];
+                var indexCount = existing.Indexes.Count + group.Indexes.Count;
+                var center = indexCount == 0
+                    ? existing.Center
+                    : (existing.Center * existing.Indexes.Count + group.Center * group.Indexes.Count) / indexCount;
+                var radius = MathF.Max(
+                    existing.BoundingRadius + Vector3.Distance(existing.Center, center),
+                    group.BoundingRadius + Vector3.Distance(group.Center, center));
+                var indexes = new List<uint>(existing.Indexes);
+                indexes.AddRange(group.Indexes);
+                merged[index] = existing with
+                {
+                    Indexes = indexes,
+                    Center = center,
+                    BoundingRadius = radius,
+                };
+            }
+
+            return merged;
+        }
+
         private sealed record AvatarBatchGroup(
             WorldSurfaceMaterial Material,
             List<uint> Indexes,
             Vector3 Center,
-            float BoundingRadius);
+            float BoundingRadius,
+            Guid ObjectId);
 
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
         {

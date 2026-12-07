@@ -8,6 +8,26 @@ namespace LibFopSLop.Tests
         [Fact]
         public void LayerDataDecodesConstantLandPatch()
         {
+            var body = CreateConstantPatchBody((3 << 5) | 5);
+
+            Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
+            var patch = Assert.Single(patches);
+            Assert.Equal((0x4C, 3, 5, 16), (patch.LayerType, patch.PatchX, patch.PatchY, patch.Size));
+            Assert.All(patch.Heights, height => Assert.InRange(height, 2349.999f, 2350.001f));
+        }
+
+        [Fact]
+        public void LayerDataReadsTenBitPatchIdsAsLittleEndianByteChunks()
+        {
+            var body = CreateConstantPatchBody((10 << 5) | 9);
+
+            Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
+            var patch = Assert.Single(patches);
+            Assert.Equal((10, 9), (patch.PatchX, patch.PatchY));
+        }
+
+        private static byte[] CreateConstantPatchBody(int patchId)
+        {
             var bits = new BitWriter();
             bits.WriteUInt16LittleEndian(0x0110);
             bits.Write(16, 8);
@@ -19,7 +39,7 @@ namespace LibFopSLop.Tests
             }
 
             bits.WriteUInt16LittleEndian(0x1234);
-            bits.Write((3 << 5) | 5, 10);
+            WritePatchId(bits, patchId);
             bits.Write(1, 1);
             bits.Write(0, 1);
             bits.Write(97, 8);
@@ -29,11 +49,13 @@ namespace LibFopSLop.Tests
             body[0] = 0x4C;
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(1), checked((ushort)payload.Length));
             payload.CopyTo(body, 3);
+            return body;
+        }
 
-            Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
-            var patch = Assert.Single(patches);
-            Assert.Equal((0x4C, 3, 5, 16), (patch.LayerType, patch.PatchX, patch.PatchY, patch.Size));
-            Assert.All(patch.Heights, height => Assert.InRange(height, 2349.999f, 2350.001f));
+        private static void WritePatchId(BitWriter bits, int patchId)
+        {
+            bits.Write((byte)(patchId & 0xFF), 8);
+            bits.Write((byte)(patchId >> 8), 2);
         }
 
         [Fact]

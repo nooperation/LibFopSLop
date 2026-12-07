@@ -566,6 +566,42 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void ClassicMeshAppliesMirrorAndInvertSculptFlags()
+    {
+        var geometry = new WorldObjectMesh(
+            [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
+            [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
+            [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
+            [0, 1, 2]);
+        var baseObject = CreateObject(Guid.NewGuid(), Vector3.Zero) with { Geometry = geometry };
+
+        var plainScene = new WorldScene();
+        plainScene.AddOrUpdate(baseObject);
+        var plain = WorldMeshBuilder.Build(plainScene.Capture(), Vector3.Zero, 10);
+
+        var mirrorScene = new WorldScene();
+        mirrorScene.AddOrUpdate(baseObject with { Id = Guid.NewGuid(), SculptType = 0x80 });
+        var mirror = WorldMeshBuilder.Build(mirrorScene.Capture(), Vector3.Zero, 10);
+
+        Assert.Equal(-plain.Vertices[1].Position.X, mirror.Vertices[1].Position.X, 4);
+        Assert.Equal(new[] { plain.Indices[0], plain.Indices[2], plain.Indices[1] }, mirror.Indices);
+
+        var invertScene = new WorldScene();
+        invertScene.AddOrUpdate(baseObject with { Id = Guid.NewGuid(), SculptType = 0x40 });
+        var invert = WorldMeshBuilder.Build(invertScene.Capture(), Vector3.Zero, 10);
+
+        Assert.Equal(plain.Vertices[1].Position, invert.Vertices[1].Position);
+        Assert.Equal(-plain.Vertices[1].Normal.Y, invert.Vertices[1].Normal.Y, 4);
+        Assert.Equal(new[] { plain.Indices[0], plain.Indices[2], plain.Indices[1] }, invert.Indices);
+
+        var bothScene = new WorldScene();
+        bothScene.AddOrUpdate(baseObject with { Id = Guid.NewGuid(), SculptType = 0xC0 });
+        var both = WorldMeshBuilder.Build(bothScene.Capture(), Vector3.Zero, 10);
+
+        Assert.Equal(plain.Indices, both.Indices);
+    }
+
+    [Fact]
     public void AvatarFallbackBuildsRecognizableLowPolyGeometry()
     {
         var scene = new WorldScene();
@@ -651,6 +687,23 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void TerrainUsesNeutralVertexColorTwelveMetreUvsAndUpNormals()
+    {
+        var scene = new WorldScene();
+        var heights = Enumerable.Repeat(20f, 16 * 16).ToArray();
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, heights));
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 64);
+
+        Assert.NotEmpty(mesh.Vertices);
+        Assert.All(mesh.Vertices, vertex => Assert.Equal(Vector4.One, vertex.Color));
+        Assert.Contains(mesh.Vertices, vertex => Math.Abs(vertex.TextureCoordinate.X - 1f / 12f) < 0.0001f);
+        Assert.All(mesh.Vertices, vertex => Assert.InRange(vertex.TextureCoordinate.Y, 0f, 16f / 12f));
+        var terrainNormal = mesh.Vertices[0].Normal;
+        Assert.InRange(terrainNormal.Y, 0.999f, 1.001f);
+    }
+
+    [Fact]
     public void BoxTrianglesUseFrontFacingWinding()
     {
         var scene = new WorldScene();
@@ -700,7 +753,8 @@ public sealed class WorldSceneTests
         Assert.Contains(mesh.Batches, batch => batch.Material.UsesUnsupportedBumpPlaceholder);
         Assert.All(mesh.Vertices, vertex =>
         {
-            Assert.InRange(vertex.TextureCoordinate.X, 0, 1);
+            // Flat profiles repeat the texture once per side (four for a square, three for a triangle).
+            Assert.InRange(vertex.TextureCoordinate.X, 0, 4);
             Assert.InRange(vertex.TextureCoordinate.Y, 0, 1);
         });
     }

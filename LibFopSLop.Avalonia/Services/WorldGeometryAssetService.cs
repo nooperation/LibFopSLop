@@ -70,7 +70,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var sculptTexture = await client.Inventory.GetTextureAsync(key.AssetId, timeout.Token).ConfigureAwait(false);
-                return await Task.Run(() => SecondLifeAssetMeshDecoder.DecodeSculpt(sculptTexture, key.SculptType)).ConfigureAwait(false);
+                return await Task.Run(() => SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
             }
             catch (Exception exception)
             {

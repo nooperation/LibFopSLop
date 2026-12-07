@@ -29,6 +29,12 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var hollow = Math.Clamp(parameters.ProfileHollow * CutQuantum, 0, 0.95f);
+            var profileTextureRepeat = (byte)(parameters.ProfileCurve & ProfileMask) switch
+            {
+                0x01 => 4f,
+                0x02 or 0x03 or 0x04 => 3f,
+                _ => 1f,
+            };
             FlexibleContext? flexible = worldObject.Flexible is { } flexibleParameters
                 ? new FlexibleContext(flexibleParameters, animationTime)
                 : null;
@@ -53,6 +59,10 @@ namespace LibFopSLop.Avalonia.World
             {
                 for (var profileIndex = 0; profileIndex < profile.Count - 1; profileIndex++)
                 {
+                    var u0 = profile.FractionAt(profileIndex) * profileTextureRepeat;
+                    var u1 = profile.FractionAt(profileIndex + 1) * profileTextureRepeat;
+                    var v0 = pathIndex / (float)(path.Count - 1);
+                    var v1 = (pathIndex + 1) / (float)(path.Count - 1);
                     AddQuad(
                         vertices,
                         indices,
@@ -60,6 +70,10 @@ namespace LibFopSLop.Avalonia.World
                         outer[pathIndex + 1, profileIndex],
                         outer[pathIndex + 1, profileIndex + 1],
                         outer[pathIndex, profileIndex + 1],
+                        new Vector2(u0, v0),
+                        new Vector2(u0, v1),
+                        new Vector2(u1, v1),
+                        new Vector2(u1, v0),
                         objectTransform,
                         Vector4.One,
                         MaterialSlot(firstMaterialSlot, materialCount, profileIndex),
@@ -73,6 +87,10 @@ namespace LibFopSLop.Avalonia.World
                             inner[pathIndex + 1, profileIndex + 1],
                             inner[pathIndex + 1, profileIndex],
                             inner[pathIndex, profileIndex],
+                            new Vector2(u1, v0),
+                            new Vector2(u1, v1),
+                            new Vector2(u0, v1),
+                            new Vector2(u0, v0),
                             objectTransform,
                             Vector4.One,
                             MaterialSlot(firstMaterialSlot, materialCount, profile.Count + profileIndex),
@@ -93,6 +111,227 @@ namespace LibFopSLop.Avalonia.World
                 var lastCutSlot = MaterialSlot(firstMaterialSlot, materialCount, sideCount + 3);
                 AddProfileCut(vertices, indices, outer, inner, path, profileIndex: 0, objectTransform, Vector4.One, firstCutSlot, flexible);
                 AddProfileCut(vertices, indices, outer, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot, flexible);
+            }
+        }
+
+        public static void AddSculpt(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldSceneObject worldObject,
+            WorldSculptMap sculptMap,
+            Matrix4x4 objectTransform,
+            int firstMaterialSlot,
+            int materialCount)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            ArgumentNullException.ThrowIfNull(sculptMap);
+            var parameters = EffectiveParameters(worldObject);
+            var topology = (byte)(sculptMap.SculptType & 0x3F);
+            if (topology is < 1 or > 4)
+            {
+                return;
+            }
+
+            SculptResolution(sculptMap.Width, sculptMap.Height, 4f, out var requestedPath, out var requestedProfile);
+            var profile = BuildProfile(parameters, requestedProfile);
+            var path = BuildPath(parameters, requestedPath);
+            if (profile.Count < 2 || path.Count < 2)
+            {
+                return;
+            }
+
+            var invert = (sculptMap.SculptType & 0x40) != 0;
+            var mirror = (sculptMap.SculptType & 0x80) != 0;
+            var reverseHorizontal = invert != mirror;
+            var profileTextureRepeat = (byte)(parameters.ProfileCurve & ProfileMask) switch
+            {
+                0x01 => 4f,
+                0x02 or 0x03 or 0x04 => 3f,
+                _ => 1f,
+            };
+            var outer = new Vector3[path.Count, profile.Count];
+            for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
+            {
+                var y = (uint)(pathIndex / (float)(path.Count - 1) * sculptMap.Height);
+                for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
+                {
+                    var reversed = reverseHorizontal ? profile.Count - profileIndex - 1 : profileIndex;
+                    var x = (uint)(reversed / (float)(profile.Count - 1) * sculptMap.Width);
+                    if (y == 0 && topology == 1)
+                    {
+                        x = (uint)(sculptMap.Width / 2);
+                    }
+                    if (y == sculptMap.Height)
+                    {
+                        y = topology == 2 ? 0 : checked((uint)(sculptMap.Height - 1));
+                        if (topology == 1)
+                        {
+                            x = (uint)(sculptMap.Width / 2);
+                        }
+                    }
+                    if (x == sculptMap.Width)
+                    {
+                        x = topology is 1 or 2 or 4 ? 0 : checked((uint)(sculptMap.Width - 1));
+                    }
+
+                    x = Math.Min(x, checked((uint)(sculptMap.Width - 1)));
+                    y = Math.Min(y, checked((uint)(sculptMap.Height - 1)));
+                    var offset = checked((int)((y * (uint)sculptMap.Width + x) * 4));
+                    var position = new Vector3(
+                        sculptMap.Rgba[offset] / 255f - 0.5f,
+                        sculptMap.Rgba[offset + 1] / 255f - 0.5f,
+                        sculptMap.Rgba[offset + 2] / 255f - 0.5f);
+                    if (mirror == true)
+                    {
+                        position.X = -position.X;
+                    }
+
+                    outer[pathIndex, profileIndex] = position;
+                }
+            }
+
+            AddSculptGrid(
+                vertices,
+                indices,
+                outer,
+                path,
+                profile,
+                objectTransform,
+                firstMaterialSlot,
+                materialCount,
+                mirror,
+                reverseHorizontal,
+                profileTextureRepeat);
+            var sideCount = profile.Count - 1;
+            if (path.IsClosed == false)
+            {
+                AddPathCap(vertices, indices, outer, null, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, sideCount), null);
+                AddPathCap(vertices, indices, outer, null, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, sideCount + 1), null);
+            }
+            if (profile.IsClosed == false)
+            {
+                AddProfileCut(vertices, indices, outer, null, path, profileIndex: 0, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, sideCount + 2), null);
+                AddProfileCut(vertices, indices, outer, null, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, sideCount + 3), null);
+            }
+        }
+
+        private static void SculptResolution(
+            int width,
+            int height,
+            float detail,
+            out int sizeS,
+            out int sizeT)
+        {
+            var sides = detail <= 1f ? 6 : detail <= 2f ? 8 : detail <= 3f ? 16 : 32;
+            var maximumLod = sides * sides;
+            var maximumMap = width * height / 4;
+            var vertexCount = maximumMap > 0 ? Math.Min(maximumLod, maximumMap) : maximumLod;
+            var ratio = width <= 0 || height <= 0 ? 1f : width / (float)height;
+            sizeS = Math.Max(4, (int)MathF.Sqrt(vertexCount / ratio));
+            sizeT = Math.Max(4, vertexCount / sizeS);
+            sizeS = Math.Max(4, vertexCount / sizeT);
+        }
+
+        private static void AddSculptGrid(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3[,] positions,
+            PathPoints path,
+            ProfilePoints profile,
+            Matrix4x4 objectTransform,
+            int firstMaterialSlot,
+            int materialCount,
+            bool mirror,
+            bool reverseHorizontal,
+            float profileTextureRepeat)
+        {
+            var pathCount = positions.GetLength(0);
+            var profileCount = positions.GetLength(1);
+            var firstVertex = vertices.Count;
+            var accumulated = new Vector3[pathCount * profileCount];
+            var transformed = new Vector3[pathCount * profileCount];
+            for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
+            {
+                var v = pathIndex / (float)(pathCount - 1);
+                for (var profileIndex = 0; profileIndex < profileCount; profileIndex++)
+                {
+                    // The viewer scales flat-profile texture coordinates by the profile's face count
+                    // (4 for square, 3 for triangles); sculpted sides keep that same mapping.
+                    var u = profile.FractionAt(profileIndex) * profileTextureRepeat;
+                    if (reverseHorizontal == true)
+                    {
+                        u = profileTextureRepeat - u;
+                    }
+
+                    var world = Vector3.Transform(positions[pathIndex, profileIndex], objectTransform);
+                    var index = pathIndex * profileCount + profileIndex;
+                    transformed[index] = world;
+                    vertices.Add(new WorldVertex(
+                        SecondLifeCoordinates.ToRenderPosition(world),
+                        Vector3.UnitZ,
+                        new Vector2(u, v),
+                        Vector4.One)
+                    {
+                        MaterialSlot = MaterialSlot(firstMaterialSlot, materialCount, profileIndex),
+                    });
+                }
+            }
+
+            for (var pathIndex = 0; pathIndex < pathCount - 1; pathIndex++)
+            {
+                for (var profileIndex = 0; profileIndex < profileCount - 1; profileIndex++)
+                {
+                    var a = pathIndex * profileCount + profileIndex;
+                    var b = (pathIndex + 1) * profileCount + profileIndex;
+                    var c = (pathIndex + 1) * profileCount + profileIndex + 1;
+                    var d = pathIndex * profileCount + profileIndex + 1;
+                    AddSculptTriangle(indices, accumulated, transformed, a, b, c, firstVertex, mirror);
+                    AddSculptTriangle(indices, accumulated, transformed, a, c, d, firstVertex, mirror);
+                }
+            }
+
+            for (var index = 0; index < accumulated.Length; index++)
+            {
+                var normal = accumulated[index].LengthSquared() < 0.000001f
+                    ? Vector3.UnitZ
+                    : Vector3.Normalize(accumulated[index]);
+                vertices[firstVertex + index] = vertices[firstVertex + index] with
+                {
+                    Normal = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
+                };
+            }
+        }
+
+        private static void AddSculptTriangle(
+            List<uint> indices,
+            Vector3[] accumulated,
+            Vector3[] positions,
+            int a,
+            int b,
+            int c,
+            int firstVertex,
+            bool mirror)
+        {
+            var normal = Vector3.Cross(positions[b] - positions[a], positions[c] - positions[a]);
+            if (mirror == true)
+            {
+                normal = -normal;
+            }
+
+            accumulated[a] += normal;
+            accumulated[b] += normal;
+            accumulated[c] += normal;
+            if (mirror == true)
+            {
+                indices.Add(checked((uint)(firstVertex + a)));
+                indices.Add(checked((uint)(firstVertex + c)));
+                indices.Add(checked((uint)(firstVertex + b)));
+            }
+            else
+            {
+                indices.Add(checked((uint)(firstVertex + a)));
+                indices.Add(checked((uint)(firstVertex + b)));
+                indices.Add(checked((uint)(firstVertex + c)));
             }
         }
 
@@ -119,6 +358,11 @@ namespace LibFopSLop.Avalonia.World
 
         private static ProfilePoints BuildProfile(WorldPrimitiveParameters parameters)
         {
+            return BuildProfile(parameters, requestedCount: null);
+        }
+
+        private static ProfilePoints BuildProfile(WorldPrimitiveParameters parameters, int? requestedCount)
+        {
             var begin = Math.Clamp(parameters.ProfileBegin * CutQuantum, 0, 1);
             var end = Math.Clamp(1 - parameters.ProfileEnd * CutQuantum, begin + 0.001f, 1);
             var profileType = (byte)(parameters.ProfileCurve & ProfileMask);
@@ -131,12 +375,13 @@ namespace LibFopSLop.Avalonia.World
                 _ => 4,
             };
             var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
+            var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
             var points = new ProfilePoints(
-                segmentCount + 1,
+                pointCount,
                 begin <= 0.0001f && end >= 0.9999f,
                 begin,
                 end);
-            for (var index = 0; index <= segmentCount; index++)
+            for (var index = 0; index < pointCount; index++)
             {
                 var fraction = points.FractionAt(index);
                 points.Add(ProfilePoint(profileType, fraction));
@@ -212,12 +457,18 @@ namespace LibFopSLop.Avalonia.World
 
         private static PathPoints BuildPath(WorldPrimitiveParameters parameters)
         {
+            return BuildPath(parameters, requestedCount: null);
+        }
+
+        private static PathPoints BuildPath(WorldPrimitiveParameters parameters, int? requestedCount)
+        {
             var begin = Math.Clamp(parameters.PathBegin * CutQuantum, 0, 1);
             var end = Math.Clamp(1 - parameters.PathEnd * CutQuantum, begin + 0.001f, 1);
             var pathType = (byte)(parameters.PathCurve & PathMask);
             var revolutions = 1 + parameters.PathRevolutions * 0.015f;
             var baseSegments = pathType == PathLine ? 8 : Math.Max(12, (int)MathF.Ceiling(24 * revolutions));
             var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
+            var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
             var isClosed = pathType != PathLine
                 && begin <= 0.0001f
                 && end >= 0.9999f
@@ -225,10 +476,10 @@ namespace LibFopSLop.Avalonia.World
                 && parameters.PathRadiusOffset == 0
                 && parameters.PathTaperX == 0
                 && parameters.PathTaperY == 0;
-            var points = new PathPoints(segmentCount + 1, isClosed);
-            for (var index = 0; index <= segmentCount; index++)
+            var points = new PathPoints(pointCount, isClosed);
+            for (var index = 0; index < pointCount; index++)
             {
-                var normalized = index / (float)segmentCount;
+                var normalized = index / (float)(pointCount - 1);
                 var t = Lerp(begin, end, normalized);
                 points.Add(CreatePathPoint(parameters, pathType, revolutions, t, normalized));
             }
@@ -415,16 +666,49 @@ namespace LibFopSLop.Avalonia.World
             int materialSlot,
             FlexibleContext? flexible)
         {
+            AddQuad(
+                vertices,
+                indices,
+                a,
+                b,
+                c,
+                d,
+                new Vector2(0, 0),
+                new Vector2(1, 0),
+                new Vector2(1, 1),
+                new Vector2(0, 1),
+                transform,
+                color,
+                materialSlot,
+                flexible);
+        }
+
+        private static void AddQuad(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 d,
+            Vector2 uvA,
+            Vector2 uvB,
+            Vector2 uvC,
+            Vector2 uvD,
+            Matrix4x4 transform,
+            Vector4 color,
+            int materialSlot,
+            FlexibleContext? flexible)
+        {
             var transformedA = Vector3.Transform(FlexiblePoint(a, flexible), transform);
             var transformedB = Vector3.Transform(FlexiblePoint(b, flexible), transform);
             var transformedC = Vector3.Transform(FlexiblePoint(c, flexible), transform);
             var transformedD = Vector3.Transform(FlexiblePoint(d, flexible), transform);
             var normal = SafeNormal(transformedA, transformedB, transformedC);
             var first = checked((uint)vertices.Count);
-            AddVertex(vertices, transformedA, normal, new Vector2(0, 0), color, materialSlot);
-            AddVertex(vertices, transformedB, normal, new Vector2(1, 0), color, materialSlot);
-            AddVertex(vertices, transformedC, normal, new Vector2(1, 1), color, materialSlot);
-            AddVertex(vertices, transformedD, normal, new Vector2(0, 1), color, materialSlot);
+            AddVertex(vertices, transformedA, normal, uvA, color, materialSlot);
+            AddVertex(vertices, transformedB, normal, uvB, color, materialSlot);
+            AddVertex(vertices, transformedC, normal, uvC, color, materialSlot);
+            AddVertex(vertices, transformedD, normal, uvD, color, materialSlot);
             indices.Add(first);
             indices.Add(first + 1);
             indices.Add(first + 2);

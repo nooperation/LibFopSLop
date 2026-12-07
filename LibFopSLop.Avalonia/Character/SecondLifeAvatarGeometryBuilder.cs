@@ -56,6 +56,27 @@ namespace LibFopSLop.Avalonia.Character
 
         public static SecondLifeSkeleton Skeleton => s_defaultDefinition.Value.Skeleton;
 
+        /// <summary>
+        /// Builds the same distorted skeleton pose used for a skinned body, without building geometry. Worn
+        /// attachments use it to follow their attachment-point joint during animations.
+        /// </summary>
+        public static SecondLifeSkeletonPose BuildPoseDefault(
+            ReadOnlySpan<byte> visualParameters,
+            SecondLifeAnimationSample? animationSample)
+        {
+            var definition = s_defaultDefinition.Value;
+            var weights = DecodeVisualParameterWeights(definition, visualParameters);
+            var sex = ResolveSex(definition, weights);
+            ApplyDrivers(definition, weights);
+            var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
+            return definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample);
+        }
+
+        public static SecondLifeAttachmentPointDefinition? GetAttachmentPoint(byte id)
+        {
+            return s_defaultDefinition.Value.GetAttachmentPoint(id);
+        }
+
         public static WorldAvatarGeometry BuildDefault(
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options = null,

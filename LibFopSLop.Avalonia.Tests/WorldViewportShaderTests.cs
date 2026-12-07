@@ -105,8 +105,30 @@ public sealed class WorldViewportShaderTests
         Assert.Equal(4, shaders.Count);
         Assert.Contains("luma", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uTexelSize", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uBloomTexture", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uBloomStrength", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("texture2D", shaders[3].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BloomShadersProvideBrightPassAndSeparableBlurVariants()
+    {
+        var brightPass = GetBloomShaderSources(GlProfileType.OpenGL);
+        Assert.Equal(4, brightPass.Count);
+        Assert.Contains("uSceneTexture", brightPass[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uThreshold", brightPass[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uKnee", brightPass[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("texture2D", brightPass[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", brightPass[3].FragmentShader, StringComparison.Ordinal);
+
+        var blur = GetBlurShaderSources(GlProfileType.OpenGL);
+        Assert.Equal(4, blur.Count);
+        Assert.Contains("uSourceTexture", blur[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uTexelSize", blur[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uDirection", blur[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("texture2D", blur[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", blur[3].FragmentShader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -161,6 +183,22 @@ public sealed class WorldViewportShaderTests
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSkyShaderSources(GlProfileType profileType)
     {
         var method = typeof(WorldViewport).GetMethod("GetSkyShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetBloomShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetBloomShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetBlurShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetBlurShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
             method.Invoke(null, [profileType]));

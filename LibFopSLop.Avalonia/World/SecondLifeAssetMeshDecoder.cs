@@ -27,15 +27,20 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var header = RequireMap(LlsdBinary.ReadPrefix(asset, out var headerSize));
-            var block = FindLodBlock(header, asset.Length - headerSize, requestedLod);
-            var compressed = asset.Slice(headerSize + block.Offset, block.Size).ToArray();
+            var payload = asset[headerSize..];
+            var block = FindLodBlock(header, payload.Length, requestedLod);
+            var compressed = payload.Slice(block.Offset, block.Size).ToArray();
             var decoded = Decompress(compressed);
             var faces = RequireArray(LlsdBinary.Read(decoded));
+            var skin = ReadSkin(header, payload);
             var positions = new List<Vector3>();
             var normals = new List<Vector3>();
             var textureCoordinates = new List<Vector2>();
             var materialSlots = new List<int>();
             var indices = new List<uint>();
+            var jointIndices = new List<byte>();
+            var weights = new List<Vector4>();
+            var hasWeights = false;
             var materialSlot = 0;
             foreach (var faceValue in faces.Items)
             {
@@ -46,7 +51,21 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                DecodeMeshFace(face, positions, normals, textureCoordinates, materialSlots, indices, currentMaterialSlot);
+                var packedWeights = face.Entries.ContainsKey("Weights") == true
+                    ? ReadBinary(face, "Weights")
+                    : ReadOnlySpan<byte>.Empty;
+                hasWeights |= packedWeights.Length > 0;
+                DecodeMeshFace(
+                    face,
+                    positions,
+                    normals,
+                    textureCoordinates,
+                    materialSlots,
+                    indices,
+                    jointIndices,
+                    weights,
+                    packedWeights,
+                    currentMaterialSlot);
                 if (positions.Count > MaximumVertices)
                 {
                     throw new FormatException("MeshVertexLimitExceeded");
@@ -66,6 +85,50 @@ namespace LibFopSLop.Avalonia.World
                 indices.ToArray())
             {
                 MaterialSlots = materialSlots.ToArray(),
+                Skin = skin,
+                SkinWeights = skin is not null && hasWeights == true && jointIndices.Count == positions.Count * 4
+                    ? new WorldMeshSkinWeights(jointIndices.ToArray(), weights.ToArray())
+                    : null,
+            };
+        }
+
+        /// <summary>
+        /// Decodes the sculpt texture to an RGBA map without imposing a grid. The prim's own path/profile
+        /// parameters determine the topology, matching the viewer's sculpt volume generation.
+        /// </summary>
+        public static WorldObjectMesh DecodeSculptMap(ReadOnlySpan<byte> texture, byte sculptType)
+        {
+            using var input = new MemoryStream(texture.ToArray(), writable: false);
+            using var bitmap = J2kImage.DecodeToImage<SKBitmap>(input)
+                ?? throw new FormatException("SculptTextureDecodeFailed");
+            if (bitmap.Width < 1 || bitmap.Height < 1)
+            {
+                throw new FormatException("SculptTextureTooSmall");
+            }
+
+            var topology = (byte)(sculptType & 0x3F);
+            if (topology is < 1 or > 4)
+            {
+                throw new FormatException("SculptTopologyUnsupported");
+            }
+
+            var pixels = new byte[checked(bitmap.Width * bitmap.Height * 4)];
+            for (var y = 0; y < bitmap.Height; y++)
+            {
+                for (var x = 0; x < bitmap.Width; x++)
+                {
+                    var color = bitmap.GetPixel(x, y);
+                    var offset = (y * bitmap.Width + x) * 4;
+                    pixels[offset] = color.Red;
+                    pixels[offset + 1] = color.Green;
+                    pixels[offset + 2] = color.Blue;
+                    pixels[offset + 3] = color.Alpha;
+                }
+            }
+
+            return new WorldObjectMesh([], [], [], [])
+            {
+                SculptMap = new WorldSculptMap(pixels, bitmap.Width, bitmap.Height, sculptType),
             };
         }
 
@@ -169,6 +232,9 @@ namespace LibFopSLop.Avalonia.World
             List<Vector2> textureCoordinates,
             List<int> materialSlots,
             List<uint> indices,
+            List<byte> jointIndices,
+            List<Vector4> weights,
+            ReadOnlySpan<byte> packedWeights,
             int materialSlot)
         {
             var packedPositions = ReadBinary(face, "Position");
@@ -192,10 +258,12 @@ namespace LibFopSLop.Avalonia.World
                 ? ReadBinary(face, "TexCoord0")
                 : ReadOnlySpan<byte>.Empty;
             var firstVertex = checked((uint)positions.Count);
+            var weightOffset = 0;
             for (var index = 0; index < vertexCount; index++)
             {
                 var positionOffset = index * 6;
                 materialSlots.Add(materialSlot);
+                DecodeVertexWeights(packedWeights, ref weightOffset, jointIndices, weights);
                 positions.Add(new Vector3(
                     DecodeUnsigned(packedPositions, positionOffset, positionMinimum.X, positionMaximum.X),
                     DecodeUnsigned(packedPositions, positionOffset + 2, positionMinimum.Y, positionMaximum.Y),
@@ -232,6 +300,150 @@ namespace LibFopSLop.Avalonia.World
 
                 indices.Add(firstVertex + localIndex);
             }
+        }
+
+        private static WorldMeshSkin? ReadSkin(LlsdXml.Map header, ReadOnlySpan<byte> payload)
+        {
+            if (header.Entries.TryGetValue("skin", out var value) == false || value is not LlsdXml.Map block)
+            {
+                return null;
+            }
+
+            try
+            {
+                var offset = ReadInteger(block, "offset");
+                var size = ReadInteger(block, "size");
+                if (offset < 0 || size <= 0 || offset > payload.Length - size)
+                {
+                    return null;
+                }
+
+                var skin = RequireMap(LlsdBinary.Read(Decompress(payload.Slice(offset, size).ToArray())));
+                if (skin.Entries.TryGetValue("joint_names", out var namesValue) == false
+                    || namesValue is not LlsdXml.Array names
+                    || skin.Entries.TryGetValue("inverse_bind_matrix", out var matricesValue) == false
+                    || matricesValue is not LlsdXml.Array matrices
+                    || names.Items.Count == 0
+                    || names.Items.Count != matrices.Items.Count)
+                {
+                    return null;
+                }
+
+                var jointNames = new string[names.Items.Count];
+                for (var index = 0; index < jointNames.Length; index++)
+                {
+                    if (names.Items[index] is not LlsdXml.Scalar<string> name || string.IsNullOrWhiteSpace(name.Data))
+                    {
+                        return null;
+                    }
+
+                    jointNames[index] = name.Data;
+                }
+
+                var inverseBindMatrices = new Matrix4x4[matrices.Items.Count];
+                for (var index = 0; index < inverseBindMatrices.Length; index++)
+                {
+                    if (TryReadMatrix(matrices.Items[index], out inverseBindMatrices[index]) == false)
+                    {
+                        return null;
+                    }
+                }
+
+                var bindShapeMatrix = Matrix4x4.Identity;
+                if (skin.Entries.TryGetValue("bind_shape_matrix", out var bindShapeValue) == true
+                    && TryReadMatrix(bindShapeValue, out var parsedBindShape) == true)
+                {
+                    bindShapeMatrix = parsedBindShape;
+                }
+
+                return new WorldMeshSkin(jointNames, inverseBindMatrices, bindShapeMatrix);
+            }
+            catch (Exception exception) when (exception is FormatException or InvalidDataException or ArgumentException or IOException)
+            {
+                return null;
+            }
+        }
+
+        private static bool TryReadMatrix(LlsdXml.Value value, out Matrix4x4 matrix)
+        {
+            matrix = Matrix4x4.Identity;
+            if (value is not LlsdXml.Array array || array.Items.Count < 16)
+            {
+                return false;
+            }
+
+            var values = new float[16];
+            for (var index = 0; index < values.Length; index++)
+            {
+                values[index] = array.Items[index] switch
+                {
+                    LlsdXml.Scalar<double> real => (float)real.Data,
+                    LlsdXml.Scalar<int> integer => integer.Data,
+                    _ => float.NaN,
+                };
+                if (float.IsFinite(values[index]) == false)
+                {
+                    return false;
+                }
+            }
+
+            matrix = new Matrix4x4(
+                values[0], values[1], values[2], values[3],
+                values[4], values[5], values[6], values[7],
+                values[8], values[9], values[10], values[11],
+                values[12], values[13], values[14], values[15]);
+            return true;
+        }
+
+        private static void DecodeVertexWeights(
+            ReadOnlySpan<byte> packed,
+            ref int offset,
+            List<byte> jointIndices,
+            List<Vector4> weights)
+        {
+            if (packed.Length == 0)
+            {
+                jointIndices.Add(0);
+                jointIndices.Add(0);
+                jointIndices.Add(0);
+                jointIndices.Add(0);
+                weights.Add(Vector4.Zero);
+                return;
+            }
+
+            Span<byte> joints = stackalloc byte[4];
+            Span<float> values = stackalloc float[4];
+            joints.Clear();
+            values.Clear();
+            var count = 0;
+            var joint = offset < packed.Length ? packed[offset++] : (byte)0xFF;
+            while (joint != 0xFF && offset + 1 < packed.Length && count < 4)
+            {
+                var influence = (ushort)(packed[offset] | (packed[offset + 1] << 8));
+                offset += 2;
+                joints[count] = joint;
+                values[count] = Math.Clamp(influence / 65535f, 0.001f, 0.999f);
+                count++;
+                if (count >= 4)
+                {
+                    break;
+                }
+
+                joint = offset < packed.Length ? packed[offset++] : (byte)0xFF;
+            }
+
+            if (count == 0)
+            {
+                joints[0] = 0;
+                values[0] = 0.999f;
+            }
+
+            for (var index = 0; index < 4; index++)
+            {
+                jointIndices.Add(joints[index]);
+            }
+
+            weights.Add(new Vector4(values[0], values[1], values[2], values[3]));
         }
 
         private static byte[] Decompress(byte[] compressed)

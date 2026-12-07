@@ -51,10 +51,16 @@ namespace LibFopSLop.Protocol.Wire
 
                 if (reader.TryReadSingleLittleEndian(out var dcOffset) == false
                     || reader.TryReadUInt16LittleEndian(out var rangeValue) == false
-                    || reader.TryReadBits(10, out var patchIdValue) == false)
+                    // LLBitPack writes a 10-bit field as two little-endian byte chunks: 8 bits into
+                    // the low byte and the remaining 2 bits into the high bits. A contiguous 10-bit
+                    // big-endian read reorders 10-bit patch IDs and corrupts every patch coordinate.
+                    || reader.TryReadBits(8, out var patchIdLow) == false
+                    || reader.TryReadBits(2, out var patchIdHigh) == false)
                 {
                     return false;
                 }
+
+                var patchIdValue = patchIdLow | (patchIdHigh << 8);
 
                 var coefficients = new int[patchSize * patchSize];
                 var magnitudeBits = checked((int)(quantValue & 0x0F) + 2);

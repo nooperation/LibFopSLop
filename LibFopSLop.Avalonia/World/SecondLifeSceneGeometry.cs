@@ -92,6 +92,8 @@ namespace LibFopSLop.Avalonia.World
     public static class WorldMeshBuilder
     {
         private const float TerrainCellSize = 1f;
+        // The viewer's default RenderTerrainScale is 12 metres per detail-texture repeat.
+        private const float TerrainDetailScale = 1f / 12f;
 
         public static int SelectMeshLod(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
@@ -281,7 +283,26 @@ namespace LibFopSLop.Avalonia.World
                         HorizontalDistanceSquared(cameraPosition, worldPosition)));
                 }
 
-                if (worldObject.Geometry is not null)
+                if (worldObject.AttachmentPoint != 0)
+                {
+                    // Worn objects are rebuilt into the animated avatar overlay, where their attachment
+                    // point follows the posed skeleton joint. Their lights, probes and particles were
+                    // already collected above.
+                    continue;
+                }
+
+                if (worldObject.Geometry is { SculptMap: { } sculptMap })
+                {
+                    WorldVolumeMeshBuilder.AddSculpt(
+                        vertices,
+                        indices,
+                        worldObject,
+                        sculptMap,
+                        transform,
+                        firstMaterialSlot,
+                        faceMaterials.Count);
+                }
+                else if (worldObject.Geometry is not null)
                 {
                     AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
                 }
@@ -345,13 +366,14 @@ namespace LibFopSLop.Avalonia.World
             return Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(target, objectsByLocalId));
         }
 
-        private static void AddObjectMesh(
+        internal static void AddObjectMesh(
             List<WorldVertex> vertices,
             List<uint> indices,
             WorldSceneObject worldObject,
             Matrix4x4 transform,
             int firstMaterialSlot,
-            int materialCount)
+            int materialCount,
+            IReadOnlyList<Matrix4x4>? skinPalette = null)
         {
             var mesh = worldObject.Geometry!;
             var textureCoordinates1 = mesh.TextureCoordinates1;
@@ -370,10 +392,28 @@ namespace LibFopSLop.Avalonia.World
             var firstVertex = checked((uint)vertices.Count);
             Matrix4x4.Invert(transform, out var inverse);
             var normalTransform = Matrix4x4.Transpose(inverse);
+            // Classic mesh assets share the sculpt flags: mirror reflects local X and invert flips
+            // normals. Both reverse triangle winding, so setting both cancels the winding flip.
+            var mirror = (worldObject.SculptType & 0x80) != 0;
+            var invert = (worldObject.SculptType & 0x40) != 0;
+            var reverseWinding = mirror != invert;
             for (var index = 0; index < mesh.Positions.Length; index++)
             {
-                var position = Vector3.Transform(mesh.Positions[index], transform);
-                var normal = Vector3.TransformNormal(mesh.Normals[index], normalTransform);
+                var localPosition = mesh.Positions[index];
+                var localNormal = mesh.Normals[index];
+                if (mirror == true)
+                {
+                    localPosition.X = -localPosition.X;
+                    localNormal.X = -localNormal.X;
+                }
+
+                if (invert == true)
+                {
+                    localNormal = -localNormal;
+                }
+
+                var position = Vector3.Transform(localPosition, transform);
+                var normal = Vector3.TransformNormal(localNormal, normalTransform);
                 if (normal.LengthSquared() < 0.000001f)
                 {
                     normal = Vector3.UnitZ;
@@ -395,11 +435,26 @@ namespace LibFopSLop.Avalonia.World
                 });
             }
 
-            foreach (var index in mesh.Indices)
+            for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
             {
-                if (index < mesh.Positions.Length)
+                var a = mesh.Indices[index];
+                var b = mesh.Indices[index + 1];
+                var c = mesh.Indices[index + 2];
+                if (a >= mesh.Positions.Length || b >= mesh.Positions.Length || c >= mesh.Positions.Length)
                 {
-                    indices.Add(firstVertex + index);
+                    continue;
+                }
+
+                indices.Add(firstVertex + a);
+                if (reverseWinding == true)
+                {
+                    indices.Add(firstVertex + c);
+                    indices.Add(firstVertex + b);
+                }
+                else
+                {
+                    indices.Add(firstVertex + b);
+                    indices.Add(firstVertex + c);
                 }
             }
         }
@@ -426,7 +481,9 @@ namespace LibFopSLop.Avalonia.World
             var localYCoordinates = BuildTerrainCoordinates(maximumLocalY, detailStep);
             var rowWidth = localXCoordinates.Count;
             var firstVertex = checked((uint)vertices.Count);
-            var color = new Vector4(0.25f, 0.48f, 0.2f, 1f);
+            // Terrain detail comes entirely from the four height-blended textures; the viewer does not
+            // tint the surface with a vertex colour.
+            var color = Vector4.One;
             var patchOriginX = patch.PatchX * patch.Size;
             var patchOriginY = patch.PatchY * patch.Size;
 
@@ -436,11 +493,11 @@ namespace LibFopSLop.Avalonia.World
                 {
                     var globalX = patchOriginX + localX;
                     var globalY = patchOriginY + localY;
-                    var left = SampleTerrainHeight(terrain, patch, globalX - 1, globalY);
-                    var right = SampleTerrainHeight(terrain, patch, globalX + 1, globalY);
-                    var down = SampleTerrainHeight(terrain, patch, globalX, globalY - 1);
-                    var up = SampleTerrainHeight(terrain, patch, globalX, globalY + 1);
-                    var normal = Vector3.Normalize(new Vector3(left - right, down - up, 2f));
+                    var left = SampleTerrainHeight(terrain, patch, globalX - detailStep, globalY);
+                    var right = SampleTerrainHeight(terrain, patch, globalX + detailStep, globalY);
+                    var down = SampleTerrainHeight(terrain, patch, globalX, globalY - detailStep);
+                    var up = SampleTerrainHeight(terrain, patch, globalX, globalY + detailStep);
+                    var normal = Vector3.Normalize(new Vector3(left - right, down - up, 2f * detailStep));
                     var position = new Vector3(
                         globalX * TerrainCellSize,
                         globalY * TerrainCellSize,
@@ -448,7 +505,7 @@ namespace LibFopSLop.Avalonia.World
                     vertices.Add(new WorldVertex(
                         SecondLifeCoordinates.ToRenderPosition(position),
                         Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
-                        new Vector2(globalX / 16f, globalY / 16f),
+                        new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
                         color)
                     {
                         MaterialSlot = materialSlot,

@@ -271,15 +271,26 @@ counts received and filtered avatar-animation broadcasts. When a token is config
 
 - The optional desktop OpenGL World tab renders nearby terrain, water, sky, prims, flexible prims,
   scripted particle systems, skinned avatar meshes, classic mesh and sculpt geometry, and static GLTF
-  mesh primitives with node transforms. Classic mesh LOD is selected from an estimated projected object
-  size. Avatar geometry comes from the viewer's LGPL-licensed skeleton and body definitions; visual
+  mesh primitives with node transforms. Terrain is assembled from decoded LayerData patches using the
+  viewer's 8+2-bit patch-ID field order, a neutral surface colour, the default 12 m detail-texture
+  scale, render-stride normals, and the viewer's four-slot height composition with low-frequency value
+  noise and two turbulence octaves blending the four legacy detail layers. Sculpted
+  prims are generated from their prim path and profile with the viewer's sculpt topology,
+  invert/mirror handling and sculpt-derived mesh resolution, continuous path/profile texture
+  coordinates, and smooth normals. Classic mesh assets are decoded from the compressed LLSD LOD blocks,
+  including the deprecated binary header form, and the prim sculpt type's mirror/invert flag bits are
+  applied to positions, normals, and winding. Classic mesh LOD is selected from an estimated projected
+  object size. Avatar geometry comes from the viewer's LGPL-licensed skeleton and body definitions; visual
   parameters, driver curves, morph targets, and skeletal distortions are applied, head/upper/lower/eyes/
   hair/skirt faces use the appearance service's baked images when the region supplies them, and the
   stand animation plus simulator-signaled animations are priority-blended and played. Walk and run are
   selected locally from observed avatar speed, because simulators do not broadcast other residents'
-  locomotion animations. Wearable layers that are not baked into those images, attachment bone
-  following, and soft-skirt physics are not implemented. Attachments are drawn at their
-  avatar-parented transforms.
+  locomotion animations. Wearable layers that are not baked into those images and soft-skirt
+  physics are not implemented. Worn attachments follow their viewer attachment-point joint and the
+  animated skeleton; the diagnostics `attachmentBones` input toggles that pose following for A/B
+  captures. HUD attachment points fall back to the avatar root. Avatar overlay batches resolve
+  loaded texture alpha, so masks present in the server-baked body textures blend like static
+  materials instead of rendering as opaque faces.
   Static GLTF materials load UUID-based base-color, normal, metallic-roughness, emissive, and occlusion
   textures, including texture transforms, occlusion strength, alpha mode, double-sided state, and
   independent UV0–UV3 selection per texture channel. Derivative-based tangent-space normal mapping is
@@ -301,14 +312,18 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   a shared 1024² shadow atlas, and the nearest point light uses six 256² cube faces in its top half.
   The nearest mirror-flagged reflection probe renders a 512² planar reflection and applies it to
   surfaces inside its volume. Scene textures use mipmaps when they are uploaded, and the frame is
-  rendered through an offscreen target and an FXAA post-process before presentation.
+  rendered through an offscreen target, a half-resolution bright-pass/blur bloom pass, and an FXAA
+  post-process before presentation. The diagnostics `bloom` input toggles bloom for A/B captures.
   Static GLTF bind-pose skinning applies joints, inverse bind matrices and vertex weights; avatar
-  bodies are skinned to the imported viewer skeleton. Classic mesh attachments still render in their
-  authored bind pose. `LightImage` objects render as textured
+  bodies are skinned to the imported viewer skeleton, and worn attachments are rebuilt in the
+  animated avatar overlay at their attachment-point joint. A GLTF attachment's own internal skin
+  still renders in its authored bind pose. `LightImage` objects render as textured
   spot cones using their fov/focus/ambiance parameters and projector matrix. Box-shaped probes use
-  oriented box volumes. Multiple simultaneous mirror probes, attachment skeleton following,
-  continuous ribbon strips, full per-section flexible-prim physics, and complete transparency/material
-  parity remain unsupported. Click selection is available.
+  oriented box volumes. Rigged classic-mesh attachments also remain in their authored bind pose because
+  their mesh skin block is not applied to the avatar skeleton, and PBR terrain overrides plus
+  neighbouring-region terrain are not rendered. Multiple simultaneous mirror probes, continuous
+  ribbon strips, full per-section flexible-prim physics, and complete transparency/material parity
+  remain unsupported. Click selection is available.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed

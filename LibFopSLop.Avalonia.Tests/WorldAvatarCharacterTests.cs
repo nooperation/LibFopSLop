@@ -182,6 +182,60 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AttachmentPointsMatchTheViewerJoints()
+        {
+            var definition = s_definition.Value;
+
+            Assert.Equal(55, definition.AttachmentPoints.Count);
+            var skull = definition.GetAttachmentPoint(2);
+            Assert.NotNull(skull);
+            Assert.Equal("Skull", skull.Name);
+            Assert.Equal("mHead", skull.Joint);
+            Assert.Equal("ATTACH_HEAD", skull.Location);
+            Assert.False(skull.IsHud);
+
+            var rightHand = definition.GetAttachmentPoint(6);
+            Assert.NotNull(rightHand);
+            Assert.Equal("mWristRight", rightHand.Joint);
+
+            var hud = definition.GetAttachmentPoint(31);
+            Assert.NotNull(hud);
+            Assert.True(hud.IsHud);
+            Assert.Equal("mScreen", hud.Joint);
+        }
+
+        [Fact]
+        public void AttachmentTransformFollowsThePosedBone()
+        {
+            var definition = s_definition.Value;
+            var skeleton = s_skeleton.Value;
+            var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(ReadOnlySpan<byte>.Empty, null);
+            var attachmentPoint = definition.GetAttachmentPoint(2)!;
+            var attachment = new WorldSceneObject(
+                new Guid("12121212-3434-5656-7878-909090909090"),
+                1,
+                100,
+                Vector3.Zero,
+                Quaternion.Identity,
+                Vector3.One,
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                AttachmentPoint = 2,
+            };
+
+            var world = WorldAttachmentTransforms.Compose(attachment, attachmentPoint, pose, Matrix4x4.Identity);
+            var headIndex = skeleton.IndexOf("mHead");
+            var expected = pose.WorldPositions[headIndex]
+                + Vector3.Transform(attachmentPoint.Position, pose.WorldRotations[headIndex]);
+            var actual = Vector3.Transform(Vector3.Zero, world);
+
+            Assert.Equal(expected.X, actual.X, 3);
+            Assert.Equal(expected.Y, actual.Y, 3);
+            Assert.Equal(expected.Z, actual.Z, 3);
+        }
+
+        [Fact]
         public void InvalidBinaryMeshIsRejected()
         {
             var data = new byte[64];
