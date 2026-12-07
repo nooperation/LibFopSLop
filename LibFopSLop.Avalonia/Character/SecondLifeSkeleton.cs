@@ -153,7 +153,10 @@ namespace LibFopSLop.Avalonia.Character
         public SecondLifeSkeletonPose CreatePose(
             IReadOnlyList<Vector3>? positionOffsets = null,
             IReadOnlyList<Vector3>? scaleOffsets = null,
-            SecondLifeAnimationSample? animation = null)
+            SecondLifeAnimationSample? animation = null,
+            IReadOnlyList<Vector3>? positionOverrides = null,
+            IReadOnlyList<Vector3>? scaleOverrides = null,
+            IReadOnlyList<Matrix4x4>? rotationOverrides = null)
         {
             if (positionOffsets is not null && positionOffsets.Count != Bones.Count)
             {
@@ -163,24 +166,44 @@ namespace LibFopSLop.Avalonia.Character
             {
                 throw new ArgumentException("Scale offset count must match the skeleton bone count.", nameof(scaleOffsets));
             }
+            if (positionOverrides is not null && positionOverrides.Count != Bones.Count)
+            {
+                throw new ArgumentException("Position override count must match the skeleton bone count.", nameof(positionOverrides));
+            }
+            if (scaleOverrides is not null && scaleOverrides.Count != Bones.Count)
+            {
+                throw new ArgumentException("Scale override count must match the skeleton bone count.", nameof(scaleOverrides));
+            }
+            if (rotationOverrides is not null && rotationOverrides.Count != Bones.Count)
+            {
+                throw new ArgumentException("Rotation override count must match the skeleton bone count.", nameof(rotationOverrides));
+            }
 
             var pose = new SecondLifeSkeletonPose(Bones.Count);
             for (var index = 0; index < Bones.Count; index++)
             {
                 var bone = Bones[index];
-                var animatedPosition = animation?.PositionFor(index) ?? Vector3.Zero;
+                var animatedPosition = animation?.PositionFor(index);
                 var animatedRotation = animation?.RotationFor(index);
-                // .anm position keys are root-motion offsets from the joint's rest position; they are
-                // added to (not substituted for) the skeleton position and visual-parameter deltas.
-                var position = bone.Position
-                    + (positionOffsets is null ? Vector3.Zero : positionOffsets[index])
-                    + animatedPosition;
-                var scale = bone.Scale + (scaleOffsets is null ? Vector3.Zero : scaleOffsets[index]);
+                // .anm position keys are absolute parent-relative joint positions (LLJointState),
+                // so a key replaces the skeleton rest position and visual-parameter position deltas.
+                // Joints without a position curve keep the rest pose. Mesh rig bind-pose overrides
+                // replace the position entirely, like the viewer's attachment override.
+                var position = positionOverrides is not null
+                    ? positionOverrides[index]
+                    : animatedPosition is { } keyedPosition
+                        ? keyedPosition
+                        : bone.Position + (positionOffsets is null ? Vector3.Zero : positionOffsets[index]);
+                var scale = scaleOverrides is not null
+                    ? scaleOverrides[index]
+                    : bone.Scale + (scaleOffsets is null ? Vector3.Zero : scaleOffsets[index]);
                 pose.LocalPositions[index] = position;
                 pose.LocalScales[index] = scale;
-                pose.LocalRotations[index] = animatedRotation is { } rotation
-                    ? Matrix4x4.CreateFromQuaternion(rotation)
-                    : CreateRotation(bone.RotationDegrees);
+                pose.LocalRotations[index] = rotationOverrides is not null
+                    ? rotationOverrides[index]
+                    : animatedRotation is { } rotation
+                        ? Matrix4x4.CreateFromQuaternion(rotation)
+                        : CreateRotation(bone.RotationDegrees);
 
                 if (bone.ParentIndex < 0)
                 {

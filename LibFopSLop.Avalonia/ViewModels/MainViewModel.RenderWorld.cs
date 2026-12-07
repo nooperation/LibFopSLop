@@ -57,9 +57,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             Run,
         }
 
-        private sealed record AvatarAnimationPlayback(
-            IReadOnlyList<SecondLifeAnimation> Animations,
+        private sealed record AvatarAnimationEntry(
+            Guid Id,
+            SecondLifeAnimation Animation,
             long StartedTimestamp);
+
+        private sealed record AvatarAnimationPlayback(
+            IReadOnlyList<AvatarAnimationEntry> Animations);
         private static readonly (int Face, string Name)[] s_avatarBakedTextureNames =
         [
             (SecondLifeAvatarGeometryBuilder.HeadMaterialFace, "head"),
@@ -733,7 +737,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             int sequence,
             CancellationToken cancellationToken)
         {
-            var animations = new List<SecondLifeAnimation>();
+            var animations = new List<(Guid Id, SecondLifeAnimation Animation)>();
             try
             {
                 foreach (var animationId in animationIds)
@@ -741,7 +745,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var animation = await _worldAnimations.GetAsync(client, animationId, cancellationToken).ConfigureAwait(false);
                     if (animation is not null)
                     {
-                        animations.Add(animation);
+                        animations.Add((animationId, animation));
                     }
                 }
             }
@@ -751,7 +755,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var ordered = animations.OrderBy(animation => animation.BasePriority).ToArray();
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (_avatarAnimationRequestSequences.TryGetValue(avatarId, out var current) == false || current != sequence)
@@ -765,19 +768,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                var now = Stopwatch.GetTimestamp();
+                var previous = _avatarAnimationPlaybacks.GetValueOrDefault(avatarId);
+                var ordered = animations
+                    .Select(entry => new AvatarAnimationEntry(
+                        entry.Id,
+                        entry.Animation,
+                        previous?.Animations.FirstOrDefault(previousEntry => previousEntry.Id == entry.Id)?.StartedTimestamp
+                            ?? now))
+                    .OrderBy(entry => entry.Animation.BasePriority)
+                    .ToArray();
                 if (ordered.Length > 0)
                 {
-                    _avatarAnimationPlaybacks[avatarId] = new AvatarAnimationPlayback(ordered, Stopwatch.GetTimestamp());
+                    _avatarAnimationPlaybacks[avatarId] = new AvatarAnimationPlayback(ordered);
                     _avatarAnimationNextAttempt.Remove(avatarId);
                     DiagnosticsHub.Record("avatar-animation", "Avatar animation ready.", new
                     {
                         avatarId,
-                        animations = ordered.Select(animation => new
+                        animations = ordered.Select(entry => new
                         {
-                            animation.BasePriority,
-                            animation.Duration,
-                            animation.Loop,
-                            joints = animation.Joints.Count,
+                            entry.Animation.BasePriority,
+                            entry.Animation.Duration,
+                            entry.Animation.Loop,
+                            joints = entry.Animation.Joints.Count,
                         }).ToArray(),
                     });
                 }
@@ -844,13 +857,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 else
                 {
-                    var elapsed = (float)Stopwatch.GetElapsedTime(playback.StartedTimestamp, now).TotalSeconds;
-                    var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities)>(playback.Animations.Count);
-                    foreach (var animation in playback.Animations)
+                    var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)>(playback.Animations.Count);
+                    foreach (var entry in playback.Animations)
                     {
+                        var elapsed = (float)Stopwatch.GetElapsedTime(entry.StartedTimestamp, now).TotalSeconds;
+                        if (entry.Animation.Loop == false
+                            && elapsed > entry.Animation.Duration + entry.Animation.EaseOutDuration)
+                        {
+                            // One-shot gestures end instead of holding their last frame forever.
+                            continue;
+                        }
+
+                        var weight = entry.Animation.GetBlendWeight(elapsed);
+                        if (weight <= 0)
+                        {
+                            continue;
+                        }
+
                         samples.Add((
-                            animation.Sample(skeleton, animation.ResolveTime(elapsed)),
-                            animation.GetJointPriorities(skeleton)));
+                            entry.Animation.Sample(skeleton, entry.Animation.ResolveTime(elapsed)),
+                            entry.Animation.GetJointPriorities(skeleton),
+                            weight));
                     }
 
                     blended = SecondLifeAnimation.Blend(samples);
@@ -861,7 +888,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(parameters, blended);
                     CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, attachmentTransforms);
-                    CollectAttachmentSkinPalettes(scene, avatar, pose, attachmentSkins);
+                    CollectAttachmentSkinPalettes(scene, objectsByLocalId, avatar, pose, attachmentSkins);
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
                 {
@@ -1002,39 +1029,24 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private static void CollectAttachmentSkinPalettes(
             WorldSceneSnapshot scene,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
             WorldSceneObject avatar,
             SecondLifeSkeletonPose pose,
             Dictionary<Guid, Matrix4x4[]> palettes)
         {
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
-            var pelvisIndex = skeleton.IndexOf("mPelvis");
             foreach (var worldObject in scene.Objects)
             {
                 var geometry = worldObject.Geometry;
-                if (worldObject.AttachmentPoint == 0
-                    || worldObject.ParentLocalId != avatar.LocalId
-                    || geometry?.Skin is not { } skin
-                    || geometry.SkinWeights is null)
+                if (geometry?.Skin is not { } skin
+                    || geometry.SkinWeights is null
+                    || WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false
+                    || owner.Id != avatar.Id)
                 {
                     continue;
                 }
 
-                var palette = new Matrix4x4[skin.JointNames.Length];
-                for (var index = 0; index < palette.Length; index++)
-                {
-                    var boneIndex = skeleton.IndexOf(skin.JointNames[index]);
-                    if (boneIndex < 0)
-                    {
-                        // The viewer scrubs unknown joint names to mPelvis before skinning.
-                        boneIndex = pelvisIndex;
-                    }
-
-                    palette[index] = boneIndex >= 0 && boneIndex < pose.WorldMatrices.Length
-                        ? skin.InverseBindMatrices[index] * pose.WorldMatrices[boneIndex]
-                        : skin.InverseBindMatrices[index];
-                }
-
-                palettes[worldObject.Id] = palette;
+                palettes[worldObject.Id] = WorldMeshSkinPalette.Build(skeleton, skin, pose);
             }
         }
 
@@ -1262,7 +1274,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     material.PbrEmissiveTextureId,
                     material.OcclusionTextureId,
                 })
-                .Where(textureId => textureId != Guid.Empty)
+                // Bakes-on-Mesh sentinels resolve to the avatar's bake in the overlay; downloading
+                // them returns the "BAKED" placeholder asset instead of an image.
+                .Where(textureId => textureId != Guid.Empty
+                    && SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(textureId, out _) == false)
                 .Distinct();
             foreach (var textureId in textureIds)
             {

@@ -283,11 +283,11 @@ namespace LibFopSLop.Avalonia.World
                         HorizontalDistanceSquared(cameraPosition, worldPosition)));
                 }
 
-                if (worldObject.AttachmentPoint != 0)
+                if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId))
                 {
-                    // Worn objects are rebuilt into the animated avatar overlay, where their attachment
-                    // point follows the posed skeleton joint. Their lights, probes and particles were
-                    // already collected above.
+                    // Worn objects and their child prims are rebuilt into the animated avatar overlay,
+                    // where the attachment point follows the posed skeleton joint. Their lights, probes
+                    // and particles were already collected above.
                     continue;
                 }
 
@@ -424,7 +424,11 @@ namespace LibFopSLop.Avalonia.World
                 if (skinned == true)
                 {
                     var bindPosition = Vector3.Transform(localPosition, skin!.BindShapeMatrix);
-                    var bindNormal = Vector3.TransformNormal(localNormal, skin.BindShapeMatrix);
+                    // llface.cpp: rigged normal matrices use the inverse-transpose of the bind shape.
+                    var normalBindMatrix = Matrix4x4.Invert(skin.BindShapeMatrix, out var inverseBindShape) == true
+                        ? Matrix4x4.Transpose(inverseBindShape)
+                        : skin.BindShapeMatrix;
+                    var bindNormal = Vector3.TransformNormal(localNormal, normalBindMatrix);
                     var weightedPosition = Vector3.Zero;
                     var weightedNormal = Vector3.Zero;
                     var weightSum = 0f;
@@ -438,12 +442,8 @@ namespace LibFopSLop.Avalonia.World
                             continue;
                         }
 
-                        var joint = skinWeights.JointIndices[jointOffset + influence];
-                        if (joint >= skinPalette!.Count)
-                        {
-                            continue;
-                        }
-
+                        // llskinningutil.cpp clamps indices to the palette's last joint.
+                        var joint = Math.Min(skinWeights.JointIndices[jointOffset + influence], skinPalette!.Count - 1);
                         var jointMatrix = skinPalette[joint];
                         weightedPosition += Vector3.Transform(bindPosition, jointMatrix) * amount;
                         weightedNormal += Vector3.TransformNormal(bindNormal, jointMatrix) * amount;

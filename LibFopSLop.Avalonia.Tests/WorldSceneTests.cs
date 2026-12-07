@@ -688,6 +688,111 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void PrimSideFacesPointOutwardAndWindWithTheirNormals()
+    {
+        var box = BuildObjectMesh(new WorldPrimitiveParameters());
+        Assert.All(
+            box.Vertices.Where(vertex => vertex.Position.LengthSquared() > 0.01f),
+            vertex => Assert.True(
+                Vector3.Dot(Vector3.Normalize(vertex.Position), vertex.Normal) > 0.1f,
+                $"Inward box normal {vertex.Normal} at {vertex.Position}"));
+        AssertTriangleWindingMatchesNormals(box);
+
+        var sphere = BuildObjectMesh(new WorldPrimitiveParameters { PathCurve = 0x20, ProfileCurve = 0x05 });
+        Assert.All(
+            sphere.Vertices.Where(vertex => vertex.Position.LengthSquared() > 0.01f),
+            vertex => Assert.True(
+                Vector3.Dot(Vector3.Normalize(vertex.Position), vertex.Normal) > 0.1f,
+                $"Inward sphere normal {vertex.Normal} at {vertex.Position}"));
+        AssertTriangleWindingMatchesNormals(sphere);
+    }
+
+    private static void AssertTriangleWindingMatchesNormals(WorldMesh mesh)
+    {
+        for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[index]];
+            var b = mesh.Vertices[mesh.Indices[index + 1]];
+            var c = mesh.Vertices[mesh.Indices[index + 2]];
+            var cross = Vector3.Cross(b.Position - a.Position, c.Position - a.Position);
+            if (cross.LengthSquared() < 0.000001f)
+            {
+                continue;
+            }
+
+            Assert.True(
+                Vector3.Dot(cross, a.Normal + b.Normal + c.Normal) > 0,
+                $"Triangle {index / 3} winds against its normals.");
+        }
+    }
+
+    [Fact]
+    public void PrimMaterialFacesFollowTheViewerFaceOrder()
+    {
+        // Slot 0 is the terrain material, so an object's faces start at 1.
+        Assert.Equal(
+            new[] { 1, 2, 3, 4, 5, 6 },
+            BuildObjectMeshWithSixFaces(new WorldPrimitiveParameters()));
+        Assert.Equal(
+            new[] { 1, 2, 3 },
+            BuildObjectMeshWithSixFaces(new WorldPrimitiveParameters { ProfileCurve = 0x00 }));
+    }
+
+    [Fact]
+    public void BoxCapUvsUseTheProfilePointMapping()
+    {
+        var scene = new WorldScene();
+        var materials = Enumerable.Range(0, 6)
+            .Select(_ => new WorldSurfaceMaterial { TextureId = Guid.NewGuid() })
+            .ToArray();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            Parameters = new WorldPrimitiveParameters(),
+            FaceMaterials = materials,
+        });
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+
+        foreach (var materialSlot in new[] { 1, 6 })
+        {
+            var uvs = mesh.Vertices
+                .Where(vertex => vertex.MaterialSlot == materialSlot)
+                .Select(vertex => vertex.TextureCoordinate)
+                .ToArray();
+            Assert.NotEmpty(uvs);
+            Assert.Contains(uvs, uv => Vector2.Distance(uv, new Vector2(0.5f, 0.5f)) < 0.001f);
+            foreach (var corner in new[]
+            {
+                new Vector2(0, 0),
+                new Vector2(1, 0),
+                new Vector2(1, 1),
+                new Vector2(0, 1),
+            })
+            {
+                Assert.Contains(uvs, uv => Vector2.Distance(uv, corner) < 0.001f);
+            }
+        }
+    }
+
+    private static int[] BuildObjectMeshWithSixFaces(WorldPrimitiveParameters parameters)
+    {
+        var scene = new WorldScene();
+        var materials = Enumerable.Range(0, 6)
+            .Select(_ => new WorldSurfaceMaterial { TextureId = Guid.NewGuid() })
+            .ToArray();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            Parameters = parameters,
+            FaceMaterials = materials,
+        });
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+        return mesh.Vertices
+            .Select(vertex => vertex.MaterialSlot)
+            .Distinct()
+            .OrderBy(slot => slot)
+            .ToArray();
+    }
+
+    [Fact]
     public void HollowVolumeAddsInnerWallGeometry()
     {
         var solid = BuildObjectMesh(new WorldPrimitiveParameters());
@@ -714,7 +819,8 @@ public sealed class WorldSceneTests
             new() { ProfileCurve = 0x11, ProfileHollow = 15000 },
             new() { PathScaleX = 150, PathScaleY = 130 },
             new() { PathTwistBegin = -20, PathTwist = 60 },
-            new() { PathTaperX = 35, PathTaperY = -20 },
+            // Taper only applies to circular paths; line paths ignore it in LLPath::genNGon.
+            new() { PathCurve = 0x20, ProfileCurve = 0x05, PathTaperX = 35, PathTaperY = -20 },
             new() { PathShearX = 25, PathShearY = 15 },
             new()
             {

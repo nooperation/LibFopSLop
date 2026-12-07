@@ -70,10 +70,25 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var sculptTexture = await client.Inventory.GetTextureAsync(key.AssetId, timeout.Token).ConfigureAwait(false);
-                return await Task.Run(() => SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
+                var decoded = await Task.Run(() => SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
+                DiagnosticsHub.Record("geometry", "Decoded sculpt map.", new
+                {
+                    assetId = key.AssetId,
+                    sculptType = key.SculptType,
+                    width = decoded.SculptMap?.Width,
+                    height = decoded.SculptMap?.Height,
+                });
+                return decoded;
             }
             catch (Exception exception)
             {
+                DiagnosticsHub.Record("geometry", "World geometry could not be loaded.", new
+                {
+                    assetId = key.AssetId,
+                    sculptType = key.SculptType,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
                 Debug.WriteLine($"World geometry {key.AssetId} could not be loaded: {exception}");
                 return null;
             }

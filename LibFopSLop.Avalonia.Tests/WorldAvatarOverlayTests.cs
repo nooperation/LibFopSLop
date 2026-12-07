@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Tests
@@ -136,23 +137,9 @@ namespace LibFopSLop.Avalonia.Tests
             var avatarId = Guid.NewGuid();
             var attachmentId = Guid.NewGuid();
             scene.AddOrUpdate(CreateAvatar(avatarId));
-            var geometry = new WorldObjectMesh(
-                [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
-                [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
-                [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
-                [0, 1, 2])
-            {
-                Skin = new WorldMeshSkin(
-                    ["mPelvis"],
-                    [Matrix4x4.CreateTranslation(2, 0, 0)],
-                    Matrix4x4.CreateTranslation(1, 0, 0)),
-                SkinWeights = new WorldMeshSkinWeights(
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                    [new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0)]),
-            };
             scene.AddOrUpdate(CreateAttachment(attachmentId, 2) with
             {
-                Geometry = geometry,
+                Geometry = CreateSkinnedGeometry(),
                 Position = new Vector3(999, 999, 999),
             });
             scene.SetAvatarAttachmentSkins(new Dictionary<Guid, Matrix4x4[]>
@@ -172,6 +159,115 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(new Vector3(17, 20, -10), overlay.Vertices[1].Position);
             Assert.Equal(new Vector3(16, 20, -11), overlay.Vertices[2].Position);
             Assert.All(overlay.Vertices, vertex => Assert.Equal(attachmentId, vertex.ObjectId));
+        }
+
+        [Fact]
+        public void RigidChildPrimsOfAttachmentsFollowTheAvatarSubtree()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var rootId = Guid.NewGuid();
+            var childId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(rootId, 2));
+            scene.AddOrUpdate(CreateAttachment(childId, 0) with
+            {
+                LocalId = 44,
+                ParentLocalId = 43,
+                Position = new Vector3(999, 999, 999),
+            });
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [rootId] = Matrix4x4.CreateTranslation(10, 10, 25),
+                [childId] = Matrix4x4.CreateTranslation(11, 10, 25),
+            });
+            var snapshot = scene.Capture();
+
+            var staticMesh = WorldMeshBuilder.Build(snapshot, new Vector3(10, 10, 25), 64, 0, false);
+            var overlay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), new Vector3(10, 10, 25), 64);
+
+            Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == rootId || vertex.ObjectId == childId);
+            var childVertices = overlay.Vertices.Where(vertex => vertex.ObjectId == childId).ToArray();
+            Assert.NotEmpty(childVertices);
+            var center = childVertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / childVertices.Length;
+            Assert.InRange(center.X, 10.5f, 11.5f);
+            Assert.InRange(center.Y, 24.5f, 25.5f);
+            Assert.InRange(center.Z, -10.5f, -9.5f);
+        }
+
+        [Fact]
+        public void SkinnedChildPrimsOfAttachmentsUseTheAvatarLocalPalette()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var rootId = Guid.NewGuid();
+            var childId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(rootId, 2));
+            scene.AddOrUpdate(CreateAttachment(childId, 0) with
+            {
+                LocalId = 44,
+                ParentLocalId = 43,
+                Geometry = CreateSkinnedGeometry(),
+                Position = new Vector3(999, 999, 999),
+            });
+            scene.SetAvatarAttachmentSkins(new Dictionary<Guid, Matrix4x4[]>
+            {
+                [childId] = [Matrix4x4.CreateTranslation(5, 0, 0)],
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            var childVertices = overlay.Vertices.Where(vertex => vertex.ObjectId == childId).ToArray();
+            Assert.Equal(3, childVertices.Length);
+            Assert.Equal(new Vector3(16, 20, -10), childVertices[0].Position);
+            Assert.Equal(new Vector3(17, 20, -10), childVertices[1].Position);
+            Assert.Equal(new Vector3(16, 20, -11), childVertices[2].Position);
+        }
+
+        [Fact]
+        public void WornMeshBakedTextureSentinelsResolveToTheAvatarBake()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            var bakedUpperId = Guid.NewGuid();
+            var avatar = CreateAvatar(avatarId) with
+            {
+                FaceMaterials = Enumerable.Range(0, 21)
+                    .Select(index => new WorldSurfaceMaterial
+                    {
+                        TextureId = index == SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace
+                            ? bakedUpperId
+                            : Guid.NewGuid(),
+                    })
+                    .ToArray(),
+            };
+            scene.AddOrUpdate(avatar);
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2) with
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial { TextureId = SecondLifeAvatarTextureIds.BakedUpper },
+                ],
+            });
+            scene.ApplyTexture(new WorldTextureAsset(bakedUpperId, 1, 1, [255, 255, 255, 255], HasAlpha: false));
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            Assert.NotEmpty(overlay.Batches);
+            Assert.Contains(overlay.Batches, batch => batch.Material.TextureId == bakedUpperId);
+            Assert.DoesNotContain(
+                overlay.Batches,
+                batch => batch.Material.TextureId == SecondLifeAvatarTextureIds.BakedUpper);
         }
 
         [Fact]
@@ -216,6 +312,24 @@ namespace LibFopSLop.Avalonia.Tests
                 Vector3.One,
                 WorldPrimitiveShape.Avatar,
                 Vector4.One);
+        }
+
+        private static WorldObjectMesh CreateSkinnedGeometry()
+        {
+            return new WorldObjectMesh(
+                [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
+                [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
+                [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
+                [0, 1, 2])
+            {
+                Skin = new WorldMeshSkin(
+                    ["mPelvis"],
+                    [Matrix4x4.CreateTranslation(2, 0, 0)],
+                    Matrix4x4.CreateTranslation(1, 0, 0)),
+                SkinWeights = new WorldMeshSkinWeights(
+                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    [new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0)]),
+            };
         }
 
         private static WorldAvatarGeometry CreateGeometry()

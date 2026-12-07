@@ -12,7 +12,8 @@ namespace LibFopSLop.Avalonia.World
         private const int MaximumDecodedBytes = 32 * 1024 * 1024;
         private const int MaximumVertices = 250_000;
         private static readonly string[] s_lodNames = ["lowest_lod", "low_lod", "medium_lod", "high_lod"];
-        private static readonly int[][] s_lodFallbackOrder = [[0, 1, 2, 3], [1, 0, 2, 3], [2, 3, 1, 0], [3, 2, 1, 0]];
+        // llmeshrepository.cpp searches down to lower LODs before trying higher ones.
+        private static readonly int[][] s_lodFallbackOrder = [[0, 1, 2, 3], [1, 0, 2, 3], [2, 1, 0, 3], [3, 2, 1, 0]];
 
         public static WorldObjectMesh DecodeMesh(ReadOnlySpan<byte> asset)
         {
@@ -356,7 +357,57 @@ namespace LibFopSLop.Avalonia.World
                     bindShapeMatrix = parsedBindShape;
                 }
 
-                return new WorldMeshSkin(jointNames, inverseBindMatrices, bindShapeMatrix);
+                Matrix4x4[]? alternateBindMatrices = null;
+                if (skin.Entries.TryGetValue("alt_inverse_bind_matrix", out var alternateValue) == true
+                    && alternateValue is LlsdXml.Array alternateArray
+                    && alternateArray.Items.Count == jointNames.Length)
+                {
+                    var parsedAlternate = new Matrix4x4[alternateArray.Items.Count];
+                    var complete = true;
+                    for (var index = 0; index < parsedAlternate.Length; index++)
+                    {
+                        if (TryReadMatrix(alternateArray.Items[index], out parsedAlternate[index]) == false)
+                        {
+                            complete = false;
+                            break;
+                        }
+                    }
+
+                    if (complete == true)
+                    {
+                        alternateBindMatrices = parsedAlternate;
+                    }
+                }
+
+                var pelvisOffset = 0f;
+                if (skin.Entries.TryGetValue("pelvis_offset", out var pelvisValue) == true)
+                {
+                    pelvisOffset = pelvisValue switch
+                    {
+                        LlsdXml.Scalar<double> real => (float)real.Data,
+                        LlsdXml.Scalar<int> integer => integer.Data,
+                        _ => 0f,
+                    };
+                    if (float.IsFinite(pelvisOffset) == false)
+                    {
+                        pelvisOffset = 0;
+                    }
+                }
+
+                var lockScale = skin.Entries.TryGetValue("lock_scale_if_joint_position", out var lockValue) == true
+                    && lockValue switch
+                    {
+                        LlsdXml.Scalar<bool> flag => flag.Data,
+                        LlsdXml.Scalar<int> integer => integer.Data != 0,
+                        _ => false,
+                    };
+
+                return new WorldMeshSkin(jointNames, inverseBindMatrices, bindShapeMatrix)
+                {
+                    AltInverseBindMatrices = alternateBindMatrices,
+                    PelvisOffset = pelvisOffset,
+                    LockScaleIfJointPosition = lockScale,
+                };
             }
             catch (Exception exception) when (exception is FormatException or InvalidDataException or ArgumentException or IOException)
             {

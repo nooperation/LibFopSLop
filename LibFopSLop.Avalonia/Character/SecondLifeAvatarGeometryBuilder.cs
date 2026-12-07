@@ -30,9 +30,62 @@ namespace LibFopSLop.Avalonia.Character
 
         public static Guid DefaultAvatar { get; } = new("c228d1cf-4b5d-4ba8-84f4-899a0796aa97");
 
+        public static Guid BakedHead { get; } = new("5a9f4a74-30f2-821c-b88d-70499d3e7183");
+
+        public static Guid BakedUpper { get; } = new("ae2de45c-d252-50b8-5c6e-19f39ce79317");
+
+        public static Guid BakedLower { get; } = new("24daea5f-0539-cfcf-047f-fbc40b2786ba");
+
+        public static Guid BakedEyes { get; } = new("52cc6bb6-2ee5-e632-d3ad-50197b1dcb8a");
+
+        public static Guid BakedSkirt { get; } = new("43529ce8-7faa-ad92-165a-bc4078371687");
+
+        public static Guid BakedHair { get; } = new("09aac1fb-6bce-0bee-7d44-caac6dbb6c63");
+
         public static bool IsRenderable(Guid textureId)
         {
             return textureId != Guid.Empty && textureId != Invisible && textureId != DefaultAvatar;
+        }
+
+        /// <summary>
+        /// Resolves a Bakes-on-Mesh sentinel to the avatar body face whose bake replaces it
+        /// (LLViewerObject::getBakedTextureForMagicId).
+        /// </summary>
+        public static bool TryGetBakedFaceIndex(Guid textureId, out int face)
+        {
+            if (textureId == BakedHead)
+            {
+                face = SecondLifeAvatarGeometryBuilder.HeadMaterialFace;
+                return true;
+            }
+            if (textureId == BakedUpper)
+            {
+                face = SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace;
+                return true;
+            }
+            if (textureId == BakedLower)
+            {
+                face = SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace;
+                return true;
+            }
+            if (textureId == BakedEyes)
+            {
+                face = SecondLifeAvatarGeometryBuilder.EyesMaterialFace;
+                return true;
+            }
+            if (textureId == BakedSkirt)
+            {
+                face = SecondLifeAvatarGeometryBuilder.SkirtMaterialFace;
+                return true;
+            }
+            if (textureId == BakedHair)
+            {
+                face = SecondLifeAvatarGeometryBuilder.HairMaterialFace;
+                return true;
+            }
+
+            face = -1;
+            return false;
         }
     }
 

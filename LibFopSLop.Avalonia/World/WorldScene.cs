@@ -45,7 +45,21 @@ namespace LibFopSLop.Avalonia.World
     public sealed record WorldMeshSkin(
         string[] JointNames,
         Matrix4x4[] InverseBindMatrices,
-        Matrix4x4 BindShapeMatrix);
+        Matrix4x4 BindShapeMatrix)
+    {
+        /// <summary>
+        /// Full-rig meshes store the bind pose's joint local translations in the alternate inverse bind
+        /// matrices. The viewer replaces each joint position with these translations before palette setup;
+        /// without them every inverse bind is paired with the wrong joint transform.
+        /// </summary>
+        public Matrix4x4[]? AltInverseBindMatrices { get; init; }
+
+        /// <summary>Pelvis Z fixup from the skin block, applied to the avatar root when the mesh is worn.</summary>
+        public float PelvisOffset { get; init; }
+
+        /// <summary>When set, joints bound by the alternate matrices keep the skeleton's default scale.</summary>
+        public bool LockScaleIfJointPosition { get; init; }
+    }
 
     /// <summary>Four joint influences per vertex. JointIndices has four entries per vertex.</summary>
     public sealed record WorldMeshSkinWeights(

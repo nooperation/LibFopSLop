@@ -287,13 +287,19 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   profile). Sculpted
   prims are generated from their prim path and profile with the viewer's sculpt topology,
   invert/mirror handling and sculpt-derived mesh resolution, continuous path/profile texture
-  coordinates, and smooth normals. Classic mesh assets are decoded from the compressed LLSD LOD blocks,
+  coordinates, and smooth normals. Prim side faces use `LLVolumeFace::createSide`'s per-face
+  shared normals (with the doubled quad-diagonal contribution and seam wrapping), flat profiles
+  keep one hard-edged face per profile side, material slots follow the viewer's face order, and
+  cap UVs come from the profile points with the bottom cap mirroring v. Sculpt normals average
+  sphere poles and wrap their sphere/torus/cylinder seams; degenerate cap and cut quads are
+  skipped. Classic mesh assets are decoded from the compressed LLSD LOD blocks,
   including the deprecated binary header form, and the prim sculpt type's mirror/invert flag bits are
   applied to positions, normals, and winding. Classic mesh LOD is selected from an estimated projected
   object size. Avatar geometry comes from the viewer's LGPL-licensed skeleton and body definitions; visual
   parameters, driver curves, morph targets, and skeletal distortions are applied, head/upper/lower/eyes/
   hair/skirt faces use the appearance service's baked images when the region supplies them, and the
-  stand animation plus simulator-signaled animations are priority-blended and sampled at 20 Hz. Walk and run are
+  stand animation plus simulator-signaled animations are sampled at 20 Hz, blended by joint weight
+  and priority with the viewer's cubic ease-in/ease-out curves. Walk and run are
   selected locally from observed avatar speed, because simulators do not broadcast other residents'
   locomotion animations. The self avatar's wearable layers are also composed client-side from the
   Current Outfit Folder: `SecondLifeWearableCompositor` applies the `avatar_lad.xml` layer sets
@@ -304,9 +310,13 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   1200–1207 including the soft-skirt morph; the diagnostics `physicsTest` input can force maximum
   effect for A/B captures. Worn attachments follow their viewer attachment-point joint and the
   animated skeleton; the diagnostics `attachmentBones` input toggles that pose following for A/B
-  captures. HUD attachment points fall back to the avatar root. Avatar overlay batches resolve
-  loaded texture alpha, so masks present in the server-baked body textures blend like static
-  materials instead of rendering as opaque faces.
+  captures. HUD attachment points fall back to the avatar root. Rigid child prims of a worn
+  linkset follow the same composed transforms, and rigged children use the owning avatar's skin
+  palette; the static mesh skips the whole worn subtree. Bakes-on-Mesh `IMG_USE_BAKED_*`
+  sentinels resolve to the owning avatar's baked or client-composed face, matching
+  `LLViewerObject::getBakedTextureForMagicId`, and the sentinel placeholders are never
+  downloaded. Avatar overlay batches resolve loaded texture alpha, so masks present in the
+  server-baked body textures blend like static materials instead of rendering as opaque faces.
   Static GLTF materials load UUID-based base-color, normal, metallic-roughness, emissive, and occlusion
   textures, including texture transforms, occlusion strength, alpha mode, double-sided state, and
   independent UV0–UV3 selection per texture channel. Derivative-based tangent-space normal mapping is
@@ -333,9 +343,11 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   Static GLTF bind-pose skinning applies joints, inverse bind matrices and vertex weights; avatar
   bodies are skinned to the imported viewer skeleton, and worn attachments are rebuilt in the
   animated avatar overlay at their attachment-point joint. Classic mesh assets with a skin block use
-  their `joint_names`, inverse bind matrices and four-influence vertex weights to follow the animated
-  skeleton in avatar space; like the viewer, the attachment model matrix is ignored for those rigged
-  meshes. A GLTF attachment's own internal skin still renders in its authored bind pose. `LightImage`
+  their `joint_names`, inverse bind matrices, alternate bind translations, pelvis offset, bind-shape
+  matrix and four-influence vertex weights to follow the animated skeleton in avatar space; like the
+  viewer, the attachment model matrix is ignored for those rigged meshes, bind-shape normals use the
+  inverse-transpose, and the palette is capped at 110 joints. A GLTF attachment's own internal skin
+  still renders in its authored bind pose. `LightImage`
   objects render as textured
   spot cones using their fov/focus/ambiance parameters and projector matrix. Box-shaped probes use
   oriented box volumes. PBR terrain material overrides are not rendered; neighbouring-region terrain

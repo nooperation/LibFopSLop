@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.Character;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -114,7 +115,7 @@ namespace LibFopSLop.Avalonia.World
 
             foreach (var attachment in scene.Objects)
             {
-                if (attachment.AttachmentPoint == 0)
+                if (WorldAttachmentHierarchy.IsWorn(attachment, objectsByLocalId) == false)
                 {
                     continue;
                 }
@@ -122,6 +123,9 @@ namespace LibFopSLop.Avalonia.World
                 var transform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform) == true
                     ? posedTransform
                     : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
+                var ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(attachment, objectsByLocalId, out var owner)
+                    ? owner
+                    : null;
                 AddAttachment(
                     vertices,
                     groups,
@@ -131,7 +135,8 @@ namespace LibFopSLop.Avalonia.World
                     cameraPosition,
                     maximumDistanceSquared,
                     scene.AvatarAttachmentSkins,
-                    objectsByLocalId);
+                    objectsByLocalId,
+                    ownerAvatar);
             }
 
             var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
@@ -192,18 +197,18 @@ namespace LibFopSLop.Avalonia.World
             Vector3 cameraPosition,
             float maximumDistanceSquared,
             IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins,
-            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldSceneObject? ownerAvatar)
         {
             IReadOnlyList<Matrix4x4>? skinPalette = null;
             if (worldObject.Geometry?.Skin is not null
                 && attachmentSkins.TryGetValue(worldObject.Id, out var palette) == true
-                && objectsByLocalId.TryGetValue(worldObject.ParentLocalId, out var avatar) == true
-                && avatar.Shape == WorldPrimitiveShape.Avatar)
+                && ownerAvatar is not null)
             {
                 // The viewer's rigged meshes ignore the attachment model matrix: vertices are
                 // skinned in avatar space and then placed by the avatar's root transform.
                 skinPalette = palette;
-                transform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
+                transform = SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId);
             }
 
             var worldPosition = Vector3.Transform(Vector3.Zero, transform);
@@ -212,9 +217,7 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            var faceMaterials = worldObject.FaceMaterials.Count == 0
-                ? new[] { new WorldSurfaceMaterial { Color = worldObject.Color } }
-                : worldObject.FaceMaterials;
+            var faceMaterials = ResolveFaceMaterials(worldObject, ownerAvatar);
             var tempVertices = new List<WorldVertex>();
             var tempIndices = new List<uint>();
             if (worldObject.Geometry is { SculptMap: { } sculptMap })
@@ -296,6 +299,44 @@ namespace LibFopSLop.Avalonia.World
                     boundingRadius,
                     worldObject.Id));
             }
+        }
+
+        /// <summary>
+        /// Replaces Bakes-on-Mesh sentinel textures with the owning avatar's baked or client-composed
+        /// face, matching LLViewerObject::getBakedTextureForMagicId for worn attachments.
+        /// </summary>
+        private static IReadOnlyList<WorldSurfaceMaterial> ResolveFaceMaterials(
+            WorldSceneObject worldObject,
+            WorldSceneObject? ownerAvatar)
+        {
+            if (worldObject.FaceMaterials.Count == 0)
+            {
+                return [new WorldSurfaceMaterial { Color = worldObject.Color }];
+            }
+
+            var faceMaterials = worldObject.FaceMaterials;
+            if (ownerAvatar is null || ownerAvatar.FaceMaterials.Count == 0)
+            {
+                return faceMaterials;
+            }
+
+            WorldSurfaceMaterial[]? resolved = null;
+            for (var index = 0; index < faceMaterials.Count; index++)
+            {
+                if (SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(faceMaterials[index].TextureId, out var bakedFace) == false
+                    || bakedFace >= ownerAvatar.FaceMaterials.Count)
+                {
+                    continue;
+                }
+
+                resolved ??= faceMaterials.ToArray();
+                resolved[index] = faceMaterials[index] with
+                {
+                    TextureId = ownerAvatar.FaceMaterials[bakedFace].TextureId,
+                };
+            }
+
+            return resolved ?? faceMaterials;
         }
 
         private static List<AvatarBatchGroup> MergeGroups(List<AvatarBatchGroup> groups)

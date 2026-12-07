@@ -69,7 +69,7 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
-        public void PositionKeysOffsetTheRestPoseInsteadOfReplacingIt()
+        public void PositionKeysReplaceTheRestPose()
         {
             var skeleton = SecondLifeSkeleton.LoadDefault();
             var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(0));
@@ -77,7 +77,55 @@ namespace LibFopSLop.Avalonia.Tests
             var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(ReadOnlySpan<byte>.Empty, sample);
             var pelvis = skeleton.IndexOf("mPelvis");
 
-            Assert.InRange(pose.WorldPositions[pelvis].Z, 1.0f, 1.1f);
+            // The encoded key is (0,0,0): parent-relative joint positions replace the rest position.
+            Assert.InRange(pose.WorldPositions[pelvis].Z, -0.001f, 0.001f);
+        }
+
+        [Fact]
+        public void AnimationWeightEasesInAndOut()
+        {
+            var looping = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90, easeIn: 1f));
+            Assert.Equal(0f, looping.GetBlendWeight(-0.1f));
+            Assert.Equal(0f, looping.GetBlendWeight(0f), 3);
+            Assert.InRange(looping.GetBlendWeight(0.5f), 0.49f, 0.51f);
+            Assert.Equal(1f, looping.GetBlendWeight(1f), 3);
+            Assert.Equal(1f, looping.GetBlendWeight(5f), 3);
+
+            var oneShot = SecondLifeAnimation.Load(
+                CreatePelvisRotationAnimation(90, loop: false, easeOut: 1f));
+            Assert.Equal(1f, oneShot.GetBlendWeight(2f), 3);
+            Assert.InRange(oneShot.GetBlendWeight(2.5f), 0.49f, 0.51f);
+            Assert.Equal(0f, oneShot.GetBlendWeight(3f), 3);
+        }
+
+        [Fact]
+        public void FadingGestureBlendsOverTheBasePose()
+        {
+            var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90));
+            var skeleton = SecondLifeSkeleton.LoadDefault();
+            var pelvis = skeleton.IndexOf("mPelvis");
+            var priorities = animation.GetJointPriorities(skeleton);
+            var basePose = animation.Sample(skeleton, 0);
+            var gesture = animation.Sample(skeleton, 1);
+
+            var fading = SecondLifeAnimation.Blend(
+            [
+                (basePose, priorities, 1f),
+                (gesture, priorities, 0.5f),
+            ]);
+            Assert.NotNull(fading);
+            var fadingRotation = Assert.NotNull(fading.RotationFor(pelvis));
+            // 45 degrees at half weight over the identity base pose is 22.5 degrees.
+            Assert.InRange(MathF.Abs(fadingRotation.Z), 0.18f, 0.20f);
+
+            var full = SecondLifeAnimation.Blend(
+            [
+                (basePose, priorities, 1f),
+                (gesture, priorities, 1f),
+            ]);
+            Assert.NotNull(full);
+            var fullRotation = Assert.NotNull(full.RotationFor(pelvis));
+            Assert.InRange(MathF.Abs(fullRotation.Z), 0.37f, 0.40f);
         }
 
         [Fact]
@@ -90,7 +138,11 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Throws<InvalidDataException>(() => SecondLifeAnimation.Load(bytes));
         }
 
-        private static byte[] CreatePelvisRotationAnimation(float degrees)
+        private static byte[] CreatePelvisRotationAnimation(
+            float degrees,
+            bool loop = true,
+            float easeIn = 0f,
+            float easeOut = 0f)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -101,9 +153,9 @@ namespace LibFopSLop.Avalonia.Tests
             writer.Write((byte)0);
             writer.Write(0f);
             writer.Write(2f);
-            writer.Write(1);
-            writer.Write(0f);
-            writer.Write(0f);
+            writer.Write(loop ? 1 : 0);
+            writer.Write(easeIn);
+            writer.Write(easeOut);
             writer.Write((uint)0);
             writer.Write((uint)1);
 

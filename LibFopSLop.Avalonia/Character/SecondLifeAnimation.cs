@@ -175,7 +175,9 @@ namespace LibFopSLop.Avalonia.Character
                 var index = skeleton.IndexOf(joint.JointName);
                 if (index >= 0)
                 {
-                    priorities[index] = Math.Max(priorities[index], joint.Priority);
+                    // LLJoint::USE_MOTION_PRIORITY (-1) means "use the motion's base priority".
+                    var priority = joint.Priority == -1 ? BasePriority : joint.Priority;
+                    priorities[index] = Math.Max(priorities[index], priority);
                 }
             }
 
@@ -183,42 +185,167 @@ namespace LibFopSLop.Avalonia.Character
         }
 
         /// <summary>
-        /// Approximates the viewer's joint-state blender: later entries win when their joint priority is at least
-        /// the current winner. Pass low-priority base poses (stand) first and higher-priority gestures later.
+        /// Eases a motion in over its declared ease-in and, for one-shot motions, out after its duration,
+        /// following LLMotionController::updateMotionsByType's cubic step curves.
+        /// </summary>
+        public float GetBlendWeight(float elapsedSeconds)
+        {
+            if (float.IsFinite(elapsedSeconds) == false || elapsedSeconds < 0)
+            {
+                return 0;
+            }
+
+            var weight = 1f;
+            if (EaseInDuration > 0 && elapsedSeconds < EaseInDuration)
+            {
+                weight = CubicStep(elapsedSeconds / EaseInDuration);
+            }
+
+            if (Loop == false && elapsedSeconds > Duration)
+            {
+                weight = EaseOutDuration > 0
+                    ? Math.Min(weight, CubicStep(1f - (elapsedSeconds - Duration) / EaseOutDuration))
+                    : 0;
+            }
+
+            return Math.Clamp(weight, 0f, 1f);
+        }
+
+        /// <summary>
+        /// Blends joint states the way LLJointStateBlender does: iterate the highest-priority state first,
+        /// then fold lower-priority states in with their weight. A full-weight state saturates the sum and
+        /// hides lower priorities; a fading gesture blends over the base pose. Later entries win ties.
         /// </summary>
         public static SecondLifeAnimationSample? Blend(
-            IReadOnlyList<(SecondLifeAnimationSample Sample, int[] Priorities)> samples)
+            IReadOnlyList<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> samples)
         {
             ArgumentNullException.ThrowIfNull(samples);
             if (samples.Count == 0)
             {
                 return null;
             }
+            if (samples.Count == 1)
+            {
+                // The common base-pose case needs no fold; Sample arrays are already fresh.
+                return samples[0].Sample;
+            }
 
             var boneCount = samples[0].Priorities.Length;
             var rotations = new Quaternion?[boneCount];
             var positions = new Vector3?[boneCount];
-            var rotationPriorities = Enumerable.Repeat(int.MinValue, boneCount).ToArray();
-            var positionPriorities = Enumerable.Repeat(int.MinValue, boneCount).ToArray();
-            foreach (var (sample, priorities) in samples)
+            for (var index = 0; index < boneCount; index++)
             {
-                var count = Math.Min(boneCount, Math.Min(sample.Rotations.Length, priorities.Length));
-                for (var index = 0; index < count; index++)
+                var rotationStates = new List<(int Priority, int Order, float Weight, Quaternion Value)>();
+                var positionStates = new List<(int Priority, int Order, float Weight, Vector3 Value)>();
+                for (var order = 0; order < samples.Count; order++)
                 {
-                    if (sample.Rotations[index] is { } rotation && priorities[index] >= rotationPriorities[index])
+                    var (sample, priorities, weight) = samples[order];
+                    if (index >= priorities.Length || index >= sample.Rotations.Length)
                     {
-                        rotations[index] = rotation;
-                        rotationPriorities[index] = priorities[index];
+                        continue;
                     }
-                    if (sample.Positions[index] is { } position && priorities[index] >= positionPriorities[index])
+
+                    var blendWeight = Math.Clamp(weight, 0f, 1f);
+                    if (blendWeight <= 0)
                     {
-                        positions[index] = position;
-                        positionPriorities[index] = priorities[index];
+                        continue;
+                    }
+
+                    if (sample.Rotations[index] is { } rotation)
+                    {
+                        rotationStates.Add((priorities[index], order, blendWeight, rotation));
+                    }
+                    if (index < sample.Positions.Length && sample.Positions[index] is { } position)
+                    {
+                        positionStates.Add((priorities[index], order, blendWeight, position));
                     }
                 }
+
+                rotations[index] = BlendRotations(rotationStates);
+                positions[index] = BlendPositions(positionStates);
             }
 
             return new SecondLifeAnimationSample(rotations, positions);
+        }
+
+        private static Quaternion? BlendRotations(
+            List<(int Priority, int Order, float Weight, Quaternion Value)> states)
+        {
+            if (states.Count == 0)
+            {
+                return null;
+            }
+
+            Quaternion? blended = null;
+            var weightSum = 0f;
+            foreach (var state in states.OrderBy(state => state.Priority).ThenBy(state => state.Order).Reverse())
+            {
+                if (blended is null)
+                {
+                    blended = state.Value;
+                    weightSum = state.Weight;
+                    continue;
+                }
+
+                var newSum = Math.Min(1f, state.Weight + weightSum);
+                if (newSum <= 0)
+                {
+                    continue;
+                }
+
+                var existingFraction = weightSum / newSum;
+                blended = Quaternion.Normalize(Quaternion.Lerp(state.Value, blended.Value, existingFraction));
+                weightSum = newSum;
+                if (weightSum >= 0.999999f)
+                {
+                    break;
+                }
+            }
+
+            return blended;
+        }
+
+        private static Vector3? BlendPositions(
+            List<(int Priority, int Order, float Weight, Vector3 Value)> states)
+        {
+            if (states.Count == 0)
+            {
+                return null;
+            }
+
+            Vector3? blended = null;
+            var weightSum = 0f;
+            foreach (var state in states.OrderBy(state => state.Priority).ThenBy(state => state.Order).Reverse())
+            {
+                if (blended is null)
+                {
+                    blended = state.Value;
+                    weightSum = state.Weight;
+                    continue;
+                }
+
+                var newSum = Math.Min(1f, state.Weight + weightSum);
+                if (newSum <= 0)
+                {
+                    continue;
+                }
+
+                var existingFraction = weightSum / newSum;
+                blended = Vector3.Lerp(state.Value, blended.Value, existingFraction);
+                weightSum = newSum;
+                if (weightSum >= 0.999999f)
+                {
+                    break;
+                }
+            }
+
+            return blended;
+        }
+
+        private static float CubicStep(float value)
+        {
+            var clamped = Math.Clamp(value, 0f, 1f);
+            return clamped * clamped * (3f - 2f * clamped);
         }
 
         public SecondLifeAnimationSample Sample(SecondLifeSkeleton skeleton, float time)
@@ -419,9 +546,10 @@ namespace LibFopSLop.Avalonia.Character
 
         private static Quaternion CreateEulerZyx(float xDegrees, float yDegrees, float zDegrees)
         {
-            return Quaternion.CreateFromAxisAngle(Vector3.UnitX, xDegrees * (MathF.PI / 180f))
+            // llkeyframemotion.cpp's mayaQ(..., "ZYX") is zQ * yQ * xQ.
+            return Quaternion.CreateFromAxisAngle(Vector3.UnitZ, zDegrees * (MathF.PI / 180f))
                 * Quaternion.CreateFromAxisAngle(Vector3.UnitY, yDegrees * (MathF.PI / 180f))
-                * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, zDegrees * (MathF.PI / 180f));
+                * Quaternion.CreateFromAxisAngle(Vector3.UnitX, xDegrees * (MathF.PI / 180f));
         }
 
         private static float U16ToF32(ushort value, float minimum, float maximum)
