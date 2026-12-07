@@ -739,6 +739,71 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void TextureEntryRotationDecodesAsAFullTurnFraction()
+    {
+        // llprimitive.cpp packs rotation / 2pi with factor 0x8000.
+        Assert.Equal(MathF.PI / 2f, WorldSurfaceMaterial.DecodeTextureEntryRotation(0x2000), 3);
+        Assert.Equal(-MathF.Tau, WorldSurfaceMaterial.DecodeTextureEntryRotation(short.MinValue), 3);
+        Assert.Equal(0f, WorldSurfaceMaterial.DecodeTextureEntryRotation(0), 3);
+    }
+
+    [Fact]
+    public void LegacyTextureTransformPivotsOnTheTextureCenter()
+    {
+        var scaleOnly = WorldSurfaceMaterial.CenterLegacyTextureTransform(
+            new Vector2(2, 2),
+            Vector2.Zero,
+            0);
+        Assert.Equal(new Vector2(2, 2), scaleOnly.Scale);
+        Assert.True(Vector2.Distance(new Vector2(-0.5f, -0.5f), scaleOnly.Offset) < 0.001f);
+        Assert.Equal(0f, scaleOnly.Rotation, 3);
+
+        var rotated = WorldSurfaceMaterial.CenterLegacyTextureTransform(
+            Vector2.One,
+            Vector2.Zero,
+            MathF.PI / 2);
+        // The viewer rotates clockwise; the shader applies the equivalent counter-clockwise angle.
+        Assert.Equal(-MathF.PI / 2, rotated.Rotation, 3);
+        Assert.True(Vector2.Distance(new Vector2(0, 1), rotated.Offset) < 0.001f);
+
+        var legacy = new WorldSurfaceMaterial
+        {
+            TextureScale = new Vector2(2, 2),
+            TextureRotation = 0.3f,
+        };
+        Assert.Equal(-0.3f, legacy.GetShaderTextureTransform().Rotation, 3);
+
+        var gltf = legacy with { UsesCenteredTextureTransform = false };
+        Assert.Equal(legacy.TextureOffset, gltf.GetShaderTextureTransform().Offset);
+        Assert.Equal(legacy.TextureRotation, gltf.GetShaderTextureTransform().Rotation);
+    }
+
+    [Fact]
+    public void ProfileCutUvsFollowThePathInsteadOfRepeatingPerQuad()
+    {
+        var scene = new WorldScene();
+        var materials = Enumerable.Range(0, 5)
+            .Select(_ => new WorldSurfaceMaterial { TextureId = Guid.NewGuid() })
+            .ToArray();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            // A half-circle profile is an open arc, so the viewer generates profile cuts.
+            Parameters = new WorldPrimitiveParameters { ProfileCurve = 0x05 },
+            FaceMaterials = materials,
+        });
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+
+        // The two profile cuts follow the side, end cap and begin cap slots.
+        var cutUvs = mesh.Vertices
+            .Where(vertex => vertex.MaterialSlot is 4 or 5)
+            .Select(vertex => vertex.TextureCoordinate)
+            .ToArray();
+        Assert.NotEmpty(cutUvs);
+        Assert.All(cutUvs, uv => Assert.True(uv.X is 0f or 1f, $"Cut U left 0..1: {uv}"));
+        Assert.Contains(cutUvs, uv => uv.Y > 0.01f && uv.Y < 0.99f);
+    }
+
+    [Fact]
     public void BoxCapUvsUseTheProfilePointMapping()
     {
         var scene = new WorldScene();

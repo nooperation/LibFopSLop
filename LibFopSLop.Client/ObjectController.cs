@@ -2949,6 +2949,11 @@ namespace LibFopSLop.Client
                             NameValues = row.NameValues ?? previous?.NameValues,
                             ReadOnlyNameValues = row.ReadOnlyNameValues ?? previous?.ReadOnlyNameValues,
                             TextureEntry = row.TextureEntry.IsEmpty == false ? row.TextureEntry.ToArray() : previous?.TextureEntry,
+                            // Full updates replace TextureAnim (an empty block clears it); compressed
+                            // updates keep the previous animation.
+                            TextureAnimation = row.HasTextureAnimation
+                                ? (row.TextureAnimation.IsEmpty ? null : row.TextureAnimation.ToArray())
+                                : previous?.TextureAnimation,
                             MediaUrl = _mediaUrls.TryGetValue(row.Id, out var mediaUrl) ? mediaUrl : null,
                         };
                         _objects[row.Id] = current;

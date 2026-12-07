@@ -869,6 +869,11 @@ namespace LibFopSLop.Avalonia.World
             {
                 var firstInner = inner is null ? path[pathIndex].Center : inner[pathIndex, profileIndex];
                 var secondInner = inner is null ? path[pathIndex + 1].Center : inner[pathIndex + 1, profileIndex];
+                // createSide gives a profile cut two columns (s = 0 and s = 1) and uses the
+                // path's texture T as v, so the cut is textured once along the sweep rather
+                // than stretching the full image across every quad.
+                var firstV = path[pathIndex].TextureT;
+                var secondV = path[pathIndex + 1].TextureT;
                 AddQuad(
                     vertices,
                     indices,
@@ -876,6 +881,10 @@ namespace LibFopSLop.Avalonia.World
                     firstInner,
                     secondInner,
                     outer[pathIndex + 1, profileIndex],
+                    new Vector2(0, firstV),
+                    new Vector2(1, firstV),
+                    new Vector2(1, secondV),
+                    new Vector2(0, secondV),
                     transform,
                     color,
                     materialSlot,

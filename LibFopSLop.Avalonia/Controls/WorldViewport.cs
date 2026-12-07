@@ -76,6 +76,7 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _particleVertexBuffer;
         private readonly WorldParticleSimulator _particles = new();
         private long _lastParticleTimestamp;
+        private float _shaderTimeSeconds;
         private long _lastFlexibleRebuildTimestamp;
         private readonly long _renderStartTimestamp = Stopwatch.GetTimestamp();
         private uint _program;
@@ -289,6 +290,8 @@ namespace LibFopSLop.Avalonia.Controls
 
         public WorldViewport()
         {
+            // The viewport owns the WASD/E movement keys while the World tab is selected.
+            Focusable = true;
             _renderTimer = new DispatcherTimer
             {
                 Interval = TimeSpan.FromMilliseconds(1000d / 30d),
@@ -501,6 +504,7 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerPressed(PointerPressedEventArgs e)
         {
             base.OnPointerPressed(e);
+            Focus();
             var point = e.GetCurrentPoint(this);
             if (point.Properties.IsLeftButtonPressed == true)
             {
@@ -580,6 +584,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             QueueMeshBuild();
             QueueAvatarMeshBuild();
+            _shaderTimeSeconds = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds;
             var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
             var pixelWidth = Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
             var pixelHeight = Math.Max(1, checked((int)Math.Round(Bounds.Height * renderScaling)));
@@ -3704,7 +3709,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void SetAtmosphereUniforms(OpenGlApi api, float drawDistance)
         {
-            api.Uniform1f(_timeLocation, (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds);
+            api.Uniform1f(_timeLocation, _shaderTimeSeconds);
             api.Uniform3f(_fogColorLocation, 0.62f, 0.75f, 0.88f);
             api.Uniform1f(_fogDensityLocation, 1.6f / (drawDistance + 32f));
         }
@@ -4066,22 +4071,19 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            api.Uniform2f(_textureScaleLocation, material.TextureScale.X, material.TextureScale.Y);
-            api.Uniform2f(_textureOffsetLocation, material.TextureOffset.X, material.TextureOffset.Y);
-            api.Uniform1f(_textureRotationLocation, material.TextureRotation);
+            var baseTransform = material.GetShaderTextureTransform(_shaderTimeSeconds);
+            api.Uniform2f(_textureScaleLocation, baseTransform.Scale.X, baseTransform.Scale.Y);
+            api.Uniform2f(_textureOffsetLocation, baseTransform.Offset.X, baseTransform.Offset.Y);
+            api.Uniform1f(_textureRotationLocation, baseTransform.Rotation);
             api.Uniform1i(_textureCoordinateSetLocation, material.TextureCoordinateSet);
             api.Uniform1i(_normalTextureCoordinateSetLocation, material.NormalTextureCoordinateSet);
             api.Uniform1i(_pbrTextureCoordinateSetLocation, material.PbrMetallicRoughnessTextureCoordinateSet);
             api.Uniform1i(_emissiveTextureCoordinateSetLocation, material.PbrEmissiveTextureCoordinateSet);
             api.Uniform1i(_occlusionTextureCoordinateSetLocation, material.OcclusionTextureCoordinateSet);
-            var normalTransform = material.NormalTextureTransform
-                ?? new WorldTextureTransform(material.TextureScale, material.TextureOffset, material.TextureRotation);
-            var pbrTransform = material.PbrMetallicRoughnessTextureTransform
-                ?? new WorldTextureTransform(material.TextureScale, material.TextureOffset, material.TextureRotation);
-            var emissiveTransform = material.PbrEmissiveTextureTransform
-                ?? new WorldTextureTransform(material.TextureScale, material.TextureOffset, material.TextureRotation);
-            var occlusionTransform = material.OcclusionTextureTransform
-                ?? new WorldTextureTransform(material.TextureScale, material.TextureOffset, material.TextureRotation);
+            var normalTransform = material.NormalTextureTransform ?? baseTransform;
+            var pbrTransform = material.PbrMetallicRoughnessTextureTransform ?? baseTransform;
+            var emissiveTransform = material.PbrEmissiveTextureTransform ?? baseTransform;
+            var occlusionTransform = material.OcclusionTextureTransform ?? baseTransform;
             api.Uniform4f(_normalTextureTransformLocation, normalTransform.Scale.X, normalTransform.Scale.Y, normalTransform.Offset.X, normalTransform.Offset.Y);
             api.Uniform1f(_normalTextureRotationLocation, normalTransform.Rotation);
             api.Uniform1f(_normalScaleLocation, material.NormalScale);

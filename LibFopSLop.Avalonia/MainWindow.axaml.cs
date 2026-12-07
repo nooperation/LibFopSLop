@@ -11,6 +11,7 @@ using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.Input;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -46,6 +47,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
     private bool _pageUpHeld;
     private bool _pageDownHeld;
+    private readonly HashSet<Key> _worldMovementKeys = [];
+    private bool _jumpHeld;
 
     private sealed record ChatTranscriptSpan(
         int Start,
@@ -59,6 +62,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
+        CenterTabs.SelectionChanged += OnCenterTabsSelectionChanged;
+        WorldViewport.LostFocus += OnWorldViewportLostFocus;
     }
 
     /// <summary>The World tab viewport, exposed for the optional diagnostics endpoint.</summary>
@@ -977,14 +982,80 @@ public partial class MainWindow : Window
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(false);
+        _worldMovementKeys.Clear();
+        _jumpHeld = false;
         _viewModel?.ReleaseMovementHolds();
         _pageUpHeld = false;
         _pageDownHeld = false;
     }
 
+    private void OnCenterTabsSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab))
+        {
+            // Move focus out of the hidden Chat composer so WASD edits the avatar, not a
+            // transcript that is no longer visible.
+            WorldViewport.Focus();
+            return;
+        }
+
+        ReleaseWorldMovementKeys();
+    }
+
+    private void OnWorldViewportLostFocus(object? sender, RoutedEventArgs e)
+    {
+        ReleaseWorldMovementKeys();
+    }
+
+    private void ReleaseWorldMovementKeys()
+    {
+        var hadMovementKeys = _worldMovementKeys.Count > 0;
+        _worldMovementKeys.Clear();
+        _jumpHeld = false;
+        if (hadMovementKeys)
+        {
+            _viewModel?.ReleaseMovementHolds();
+        }
+    }
+
+    private static bool IsTextEntrySource(object? source)
+    {
+        return source is TextBox or SelectableTextBlock or ComboBox;
+    }
+
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key is not (Key.PageUp or Key.PageDown) || e.Source is TextBox or SelectableTextBlock or ComboBox)
+        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && IsTextEntrySource(e.Source) == false)
+        {
+            if (WorldKeyboardBindings.MovementForKey(e.Key) is { } controls)
+            {
+                // KeyDown repeats while a key is held; only the first event starts the hold.
+                if (_worldMovementKeys.Add(e.Key))
+                {
+                    _viewModel?.BeginMovementHold(controls);
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (WorldKeyboardBindings.IsJumpKey(e.Key))
+            {
+                if (_jumpHeld == false)
+                {
+                    _jumpHeld = true;
+                    if (_viewModel?.JumpCommand.CanExecute(null) == true)
+                    {
+                        _viewModel.JumpCommand.Execute(null);
+                    }
+                }
+
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.Key is not (Key.PageUp or Key.PageDown) || IsTextEntrySource(e.Source))
         {
             return;
         }
@@ -1008,6 +1079,26 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyUp(object? sender, KeyEventArgs e)
     {
+        if (WorldKeyboardBindings.MovementForKey(e.Key) is { } controls
+            && _worldMovementKeys.Remove(e.Key))
+        {
+            _viewModel?.EndMovementHold(controls);
+            e.Handled = true;
+            return;
+        }
+
+        if (WorldKeyboardBindings.IsJumpKey(e.Key))
+        {
+            var wasJumpHeld = _jumpHeld;
+            _jumpHeld = false;
+            if (wasJumpHeld)
+            {
+                e.Handled = true;
+            }
+
+            return;
+        }
+
         if (e.Key == Key.PageUp)
         {
             if (_pageUpHeld == true)

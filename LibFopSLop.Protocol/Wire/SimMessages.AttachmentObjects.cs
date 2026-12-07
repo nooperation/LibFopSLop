@@ -15,6 +15,13 @@ namespace LibFopSLop.Protocol.Wire
         public SimPrimitiveShape? Shape { get; init; }
         public bool ShapeIsPacked { get; init; }
         public ReadOnlyMemory<byte> TextureEntry { get; init; }
+
+        /// <summary>The 16-byte TextureAnim block from a full update; empty when absent or cleared.</summary>
+        public ReadOnlyMemory<byte> TextureAnimation { get; init; }
+
+        /// <summary>True for a full update, which replaces the animation; compressed/terse rows preserve it.</summary>
+        public bool HasTextureAnimation { get; init; }
+
         public string? MediaUrl { get; init; }
 
         /// <summary>True when the row carried MediaURL; a compressed update without the flag clears the URL.</summary>
@@ -148,6 +155,7 @@ namespace LibFopSLop.Protocol.Wire
                         out var ownerId,
                         out var sculpted,
                         out var textureEntry,
+                        out var textureAnimation,
                         out var mediaUrl,
                         out var particleSystem,
                         out var extraParams,
@@ -189,6 +197,8 @@ namespace LibFopSLop.Protocol.Wire
                     Pcode = pcode,
                     Shape = sculpted == true ? null : shape,
                     TextureEntry = textureEntry.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureEntry.ToArray(),
+                    TextureAnimation = textureAnimation.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureAnimation.ToArray(),
+                    HasTextureAnimation = true,
                     MediaUrl = mediaUrl,
                     HasMediaUrl = true,
                     Text = text,
@@ -633,17 +643,17 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
@@ -655,6 +665,7 @@ namespace LibFopSLop.Protocol.Wire
                 out ownerId,
                 out sculpted,
                 out textureEntry,
+                out _,
                 out mediaUrl,
                 out _,
                 out extraParams,
@@ -668,7 +679,7 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
-            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimParticleSystem? particleSystem,
+            out ReadOnlySpan<byte> textureEntry, out ReadOnlySpan<byte> textureAnimation, out string? mediaUrl, out SimParticleSystem? particleSystem,
             out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor,
             out ReadOnlySpan<byte> genericData, out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius)
         {
@@ -676,6 +687,7 @@ namespace LibFopSLop.Protocol.Wire
             ownerId = Guid.Empty;
             sculpted = false;
             textureEntry = default;
+            textureAnimation = default;
             mediaUrl = null;
             particleSystem = null;
             extraParams = new SimExtraParams();
@@ -687,7 +699,7 @@ namespace LibFopSLop.Protocol.Wire
             soundFlags = 0;
             soundRadius = 0;
             if (TryReadField(ref body, 31, 2, out var textureField) == false
-                || TryReadField(ref body, 0, 1, out _) == false
+                || TryReadField(ref body, 0, 1, out var textureAnimationField) == false
                 || TryReadField(ref body, 0, 2, out nameValues) == false
                 || TryReadField(ref body, 0, 2, out var dataField) == false
                 || TryReadField(ref body, 0, 1, out var textField) == false)
@@ -737,6 +749,7 @@ namespace LibFopSLop.Protocol.Wire
 
             genericData = dataField;
             textureEntry = textureField;
+            textureAnimation = textureAnimationField;
             mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             body = body[66..];
             return true;

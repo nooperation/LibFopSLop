@@ -28,6 +28,21 @@ namespace LibFopSLop.Avalonia.World
                 ReflectionProbe = new WorldReflectionProbeParameters(0.8f, 24, 1),
                 Light = new WorldLocalLight(new Vector3(1f, 0.6f, 0.2f) * 0.8f, 10, 0, 0.5f),
                 LightImage = new WorldLightImageParameters(s_particleTexture, new Vector3(MathF.PI / 2f, 0, 0.2f)),
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial
+                    {
+                        TextureId = s_pbrBaseTexture,
+                        TextureAnimation = new WorldTextureAnimation(
+                            WorldTextureAnimation.On | WorldTextureAnimation.Loop,
+                            Face: -1,
+                            SizeX: 4,
+                            SizeY: 4,
+                            Start: 0,
+                            Length: 0,
+                            Rate: 2),
+                    },
+                ],
             });
             scene.AddOrUpdate(new WorldSceneObject(
                 new Guid("22222222-2222-2222-2222-222222222222"),

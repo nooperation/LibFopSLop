@@ -441,7 +441,7 @@
             </Grid>
           </TabItem>
 
-          <TabItem Header="World" AutomationProperties.Name="3D world view">
+          <TabItem x:Name="WorldTab" Header="World" AutomationProperties.Name="3D world view">
             <Grid Background="#1F2933">
               <controls:WorldViewport x:Name="WorldViewport"
                                       Scene="{Binding RenderScene}"
@@ -449,8 +449,9 @@
                                       QualityLevel="{Binding WorldQualityLevel, Mode=TwoWay}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
-                                      ToolTip.Tip="Left-click a prim to select it. Right- or middle-drag to orbit; use the wheel to zoom."
-                                      AutomationProperties.Name="Current region 3D view" />
+                                      ToolTip.Tip="Left-click a prim to select it. WASD moves the avatar and E jumps. Right- or middle-drag to orbit; use the wheel to zoom."
+                                      AutomationProperties.Name="Current region 3D view"
+                                      AutomationProperties.HelpText="WASD moves the avatar and E jumps while this view is selected. Left-click selects a prim; right- or middle-drag orbits and the wheel zooms." />
               <Border IsVisible="{Binding HasInitializationError, ElementName=WorldViewport}"
                       Background="#E61F2933"
                       CornerRadius="8"

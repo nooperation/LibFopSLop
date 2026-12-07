@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using LibFopSLop.Protocol.Wire;
 
@@ -307,6 +308,9 @@ namespace LibFopSLop.Client
 
         /// <summary>The raw legacy texture-entry blob from the last update that carried one, decoded by SimTextureEntries.</summary>
         public byte[]? TextureEntry { get; init; }
+
+        /// <summary>The 16-byte TextureAnim block from the last full update, or null when the object animates none.</summary>
+        public byte[]? TextureAnimation { get; init; }
         public ObjectShapeParameters? Shape { get; init; }
         public SimExtraParams? ExtraParams { get; init; }
 
@@ -374,9 +378,51 @@ namespace LibFopSLop.Client
 
     public sealed record ObjectSurfaceUpdatedEvent(ObjectSurface Surface) : ClientEvent;
 
+    /// <summary>LLTextureAnim's 16-byte block: mode, face (-1 for all), tile size and timing.</summary>
+    public sealed record ObjectTextureAnimation(
+        byte Mode,
+        sbyte Face,
+        byte SizeX,
+        byte SizeY,
+        float Start,
+        float Length,
+        float Rate)
+    {
+        public const byte On = 0x01;
+        public const byte Loop = 0x02;
+        public const byte Reverse = 0x04;
+        public const byte PingPong = 0x08;
+        public const byte Smooth = 0x10;
+        public const byte Rotate = 0x20;
+        public const byte Scale = 0x40;
+
+        public bool AppliesTo(int face)
+        {
+            return Face < 0 || Face == face;
+        }
+    }
+
     public static class ObjectSurfaceCodec
     {
         public const int MaximumFaceCount = 45;
+
+        /// <summary>Decodes the viewer's 16-byte TextureAnim block (lltextureanim.cpp).</summary>
+        public static ObjectTextureAnimation? DecodeTextureAnimation(ReadOnlySpan<byte> data)
+        {
+            if (data.Length != 16)
+            {
+                return null;
+            }
+
+            return new ObjectTextureAnimation(
+                data[0],
+                unchecked((sbyte)data[1]),
+                data[2],
+                data[3],
+                BinaryPrimitives.ReadSingleLittleEndian(data[4..]),
+                BinaryPrimitives.ReadSingleLittleEndian(data[8..]),
+                BinaryPrimitives.ReadSingleLittleEndian(data[12..]));
+        }
 
         public static IReadOnlyList<ObjectSurfaceFace> DecodeTextureEntry(ReadOnlySpan<byte> textureEntry, int faceCount)
         {

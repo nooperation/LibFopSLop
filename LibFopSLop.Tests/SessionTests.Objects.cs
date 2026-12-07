@@ -808,6 +808,54 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task FullUpdateCarriesTextureAnimationAndCompressedUpdatesPreserveIt()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var animation = new byte[16];
+                animation[0] = 0x03; // ON | LOOP
+                animation[1] = 0xFF; // all faces
+                animation[2] = 4;
+                animation[3] = 4;
+                BinaryPrimitives.WriteSingleLittleEndian(animation.AsSpan(4), 0f);
+                BinaryPrimitives.WriteSingleLittleEndian(animation.AsSpan(8), 16f);
+                BinaryPrimitives.WriteSingleLittleEndian(animation.AsSpan(12), 2f);
+
+                grid.Simulator.Send(
+                    MessageId.ObjectUpdate,
+                    120,
+                    ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None, textureAnimation: animation));
+                var update = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+                Assert.Equal(animation, update.Object.TextureAnimation);
+
+                // Compressed updates carry no TextureAnim; they must retain the last full-update value.
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121, CompressedObject(60, 0, s_objectId, 0x20, x: 2f));
+                var compressed = await ExpectEventAsync<ObjectChangedEvent>(
+                    reader,
+                    item => item.Object.Id == s_objectId && item.Change == SceneChange.Updated);
+                Assert.Equal(animation, compressed.Object.TextureAnimation);
+
+                // A full update with an empty TextureAnim clears it.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None));
+                var cleared = await ExpectEventAsync<ObjectChangedEvent>(
+                    reader,
+                    item => item.Object.Id == s_objectId && item.Object.TextureAnimation is null);
+                Assert.Null(cleared.Object.TextureAnimation);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task CompressedNonPrimitivePcodesReachTheSceneTracker()
         {
             using var deadline = Watchdog();
@@ -972,7 +1020,7 @@ namespace LibFopSLop.Tests
             Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
             byte state = 0, string? nameValues = null, uint crc = 0, byte pcode = 9, byte[]? genericData = null,
             Guid? soundId = null, Guid? soundOwnerId = null, float soundGain = 0, byte soundFlags = 0, float soundRadius = 0,
-            byte[]? particleSystem = null)
+            byte[]? particleSystem = null, byte[]? textureAnimation = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -1023,7 +1071,9 @@ namespace LibFopSLop.Tests
             var faces = textureEntry ?? [];
             writer.Write(checked((ushort)faces.Length));
             writer.Write(faces);
-            writer.Write((byte)0); // TextureAnim
+            var animation = textureAnimation ?? [];
+            writer.Write(checked((byte)animation.Length)); // TextureAnim
+            writer.Write(animation);
             if (nameValues is null)
             {
                 writer.Write((ushort)0); // NameValue

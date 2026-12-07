@@ -14,6 +14,127 @@ namespace LibFopSLop.Avalonia.World
         public static WorldTextureTransform Identity { get; } = new(Vector2.One, Vector2.Zero, 0);
     }
 
+    /// <summary>
+    /// LLTextureAnim's 16-byte texture-animation block: a frame grid scrolled, scaled or rotated at a
+    /// fixed rate. The face is -1 when the animation covers every face of the prim.
+    /// </summary>
+    public sealed record WorldTextureAnimation(
+        byte Mode,
+        sbyte Face,
+        byte SizeX,
+        byte SizeY,
+        float Start,
+        float Length,
+        float Rate)
+    {
+        public const byte On = 0x01;
+        public const byte Loop = 0x02;
+        public const byte Reverse = 0x04;
+        public const byte PingPong = 0x08;
+        public const byte Smooth = 0x10;
+        public const byte Rotate = 0x20;
+        public const byte Scale = 0x40;
+
+        public bool AppliesTo(int face)
+        {
+            return Face < 0 || Face == face;
+        }
+
+        /// <summary>
+        /// Animates a legacy texture-entry transform in place: LLViewerTextureAnim::animateTextures
+        /// replaces translation+scale normally, or the scale or rotation channel in those modes.
+        /// </summary>
+        public WorldTextureTransform Animate(WorldTextureTransform transform, float time)
+        {
+            if ((Mode & On) == 0 || float.IsFinite(time) == false)
+            {
+                return transform;
+            }
+
+            var frame = ComputeFrame(time);
+            if ((Mode & Rotate) != 0)
+            {
+                return transform with { Rotation = frame };
+            }
+            if ((Mode & Scale) != 0)
+            {
+                return transform with { Scale = new Vector2(frame, frame) };
+            }
+
+            if (SizeX == 0 || SizeY == 0)
+            {
+                return new WorldTextureTransform(
+                    Vector2.One,
+                    new Vector2((-0.5f + 0.5f) + frame, 0),
+                    transform.Rotation);
+            }
+
+            var scale = new Vector2(1f / SizeX, 1f / SizeY);
+            var xFrame = frame % SizeX;
+            var yFrame = (int)(frame / SizeX);
+            return new WorldTextureTransform(
+                scale,
+                new Vector2(
+                    (-0.5f + 0.5f * scale.X) + xFrame * scale.X,
+                    (0.5f - 0.5f * scale.Y) - yFrame * scale.Y),
+                transform.Rotation);
+        }
+
+        /// <summary>The frame counter produced by LLViewerTextureAnim::animateTextures.</summary>
+        public float ComputeFrame(float time)
+        {
+            var frameCount = Length != 0 ? Length : MathF.Max(1, SizeX * SizeY);
+            var fullLength = frameCount;
+            if ((Mode & PingPong) != 0)
+            {
+                fullLength = (Mode & Smooth) != 0
+                    ? 2f * frameCount
+                    : (Mode & Loop) != 0
+                        ? MathF.Max(1, 2f * frameCount - 2f)
+                        : MathF.Max(1, 2f * frameCount - 1f);
+            }
+
+            var frame = time * Rate;
+            if ((Mode & Loop) != 0)
+            {
+                frame %= fullLength;
+                if (frame < 0)
+                {
+                    frame += fullLength;
+                }
+            }
+            else
+            {
+                frame = MathF.Min(fullLength - 1f, frame);
+            }
+
+            if ((Mode & Smooth) == 0)
+            {
+                frame = MathF.Floor(frame + 0.01f);
+                frame = MathF.Min(fullLength - 1f, frame);
+            }
+
+            if ((Mode & PingPong) != 0 && frame >= frameCount)
+            {
+                frame = (Mode & Smooth) != 0
+                    ? frameCount - (frame - frameCount)
+                    : (frameCount - 1.99f) - (frame - frameCount);
+            }
+
+            if ((Mode & Reverse) != 0)
+            {
+                frame = (Mode & Smooth) != 0
+                    ? frameCount - frame
+                    : (frameCount - 0.99f) - frame;
+            }
+
+            frame += Start;
+            return (Mode & Smooth) == 0
+                ? MathF.Round(frame, MidpointRounding.AwayFromZero)
+                : frame;
+        }
+    }
+
     public sealed record WorldSurfaceMaterial
     {
         public Guid TextureId { get; init; }
@@ -25,6 +146,15 @@ namespace LibFopSLop.Avalonia.World
         public Vector2 TextureOffset { get; init; }
 
         public float TextureRotation { get; init; }
+
+        /// <summary>
+        /// True for a legacy texture-entry transform, which the viewer pivots on the texture centre
+        /// and rotates clockwise. glTF texture transforms are origin-pivoted and counter-clockwise.
+        /// </summary>
+        public bool UsesCenteredTextureTransform { get; init; } = true;
+
+        /// <summary>The prim's TextureAnim block, applied only to legacy texture-entry transforms.</summary>
+        public WorldTextureAnimation? TextureAnimation { get; init; }
 
         public int TextureCoordinateSet { get; init; }
 
@@ -90,6 +220,59 @@ namespace LibFopSLop.Avalonia.World
         public bool UsesUnsupportedBumpPlaceholder => Bump != 0 && NormalTextureId == Guid.Empty;
 
         public bool UsesUnsupportedPbrEmissiveTexturePlaceholder => PbrEmissiveTextureId != Guid.Empty;
+
+        /// <summary>
+        /// Texture entry rotations travel as a signed 16-bit fraction of a full turn
+        /// (llprimitive.cpp packs mRotation / 2pi with TEXTURE_ROTATION_PACK_FACTOR 0x8000).
+        /// </summary>
+        public static float DecodeTextureEntryRotation(short packedRotation)
+        {
+            return packedRotation * MathF.Tau / 0x8000;
+        }
+
+        /// <summary>The texture transform in the shader's origin-pivoted, counter-clockwise form.</summary>
+        public WorldTextureTransform GetShaderTextureTransform()
+        {
+            return UsesCenteredTextureTransform
+                ? CenterLegacyTextureTransform(TextureScale, TextureOffset, TextureRotation)
+                : new WorldTextureTransform(TextureScale, TextureOffset, TextureRotation);
+        }
+
+        /// <summary>Like <see cref="GetShaderTextureTransform()"/> with the prim's texture animation applied.</summary>
+        public WorldTextureTransform GetShaderTextureTransform(float animationTime)
+        {
+            if (UsesCenteredTextureTransform == false || TextureAnimation is not { } animation)
+            {
+                return GetShaderTextureTransform();
+            }
+
+            var animated = animation.Animate(
+                new WorldTextureTransform(TextureScale, TextureOffset, TextureRotation),
+                animationTime);
+            return CenterLegacyTextureTransform(animated.Scale, animated.Offset, animated.Rotation);
+        }
+
+        /// <summary>
+        /// Converts LLTextureEntry's centred, clockwise transform into the shader's origin-pivoted
+        /// form: uv' = R(-rotation) * (uv * scale) + offset'.
+        /// </summary>
+        public static WorldTextureTransform CenterLegacyTextureTransform(
+            Vector2 scale,
+            Vector2 offset,
+            float rotation)
+        {
+            var shaderRotation = -rotation;
+            var cosine = MathF.Cos(shaderRotation);
+            var sine = MathF.Sin(shaderRotation);
+            var pivot = scale * 0.5f;
+            var rotatedPivot = new Vector2(
+                pivot.X * cosine - pivot.Y * sine,
+                pivot.X * sine + pivot.Y * cosine);
+            return new WorldTextureTransform(
+                scale,
+                offset + new Vector2(0.5f) - rotatedPivot,
+                shaderRotation);
+        }
     }
 
     /// <summary>A scripted local point light; the colour already includes the scripted intensity.</summary>

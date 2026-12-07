@@ -117,7 +117,9 @@ The main window puts the two things that matter most in the centre of the experi
 - Movement uses a D-pad: turn left and turn right sit above forward, with strafe left, backward, and
   strafe right below. Directional controls hold while the pointer or Space/Enter is held and send a
   stop on release; jump, fly, run, stand, sit, local teleport, region/SLURL teleport, home, teleport
-  offers and lures, and script teleport requests remain available.
+  offers and lures, and script teleport requests remain available. While the World tab is selected,
+  W/A/S/D hold forward/backward/strafe left/strafe right and E jumps; the viewport takes keyboard
+  focus when the tab opens, and text fields keep their normal typing behavior.
 - Landmark items open the world map at their stored position with a landmark marker, and the
   inventory context menu can teleport to them. A stale landmark whose region no longer exists
   reports a clear failure instead of silently doing nothing.
@@ -289,8 +291,14 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   invert/mirror handling and sculpt-derived mesh resolution, continuous path/profile texture
   coordinates, and smooth normals. Prim side faces use `LLVolumeFace::createSide`'s per-face
   shared normals (with the doubled quad-diagonal contribution and seam wrapping), flat profiles
-  keep one hard-edged face per profile side, material slots follow the viewer's face order, and
-  cap UVs come from the profile points with the bottom cap mirroring v. Sculpt normals average
+  keep one hard-edged face per profile side, material slots follow the viewer's face order, cap
+  UVs come from the profile points with the bottom cap mirroring v, and profile cuts take
+  s = 0/1 across the cut and the path's texture T as v. Texture-entry rotation uses the
+  viewer's 0x8000 full-turn packing, so authored rotations are not halved, and legacy texture
+  transforms scale/rotate about the texture centre in the viewer's clockwise direction while
+  glTF KHR transforms keep their origin pivot. Prim texture animations decode from the 16-byte
+  `TextureAnim` block and run the viewer's loop, reverse, ping-pong, smooth, rotate and scale
+  modes on the selected face each frame. Sculpt normals average
   sphere poles and wrap their sphere/torus/cylinder seams; degenerate cap and cut quads are
   skipped. Classic mesh assets are decoded from the compressed LLSD LOD blocks,
   including the deprecated binary header form, and the prim sculpt type's mirror/invert flag bits are

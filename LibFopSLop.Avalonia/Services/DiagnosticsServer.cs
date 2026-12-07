@@ -406,6 +406,18 @@ namespace LibFopSLop.Avalonia.Services
                                 worldObject.FaceMaterials[face].Color.Z,
                                 worldObject.FaceMaterials[face].Color.W,
                             },
+                            textureAnimation = worldObject.FaceMaterials[face].TextureAnimation is { } animation
+                                ? new
+                                {
+                                    animation.Mode,
+                                    animation.Face,
+                                    animation.SizeX,
+                                    animation.SizeY,
+                                    animation.Start,
+                                    animation.Length,
+                                    animation.Rate,
+                                }
+                                : null,
                         })
                         .Where(face => face.textureId != Guid.Empty || face.color[0] != 1f || face.color[1] != 1f || face.color[2] != 1f)
                         .ToArray(),

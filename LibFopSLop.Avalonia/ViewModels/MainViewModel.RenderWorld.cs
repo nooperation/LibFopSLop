@@ -1648,23 +1648,41 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            if (materialOverride is null)
+            if (materialOverride is not null)
             {
-                return materials;
-            }
-
-            var merged = materials.ToArray();
-            foreach (var faceOverride in materialOverride.Faces)
-            {
-                if (faceOverride.Face < 0 || faceOverride.Face >= merged.Length)
+                var merged = materials.ToArray();
+                foreach (var faceOverride in materialOverride.Faces)
                 {
-                    continue;
+                    if (faceOverride.Face < 0 || faceOverride.Face >= merged.Length)
+                    {
+                        continue;
+                    }
+
+                    merged[faceOverride.Face] = ApplyPbrOverride(merged[faceOverride.Face], faceOverride);
                 }
 
-                merged[faceOverride.Face] = ApplyPbrOverride(merged[faceOverride.Face], faceOverride);
+                materials = merged;
             }
 
-            return merged;
+            if (worldObject.TextureAnimation is { Length: 16 } animationBytes
+                && ObjectSurfaceCodec.DecodeTextureAnimation(animationBytes) is { } decodedAnimation)
+            {
+                var animation = new WorldTextureAnimation(
+                    decodedAnimation.Mode,
+                    decodedAnimation.Face,
+                    decodedAnimation.SizeX,
+                    decodedAnimation.SizeY,
+                    decodedAnimation.Start,
+                    decodedAnimation.Length,
+                    decodedAnimation.Rate);
+                materials = materials
+                    .Select((material, face) => animation.AppliesTo(face) && material.UsesCenteredTextureTransform
+                        ? material with { TextureAnimation = animation }
+                        : material)
+                    .ToArray();
+            }
+
+            return materials;
         }
 
         /// <summary>
@@ -1690,7 +1708,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Color = new Vector4(face.Red, face.Green, face.Blue, face.Alpha) / byte.MaxValue,
                 TextureScale = new Vector2(face.ScaleS, face.ScaleT),
                 TextureOffset = new Vector2(face.OffsetS, face.OffsetT) / short.MaxValue,
-                TextureRotation = face.Rotation * MathF.PI / short.MaxValue,
+                TextureRotation = WorldSurfaceMaterial.DecodeTextureEntryRotation(face.Rotation),
                 Fullbright = face.Fullbright,
                 Glow = face.Glow / (float)byte.MaxValue,
                 Shiny = face.Shiny,
@@ -1748,6 +1766,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 TextureScale = textureScale,
                 TextureOffset = textureOffset,
                 TextureRotation = (float)(baseTransform?.Rotation ?? material.TextureRotation),
+                // KHR_texture_transform pivots on the UV origin; legacy texture entries pivot on
+                // the texture centre and rotate the other way.
+                UsesCenteredTextureTransform = baseTransform is null && material.UsesCenteredTextureTransform,
                 Color = baseColor.Count >= 4
                     ? new Vector4((float)baseColor[0], (float)baseColor[1], (float)baseColor[2], (float)baseColor[3])
                     : material.Color,
