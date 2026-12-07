@@ -449,9 +449,9 @@
                                       QualityLevel="{Binding WorldQualityLevel, Mode=TwoWay}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
-                                      ToolTip.Tip="Left-click a prim to select it. WASD moves the avatar and E jumps. Right- or middle-drag to orbit; use the wheel to zoom."
+                                      ToolTip.Tip="Left-click a prim to select it. W/S moves, A/D turns, and E jumps. Right- or middle-drag to orbit; use the wheel to zoom."
                                       AutomationProperties.Name="Current region 3D view"
-                                      AutomationProperties.HelpText="WASD moves the avatar and E jumps while this view is selected. Left-click selects a prim; right- or middle-drag orbits and the wheel zooms." />
+                                      AutomationProperties.HelpText="W/S moves the avatar, A/D turns it, and E jumps while this view is selected. Left-click selects a prim; right- or middle-drag orbits and the wheel zooms." />
               <Border IsVisible="{Binding HasInitializationError, ElementName=WorldViewport}"
                       Background="#E61F2933"
                       CornerRadius="8"

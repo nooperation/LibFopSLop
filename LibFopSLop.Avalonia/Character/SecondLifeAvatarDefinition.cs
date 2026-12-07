@@ -614,7 +614,9 @@ namespace LibFopSLop.Avalonia.Character
         {
             if (string.IsNullOrWhiteSpace(value))
             {
-                return new Vector4(1, 1, 1, 1);
+                // No fixed_color attribute means the layer has no fixed colour; alpha-only layers
+                // must not fall back to an opaque white fill.
+                return Vector4.Zero;
             }
 
             var parts = value.Split(',', StringSplitOptions.TrimEntries);

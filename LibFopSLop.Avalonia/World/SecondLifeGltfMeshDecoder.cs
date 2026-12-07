@@ -270,6 +270,9 @@ namespace LibFopSLop.Avalonia.World
             {
                 TextureId = baseColorTexture,
                 Color = baseColor,
+                // glTF UVs have a top-left origin, matching the decoder's top-down rows.
+                FlipTextureV = false,
+                UsesCenteredTextureTransform = false,
                 TextureScale = baseColorTransform.Scale,
                 TextureOffset = baseColorTransform.Offset,
                 TextureRotation = baseColorTransform.Rotation,

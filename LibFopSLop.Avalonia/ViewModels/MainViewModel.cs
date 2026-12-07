@@ -115,10 +115,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             };
 
-            _worldCameraTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _worldCameraTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _worldCameraTimer.Tick += (_, _) => RefreshRenderCamera();
 
-            _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+            // Match the renderer's 30 FPS so the avatar pose and self position advance on the same
+            // cadence as the camera; 20 Hz sampling read as choppy during jumps and turns.
+            _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _avatarAnimationTimer.Tick += (_, _) => AdvanceAvatarAnimations();
 
             _radarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };

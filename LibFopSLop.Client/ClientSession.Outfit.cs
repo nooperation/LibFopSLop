@@ -70,6 +70,7 @@ namespace LibFopSLop.Client
             {
                 var outfit = await FetchCurrentOutfitAsync(context.Token).ConfigureAwait(false);
                 version = outfit.Folder.Version!.Value;
+                await WearCurrentOutfitAttachmentsAsync(outfit.Links, context.Token).ConfigureAwait(false);
                 var bake = await RequestOutfitBakeAsync(version.Value, context.Token).ConfigureAwait(false);
                 result = new OutfitInitializationEvent(bake.Stage, bake.Version, Message: bake.Error);
             }
@@ -80,6 +81,36 @@ namespace LibFopSLop.Client
             }
 
             _inbox.Writer.TryWrite(new OutfitBaked(context, result));
+        }
+
+        /// <summary>
+        /// The Current Outfit Folder records worn attachments as object links; the viewer rezzes each one with
+        /// RezMultipleAttachmentsFromInv during login/outfit load (llappearancemgr.cpp:1569-1578). Without this
+        /// pass, hair, flexi skirts, shoes and other attachment-only items never exist in the region.
+        /// </summary>
+        private async Task WearCurrentOutfitAttachmentsAsync(IReadOnlyList<InventoryLink> links, CancellationToken token)
+        {
+            foreach (var link in links)
+            {
+                if (link.IsFolderLink == true
+                    || link.Item is not { } item
+                    || item.AssetType != InventoryAis.Object
+                    || item.InventoryType != InventoryAis.Object)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    // The viewer passes a null attachment target; the simulator then reuses the object's
+                    // saved attachment point (llappearancemgr.cpp:1574-1577).
+                    await AttachInventoryObjectAsync(link.TargetId, 0, token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is GridException or ObjectException or InvalidOperationException)
+                {
+                    // One broken attachment must not stop the rest of the outfit or the bake.
+                }
+            }
         }
 
         private const int MaximumBakeRetries = 5;

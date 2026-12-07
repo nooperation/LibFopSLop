@@ -118,10 +118,11 @@ namespace LibFopSLop.Avalonia.Character
         public static SecondLifeSkeletonPose BuildPoseDefault(
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAnimationSample? animationSample,
-            IReadOnlyDictionary<int, float>? weightOverrides = null)
+            IReadOnlyDictionary<int, float>? weightOverrides = null,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
-            var weights = DecodeVisualParameterWeights(definition, visualParameters);
+            var weights = DecodeVisualParameterWeights(definition, visualParameters, baseWeightOverrides);
             var sex = ResolveSex(definition, weights);
             ApplyDrivers(definition, weights);
             ApplyWeightOverrides(definition, weights, weightOverrides);
@@ -129,11 +130,17 @@ namespace LibFopSLop.Avalonia.Character
             return definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample);
         }
 
-        /// <summary>Decodes one appearance packet to parameter weights after the avatar_lad driver pass.</summary>
-        public static Dictionary<int, float> DecodeDefaultWeights(ReadOnlySpan<byte> visualParameters)
+        /// <summary>
+        /// Decodes one appearance packet to parameter weights after the avatar_lad driver pass.
+        /// <paramref name="baseWeightOverrides"/> carries client-authoritative wearable parameters (LLWearable::writeToAvatar);
+        /// they replace the appearance bytes before the driver pass, so driven params see the worn values.
+        /// </summary>
+        public static Dictionary<int, float> DecodeDefaultWeights(
+            ReadOnlySpan<byte> visualParameters,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
-            var weights = DecodeVisualParameterWeights(definition, visualParameters);
+            var weights = DecodeVisualParameterWeights(definition, visualParameters, baseWeightOverrides);
             ApplyDrivers(definition, weights);
             return weights;
         }
@@ -148,19 +155,28 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeAvatarGeometryOptions? options = null,
             SecondLifeAnimation? animation = null,
             float animationTime = 0,
-            IReadOnlyDictionary<int, float>? weightOverrides = null)
+            IReadOnlyDictionary<int, float>? weightOverrides = null,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
-            return Build(s_defaultDefinition.Value, visualParameters, options, animation, animationTime, weightOverrides);
+            return Build(
+                s_defaultDefinition.Value,
+                visualParameters,
+                options,
+                animation,
+                animationTime,
+                weightOverrides,
+                baseWeightOverrides);
         }
 
         public static WorldAvatarGeometry BuildDefault(
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options,
             SecondLifeAnimationSample? animationSample,
-            IReadOnlyDictionary<int, float>? weightOverrides = null)
+            IReadOnlyDictionary<int, float>? weightOverrides = null,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
-            return BuildCore(definition, visualParameters, options, animationSample, weightOverrides);
+            return BuildCore(definition, visualParameters, options, animationSample, weightOverrides, baseWeightOverrides);
         }
 
         public static WorldAvatarGeometry Build(
@@ -169,7 +185,8 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeAvatarGeometryOptions? options = null,
             SecondLifeAnimation? animation = null,
             float animationTime = 0,
-            IReadOnlyDictionary<int, float>? weightOverrides = null)
+            IReadOnlyDictionary<int, float>? weightOverrides = null,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             return BuildCore(
@@ -177,7 +194,8 @@ namespace LibFopSLop.Avalonia.Character
                 visualParameters,
                 options,
                 animation?.Sample(definition.Skeleton, animationTime),
-                weightOverrides);
+                weightOverrides,
+                baseWeightOverrides);
         }
 
         private static WorldAvatarGeometry BuildCore(
@@ -185,12 +203,13 @@ namespace LibFopSLop.Avalonia.Character
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options,
             SecondLifeAnimationSample? animationSample,
-            IReadOnlyDictionary<int, float>? weightOverrides = null)
+            IReadOnlyDictionary<int, float>? weightOverrides = null,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             options ??= SecondLifeAvatarGeometryOptions.Default;
 
-            var weights = DecodeVisualParameterWeights(definition, visualParameters);
+            var weights = DecodeVisualParameterWeights(definition, visualParameters, baseWeightOverrides);
             var sex = ResolveSex(definition, weights);
             ApplyDrivers(definition, weights);
             ApplyWeightOverrides(definition, weights, weightOverrides);
@@ -254,7 +273,8 @@ namespace LibFopSLop.Avalonia.Character
 
         public static Dictionary<int, float> DecodeVisualParameterWeights(
             SecondLifeAvatarDefinition definition,
-            ReadOnlySpan<byte> visualParameters)
+            ReadOnlySpan<byte> visualParameters,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             var weights = new Dictionary<int, float>(definition.ParametersById.Count);
             foreach (var parameter in definition.ParametersById.Values)
@@ -264,19 +284,20 @@ namespace LibFopSLop.Avalonia.Character
 
             // The viewer ignores a VisualParam block with one or zero entries; it is the placeholder sent for a
             // missing shape rather than a real parameter list.
-            if (visualParameters.Length <= 1)
+            if (visualParameters.Length > 1)
             {
-                return weights;
+                var count = Math.Min(visualParameters.Length, definition.TransmittedParameters.Count);
+                for (var index = 0; index < count; index++)
+                {
+                    var parameter = definition.TransmittedParameters[index];
+                    var weight = SecondLifeAvatarDefinition.DecodeTransmittedWeight(parameter, visualParameters[index]);
+                    weights[parameter.Id] = Math.Clamp(weight, parameter.MinWeight, parameter.MaxWeight);
+                }
             }
 
-            var count = Math.Min(visualParameters.Length, definition.TransmittedParameters.Count);
-            for (var index = 0; index < count; index++)
-            {
-                var parameter = definition.TransmittedParameters[index];
-                var weight = SecondLifeAvatarDefinition.DecodeTransmittedWeight(parameter, visualParameters[index]);
-                weights[parameter.Id] = Math.Clamp(weight, parameter.MinWeight, parameter.MaxWeight);
-            }
-
+            // For the self avatar the worn wearables are authoritative: LLWearable::writeToAvatar copies each
+            // wearable's saved parameters onto the appearance, and drivers recalculate from those values.
+            ApplyWeightOverrides(definition, weights, baseWeightOverrides);
             return weights;
         }
 

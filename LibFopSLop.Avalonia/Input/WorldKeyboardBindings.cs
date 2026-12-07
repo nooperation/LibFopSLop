@@ -15,8 +15,8 @@ namespace LibFopSLop.Avalonia.Input
             {
                 Key.W => MovementControls.Forward,
                 Key.S => MovementControls.Backward,
-                Key.A => MovementControls.StrafeLeft,
-                Key.D => MovementControls.StrafeRight,
+                Key.A => MovementControls.TurnLeft,
+                Key.D => MovementControls.TurnRight,
                 _ => null,
             };
         }

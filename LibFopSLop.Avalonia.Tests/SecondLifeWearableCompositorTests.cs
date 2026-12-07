@@ -77,6 +77,56 @@ public sealed class SecondLifeWearableCompositorTests
     }
 
     [Fact]
+    public void AlphaOnlyLayerMultipliesCoverageInsteadOfPaintingWhite()
+    {
+        var definition = LoadDefinition(
+            """
+            <linden_avatar>
+              <layer_set body_region="skirt" width="4" height="4" clear_alpha="false">
+                <layer name="skirt_fabric" write_all_channels="true">
+                  <texture local_texture="skirt" />
+                </layer>
+                <layer name="skirt_fabric_alpha">
+                  <param id="858" name="Skirt Length" wearable="skirt" value_min="0" value_max="1" value_default="1">
+                    <param_alpha tga_file="skirt_length_alpha.tga" domain="0" multiply_blend="true" />
+                  </param>
+                </layer>
+              </layer_set>
+            </linden_avatar>
+            """);
+        var texture = new WorldTextureAsset(
+            Guid.NewGuid(),
+            2,
+            2,
+            [
+                255, 0, 0, 255, 255, 0, 0, 255,
+                255, 0, 0, 255, 255, 0, 0, 255,
+            ],
+            false);
+
+        var composed = Assert.Single(SecondLifeWearableCompositor.Compose(
+            definition,
+            [
+                new SecondLifeWearableInstance(
+                    SecondLifeWearable.SkirtType,
+                    new Dictionary<int, WorldTextureAsset> { [SecondLifeAvatarTextureIndices.Skirt] = texture },
+                    new Dictionary<int, float>()),
+            ],
+            new Dictionary<int, float>(),
+            SecondLifeVisualParamSex.Female,
+            maximumDimension: 4));
+
+        Assert.Equal("skirt", composed.BodyRegion);
+        for (var index = 0; index < composed.Rgba.Length; index += 4)
+        {
+            Assert.Equal(255, composed.Rgba[index]);
+            Assert.Equal(0, composed.Rgba[index + 1]);
+            Assert.Equal(0, composed.Rgba[index + 2]);
+            Assert.NotEqual(0, composed.Rgba[index + 3]);
+        }
+    }
+
+    [Fact]
     public void CompositorSkipsWearableLayerWhenNoTextureIsWorn()
     {
         var definition = LoadDefinition(

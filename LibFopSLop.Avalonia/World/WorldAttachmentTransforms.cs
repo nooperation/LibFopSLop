@@ -8,6 +8,11 @@ namespace LibFopSLop.Avalonia.World
     /// The viewer places the object at the joint, then applies the attachment point's built-in offset and
     /// finally the object's own local offset (SceneWindow's attachment path).
     /// </summary>
+    /// <remarks>
+    /// The result is a rigid transform: an object's scale is applied to its own geometry only. SL linksets
+    /// have no inherited scale, so a tiny root prim must not shrink the hair strands or skirt panels linked
+    /// below it. <see cref="WorldAvatarOverlayBuilder"/> multiplies each object's own scale back in.
+    /// </remarks>
     public static class WorldAttachmentTransforms
     {
         public static Matrix4x4 Compose(
@@ -20,8 +25,7 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(attachmentPoint);
             ArgumentNullException.ThrowIfNull(pose);
 
-            var local = Matrix4x4.CreateScale(attachment.Scale)
-                * Matrix4x4.CreateFromQuaternion(attachment.Rotation)
+            var local = Matrix4x4.CreateFromQuaternion(attachment.Rotation)
                 * Matrix4x4.CreateTranslation(attachment.Position);
             var point = SecondLifeSkeleton.CreateRotation(attachmentPoint.RotationDegrees)
                 * Matrix4x4.CreateTranslation(attachmentPoint.Position);
@@ -33,12 +37,14 @@ namespace LibFopSLop.Avalonia.World
             return local * point * bone * avatarTransform;
         }
 
-        /// <summary>Applies one child object's local transform below an already-resolved attachment transform.</summary>
+        /// <summary>
+        /// Applies one child object's rigid local transform below an already-resolved attachment
+        /// transform. The child's own scale is applied at render time, not inherited by its own children.
+        /// </summary>
         public static Matrix4x4 ComposeChild(WorldSceneObject child, Matrix4x4 parentTransform)
         {
             ArgumentNullException.ThrowIfNull(child);
-            return Matrix4x4.CreateScale(child.Scale)
-                * Matrix4x4.CreateFromQuaternion(child.Rotation)
+            return Matrix4x4.CreateFromQuaternion(child.Rotation)
                 * Matrix4x4.CreateTranslation(child.Position)
                 * parentTransform;
         }

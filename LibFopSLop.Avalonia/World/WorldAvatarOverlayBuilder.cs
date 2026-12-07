@@ -210,6 +210,11 @@ namespace LibFopSLop.Avalonia.World
                 skinPalette = palette;
                 transform = SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId);
             }
+            else
+            {
+                // Attachment transforms are rigid; SL does not inherit linkset root scale.
+                transform = Matrix4x4.CreateScale(worldObject.Scale) * transform;
+            }
 
             var worldPosition = Vector3.Transform(Vector3.Zero, transform);
             if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)

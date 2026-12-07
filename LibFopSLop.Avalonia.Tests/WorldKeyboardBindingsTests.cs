@@ -9,8 +9,8 @@ namespace LibFopSLop.Avalonia.Tests
         [Theory]
         [InlineData(Key.W, MovementControls.Forward)]
         [InlineData(Key.S, MovementControls.Backward)]
-        [InlineData(Key.A, MovementControls.StrafeLeft)]
-        [InlineData(Key.D, MovementControls.StrafeRight)]
+        [InlineData(Key.A, MovementControls.TurnLeft)]
+        [InlineData(Key.D, MovementControls.TurnRight)]
         public void WasdMapsToTheViewerMovementControls(Key key, MovementControls expected)
         {
             Assert.Equal(expected, WorldKeyboardBindings.MovementForKey(key));

@@ -118,8 +118,8 @@ The main window puts the two things that matter most in the centre of the experi
   strafe right below. Directional controls hold while the pointer or Space/Enter is held and send a
   stop on release; jump, fly, run, stand, sit, local teleport, region/SLURL teleport, home, teleport
   offers and lures, and script teleport requests remain available. While the World tab is selected,
-  W/A/S/D hold forward/backward/strafe left/strafe right and E jumps; the viewport takes keyboard
-  focus when the tab opens, and text fields keep their normal typing behavior.
+  W/S hold forward/backward, A/D turn left/right, and E jumps; the viewport takes keyboard focus
+  when the tab opens, and text fields keep their normal typing behavior.
 - Landmark items open the world map at their stored position with a landmark marker, and the
   inventory context menu can teleport to them. A stale landmark whose region no longer exists
   reports a clear failure instead of silently doing nothing.
@@ -304,7 +304,10 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   including the deprecated binary header form, and the prim sculpt type's mirror/invert flag bits are
   applied to positions, normals, and winding. Classic mesh LOD is selected from an estimated projected
   object size. Avatar geometry comes from the viewer's LGPL-licensed skeleton and body definitions; visual
-  parameters, driver curves, morph targets, and skeletal distortions are applied, head/upper/lower/eyes/
+  parameters decode in the viewer's wire order (ascending parameter id across the transmitted groups 0
+  and 3), and for the self avatar the parameters saved in the worn wearables override the appearance
+  message before the driver pass, matching `LLWearable::writeToAvatar`. Driver curves, morph targets, and
+  skeletal distortions are applied, head/upper/lower/eyes/
   hair/skirt faces use the appearance service's baked images when the region supplies them, and the
   stand animation plus simulator-signaled animations are sampled at 20 Hz, blended by joint weight
   and priority with the viewer's cubic ease-in/ease-out curves. Walk and run are
@@ -316,11 +319,16 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   512 pixels, and routes them to the self avatar's baked faces without touching peers. The viewer's
   `LLPhysicsMotion` spring/damper model runs for self and peer avatars at 20 Hz, driving parameters
   1200–1207 including the soft-skirt morph; the diagnostics `physicsTest` input can force maximum
-  effect for A/B captures. Worn attachments follow their viewer attachment-point joint and the
+  effect for A/B captures. The Current Outfit Folder's object links are worn as attachments during
+  outfit initialization with `RezMultipleAttachmentsFromInv`, as `LLAppearanceMgr` does, so
+  attachment-only items (hair, flexi skirts, shoes) exist in the region instead of only being
+  composited as wearables. Worn attachments follow their viewer attachment-point joint and the
   animated skeleton; the diagnostics `attachmentBones` input toggles that pose following for A/B
   captures. HUD attachment points fall back to the avatar root. Rigid child prims of a worn
   linkset follow the same composed transforms, and rigged children use the owning avatar's skin
-  palette; the static mesh skips the whole worn subtree. Bakes-on-Mesh `IMG_USE_BAKED_*`
+  palette; the static mesh skips the whole worn subtree. Linkset transforms are rigid: each prim
+  contributes its own scale and never inherits the root prim's scale, so a tiny hair anchor prim
+  cannot collapse the strands linked below it. Bakes-on-Mesh `IMG_USE_BAKED_*`
   sentinels resolve to the owning avatar's baked or client-composed face, matching
   `LLViewerObject::getBakedTextureForMagicId`, and the sentinel placeholders are never
   downloaded. Avatar overlay batches resolve loaded texture alpha, so masks present in the
@@ -360,8 +368,9 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   spot cones using their fov/focus/ambiance parameters and projector matrix. Box-shaped probes use
   oriented box volumes. PBR terrain material overrides are not rendered; neighbouring-region terrain
   uses the current region's legacy detail layers. Multiple simultaneous mirror probes, continuous
-  ribbon strips, full per-section flexible-prim physics, and complete transparency/material parity
-  remain unsupported. Click selection is available.
+  ribbon strips, complete transparency/material parity, and the viewer's per-section
+  `LLFlexibleObject` simulation remain unsupported; flexible prims use a bounded gravity/wind bend,
+  so a flexi skirt renders rigid instead of draping. Click selection is available.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed

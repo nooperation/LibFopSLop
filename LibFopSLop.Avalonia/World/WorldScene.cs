@@ -256,6 +256,31 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Moves a rendered avatar without advancing the object revision. The avatar overlay is rebuilt from
+        /// the latest object transform, so the local avatar track can keep the self model on the simulated
+        /// position without rebuilding the static region mesh.
+        /// </summary>
+        public void SetAvatarTransform(Guid avatarId, Vector3 position, Quaternion rotation)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(avatarId, out var current) == false
+                    || (current.Position == position && current.Rotation == rotation))
+                {
+                    return;
+                }
+
+                _objects[avatarId] = current with { Position = position, Rotation = rotation };
+                _avatarGeometryVersion++;
+            }
+        }
+
         public long AvatarGeometryVersion
         {
             get

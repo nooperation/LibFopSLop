@@ -95,10 +95,19 @@ namespace LibFopSLop.Avalonia.Character
             }
 
             var globalColors = ResolveGlobalColors(definition, weights, sex);
+            // Alpha-only layers (for example a skirt's length/slit masks) belong to a clothing
+            // wearable; their parameter IDs live on that wearable, not on the avatar appearance.
+            var allWearableWeights = MergeAllWearableWeights(weights, wearables);
             foreach (var layer in layerSet.Layers)
             {
                 if (layer.IsVisibilityMask == true || layer.IsBump == true)
                 {
+                    continue;
+                }
+
+                if (IsAlphaOnlyLayer(layer) == true)
+                {
+                    ApplyAlphaOnlyLayer(layer, allWearableWeights, sex, pixels, width, height);
                     continue;
                 }
 
@@ -236,6 +245,71 @@ namespace LibFopSLop.Avalonia.Character
             }
 
             return rgba;
+        }
+
+        /// <summary>
+        /// A layer with no texture, colour or static colour image only contributes an alpha mask.
+        /// Treating it as a colour layer painted white through the mask (a white skirt/undershirt).
+        /// </summary>
+        private static bool IsAlphaOnlyLayer(SecondLifeLayerDefinition layer)
+        {
+            if (layer.LocalTextureIndex >= 0)
+            {
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(layer.StaticImageFileName) == false && layer.StaticImageIsMask == false)
+            {
+                return false;
+            }
+
+            return layer.FixedColor.W <= 0.0001f
+                && string.IsNullOrEmpty(layer.GlobalColor)
+                && layer.ColorParams.Count == 0;
+        }
+
+        private static void ApplyAlphaOnlyLayer(
+            SecondLifeLayerDefinition layer,
+            IReadOnlyDictionary<int, float> weights,
+            SecondLifeVisualParamSex sex,
+            float[] pixels,
+            int width,
+            int height)
+        {
+            if (string.IsNullOrEmpty(layer.StaticImageFileName) == false
+                && TryLoadStaticImage(layer.StaticImageFileName, isMask: true) is { } staticMask)
+            {
+                MultiplyCompositeAlpha(pixels, width, height, texture: null, mask: staticMask);
+            }
+
+            if (BuildAlphaMask(layer, weights, sex, width, height) is { } alphaMask)
+            {
+                MultiplyCompositeAlpha(pixels, alphaMask);
+            }
+        }
+
+        private static IReadOnlyDictionary<int, float> MergeAllWearableWeights(
+            IReadOnlyDictionary<int, float> avatarWeights,
+            IReadOnlyList<SecondLifeWearableInstance> wearables)
+        {
+            var merged = new Dictionary<int, float>(avatarWeights);
+            foreach (var wearable in wearables)
+            {
+                foreach (var pair in wearable.Weights)
+                {
+                    merged[pair.Key] = pair.Value;
+                }
+            }
+
+            return merged;
+        }
+
+        private static void MultiplyCompositeAlpha(float[] pixels, float[] mask)
+        {
+            for (var index = 0; index < mask.Length; index++)
+            {
+                pixels[index * 4 + 3] *= mask[index];
+            }
         }
 
         private static void RenderColorLayer(

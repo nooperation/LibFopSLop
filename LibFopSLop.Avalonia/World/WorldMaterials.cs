@@ -153,6 +153,12 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public bool UsesCenteredTextureTransform { get; init; } = true;
 
+        /// <summary>
+        /// SL textures use OpenGL's bottom-left UV origin while decoded texture rows arrive top-down;
+        /// the shader flips V for them. glTF textures use a top-left origin and must not be flipped.
+        /// </summary>
+        public bool FlipTextureV { get; init; } = true;
+
         /// <summary>The prim's TextureAnim block, applied only to legacy texture-entry transforms.</summary>
         public WorldTextureAnimation? TextureAnimation { get; init; }
 

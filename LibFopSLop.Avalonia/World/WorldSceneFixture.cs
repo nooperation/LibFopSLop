@@ -158,6 +158,8 @@ namespace LibFopSLop.Avalonia.World
                         NormalScale = 1,
                         OcclusionStrength = 0.8f,
                         EmissiveColor = new Vector3(0.9f, 0.7f, 0.2f),
+                        FlipTextureV = false,
+                        UsesCenteredTextureTransform = false,
                     },
                 ],
             });

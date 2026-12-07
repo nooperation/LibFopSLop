@@ -7,6 +7,15 @@ using LibFopSLop.Protocol.Http;
 namespace LibFopSLop.Avalonia.Services
 {
     /// <summary>
+    /// One self-avatar composition: the client-composed body textures and the raw visual parameters of every
+    /// worn wearable. The appearance message is only the region's record of the outfit; for the self avatar the
+    /// worn wearables are authoritative (LLWearable::writeToAvatar).
+    /// </summary>
+    public sealed record SecondLifeSelfWearableComposition(
+        IReadOnlyList<SecondLifeComposedTexture> Textures,
+        IReadOnlyDictionary<int, float> Weights);
+
+    /// <summary>
     /// Builds the self avatar's body-region textures from the Current Outfit Folder instead of waiting for
     /// the appearance service bake. Peers keep using the server bake because their wearable assets are not
     /// transmitted to the client.
@@ -24,7 +33,7 @@ namespace LibFopSLop.Avalonia.Services
             _textures = textures;
         }
 
-        public async Task<IReadOnlyList<SecondLifeComposedTexture>?> ComposeAsync(
+        public async Task<SecondLifeSelfWearableComposition?> ComposeAsync(
             SecondLifeClient client,
             Guid avatarId,
             ReadOnlyMemory<byte> visualParameters,
@@ -44,6 +53,7 @@ namespace LibFopSLop.Avalonia.Services
                 var sex = SecondLifeAvatarGeometryBuilder.ResolveSex(definition, weights);
                 var outfit = await client.Appearance.FetchCurrentOutfitAsync(cancellationToken).ConfigureAwait(false);
                 var wearables = new List<SecondLifeWearableInstance>();
+                var wornWeights = new Dictionary<int, float>();
                 foreach (var link in outfit.Links)
                 {
                     if (link.IsFolderLink == true || link.Item is not { } item || item.AssetType is not (5 or 13))
@@ -81,20 +91,19 @@ namespace LibFopSLop.Avalonia.Services
                             }
 
                             cached = new CachedWearable(wearable, textures);
-                            if (textures.Count > 0)
+                            if (_wearables.Count >= MaximumWearableCacheEntries)
                             {
-                                if (_wearables.Count >= MaximumWearableCacheEntries)
-                                {
-                                    _wearables.Clear();
-                                }
-
-                                _wearables[link.TargetId] = cached;
+                                _wearables.Clear();
                             }
+
+                            _wearables[link.TargetId] = cached;
                         }
 
-                        if (cached.Textures.Count == 0)
+                        // Hair and skirt items can be worn without any renderable texture; their saved
+                        // parameters still shape the body through the avatar_lad morph targets.
+                        foreach (var pair in cached.Wearable.Parameters)
                         {
-                            continue;
+                            wornWeights[pair.Key] = pair.Value;
                         }
 
                         var wearableWeights = new Dictionary<int, float>(cached.Wearable.Parameters);
@@ -115,7 +124,9 @@ namespace LibFopSLop.Avalonia.Services
                     return null;
                 }
 
-                return SecondLifeWearableCompositor.Compose(definition, wearables, weights, sex);
+                return new SecondLifeSelfWearableComposition(
+                    SecondLifeWearableCompositor.Compose(definition, wearables, weights, sex),
+                    wornWeights);
             }
             catch (Exception exception) when (exception is GridException or InvalidDataException or IOException or InvalidOperationException)
             {

@@ -33,6 +33,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         };
         private readonly Dictionary<Guid, WorldAvatarProportions> _avatarAppearanceProportions = new();
         private readonly Dictionary<Guid, byte[]> _avatarAppearanceParameters = new();
+
+        /// <summary>
+        /// Self-avatar parameters from the locally worn items (LLWearable::writeToAvatar). The appearance
+        /// message is the region's record; the client's own wearables are authoritative for self.
+        /// </summary>
+        private readonly Dictionary<Guid, IReadOnlyDictionary<int, float>> _avatarWearableWeights = new();
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarAppearanceGeometry = new();
         private readonly Dictionary<Guid, SecondLifeAvatarGeometryOptions> _avatarAppearanceOptions = new();
         private readonly Dictionary<Guid, AvatarAnimationPlayback> _avatarAnimationPlaybacks = new();
@@ -64,6 +70,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private sealed record AvatarAnimationPlayback(
             IReadOnlyList<AvatarAnimationEntry> Animations);
+
+        public sealed record AvatarMorphParameterDiagnostic(
+            int Id,
+            string Name,
+            float Weight,
+            float Min,
+            float Max,
+            float Default,
+            float Effective);
         private static readonly (int Face, string Name)[] s_avatarBakedTextureNames =
         [
             (SecondLifeAvatarGeometryBuilder.HeadMaterialFace, "head"),
@@ -137,12 +152,35 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 RenderCamera.Update(location.Position, client.Avatar.Heading);
+                SyncSelfAvatarRenderTransform(client, location);
             }
             catch (InvalidOperationException)
             {
                 // Position events can race the session teardown/connect handshake; the camera timer
                 // retries as soon as the session is usable again.
             }
+        }
+
+        /// <summary>
+        /// Keeps the self avatar model on the same server-simulated transform the camera reads. The
+        /// avatar scene entity can arrive later than the position event, which made a jump move the
+        /// camera first and the body a moment afterwards.
+        /// </summary>
+        private void SyncSelfAvatarRenderTransform(SecondLifeClient client, AvatarLocation location)
+        {
+            if (_selfId == Guid.Empty)
+            {
+                return;
+            }
+
+            var heading = client.Avatar.Heading;
+            if (heading.LengthSquared() < 0.0001f)
+            {
+                return;
+            }
+
+            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
+            RenderScene.SetAvatarTransform(_selfId, location.Position, rotation);
         }
 
         private void UpsertRenderAvatar(SceneEntity entity, bool isSelf)
@@ -273,7 +311,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 || avatarId == _session.Client?.Avatar.Id;
             if (isSelf == true && parametersChanged == true && parameters.Length > 0)
             {
-                var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(parameters);
+                var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(
+                    parameters,
+                    GetAvatarWearableWeights(avatarId));
                 var definition = SecondLifeAvatarGeometryBuilder.Definition;
                 var settings = definition.ParametersById.Values
                     .Where(parameter => parameter.Name.Contains("_Physics_", StringComparison.Ordinal))
@@ -317,7 +357,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var options = CreateAvatarGeometryOptions(materials);
                 _avatarAppearanceOptions[avatarId] = options;
-                geometry = TryBuildAvatarGeometry(avatarId, parameters, options);
+                geometry = TryBuildAvatarGeometry(avatarId, parameters, options, GetAvatarWearableWeights(avatarId));
                 if (geometry is not null)
                 {
                     // An empty result is meaningful: every body face was alpha-masked or used a sentinel
@@ -381,10 +421,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             byte[] visualParameters,
             int version)
         {
-            IReadOnlyList<SecondLifeComposedTexture>? composed;
+            SecondLifeSelfWearableComposition? composition;
             try
             {
-                composed = await _selfWearables.ComposeAsync(
+                composition = await _selfWearables.ComposeAsync(
                     client,
                     avatarId,
                     visualParameters,
@@ -395,7 +435,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (composed is null || composed.Count == 0)
+            if (composition is null)
             {
                 return;
             }
@@ -409,9 +449,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                // The worn wearables are authoritative for the self avatar's parameters, just as
+                // LLWearable::writeToAvatar overwrites the appearance message values in the viewer.
+                _avatarWearableWeights[avatarId] = composition.Weights;
                 var overrides = new Dictionary<int, WorldSurfaceMaterial>();
                 var applied = new List<object>();
-                foreach (var region in composed)
+                foreach (var region in composition.Textures)
                 {
                     if (_selfCompositionTextureFaces.TryGetValue(region.BodyRegion, out var face) == false)
                     {
@@ -460,13 +503,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     });
                 }
 
-                if (overrides.Count == 0)
+                if (overrides.Count > 0)
                 {
-                    return;
+                    _avatarCompositionMaterials[avatarId] = overrides;
+                    RenderScene.ApplyFaceMaterialOverrides(avatarId, overrides);
                 }
 
-                _avatarCompositionMaterials[avatarId] = overrides;
-                RenderScene.ApplyFaceMaterialOverrides(avatarId, overrides);
                 var baked = _avatarAppearanceMaterials.TryGetValue(avatarId, out var cachedMaterials) == true
                     ? cachedMaterials
                     : Array.Empty<WorldSurfaceMaterial>();
@@ -477,7 +519,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var parameters = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == true
                     ? cachedParameters
                     : visualParameters;
-                var geometry = TryBuildAvatarGeometry(avatarId, parameters, options);
+                var geometry = TryBuildAvatarGeometry(
+                    avatarId,
+                    parameters,
+                    options,
+                    GetAvatarWearableWeights(avatarId));
                 if (geometry is not null)
                 {
                     _avatarAppearanceGeometry[avatarId] = geometry;
@@ -540,11 +586,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static WorldAvatarGeometry? TryBuildAvatarGeometry(
             Guid avatarId,
             ReadOnlySpan<byte> parameters,
-            SecondLifeAvatarGeometryOptions options)
+            SecondLifeAvatarGeometryOptions options,
+            IReadOnlyDictionary<int, float>? wearableWeights = null)
         {
             try
             {
-                var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(parameters, options);
+                var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(
+                    parameters,
+                    options,
+                    baseWeightOverrides: wearableWeights);
                 DiagnosticsHub.Record("avatar-geometry", "Built avatar body geometry.", new
                 {
                     avatarId,
@@ -818,6 +868,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation)
+            {
+                SyncSelfAvatarRenderTransform(selfClient, selfLocation);
+            }
+
             var scene = RenderScene.Capture();
             if (scene.Objects.Count == 0)
             {
@@ -883,10 +938,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     blended = SecondLifeAnimation.Blend(samples);
                 }
 
+                var wearableWeights = GetAvatarWearableWeights(avatar.Id);
                 SecondLifeSkeletonPose? pose = null;
                 try
                 {
-                    pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(parameters, blended);
+                    pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(
+                        parameters,
+                        blended,
+                        baseWeightOverrides: wearableWeights);
                     CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, attachmentTransforms);
                     CollectAttachmentSkinPalettes(scene, objectsByLocalId, avatar, pose, attachmentSkins);
                 }
@@ -911,7 +970,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     if (physics is not null)
                     {
-                        var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(parameters);
+                        var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(
+                            parameters,
+                            wearableWeights);
                         physicsChanged = physics.Update(
                             now / (double)Stopwatch.Frequency,
                             pose,
@@ -939,7 +1000,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         parameters,
                         options,
                         blended,
-                        physicsOverrides);
+                        physicsOverrides,
+                        wearableWeights);
                     if (geometry.VertexCount == 0)
                     {
                         continue;
@@ -992,6 +1054,54 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void SetPhysicsTestEnabled(bool enabled)
         {
             _physicsTestEnabled = enabled;
+        }
+
+        /// <summary>The hair mesh morph inputs for one avatar, for live diagnostics.</summary>
+        public IReadOnlyList<AvatarMorphParameterDiagnostic> GetAvatarHairMorphDiagnostics(Guid avatarId)
+        {
+            if (_avatarAppearanceParameters.TryGetValue(avatarId, out var visualParameters) == false)
+            {
+                return [];
+            }
+
+            var definition = SecondLifeAvatarGeometryBuilder.Definition;
+            var weights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(
+                visualParameters,
+                GetAvatarWearableWeights(avatarId));
+            var mesh = definition.GetBaseMesh("hairMesh");
+            if (mesh is null)
+            {
+                return [];
+            }
+
+            var sex = SecondLifeAvatarGeometryBuilder.ResolveSex(definition, weights);
+            var result = new List<AvatarMorphParameterDiagnostic>(mesh.MorphParameters.Count);
+            foreach (var morph in mesh.MorphParameters)
+            {
+                var parameter = definition.GetParameter(morph.Id);
+                weights.TryGetValue(morph.Id, out var weight);
+                result.Add(new AvatarMorphParameterDiagnostic(
+                    morph.Id,
+                    morph.Name,
+                    weight,
+                    parameter?.MinWeight ?? 0,
+                    parameter?.MaxWeight ?? 1,
+                    parameter?.DefaultWeight ?? 0,
+                    parameter is null ? 0 : parameter.EffectiveWeight(weight, sex)));
+            }
+
+            return result;
+        }
+
+        private IReadOnlyDictionary<int, float>? GetAvatarWearableWeights(Guid avatarId)
+        {
+            return _avatarWearableWeights.TryGetValue(avatarId, out var weights) ? weights : null;
+        }
+
+        /// <summary>The number of VisualParam rows last received for one avatar, for live diagnostics.</summary>
+        public int GetAvatarVisualParameterCount(Guid avatarId)
+        {
+            return _avatarAppearanceParameters.TryGetValue(avatarId, out var parameters) ? parameters.Length : 0;
         }
 
         /// <summary>Driven physics morph weights for one avatar, for live diagnostics.</summary>
@@ -1769,6 +1879,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // KHR_texture_transform pivots on the UV origin; legacy texture entries pivot on
                 // the texture centre and rotate the other way.
                 UsesCenteredTextureTransform = baseTransform is null && material.UsesCenteredTextureTransform,
+                // A glTF base texture uses the top-left UV origin; if the override keeps the legacy
+                // face texture, that texture still needs OpenGL's bottom-left flip.
+                FlipTextureV = textures.Count > 0 && textures[0] != Guid.Empty
+                    ? false
+                    : material.FlipTextureV,
                 Color = baseColor.Count >= 4
                     ? new Vector4((float)baseColor[0], (float)baseColor[1], (float)baseColor[2], (float)baseColor[3])
                     : material.Color,

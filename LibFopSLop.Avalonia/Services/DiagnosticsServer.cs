@@ -284,6 +284,9 @@ namespace LibFopSLop.Avalonia.Services
                     selfId = _viewModel.SelfId,
                     region = _viewModel.RegionName,
                     status = _viewModel.ConnectionStatus,
+                    attachments = _viewModel.Client?.Appearance.Self?.Attachments
+                        .Select(attachment => new { objectId = attachment.ObjectId, point = attachment.AttachmentPoint })
+                        .ToArray() ?? Array.Empty<object>(),
                 },
                 camera = new
                 {
@@ -373,8 +376,15 @@ namespace LibFopSLop.Avalonia.Services
                 .Take(64)
                 .ToArray();
             var nearbyObjects = scene.Objects
-                .Select(worldObject => new
+                .Select(worldObject =>
                 {
+                    // Attachment objects keep their pre-attach position; the posed transform is where they render.
+                    var displayPosition = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
+                        && Matrix4x4.Decompose(posedTransform, out _, out _, out var posedTranslation) == true
+                        ? posedTranslation
+                        : worldObject.Position;
+                    return new
+                    {
                     worldObject.Id,
                     worldObject.LocalId,
                     worldObject.ParentLocalId,
@@ -390,8 +400,9 @@ namespace LibFopSLop.Avalonia.Services
                     hasParticles = worldObject.Particles is not null,
                     hasLight = worldObject.Light is not null,
                     position = new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
+                    displayPosition = new[] { displayPosition.X, displayPosition.Y, displayPosition.Z },
                     scale = new[] { worldObject.Scale.X, worldObject.Scale.Y, worldObject.Scale.Z },
-                    distance = Vector3.Distance(worldObject.Position, camera),
+                    distance = Vector3.Distance(displayPosition, camera),
                     faceMaterials = Enumerable.Range(0, worldObject.FaceMaterials.Count)
                         .Select(face => new
                         {
@@ -421,6 +432,7 @@ namespace LibFopSLop.Avalonia.Services
                         })
                         .Where(face => face.textureId != Guid.Empty || face.color[0] != 1f || face.color[1] != 1f || face.color[2] != 1f)
                         .ToArray(),
+                    };
                 })
                 .OrderBy(worldObject => worldObject.distance)
                 .Take(48)
@@ -560,6 +572,7 @@ namespace LibFopSLop.Avalonia.Services
                 rotation = new[] { worldObject.Rotation.X, worldObject.Rotation.Y, worldObject.Rotation.Z, worldObject.Rotation.W },
                 scale = new[] { worldObject.Scale.X, worldObject.Scale.Y, worldObject.Scale.Z },
                 hasTrueGeometry = geometry is { VertexCount: > 0 },
+                visualParameterCount = _viewModel.GetAvatarVisualParameterCount(worldObject.Id),
                 vertexCount = geometry?.VertexCount ?? 0,
                 triangleCount = geometry?.TriangleCount ?? 0,
                 geometryHash = geometry is { VertexCount: > 0 } hashGeometry ? ComputeGeometryHash(hashGeometry) : 0,
@@ -608,6 +621,7 @@ namespace LibFopSLop.Avalonia.Services
                     .OrderBy(pair => pair.Key)
                     .Select(pair => new { id = pair.Key, weight = pair.Value })
                     .ToArray(),
+                hairMorphs = _viewModel.GetAvatarHairMorphDiagnostics(worldObject.Id),
             };
         }
 

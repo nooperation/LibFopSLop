@@ -204,6 +204,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _textureScaleLocation;
         private int _textureOffsetLocation;
         private int _textureRotationLocation;
+        private int _flipTextureVLocation;
         private int _textureCoordinateSetLocation;
         private int _normalTextureCoordinateSetLocation;
         private int _pbrTextureCoordinateSetLocation;
@@ -1106,6 +1107,7 @@ namespace LibFopSLop.Avalonia.Controls
             _textureScaleLocation = api.GetUniformLocation(_program, "uTextureScale");
             _textureOffsetLocation = api.GetUniformLocation(_program, "uTextureOffset");
             _textureRotationLocation = api.GetUniformLocation(_program, "uTextureRotation");
+            _flipTextureVLocation = api.GetUniformLocation(_program, "uFlipTextureV");
             _textureCoordinateSetLocation = api.GetUniformLocation(_program, "uTextureCoordinateSet");
             _normalTextureCoordinateSetLocation = api.GetUniformLocation(_program, "uNormalTextureCoordinateSet");
             _pbrTextureCoordinateSetLocation = api.GetUniformLocation(_program, "uPbrTextureCoordinateSet");
@@ -1263,6 +1265,7 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec2 uTextureScale;
                 uniform vec2 uTextureOffset;
                 uniform float uTextureRotation;
+                uniform float uFlipTextureV;
                 uniform int uTextureCoordinateSet;
                 uniform int uNormalTextureCoordinateSet;
                 uniform int uPbrTextureCoordinateSet;
@@ -1401,6 +1404,12 @@ namespace LibFopSLop.Avalonia.Controls
                     return vec2(
                         scaledUv.x * cosineRotation - scaledUv.y * sineRotation,
                         scaledUv.x * sineRotation + scaledUv.y * cosineRotation) + transformData.zw;
+                }
+                // Decoded texture rows are top-down. glTF UVs use a top-left origin, so they sample
+                // directly; OpenGL/SL UVs use a bottom-left origin and need V flipped here.
+                vec4 sampleMaterialTexture(sampler2D map, vec2 coordinates)
+                {
+                    return TEX(map, uFlipTextureV > 0.5 ? vec2(coordinates.x, 1.0 - coordinates.y) : coordinates);
                 }
                 #ifdef WORLD_HAS_DERIVATIVES
                 mat3 cotangentFrame(vec3 normal, vec3 position, vec2 coordinates)
@@ -1815,14 +1824,15 @@ namespace LibFopSLop.Avalonia.Controls
                             OUTPUT = vec4(band / 3.0, fract(band), 0.0, 1.0);
                             return;
                         }
-                        vec4 first = band < 1.0 ? TEX(uTerrain0, uv) : (band < 2.0 ? TEX(uTerrain1, uv) : TEX(uTerrain2, uv));
-                        vec4 second = band < 1.0 ? TEX(uTerrain1, uv) : (band < 2.0 ? TEX(uTerrain2, uv) : TEX(uTerrain3, uv));
+                        vec2 terrainUv = vec2(uv.x, 1.0 - uv.y);
+                        vec4 first = band < 1.0 ? TEX(uTerrain0, terrainUv) : (band < 2.0 ? TEX(uTerrain1, terrainUv) : TEX(uTerrain2, terrainUv));
+                        vec4 second = band < 1.0 ? TEX(uTerrain1, terrainUv) : (band < 2.0 ? TEX(uTerrain2, terrainUv) : TEX(uTerrain3, terrainUv));
                         vec4 terrainSample = mix(first, second, fract(band));
                         sampled = vec4(srgbToLinear(terrainSample.rgb), terrainSample.a);
                     }
                     else
                     {
-                        sampled = uMaterialFlags.x > 0.5 ? TEX(uBaseTexture, uv) : vec4(1.0);
+                        sampled = uMaterialFlags.x > 0.5 ? sampleMaterialTexture(uBaseTexture, uv) : vec4(1.0);
                         sampled = vec4(srgbToLinear(sampled.rgb), sampled.a);
                     }
                     vec4 baseColor = vec4(
@@ -1831,7 +1841,7 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 normal = normalize(vNormal);
                     if (uMaterialFlags.y > 0.5)
                     {
-                        vec3 tangentNormal = TEX(uNormalTexture, normalUv).xyz * 2.0 - 1.0;
+                        vec3 tangentNormal = sampleMaterialTexture(uNormalTexture, normalUv).xyz * 2.0 - 1.0;
                         tangentNormal.xy *= uNormalScale;
                         tangentNormal = normalize(tangentNormal);
                         #ifdef WORLD_HAS_DERIVATIVES
@@ -1860,7 +1870,7 @@ namespace LibFopSLop.Avalonia.Controls
                     float ambientOcclusion = 1.0;
                     if (uOcclusionTextureEnabled > 0.5)
                     {
-                        float sampledOcclusion = TEX(uOcclusionTexture, occlusionUv).r;
+                        float sampledOcclusion = sampleMaterialTexture(uOcclusionTexture, occlusionUv).r;
                         ambientOcclusion = mix(1.0, sampledOcclusion, clamp(uOcclusionStrength, 0.0, 1.0));
                     }
                     float metallic = clamp(uPbrFactors.x, 0.0, 1.0);
@@ -1868,13 +1878,13 @@ namespace LibFopSLop.Avalonia.Controls
                     float specularSample = 1.0;
                     if (uPbrFactors.z > 0.5 && uMaterialFlags.z > 0.5)
                     {
-                        vec4 metallicRoughness = TEX(uSpecularTexture, pbrUv);
+                        vec4 metallicRoughness = sampleMaterialTexture(uSpecularTexture, pbrUv);
                         metallic = clamp(metallic * metallicRoughness.b, 0.0, 1.0);
                         roughness = clamp(roughness * metallicRoughness.g, 0.045, 1.0);
                     }
                     else if (uMaterialFlags.z > 0.5)
                     {
-                        specularSample = TEX(uSpecularTexture, pbrUv).r;
+                        specularSample = sampleMaterialTexture(uSpecularTexture, pbrUv).r;
                     }
                     vec3 lightDirection = normalize(vec3(0.4, 0.8, 0.7));
                     vec3 viewDirection = normalize(uCameraPosition - vPosition);
@@ -2012,7 +2022,7 @@ namespace LibFopSLop.Avalonia.Controls
                         litColor = waterColor + vec3(1.0, 0.9, 0.7) * glint * 0.6;
                     }
                     vec3 emissiveTexture = uEmissiveTextureEnabled > 0.5
-                        ? srgbToLinear(TEX(uEmissiveTexture, emissiveUv).rgb)
+                        ? srgbToLinear(sampleMaterialTexture(uEmissiveTexture, emissiveUv).rgb)
                         : vec3(1.0);
                     vec3 rgb = litColor * (1.0 - mirrorWeight * 0.85)
                         + environmentSpecular * (1.0 - fullbright)
@@ -4075,6 +4085,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform2f(_textureScaleLocation, baseTransform.Scale.X, baseTransform.Scale.Y);
             api.Uniform2f(_textureOffsetLocation, baseTransform.Offset.X, baseTransform.Offset.Y);
             api.Uniform1f(_textureRotationLocation, baseTransform.Rotation);
+            api.Uniform1f(_flipTextureVLocation, material.FlipTextureV ? 1 : 0);
             api.Uniform1i(_textureCoordinateSetLocation, material.TextureCoordinateSet);
             api.Uniform1i(_normalTextureCoordinateSetLocation, material.NormalTextureCoordinateSet);
             api.Uniform1i(_pbrTextureCoordinateSetLocation, material.PbrMetallicRoughnessTextureCoordinateSet);
