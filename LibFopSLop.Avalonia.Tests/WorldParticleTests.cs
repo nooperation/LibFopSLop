@@ -1,0 +1,257 @@
+using System.Numerics;
+using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.World;
+
+namespace LibFopSLop.Avalonia.Tests;
+
+public sealed class WorldParticleTests
+{
+    [Fact]
+    public void EmitterBurstsGenerateCameraFacingBillboardsAndExpire()
+    {
+        var system = CreateSystem() with { MaxAge = 0.5f };
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+
+        simulator.Update(0.01f, Vector3.Zero);
+        var batches = simulator.CaptureBatches(new Vector3(0, 0, 10), 64);
+
+        Assert.Equal(5, simulator.ParticleCount);
+        var batch = Assert.Single(batches);
+        Assert.Equal(system.TextureId, batch.TextureId);
+        Assert.Equal(7, batch.BlendSource);
+        Assert.Equal(9, batch.BlendDest);
+        Assert.Equal(30, batch.Vertices.Length);
+        Assert.Contains(batch.Vertices, vertex => vertex.TextureCoordinate == Vector2.Zero);
+        Assert.Contains(batch.Vertices, vertex => vertex.TextureCoordinate == Vector2.One);
+        Assert.All(batch.Vertices, vertex => Assert.True(float.IsFinite(vertex.Position.X)));
+
+        for (var update = 0; update < 8; update++)
+        {
+            simulator.Update(0.25f, Vector3.Zero);
+        }
+
+        Assert.Equal(0, simulator.ParticleCount);
+    }
+
+    [Fact]
+    public void EmitterStateSurvivesSceneSyncButResetsAcrossGenerations()
+    {
+        var system = CreateSystem();
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+
+        simulator.SyncEmitters([emitter with { Position = new Vector3(4, 0, 0) }], generation: 1);
+        Assert.Equal(1, simulator.EmitterCount);
+        Assert.Equal(5, simulator.ParticleCount);
+
+        simulator.SyncEmitters([emitter], generation: 2);
+        Assert.Equal(1, simulator.EmitterCount);
+        Assert.Equal(0, simulator.ParticleCount);
+    }
+
+    [Fact]
+    public void ParticleSimulationIsDeterministicForTheSameEmitterAndStepSequence()
+    {
+        var first = SimulateExplosion();
+        var second = SimulateExplosion();
+
+        Assert.Equal(first.Count, second.Count);
+        for (var index = 0; index < first.Count; index++)
+        {
+            Assert.Equal(first[index], second[index]);
+        }
+    }
+
+    [Fact]
+    public void MeshBuilderCollectsParticleEmittersAndResolvesTargets()
+    {
+        var emitterId = Guid.NewGuid();
+        var targetId = Guid.NewGuid();
+        var textureId = Guid.NewGuid();
+        var particles = CreateSystem() with { TextureId = textureId, TargetId = targetId };
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(emitterId, new Vector3(10, 10, 20)) with
+        {
+            LocalId = 1,
+            Particles = particles,
+        });
+        scene.AddOrUpdate(CreateObject(targetId, new Vector3(14, 10, 22)) with
+        {
+            LocalId = 2,
+        });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), new Vector3(10, 10, 22), 64);
+
+        var emitter = Assert.Single(mesh.ParticleEmitters);
+        Assert.Equal(new Vector3(10, 10, 20), emitter.Position);
+        Assert.Equal(new Vector3(14, 10, 22), emitter.TargetPosition);
+        Assert.Equal(textureId, emitter.System.TextureId);
+    }
+
+    [Fact]
+    public void MeshBuilderKeepsTheEightNearestLocalLights()
+    {
+        var scene = new WorldScene();
+        for (var index = 0; index < 12; index++)
+        {
+            scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(index * 2, 0, 0)) with
+            {
+                LocalId = (uint)(index + 1),
+                Light = new WorldLocalLight(new Vector3(1, 0.5f, 0.25f), 10, 0, 0.5f),
+            });
+        }
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 64);
+
+        Assert.Equal(8, mesh.Lights.Count);
+        Assert.Equal(SecondLifeCoordinates.ToRenderPosition(Vector3.Zero), mesh.Lights[0].Position);
+        Assert.Equal(SecondLifeCoordinates.ToRenderPosition(new Vector3(14, 0, 0)), mesh.Lights[^1].Position);
+    }
+
+    [Fact]
+    public void VelocityOrientedParticlesStretchAlongTheirMotion()
+    {
+        var system = CreateSystem() with
+        {
+            Pattern = 0x04,
+            BurstPartCount = 1,
+            BurstSpeedMinimum = 1,
+            BurstSpeedMaximum = 1,
+            Particle = CreateSystem().Particle with
+            {
+                Flags = 0x20,
+                StartScale = new Vector2(1, 4),
+                EndScale = new Vector2(1, 4),
+            },
+        };
+        var emitter = new WorldParticleEmitter(
+            Guid.NewGuid(),
+            Vector3.Zero,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2),
+            system,
+            Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+
+        var vertices = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64)).Vertices;
+
+        var xExtent = vertices.Max(vertex => vertex.Position.X) - vertices.Min(vertex => vertex.Position.X);
+        var yExtent = vertices.Max(vertex => vertex.Position.Y) - vertices.Min(vertex => vertex.Position.Y);
+        Assert.InRange(xExtent, 3.9f, 4.1f);
+        Assert.InRange(yExtent, 0.9f, 1.1f);
+    }
+
+    [Fact]
+    public void BeamParticlesSpanFromSourceToTarget()
+    {
+        var system = CreateSystem() with
+        {
+            Particle = CreateSystem().Particle with
+            {
+                Flags = 0x200,
+                StartScale = new Vector2(1, 1),
+                EndScale = new Vector2(1, 1),
+            },
+        };
+        var emitter = new WorldParticleEmitter(
+            Guid.NewGuid(),
+            Vector3.Zero,
+            Quaternion.Identity,
+            system,
+            new Vector3(0, 0, 5));
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+
+        var vertices = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64)).Vertices;
+
+        var xExtent = vertices.Max(vertex => vertex.Position.X) - vertices.Min(vertex => vertex.Position.X);
+        var yExtent = vertices.Max(vertex => vertex.Position.Y) - vertices.Min(vertex => vertex.Position.Y);
+        Assert.InRange(xExtent, 0.9f, 1.1f);
+        Assert.InRange(yExtent, 4.8f, 5.1f);
+    }
+
+    [Fact]
+    public void ParticleBlendFunctionsMapToOpenGlEnums()
+    {
+        Assert.Equal(0x0001u, MapBlend(0));
+        Assert.Equal(0x0000u, MapBlend(1));
+        Assert.Equal(0x0306u, MapBlend(2));
+        Assert.Equal(0x0300u, MapBlend(3));
+        Assert.Equal(0x0307u, MapBlend(4));
+        Assert.Equal(0x0301u, MapBlend(5));
+        Assert.Equal(0x0302u, MapBlend(7));
+        Assert.Equal(0x0303u, MapBlend(9));
+        Assert.Equal(0x0302u, MapBlend(6));
+    }
+
+    private static WorldParticleSystem CreateSystem()
+    {
+        return new WorldParticleSystem
+        {
+            Crc = 1234,
+            Pattern = 0x01,
+            BurstRate = 0.1f,
+            BurstPartCount = 5,
+            Particle = new WorldParticleData
+            {
+                MaxAge = 1,
+                StartColor = Vector4.One,
+                EndColor = Vector4.One,
+                StartScale = new Vector2(0.5f, 0.5f),
+                EndScale = new Vector2(0.5f, 0.5f),
+            },
+            TextureId = Guid.NewGuid(),
+        };
+    }
+
+    private static List<Vector3> SimulateExplosion()
+    {
+        var system = CreateSystem() with
+        {
+            Pattern = 0x02,
+            BurstSpeedMinimum = 1,
+            BurstSpeedMaximum = 3,
+            BurstRadius = 1,
+        };
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), new Vector3(1, 2, 3), Quaternion.Identity, system, Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        var positions = new List<Vector3>();
+        for (var step = 0; step < 10; step++)
+        {
+            simulator.Update(0.05f, Vector3.Zero);
+            var batches = simulator.CaptureBatches(Vector3.Zero, 1000);
+            positions.AddRange(batches.SelectMany(batch => batch.Vertices).Select(vertex => vertex.Position));
+        }
+
+        return positions;
+    }
+
+    private static uint MapBlend(byte blend)
+    {
+        var method = typeof(WorldViewport).GetMethod(
+            "ToOpenGlBlend",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsType<uint>(method.Invoke(null, [blend, false]));
+    }
+
+    private static WorldSceneObject CreateObject(Guid id, Vector3 position)
+    {
+        return new WorldSceneObject(
+            id,
+            1,
+            0,
+            position,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One);
+    }
+}

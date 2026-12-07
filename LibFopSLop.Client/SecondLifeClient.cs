@@ -49,6 +49,22 @@ namespace LibFopSLop.Client
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
+        /// <summary>True when the login response advertised the server-baked avatar texture service.</summary>
+        public bool HasAppearanceService => GetConnectedSession().CurrentLogin?.AppearanceService is not null;
+
+        /// <summary>The top-level login response field names; useful for diagnosing missing grid features.</summary>
+        public IReadOnlyList<string> LoginResponseFields => GetConnectedSession().CurrentLogin?.ResponseFields ?? Array.Empty<string>();
+
+        public string GetAppearanceServiceStatus()
+        {
+            return GetConnectedSession().CurrentLogin?.AppearanceServiceStatus ?? "absent";
+        }
+
+        public string? GetAppearanceServiceHost()
+        {
+            return GetConnectedSession().CurrentLogin?.AppearanceServiceHost;
+        }
+
         private int _maximumNeighborRegions = 8;
 
         /// <summary>

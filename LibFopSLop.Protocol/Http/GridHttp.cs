@@ -162,6 +162,15 @@ namespace LibFopSLop.Protocol.Http
             return IsCapabilityUri(uri) && uri.Scheme == Uri.UriSchemeHttps;
         }
 
+        /// <summary>
+        /// Well-formed absolute asset URL. Agent appearance services are advertised over HTTP by the
+        /// production login service, so asset downloads accept both schemes; login and capabilities stay HTTPS-only.
+        /// </summary>
+        internal static bool IsAssetUri(Uri uri)
+        {
+            return IsCapabilityUri(uri);
+        }
+
         private static bool IsCapabilityUri(Uri uri)
         {
             return uri.IsAbsoluteUri

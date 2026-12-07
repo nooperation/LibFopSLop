@@ -49,8 +49,18 @@ namespace LibFopSLop.Avalonia.World
 
         public static bool TryPick(WorldMesh mesh, WorldRay ray, out Guid objectId)
         {
+            return TryPick(mesh, ray, out objectId, out _);
+        }
+
+        /// <summary>
+        /// Picks the nearest object and reports the ray distance so callers can compare hits from separate
+        /// meshes, such as the static scene and the animated avatar overlay.
+        /// </summary>
+        public static bool TryPick(WorldMesh mesh, WorldRay ray, out Guid objectId, out float distance)
+        {
             ArgumentNullException.ThrowIfNull(mesh);
             objectId = Guid.Empty;
+            distance = float.PositiveInfinity;
             if (IsFinite(ray.Origin) == false
                 || IsFinite(ray.Direction) == false
                 || ray.Direction.LengthSquared() < 0.000001f)
@@ -79,17 +89,23 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (TryIntersectTriangle(ray, first.Position, mesh.Vertices[secondIndex].Position, mesh.Vertices[thirdIndex].Position, out var distance) == false
-                    || distance >= nearestDistance)
+                if (TryIntersectTriangle(ray, first.Position, mesh.Vertices[secondIndex].Position, mesh.Vertices[thirdIndex].Position, out var hitDistance) == false
+                    || hitDistance >= nearestDistance)
                 {
                     continue;
                 }
 
-                nearestDistance = distance;
+                nearestDistance = hitDistance;
                 objectId = first.ObjectId;
             }
 
-            return objectId != Guid.Empty;
+            if (objectId == Guid.Empty)
+            {
+                return false;
+            }
+
+            distance = nearestDistance;
+            return true;
         }
 
         private static bool TryIntersectTriangle(WorldRay ray, Vector3 first, Vector3 second, Vector3 third, out float distance)

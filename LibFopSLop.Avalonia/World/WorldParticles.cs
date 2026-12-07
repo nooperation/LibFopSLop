@@ -1,0 +1,709 @@
+using System.Numerics;
+
+namespace LibFopSLop.Avalonia.World
+{
+    /// <summary>The renderer-owned copy of one object's signed particle source parameters.</summary>
+    public sealed record WorldParticleSystem
+    {
+        public uint Crc { get; init; }
+
+        public uint SourceFlags { get; init; }
+
+        public byte Pattern { get; init; }
+
+        public float MaxAge { get; init; }
+
+        public float StartAge { get; init; }
+
+        public float InnerAngle { get; init; }
+
+        public float OuterAngle { get; init; }
+
+        public float BurstRate { get; init; } = 0.1f;
+
+        public float BurstRadius { get; init; }
+
+        public float BurstSpeedMinimum { get; init; }
+
+        public float BurstSpeedMaximum { get; init; }
+
+        public byte BurstPartCount { get; init; } = 1;
+
+        public Vector3 AngularVelocity { get; init; }
+
+        public Vector3 Acceleration { get; init; }
+
+        public Guid TextureId { get; init; }
+
+        public Guid TargetId { get; init; }
+
+        public WorldParticleData Particle { get; init; } = new();
+
+        public bool IsObjectRelative => (SourceFlags & 0x01) != 0;
+
+        public bool UsesNewAngle => (SourceFlags & 0x02) != 0;
+
+        public bool EmitsDrop => (Pattern & 0x01) != 0;
+
+        public bool EmitsExplosion => (Pattern & 0x02) != 0;
+
+        public bool EmitsAngle => (Pattern & 0x04) != 0;
+
+        public bool EmitsCone => (Pattern & 0x18) != 0;
+    }
+
+    /// <summary>The immutable per-particle template from LLPartData.</summary>
+    public sealed record WorldParticleData
+    {
+        public uint Flags { get; init; }
+
+        public float MaxAge { get; init; }
+
+        public Vector4 StartColor { get; init; } = Vector4.One;
+
+        public Vector4 EndColor { get; init; } = Vector4.One;
+
+        public Vector2 StartScale { get; init; } = Vector2.One;
+
+        public Vector2 EndScale { get; init; } = Vector2.One;
+
+        public float StartGlow { get; init; }
+
+        public float EndGlow { get; init; }
+
+        public byte BlendSource { get; init; } = 7;
+
+        public byte BlendDest { get; init; } = 9;
+
+        public bool InterpolatesColor => (Flags & 0x01) != 0;
+
+        public bool InterpolatesScale => (Flags & 0x02) != 0;
+
+        public bool Bounces => (Flags & 0x04) != 0;
+
+        public bool UsesWind => (Flags & 0x08) != 0;
+
+        public bool FollowsSource => (Flags & 0x10) != 0;
+
+        public bool FollowsVelocity => (Flags & 0x20) != 0;
+
+        public bool TargetsPosition => (Flags & 0x40) != 0;
+
+        public bool TargetsLinear => (Flags & 0x80) != 0;
+
+        public bool IsEmissive => (Flags & 0x100) != 0;
+
+        public bool IsBeam => (Flags & 0x200) != 0;
+
+        public bool IsRibbon => (Flags & 0x400) != 0;
+    }
+
+    /// <summary>One object's live emitter in region coordinates.</summary>
+    public sealed record WorldParticleEmitter(
+        Guid ObjectId,
+        Vector3 Position,
+        Quaternion Rotation,
+        WorldParticleSystem System,
+        Vector3 TargetPosition);
+
+    /// <summary>A scripted local point light in render coordinates with intensity folded into the colour.</summary>
+    public readonly record struct WorldPointLight(Vector3 Position, Vector3 Color, float Radius, float Cutoff, float Falloff);
+
+    /// <summary>One billboard vertex in render coordinates.</summary>
+    public readonly record struct WorldParticleVertex(Vector3 Position, Vector2 TextureCoordinate, Vector4 Color);
+
+    /// <summary>Particles sharing a texture and blend function, ordered back to front.</summary>
+    public sealed record WorldParticleBatch(
+        Guid TextureId,
+        byte BlendSource,
+        byte BlendDest,
+        WorldParticleVertex[] Vertices);
+
+    /// <summary>
+    /// A bounded CPU simulation of LLViewerPartSourceScript and LLViewerPartSim. Positions are kept in region
+    /// coordinates (Z up); CaptureBatches converts them to the renderer's Y-up frame at billboard time.
+    /// </summary>
+    public sealed class WorldParticleSimulator
+    {
+        private const int MaximumParticles = 4096;
+        private const int MaximumBurstsPerUpdate = 8;
+        private const uint FollowVelocityFlag = 0x20;
+        private const uint BeamFlag = 0x200;
+        private const uint RibbonFlag = 0x400;
+        private static readonly Vector3 s_renderUp = Vector3.UnitY;
+
+        private readonly Dictionary<Guid, EmitterState> _emitters = [];
+        private readonly List<Particle> _particles = [];
+        private long _generation = -1;
+        private long _sequence;
+
+        public int ParticleCount => _particles.Count;
+
+        public int EmitterCount => _emitters.Count;
+
+        public void Clear()
+        {
+            _emitters.Clear();
+            _particles.Clear();
+            _generation = -1;
+        }
+
+        /// <summary>Replaces the emitter set, preserving live state for unchanged sources and dropping removed ones.</summary>
+        public void SyncEmitters(IReadOnlyList<WorldParticleEmitter> emitters, long generation)
+        {
+            ArgumentNullException.ThrowIfNull(emitters);
+            if (_generation != generation)
+            {
+                _emitters.Clear();
+                _particles.Clear();
+                _generation = generation;
+            }
+
+            var seen = new HashSet<Guid>(emitters.Count);
+            foreach (var emitter in emitters)
+            {
+                if (seen.Add(emitter.ObjectId) == false)
+                {
+                    continue;
+                }
+
+                if (_emitters.TryGetValue(emitter.ObjectId, out var state) == true && state.System == emitter.System)
+                {
+                    state.Position = emitter.Position;
+                    state.ObjectRotation = emitter.Rotation;
+                    state.TargetPosition = emitter.TargetPosition;
+                    continue;
+                }
+
+                _emitters[emitter.ObjectId] = new EmitterState(emitter, ++_sequence);
+            }
+
+            foreach (var objectId in _emitters.Keys.Where(id => seen.Contains(id) == false).ToArray())
+            {
+                _emitters.Remove(objectId);
+            }
+        }
+
+        /// <summary>Advances one render frame. Wind is in region coordinates.</summary>
+        public void Update(float deltaSeconds, Vector3 wind)
+        {
+            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0)
+            {
+                return;
+            }
+
+            var delta = MathF.Min(deltaSeconds, 0.25f);
+            foreach (var state in _emitters.Values)
+            {
+                state.Elapsed += delta;
+            }
+
+            foreach (var state in _emitters.Values.ToArray())
+            {
+                if (state.System.MaxAge > 0 && state.System.StartAge + state.Elapsed > state.System.MaxAge)
+                {
+                    _emitters.Remove(state.ObjectId);
+                    continue;
+                }
+
+                EmitParticles(state, delta);
+            }
+
+            for (var index = _particles.Count - 1; index >= 0; index--)
+            {
+                var particle = _particles[index];
+                if (AdvanceParticle(particle, delta, wind) == false)
+                {
+                    _particles[index] = _particles[^1];
+                    _particles.RemoveAt(_particles.Count - 1);
+                }
+            }
+        }
+
+        /// <summary>Builds camera-facing billboards grouped by texture and blend function, farthest first.</summary>
+        public IReadOnlyList<WorldParticleBatch> CaptureBatches(Vector3 cameraPositionRender, float maximumDistance)
+        {
+            if (_particles.Count == 0)
+            {
+                return Array.Empty<WorldParticleBatch>();
+            }
+
+            var maximumDistanceSquared = maximumDistance * maximumDistance;
+            var groups = new Dictionary<ParticleBatchKey, List<ParticleDraw>>();
+            foreach (var particle in _particles)
+            {
+                var position = SecondLifeCoordinates.ToRenderPosition(particle.Position);
+                var distanceSquared = Vector3.DistanceSquared(position, cameraPositionRender);
+                if (distanceSquared > maximumDistanceSquared)
+                {
+                    continue;
+                }
+
+                var key = new ParticleBatchKey(particle.TextureId, particle.BlendSource, particle.BlendDest);
+                if (groups.TryGetValue(key, out var group) == false)
+                {
+                    group = [];
+                    groups[key] = group;
+                }
+
+                group.Add(new ParticleDraw(
+                    position,
+                    distanceSquared,
+                    particle.Color,
+                    particle.Scale,
+                    particle.Glow,
+                    particle.Flags,
+                    particle.Velocity,
+                    particle.SourcePosition,
+                    particle.TargetPosition));
+            }
+
+            if (groups.Count == 0)
+            {
+                return Array.Empty<WorldParticleBatch>();
+            }
+
+            var ordered = groups
+                .OrderByDescending(pair => pair.Value.Count == 0 ? 0 : pair.Value.Max(item => item.DistanceSquared))
+                .ToArray();
+            var batches = new List<WorldParticleBatch>(ordered.Length);
+            foreach (var (key, draws) in ordered)
+            {
+                draws.Sort((left, right) => right.DistanceSquared.CompareTo(left.DistanceSquared));
+                var vertices = new WorldParticleVertex[draws.Count * 6];
+                for (var index = 0; index < draws.Count; index++)
+                {
+                    AddBillboard(vertices.AsSpan(index * 6, 6), draws[index], cameraPositionRender);
+                }
+
+                batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices));
+            }
+
+            return batches;
+        }
+
+        private static void AddBillboard(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition)
+        {
+            var color = draw.Color;
+            var glow = Math.Clamp(draw.Glow, 0, 1);
+            var rgb = color with { W = 1 } * (1 + glow * 2);
+            color = new Vector4(rgb.X, rgb.Y, rgb.Z, color.W);
+            if ((draw.Flags & BeamFlag) != 0 && TryAddBeam(vertices, draw, cameraPosition, color) == true)
+            {
+                return;
+            }
+
+            var toCamera = cameraPosition - draw.Position;
+            var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
+            var right = Vector3.Cross(s_renderUp, forward);
+            var up = Vector3.Cross(forward, right);
+            if ((draw.Flags & (FollowVelocityFlag | RibbonFlag)) != 0
+                && TryGetScreenDirection(SecondLifeCoordinates.ToRenderDirection(draw.Velocity), forward, out var velocityUp) == true)
+            {
+                up = velocityUp;
+                right = Vector3.Cross(up, forward);
+            }
+
+            if (right.LengthSquared() < 0.000001f || up.LengthSquared() < 0.000001f)
+            {
+                right = Vector3.UnitX;
+                up = Vector3.UnitY;
+            }
+            else
+            {
+                right = Vector3.Normalize(right);
+                up = Vector3.Normalize(up);
+            }
+
+            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color);
+        }
+
+        private static bool TryAddBeam(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition, Vector4 color)
+        {
+            var start = SecondLifeCoordinates.ToRenderPosition(draw.SourcePosition);
+            var end = SecondLifeCoordinates.ToRenderPosition(draw.TargetPosition);
+            var axis = end - start;
+            var length = axis.Length();
+            if (length < 0.0001f)
+            {
+                return false;
+            }
+
+            var center = (start + end) * 0.5f;
+            var toCamera = cameraPosition - center;
+            var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
+            if (TryGetScreenDirection(axis, forward, out var up) == false)
+            {
+                return false;
+            }
+
+            var right = Vector3.Cross(up, forward);
+            if (right.LengthSquared() < 0.000001f)
+            {
+                return false;
+            }
+
+            right = Vector3.Normalize(right);
+            WriteQuad(vertices, center, right, up, MathF.Max(draw.Scale.X, 0.001f) * 0.5f, length * 0.5f, color);
+            return true;
+        }
+
+        private static bool TryGetScreenDirection(Vector3 direction, Vector3 forward, out Vector3 projected)
+        {
+            projected = direction - forward * Vector3.Dot(direction, forward);
+            if (projected.LengthSquared() < 0.000001f)
+            {
+                return false;
+            }
+
+            projected = Vector3.Normalize(projected);
+            return true;
+        }
+
+        private static void WriteQuad(
+            Span<WorldParticleVertex> vertices,
+            Vector3 center,
+            Vector3 right,
+            Vector3 up,
+            float halfWidth,
+            float halfHeight,
+            Vector4 color)
+        {
+            var bottomLeft = center - right * halfWidth - up * halfHeight;
+            var bottomRight = center + right * halfWidth - up * halfHeight;
+            var topRight = center + right * halfWidth + up * halfHeight;
+            var topLeft = center - right * halfWidth + up * halfHeight;
+            vertices[0] = new WorldParticleVertex(bottomLeft, new Vector2(0, 0), color);
+            vertices[1] = new WorldParticleVertex(bottomRight, new Vector2(1, 0), color);
+            vertices[2] = new WorldParticleVertex(topRight, new Vector2(1, 1), color);
+            vertices[3] = new WorldParticleVertex(bottomLeft, new Vector2(0, 0), color);
+            vertices[4] = new WorldParticleVertex(topRight, new Vector2(1, 1), color);
+            vertices[5] = new WorldParticleVertex(topLeft, new Vector2(0, 1), color);
+        }
+
+        private void EmitParticles(EmitterState state, float delta)
+        {
+            var system = state.System;
+            var particleData = system.Particle;
+            var firstBurst = state.TotalBursts == 0;
+            var updateTime = state.Elapsed - state.LastBurstTime;
+            var burstRate = MathF.Max(0.01f, system.BurstRate);
+            var bursts = firstBurst ? 1 : 0;
+            while (updateTime >= burstRate && bursts < MaximumBurstsPerUpdate)
+            {
+                bursts++;
+                updateTime -= burstRate;
+            }
+
+            if (bursts == 0)
+            {
+                return;
+            }
+
+            if (system.AngularVelocity.LengthSquared() > 0.000001f)
+            {
+                var angle = system.AngularVelocity.Length() * delta;
+                state.Spin = Quaternion.Normalize(state.Spin * Quaternion.CreateFromAxisAngle(Vector3.Normalize(system.AngularVelocity), angle));
+            }
+
+            state.LastBurstTime = state.Elapsed;
+            state.TotalBursts += bursts;
+            var acceleration = system.Acceleration;
+            if (system.IsObjectRelative == true)
+            {
+                acceleration = Vector3.Transform(acceleration, state.ObjectRotation);
+            }
+
+            for (var burst = 0; burst < bursts; burst++)
+            {
+                for (var index = 0; index < system.BurstPartCount; index++)
+                {
+                    if (_particles.Count >= MaximumParticles)
+                    {
+                        return;
+                    }
+
+                    _particles.Add(CreateParticle(state, acceleration));
+                }
+            }
+        }
+
+        private Particle CreateParticle(EmitterState state, Vector3 acceleration)
+        {
+            var system = state.System;
+            var data = system.Particle;
+            var random = state.Random;
+            var sourcePosition = state.Position;
+            var position = sourcePosition;
+            var velocity = Vector3.Zero;
+            var burstRadius = data.FollowsSource == true || data.TargetsLinear == true ? 0 : system.BurstRadius;
+            // LLViewerPartSourceScript checks DROP before EXPLODE, so a source carrying both flags emits in place.
+            if (system.EmitsDrop == false && system.EmitsExplosion == true)
+            {
+                var direction = NextDirection(ref random);
+                position += direction * burstRadius;
+                velocity = direction * NextRange(ref random, system.BurstSpeedMinimum, system.BurstSpeedMaximum);
+            }
+            else if (system.EmitsDrop == false && (system.EmitsAngle == true || system.EmitsCone == true))
+            {
+                var direction = Vector3.UnitZ;
+                var innerAngle = system.InnerAngle;
+                var outerAngle = system.OuterAngle;
+                var angle = innerAngle + random.NextFloat() * (outerAngle - innerAngle);
+                if (random.NextFloat() < 0.5f)
+                {
+                    angle = -angle;
+                }
+
+                direction = Vector3.Transform(direction, Quaternion.CreateFromAxisAngle(Vector3.UnitX, angle));
+                if (system.EmitsCone == true)
+                {
+                    direction = Vector3.Transform(direction, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, random.NextFloat() * MathF.Tau));
+                }
+
+                if (system.UsesNewAngle == false)
+                {
+                    direction = Vector3.Transform(direction, Quaternion.CreateFromAxisAngle(Vector3.UnitX, outerAngle));
+                }
+
+                direction = Vector3.Transform(direction, state.ObjectRotation);
+                direction = Vector3.Transform(direction, state.Spin);
+                position += direction * burstRadius;
+                velocity = direction * NextRange(ref random, system.BurstSpeedMinimum, system.BurstSpeedMaximum);
+            }
+
+            state.Random = random;
+            return new Particle
+            {
+                TextureId = system.TextureId,
+                EmitterId = state.ObjectId,
+                SourcePosition = sourcePosition,
+                TargetPosition = state.TargetPosition,
+                Position = position,
+                Velocity = velocity,
+                Acceleration = acceleration,
+                Flags = data.Flags,
+                Age = 0,
+                MaxAge = MathF.Max(data.MaxAge, 0.01f),
+                StartColor = data.StartColor,
+                EndColor = data.EndColor,
+                StartScale = data.StartScale,
+                EndScale = data.EndScale,
+                StartGlow = data.StartGlow,
+                EndGlow = data.EndGlow,
+                BlendSource = data.BlendSource,
+                BlendDest = data.BlendDest,
+                Color = data.StartColor,
+                Scale = data.StartScale,
+                Glow = data.StartGlow,
+            };
+        }
+
+        private bool AdvanceParticle(Particle particle, float delta, Vector3 wind)
+        {
+            particle.Age += delta;
+            if (particle.Age > particle.MaxAge)
+            {
+                return false;
+            }
+
+            if (_emitters.TryGetValue(particle.EmitterId, out var emitter) == true)
+            {
+                particle.SourcePosition = emitter.Position;
+                particle.TargetPosition = emitter.TargetPosition;
+            }
+
+            if ((particle.Flags & 0x10) != 0)
+            {
+                particle.Position = particle.SourcePosition + particle.PositionOffset;
+            }
+
+            if ((particle.Flags & 0x08) != 0)
+            {
+                particle.Velocity *= 1 - 0.1f * delta;
+                particle.Velocity += 0.1f * delta * wind;
+            }
+
+            if ((particle.Flags & 0x40) != 0)
+            {
+                var remaining = MathF.Max(particle.MaxAge - particle.Age, 0.001f);
+                var step = Math.Clamp(delta / remaining, 0, 0.1f) * 5;
+                var desired = (particle.TargetPosition - particle.Position) / remaining;
+                particle.Velocity = particle.Velocity * (1 - step) + desired * step;
+            }
+
+            var fraction = Math.Clamp(particle.Age / particle.MaxAge, 0, 1);
+            if ((particle.Flags & 0x80) != 0)
+            {
+                var deltaPosition = particle.TargetPosition - particle.SourcePosition;
+                particle.Position = particle.SourcePosition + fraction * deltaPosition;
+                particle.Velocity = deltaPosition;
+            }
+            else
+            {
+                particle.Position += delta * particle.Velocity;
+                particle.Position += 0.5f * delta * delta * particle.Acceleration;
+                particle.Velocity += particle.Acceleration * delta;
+            }
+
+            if ((particle.Flags & 0x04) != 0)
+            {
+                var height = particle.Position.Z - particle.SourcePosition.Z;
+                if (height < 0)
+                {
+                    particle.Position = particle.Position with { Z = particle.Position.Z - 2 * height };
+                    particle.Velocity = particle.Velocity with { Z = particle.Velocity.Z * -0.75f };
+                }
+            }
+
+            if ((particle.Flags & 0x10) != 0)
+            {
+                particle.PositionOffset = particle.Position - particle.SourcePosition;
+            }
+
+            if ((particle.Flags & 0x01) != 0)
+            {
+                particle.Color = Vector4.Lerp(particle.StartColor, particle.EndColor, fraction);
+            }
+
+            if ((particle.Flags & 0x02) != 0)
+            {
+                particle.Scale = Vector2.Lerp(particle.StartScale, particle.EndScale, fraction);
+            }
+
+            particle.Glow = particle.StartGlow + (particle.EndGlow - particle.StartGlow) * fraction;
+            return float.IsFinite(particle.Position.X) && float.IsFinite(particle.Position.Y) && float.IsFinite(particle.Position.Z);
+        }
+
+        private static Vector3 NextDirection(ref ParticleRandom random)
+        {
+            for (var attempt = 0; attempt < 16; attempt++)
+            {
+                var candidate = new Vector3(
+                    random.NextFloat() * 2 - 1,
+                    random.NextFloat() * 2 - 1,
+                    random.NextFloat() * 2 - 1);
+                var lengthSquared = candidate.LengthSquared();
+                if (lengthSquared <= 1 && lengthSquared >= 0.01f)
+                {
+                    return Vector3.Normalize(candidate);
+                }
+            }
+
+            return Vector3.UnitZ;
+        }
+
+        private static float NextRange(ref ParticleRandom random, float minimum, float maximum)
+        {
+            return minimum + random.NextFloat() * (maximum - minimum);
+        }
+
+        private sealed class EmitterState
+        {
+            public EmitterState(WorldParticleEmitter emitter, long sequence)
+            {
+                ObjectId = emitter.ObjectId;
+                Position = emitter.Position;
+                ObjectRotation = emitter.Rotation;
+                Spin = Quaternion.Identity;
+                TargetPosition = emitter.TargetPosition;
+                System = emitter.System;
+                Random = new ParticleRandom(unchecked((ulong)emitter.System.Crc * 0x9E3779B97F4A7C15UL) ^ (ulong)sequence);
+            }
+
+            public Guid ObjectId { get; }
+
+            public WorldParticleSystem System { get; }
+
+            public Vector3 Position { get; set; }
+
+            public Quaternion ObjectRotation { get; set; }
+
+            public Quaternion Spin { get; set; }
+
+            public Vector3 TargetPosition { get; set; }
+
+            public float Elapsed { get; set; }
+
+            public float LastBurstTime { get; set; }
+
+            public int TotalBursts { get; set; }
+
+            public ParticleRandom Random { get; set; }
+        }
+
+        private sealed class Particle
+        {
+            public Guid TextureId { get; init; }
+
+            public Guid EmitterId { get; init; }
+
+            public Vector3 SourcePosition { get; set; }
+
+            public Vector3 TargetPosition { get; set; }
+
+            public Vector3 Position { get; set; }
+
+            public Vector3 PositionOffset { get; set; }
+
+            public Vector3 Velocity { get; set; }
+
+            public Vector3 Acceleration { get; init; }
+
+            public uint Flags { get; init; }
+
+            public float Age { get; set; }
+
+            public float MaxAge { get; init; }
+
+            public Vector4 StartColor { get; init; }
+
+            public Vector4 EndColor { get; init; }
+
+            public Vector2 StartScale { get; init; }
+
+            public Vector2 EndScale { get; init; }
+
+            public float StartGlow { get; init; }
+
+            public float EndGlow { get; init; }
+
+            public byte BlendSource { get; init; }
+
+            public byte BlendDest { get; init; }
+
+            public Vector4 Color { get; set; }
+
+            public Vector2 Scale { get; set; }
+
+            public float Glow { get; set; }
+        }
+
+        private readonly record struct ParticleDraw(
+            Vector3 Position,
+            float DistanceSquared,
+            Vector4 Color,
+            Vector2 Scale,
+            float Glow,
+            uint Flags,
+            Vector3 Velocity,
+            Vector3 SourcePosition,
+            Vector3 TargetPosition);
+
+        private readonly record struct ParticleBatchKey(Guid TextureId, byte BlendSource, byte BlendDest);
+
+        /// <summary>A small deterministic xorshift generator, so recorded particle tests do not depend on Random.</summary>
+        private struct ParticleRandom(ulong seed)
+        {
+            private ulong _state = seed == 0 ? 0x2545F4914F6CDD1DUL : seed;
+
+            public float NextFloat()
+            {
+                _state ^= _state << 13;
+                _state ^= _state >> 7;
+                _state ^= _state << 17;
+                return (_state >> 40) * (1f / (1 << 24));
+            }
+        }
+    }
+}

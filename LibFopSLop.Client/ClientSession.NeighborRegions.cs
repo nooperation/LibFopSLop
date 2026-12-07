@@ -445,6 +445,7 @@ namespace LibFopSLop.Client
                     ObserveObjectPropertiesFamily(packet);
                     break;
                 case MessageId.AvatarAnimation when _ready == true && _closing == false:
+                    Interlocked.Increment(ref _avatarAnimationRawPackets);
                     ObserveAvatarAnimations(packet, login, regionHandle);
                     break;
                 case MessageId.AvatarAppearance when _ready == true && _closing == false:

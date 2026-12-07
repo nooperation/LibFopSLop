@@ -598,6 +598,65 @@ namespace LibFopSLop.Tests
             }
         }
         [Fact]
+        public async Task ObjectUpdateDecodesParticleSourceAndClearsWhenAbsent()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var textureId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120,
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou,
+                        particleSystem: ParticleLegacyBlock(textureId)));
+                var first = await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.ParticleSystem is not null);
+                var particle = Assert.IsType<SimParticleSystem>(first.Object.ParticleSystem);
+                Assert.Equal(0x12345678u, particle.Crc);
+                Assert.Equal(1, particle.Pattern);
+                Assert.Equal(textureId, particle.TextureId);
+                Assert.Equal(1f, particle.Particle.MaxAge);
+                Assert.Equal(Vector4.One, particle.Particle.StartColor);
+
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121,
+                    ObjectFull(60, s_objectId, new Vector3(120, 130, 30), ObjectFlags.OwnedByYou));
+                var cleared = await ExpectEventAsync<ObjectChangedEvent>(reader,
+                    update => update.Object.Id == s_objectId && update.Object.ParticleSystem is null);
+                Assert.Null(cleared.Object.ParticleSystem);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] ParticleLegacyBlock(Guid textureId)
+        {
+            var block = new byte[86];
+            BinaryPrimitives.WriteUInt32LittleEndian(block, 0x12345678u);
+            block[8] = 1;
+            BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(9), 256);
+            textureId.TryWriteBytes(block.AsSpan(36), bigEndian: true, out _);
+            BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(72), 256);
+            block[74] = 255;
+            block[75] = 255;
+            block[76] = 255;
+            block[77] = 255;
+            block[78] = 255;
+            block[79] = 255;
+            block[80] = 255;
+            block[81] = 255;
+            block[82] = 32;
+            block[83] = 32;
+            block[84] = 32;
+            block[85] = 32;
+            return block;
+        }
+
+        [Fact]
         public async Task ObjectUpdateCarriesAttachedSoundGenericDataAndEveryPcode()
         {
             using var deadline = Watchdog();
@@ -912,7 +971,8 @@ namespace LibFopSLop.Tests
             string? text = null, byte[]? textColor = null, ulong regionHandle = GridFixture.RegionHandle,
             Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
             byte state = 0, string? nameValues = null, uint crc = 0, byte pcode = 9, byte[]? genericData = null,
-            Guid? soundId = null, Guid? soundOwnerId = null, float soundGain = 0, byte soundFlags = 0, float soundRadius = 0)
+            Guid? soundId = null, Guid? soundOwnerId = null, float soundGain = 0, byte soundFlags = 0, float soundRadius = 0,
+            byte[]? particleSystem = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -983,7 +1043,11 @@ namespace LibFopSLop.Tests
             WriteVariableString(writer, text ?? ""); // Text
             writer.Write(textColor ?? new byte[4]); // TextColor
             WriteVariableString(writer, mediaUrl ?? "");
-            writer.Write((byte)0); // PSBlock
+            writer.Write((byte)(particleSystem?.Length ?? 0)); // PSBlock
+            if (particleSystem is not null)
+            {
+                writer.Write(particleSystem);
+            }
             if (extraParams is null)
             {
                 writer.Write((byte)0); // ExtraParams

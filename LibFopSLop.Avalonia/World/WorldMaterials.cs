@@ -84,14 +84,71 @@ namespace LibFopSLop.Avalonia.World
 
         public bool DoubleSided { get; init; }
 
+        /// <summary>Marks the region water plane so the shared shader can apply ripple normals and Fresnel reflections.</summary>
+        public bool IsWater { get; init; }
+
         public bool UsesUnsupportedBumpPlaceholder => Bump != 0 && NormalTextureId == Guid.Empty;
 
         public bool UsesUnsupportedPbrEmissiveTexturePlaceholder => PbrEmissiveTextureId != Guid.Empty;
     }
 
+    /// <summary>A scripted local point light; the colour already includes the scripted intensity.</summary>
+    public sealed record WorldLocalLight(Vector3 Color, float Radius, float Cutoff, float Falloff);
+
+    /// <summary>Scripted projector parameters: fov and focus in radians, plus ambient contribution.</summary>
+    public sealed record WorldLightImageParameters(Guid TextureId, Vector3 Parameters);
+
+    /// <summary>A scripted spotlight in render coordinates; the beam points along <see cref="Direction"/>.</summary>
+    public readonly record struct WorldSpotLight(
+        Vector3 Position,
+        Vector3 Color,
+        Vector3 Direction,
+        Guid TextureId,
+        Matrix4x4 ProjectorMatrix,
+        Matrix4x4 ViewProjectionMatrix,
+        float Radius,
+        float Cutoff,
+        float Falloff,
+        float CosineOuter,
+        float Focus,
+        float Ambiance);
+
+    /// <summary>Scripted reflection-probe parameters; flags are box 0x1, dynamic 0x2 and mirror 0x4.</summary>
+    public sealed record WorldReflectionProbeParameters(float Ambiance, float ClipDistance, byte Flags);
+
+    /// <summary>A nearby reflection probe in render coordinates with its scripted influence parameters.</summary>
+    public readonly record struct WorldReflectionProbe(
+        Vector3 Position,
+        float Ambiance,
+        float ClipDistance,
+        byte Flags,
+        Vector3 AxisX,
+        Vector3 AxisY,
+        Vector3 AxisZ,
+        Vector3 Extents)
+    {
+        public bool IsBox => (Flags & 0x1) != 0;
+        public bool IsMirror => (Flags & 0x4) != 0;
+    }
+
+    /// <summary>Scripted flexible-path parameters used to bend the rendered volume.</summary>
+    public sealed record WorldFlexibleParameters(
+        float Tension,
+        float AirFriction,
+        float Gravity,
+        float WindSensitivity,
+        Vector3 UserForce,
+        int SimulateLod);
+
     public sealed record WorldTextureAsset(Guid Id, int Width, int Height, byte[] Rgba, bool HasAlpha)
     {
         public long ByteCount => Rgba.LongLength;
+
+        /// <summary>
+        /// Reserved for assets that are expensive to re-fetch and are referenced by always-visible geometry,
+        /// such as avatar baked textures. Retained textures are evicted only when no unretained candidate exists.
+        /// </summary>
+        public bool Retain { get; init; }
     }
 
     public sealed record WorldTerrainMaterial(

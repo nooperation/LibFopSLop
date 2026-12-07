@@ -1,15 +1,20 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Input;
 using Avalonia.OpenGL;
 using Avalonia.OpenGL.Controls;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
 {
+    /// <summary>A framebuffer capture in OpenGL's bottom-up RGBA byte order.</summary>
+    public sealed record WorldViewportCapture(int Width, int Height, byte[] RgbaPixelsBottomUp);
+
     internal sealed class WorldGpuTexture(uint handle, long byteCount, long lastAccess)
     {
         public uint Handle { get; } = handle;
@@ -21,8 +26,13 @@ namespace LibFopSLop.Avalonia.Controls
 
     public sealed class WorldViewport : OpenGlControlBase
     {
-        private const int MaximumGpuTextureCount = 64;
-        private const long MaximumGpuTextureBytes = 96L * 1024 * 1024;
+        private const int MaximumGpuTextureCount = 192;
+        private const long MaximumGpuTextureBytes = 160L * 1024 * 1024;
+        private const double FlexibleRebuildSeconds = 0.2;
+        private const int ShadowMapSize = 1024;
+        private const int SpotShadowMapSize = 512;
+        private const int PointShadowFaceSize = SpotShadowMapSize / 2;
+        private const int MirrorMapSize = 512;
 
         public static readonly StyledProperty<WorldScene?> SceneProperty =
             AvaloniaProperty.Register<WorldViewport, WorldScene?>(nameof(Scene));
@@ -59,15 +69,112 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _vertexArray;
         private uint _vertexBuffer;
         private uint _indexBuffer;
+        private uint _avatarVertexArray;
+        private uint _avatarVertexBuffer;
+        private uint _avatarIndexBuffer;
+        private uint _particleVertexArray;
+        private uint _particleVertexBuffer;
+        private readonly WorldParticleSimulator _particles = new();
+        private long _lastParticleTimestamp;
+        private long _lastFlexibleRebuildTimestamp;
+        private readonly long _renderStartTimestamp = Stopwatch.GetTimestamp();
         private uint _program;
+        private uint _skyProgram;
+        private uint _skyVertexArray;
+        private uint _skyVertexBuffer;
+        private uint _probeFramebuffer;
+        private uint _probeDepthTexture;
+        private readonly uint[] _probeCubeTextures = new uint[2];
+        private readonly string?[] _capturedProbeKeys = new string?[2];
+        private int _capturedProbeCount;
+        private readonly int[] _environmentMapLocations = new int[2];
+        private int _environmentMapCountLocation;
+        private uint _mirrorFramebuffer;
+        private uint _mirrorColorTexture;
+        private uint _mirrorDepthTexture;
+        private bool _mirrorReady;
+        private bool _mirrorCaptured;
+        private int _mirrorFrameCounter;
+        private int _mirrorTextureLocation;
+        private int _mirrorEnabledLocation;
+        private int _mirrorViewProjectionLocation;
+        private int _mirrorPositionLocation;
+        private int _mirrorAxisXLocation;
+        private int _mirrorAxisYLocation;
+        private int _mirrorAxisZLocation;
+        private int _mirrorBoxLocation;
+        private int _mirrorParamsLocation;
+        private WorldReflectionProbe? _mirrorProbe;
+        private Matrix4x4 _mirrorViewProjection = Matrix4x4.Identity;
+        private uint _shadowFramebuffer;
+        private uint _shadowDepthTexture;
+        private uint _shadowColorTexture;
+        private uint _shadowProgram;
+        private bool _shadowReady;
+        private readonly bool[] _shadowCascadeCaptured = new bool[2];
+        private int _shadowFrameCounter;
+        private int _shadowViewProjectionLocation;
+        private int _shadowSamplerLocation;
+        private readonly int[] _shadowMatrixLocations = new int[2];
+        private int _shadowCascadeCountLocation;
+        private int _shadowSplitLocation;
+        private int _shadowTexelSizeLocation;
+        private readonly Matrix4x4[] _shadowMatrices = new Matrix4x4[2];
+        private float _shadowSplit;
+        private uint _spotShadowFramebuffer;
+        private uint _spotShadowColorTexture;
+        private uint _spotShadowDepthTexture;
+        private readonly bool[] _spotShadowCaptured = new bool[2];
+        private readonly int[] _spotShadowMapLocations = new int[2];
+        private readonly int[] _spotShadowMatrixLocations = new int[2];
+        private readonly int[] _spotShadowEnabledLocations = new int[2];
+        private int _spotShadowTexelSizeLocation;
+        private bool _pointShadowsEnabled = true;
+        private bool _pointShadowCaptured;
+        private Vector3 _pointShadowLightPosition;
+        private readonly Matrix4x4[] _pointShadowMatrices = new Matrix4x4[6];
+        private int _pointShadowEnabledLocation;
+        private int _pointShadowLightPositionLocation;
+        private int _pointShadowTexelSizeLocation;
+        private readonly int[] _pointShadowMatrixLocations = new int[6];
+        private int _skyHorizonColorLocation;
+        private int _skyZenithColorLocation;
+        private int _skySunDirectionLocation;
+        private int _skySunColorLocation;
+        private int _skyTimeLocation;
+        private int _skyRightLocation;
+        private int _skyUpLocation;
+        private int _skyForwardLocation;
+        private int _skyTanHalfFovLocation;
+        private int _skyAspectLocation;
+        private uint _postProgram;
+        private uint _sceneFramebuffer;
+        private uint _sceneColorTexture;
+        private uint _sceneDepthTexture;
+        private int _sceneWidth;
+        private int _sceneHeight;
+        private int _postSceneTextureLocation;
+        private int _postTexelSizeLocation;
         private uint _checkerTexture;
         private readonly Dictionary<Guid, WorldGpuTexture> _gpuTextures = [];
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
         private WorldMesh? _activeMesh;
+        private WorldMesh? _activeAvatarMesh;
+        private WorldMesh? _pendingAvatarMesh;
+        private Task? _avatarMeshBuild;
+        private long _preparedAvatarGeometryVersion = -1;
+        private long _preparedAvatarRevision = -1;
+        private long _preparedAvatarGeneration = -1;
+        private Vector3 _preparedAvatarCameraPosition = new(float.NaN);
+        private int _avatarIndexCount;
+        private int _avatarTriangleCount;
         private long _textureAccessSequence;
         private long _gpuTextureBytes;
         private int _viewProjectionLocation;
         private int _cameraPositionLocation;
+        private int _timeLocation;
+        private int _fogColorLocation;
+        private int _fogDensityLocation;
         private int _textureLocation;
         private int _normalTextureLocation;
         private int _specularTextureLocation;
@@ -103,7 +210,26 @@ namespace LibFopSLop.Avalonia.Controls
         private int _renderModeLocation;
         private int _terrainHeightStartsLocation;
         private int _terrainHeightRangesLocation;
+        private int _lightCountLocation;
+        private int _spotCountLocation;
+        private int _probeCountLocation;
         private readonly int[] _terrainTextureLocations = new int[4];
+        private readonly int[] _lightPositionLocations = new int[8];
+        private readonly int[] _lightColorLocations = new int[8];
+        private readonly int[] _lightParamsLocations = new int[8];
+        private readonly int[] _spotPositionLocations = new int[2];
+        private readonly int[] _spotColorLocations = new int[2];
+        private readonly int[] _spotDirectionLocations = new int[2];
+        private readonly int[] _spotParamsLocations = new int[2];
+        private readonly int[] _spotExtraLocations = new int[2];
+        private readonly int[] _spotMatrixLocations = new int[2];
+        private readonly int[] _spotTextureLocations = new int[2];
+        private readonly int[] _probePositionLocations = new int[4];
+        private readonly int[] _probeParamsLocations = new int[4];
+        private readonly int[] _probeAxisXLocations = new int[2];
+        private readonly int[] _probeAxisYLocations = new int[2];
+        private readonly int[] _probeAxisZLocations = new int[2];
+        private readonly int[] _probeBoxLocations = new int[2];
         private int _indexCount;
         private int _triangleCount;
         private int _visibleBatchCount;
@@ -126,6 +252,19 @@ namespace LibFopSLop.Avalonia.Controls
         private string? _meshPreparationError;
         private string? _initializationError;
         private string? _failureDetail;
+        private CaptureRequest? _pendingCapture;
+
+        private sealed class CaptureRequest
+        {
+            public TaskCompletionSource<WorldViewportCapture?> Completion { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private sealed record AvatarMeshBuildResult(
+            WorldMesh Mesh,
+            long GeometryVersion,
+            long Revision,
+            long Generation);
 
         public WorldViewport()
         {
@@ -188,6 +327,108 @@ namespace LibFopSLop.Avalonia.Controls
 
         public bool HasSelectedObject => _selectedObjectId != Guid.Empty;
 
+        public Guid? SelectedObjectId => _selectedObjectId == Guid.Empty ? null : _selectedObjectId;
+
+        /// <summary>
+        /// Delivers a pointer press without an OS input event. The diagnostics server uses this to exercise
+        /// selection and orbit paths that synthetic Windows input cannot reach.
+        /// </summary>
+        public void InjectPointerPressed(double x, double y, string button = "left")
+        {
+            EnsureUiThread();
+            var position = new Point(x, y);
+            if (string.Equals(button, "left", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                SelectObjectAt(position);
+            }
+            else if (string.Equals(button, "right", StringComparison.OrdinalIgnoreCase) == true
+                || string.Equals(button, "middle", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                BeginOrbit(position);
+            }
+            else
+            {
+                throw new ArgumentOutOfRangeException(nameof(button), "Use 'left', 'right', or 'middle'.");
+            }
+
+            RequestNextFrameRendering();
+        }
+
+        public void InjectPointerMoved(double x, double y)
+        {
+            EnsureUiThread();
+            OrbitTo(new Point(x, y));
+        }
+
+        public void InjectPointerReleased()
+        {
+            EnsureUiThread();
+            EndOrbit();
+        }
+
+        public void InjectWheel(double deltaY)
+        {
+            EnsureUiThread();
+            Camera?.Zoom((float)deltaY);
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>Turns the nearest point light's shadow cube on or off for diagnostics and A/B captures.</summary>
+        public void SetPointShadowsEnabled(bool enabled)
+        {
+            EnsureUiThread();
+            _pointShadowsEnabled = enabled;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// Tests the animated avatar overlay alone. Diagnostics use this to tell an avatar hit apart from an
+        /// attachment or transparent object that intercepted the normal nearest-hit selection.
+        /// </summary>
+        public bool TryPickAvatarAt(double x, double y, out Guid avatarId)
+        {
+            EnsureUiThread();
+            avatarId = Guid.Empty;
+            var camera = Camera?.CaptureView();
+            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            if (camera is null
+                || _activeAvatarMesh is null
+                || viewportSize.X <= 0
+                || viewportSize.Y <= 0)
+            {
+                return false;
+            }
+
+            var viewProjection = CreateViewProjection(camera.Value, viewportSize.X / viewportSize.Y, GetDrawDistance() + 64f);
+            if (WorldMeshPicker.TryCreateRay(new Vector2((float)x, (float)y), viewportSize, viewProjection, out var ray) == false)
+            {
+                return false;
+            }
+
+            return WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out avatarId);
+        }
+
+        /// <summary>Reads the current OpenGL framebuffer. Must be called on the UI thread.</summary>
+        public async Task<WorldViewportCapture?> CaptureFrameAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
+            EnsureUiThread();
+            var request = new CaptureRequest();
+            var previous = Interlocked.Exchange(ref _pendingCapture, request);
+            previous?.Completion.TrySetResult(null);
+            RequestNextFrameRendering();
+            try
+            {
+                return await request.Completion.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Interlocked.CompareExchange(ref _pendingCapture, null, request);
+                return null;
+            }
+        }
+
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
@@ -201,6 +442,7 @@ namespace LibFopSLop.Avalonia.Controls
                 Dispatcher.UIThread.Post(() =>
                 {
                     QueueMeshBuild();
+                    QueueAvatarMeshBuild();
                     RequestNextFrameRendering();
                 });
             }
@@ -235,8 +477,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            _isOrbiting = true;
-            _lastPointerPosition = point.Position;
+            BeginOrbit(point.Position);
             e.Pointer.Capture(this);
             e.Handled = true;
         }
@@ -249,11 +490,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var position = e.GetPosition(this);
-            var delta = position - _lastPointerPosition;
-            _lastPointerPosition = position;
-            Camera?.Orbit((float)-delta.X * 0.008f, (float)delta.Y * 0.006f);
-            RequestNextFrameRendering();
+            OrbitTo(e.GetPosition(this));
             e.Handled = true;
         }
 
@@ -265,7 +502,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            _isOrbiting = false;
+            EndOrbit();
             e.Pointer.Capture(null);
             e.Handled = true;
         }
@@ -286,6 +523,7 @@ namespace LibFopSLop.Avalonia.Controls
                 InitializeResources(_api, gl);
                 PostRendererReady($"OpenGL {GlVersion}");
                 QueueMeshBuild();
+                QueueAvatarMeshBuild();
                 RequestNextFrameRendering();
             }
             catch (Exception exception)
@@ -304,55 +542,139 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             QueueMeshBuild();
+            QueueAvatarMeshBuild();
             var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
             var pixelWidth = Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
             var pixelHeight = Math.Max(1, checked((int)Math.Round(Bounds.Height * renderScaling)));
-            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            var antiAliased = EnsureSceneTarget(api, pixelWidth, pixelHeight);
+            var renderFramebuffer = antiAliased == true ? checked((int)_sceneFramebuffer) : framebuffer;
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)renderFramebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
+            api.ActiveTexture(OpenGlApi.Texture0);
+            api.BindTexture(OpenGlApi.Texture2D, 0);
             api.ClearColor(0.42f, 0.62f, 0.82f, 1f);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+            var camera = Camera?.CaptureView()
+                ?? (new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f);
+            var cameraPose = WorldCamera.CalculateViewPose(camera);
+            var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
+            var renderCameraFocus = SecondLifeCoordinates.ToRenderPosition(cameraPose.Focus);
+            DrawSky(
+                api,
+                renderCameraPosition,
+                renderCameraFocus,
+                pixelWidth / (float)pixelHeight,
+                MathF.PI / 3f);
 
             var mesh = Interlocked.Exchange(ref _pendingMesh, null);
             if (mesh is not null)
             {
                 UploadMesh(api, mesh);
             }
+            var avatarMesh = Interlocked.Exchange(ref _pendingAvatarMesh, null);
+            if (avatarMesh is not null)
+            {
+                UploadAvatarMesh(api, avatarMesh);
+            }
             UploadPendingTextures(api);
-            if (_indexCount == 0 || _activeMesh is null)
+            if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0)
             {
                 _visibleBatchCount = 0;
+                CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
                 return;
             }
 
-            var camera = Camera?.CaptureView()
-                ?? (new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f);
-            var cameraPose = WorldCamera.CalculateViewPose(camera);
-            var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
             var drawDistance = GetDrawDistance();
             var viewProjection = CreateViewProjection(camera, pixelWidth / (float)pixelHeight, drawDistance + 64f);
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
+            if (_activeMesh is not null)
+            {
+                TryCaptureProbes(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, _activeMesh.ReflectionProbes);
+                UpdateShadowMap(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, renderCameraFocus);
+                UpdateSpotShadowMaps(api, renderFramebuffer, pixelWidth, pixelHeight);
+                UpdateMirrorReflection(
+                    api,
+                    renderFramebuffer,
+                    pixelWidth,
+                    pixelHeight,
+                    renderCameraPosition,
+                    renderCameraFocus,
+                    drawDistance,
+                    _activeMesh.ReflectionProbes);
+            }
 
             api.UseProgram(_program);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
             api.Uniform3f(_cameraPositionLocation, renderCameraPosition.X, renderCameraPosition.Y, renderCameraPosition.Z);
-            api.BindVertexArray(_vertexArray);
+            SetAtmosphereUniforms(api, drawDistance);
+            SetLightUniforms(api, _activeMesh?.Lights ?? Array.Empty<WorldPointLight>());
+            SetSpotLightUniforms(api, _activeMesh?.SpotLights ?? Array.Empty<WorldSpotLight>());
+            SetProbeUniforms(api, _activeMesh?.ReflectionProbes ?? Array.Empty<WorldReflectionProbe>());
+            SetEnvironmentMaps(api);
+            SetShadowUniforms(api);
+            SetSpotShadowUniforms(api);
+            SetMirrorUniforms(api);
             var visibleBatchCount = 0;
-            foreach (var batch in _activeMesh.Batches)
+            if (_indexCount > 0 && _activeMesh is not null)
             {
-                if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
+                api.BindVertexArray(_vertexArray);
+                foreach (var batch in _activeMesh.Batches)
                 {
-                    continue;
-                }
+                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
+                    {
+                        continue;
+                    }
 
-                DrawBatch(api, batch);
-                visibleBatchCount++;
+                    DrawBatch(api, batch);
+                    visibleBatchCount++;
+                }
+            }
+            if (_avatarIndexCount > 0 && _activeAvatarMesh is not null)
+            {
+                api.BindVertexArray(_avatarVertexArray);
+                foreach (var batch in _activeAvatarMesh.Batches)
+                {
+                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
+                    {
+                        continue;
+                    }
+
+                    DrawBatch(api, batch);
+                    visibleBatchCount++;
+                }
             }
             _visibleBatchCount = visibleBatchCount;
 
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
             api.Enable(OpenGlApi.CullFaceCapability);
+            var now = Stopwatch.GetTimestamp();
+            var particleDelta = _lastParticleTimestamp == 0
+                ? 0
+                : (float)Stopwatch.GetElapsedTime(_lastParticleTimestamp, now).TotalSeconds;
+            _lastParticleTimestamp = now;
+            _particles.Update(particleDelta, Vector3.Zero);
+            DrawParticles(api, renderCameraPosition, drawDistance + 32f);
             Interlocked.Increment(ref _renderedFrames);
+            CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+        }
+
+        private void CompleteFrame(
+            OpenGlApi api,
+            int framebuffer,
+            int renderFramebuffer,
+            bool antiAliased,
+            int pixelWidth,
+            int pixelHeight)
+        {
+            if (antiAliased == true)
+            {
+                DrawPostProcess(api, framebuffer, pixelWidth, pixelHeight);
+                CompletePendingCapture(api, framebuffer, pixelWidth, pixelHeight);
+                return;
+            }
+
+            CompletePendingCapture(api, renderFramebuffer, pixelWidth, pixelHeight);
         }
 
         protected override void OnOpenGlDeinit(GlInterface gl)
@@ -377,23 +699,62 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.DeleteTextures(1, ref _checkerTexture);
             }
+            DeleteProbeCaptureResources(api);
+            DeleteShadowResources(api);
+            DeleteSpotShadowResources(api);
+            DeleteMirrorResources(api);
+            DeletePostResources(api);
             if (_program != 0)
             {
                 api.DeleteProgram(_program);
                 _program = 0;
             }
+            if (_skyProgram != 0)
+            {
+                api.DeleteProgram(_skyProgram);
+                _skyProgram = 0;
+            }
+            if (_skyVertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _skyVertexBuffer);
+            }
+            if (_skyVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _skyVertexArray);
+            }
             if (_indexBuffer != 0)
             {
                 api.DeleteBuffers(1, ref _indexBuffer);
+            }
+            if (_avatarIndexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _avatarIndexBuffer);
+            }
+            if (_avatarVertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _avatarVertexBuffer);
+            }
+            if (_avatarVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _avatarVertexArray);
+            }
+            if (_particleVertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _particleVertexBuffer);
             }
             if (_vertexBuffer != 0)
             {
                 api.DeleteBuffers(1, ref _vertexBuffer);
             }
+            if (_particleVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _particleVertexArray);
+            }
             if (_vertexArray != 0)
             {
                 api.DeleteVertexArrays(1, ref _vertexArray);
             }
+            _particles.Clear();
 
             _api = null;
             ResetOpenGlHandles();
@@ -417,6 +778,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             UpdateStatusText();
             QueueMeshBuild();
+            QueueAvatarMeshBuild();
             RequestNextFrameRendering();
         }
 
@@ -456,28 +818,36 @@ namespace LibFopSLop.Avalonia.Controls
                 || Vector2.DistanceSquared(
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedCameraPosition.X, _preparedCameraPosition.Y)) >= 16f;
+            var now = Stopwatch.GetTimestamp();
+            var flexibleDue = _activeMesh?.HasAnimatedFlexibleObjects == true
+                && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
             if (snapshot.Revision == _preparedRevision
                 && snapshot.Generation == _preparedGeneration
-                && cameraMoved == false)
+                && cameraMoved == false
+                && flexibleDue == false)
             {
                 return;
             }
+
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
+            var animationTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
             _meshBuildRevision = snapshot.Revision;
-            _meshBuild = Task.Run(() => WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance), token)
+            _meshBuild = Task.Run(() => WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance, animationTime, includeAvatars: false), token)
                 .ContinueWith(task =>
                 {
                     if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
                     {
-                        if (task.Exception is not null && scene.IsCurrent(snapshot.Revision, snapshot.Generation) == true)
+                        if (task.Exception is not null && scene.IsCurrentGeneration(snapshot.Generation) == true)
                         {
                             RecordMeshBuildFailure(snapshot.Revision, task.Exception.GetBaseException());
                         }
 
                         return;
                     }
-                    if (scene.IsCurrent(snapshot.Revision, snapshot.Generation) != true)
+                    // Accept a build from the same scene generation even when newer revisions arrived while it
+                    // ran; strict revision matching starves the upload under continuous terse object updates.
+                    if (scene.IsCurrentGeneration(snapshot.Generation) != true)
                     {
                         return;
                     }
@@ -490,6 +860,67 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedCameraPosition = cameraPosition;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
                 }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        private void QueueAvatarMeshBuild()
+        {
+            var scene = Scene;
+            var camera = Camera;
+            if (scene is null || camera is null || _avatarMeshBuild is { IsCompleted: false })
+            {
+                return;
+            }
+
+            var snapshot = scene.Capture();
+            var geometryVersion = scene.AvatarGeometryVersion;
+            var cameraPosition = camera.Capture().Position;
+            var cameraMoved = float.IsFinite(_preparedAvatarCameraPosition.X) == false
+                || Vector2.DistanceSquared(
+                    new Vector2(cameraPosition.X, cameraPosition.Y),
+                    new Vector2(_preparedAvatarCameraPosition.X, _preparedAvatarCameraPosition.Y)) >= 16f;
+            if (geometryVersion == _preparedAvatarGeometryVersion
+                && snapshot.Revision == _preparedAvatarRevision
+                && snapshot.Generation == _preparedAvatarGeneration
+                && cameraMoved == false)
+            {
+                return;
+            }
+
+            var geometries = scene.CaptureAvatarGeometry();
+            var token = _meshLifetime.Token;
+            var drawDistance = GetDrawDistance();
+            var build = Task.Run(
+                () => new AvatarMeshBuildResult(
+                    WorldAvatarOverlayBuilder.Build(snapshot, geometries, cameraPosition, drawDistance),
+                    geometryVersion,
+                    snapshot.Revision,
+                    snapshot.Generation),
+                token);
+            _avatarMeshBuild = build;
+            _ = build.ContinueWith(
+                task =>
+                {
+                    if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
+                    {
+                        return;
+                    }
+
+                    var result = task.Result;
+                    if (scene.IsCurrentGeneration(result.Generation) != true)
+                    {
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref _pendingAvatarMesh, result.Mesh);
+                    _preparedAvatarGeometryVersion = result.GeometryVersion;
+                    _preparedAvatarRevision = result.Revision;
+                    _preparedAvatarGeneration = result.Generation;
+                    _preparedAvatarCameraPosition = cameraPosition;
+                    Dispatcher.UIThread.Post(RequestNextFrameRendering);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         private float GetDrawDistance()
@@ -508,10 +939,16 @@ namespace LibFopSLop.Avalonia.Controls
             _meshLifetime.Dispose();
             _meshLifetime = new CancellationTokenSource();
             _meshBuild = null;
+            _avatarMeshBuild = null;
             Interlocked.Exchange(ref _pendingMesh, null);
+            Interlocked.Exchange(ref _pendingAvatarMesh, null);
             _preparedRevision = -1;
             _preparedGeneration = -1;
             _preparedCameraPosition = new Vector3(float.NaN);
+            _preparedAvatarGeometryVersion = -1;
+            _preparedAvatarRevision = -1;
+            _preparedAvatarGeneration = -1;
+            _preparedAvatarCameraPosition = new Vector3(float.NaN);
         }
 
         private void ResetOpenGlHandles()
@@ -519,9 +956,60 @@ namespace LibFopSLop.Avalonia.Controls
             _vertexArray = 0;
             _vertexBuffer = 0;
             _indexBuffer = 0;
+            _avatarVertexArray = 0;
+            _avatarVertexBuffer = 0;
+            _avatarIndexBuffer = 0;
+            _activeAvatarMesh = null;
+            _pendingAvatarMesh = null;
+            _avatarMeshBuild = null;
+            _preparedAvatarGeometryVersion = -1;
+            _preparedAvatarRevision = -1;
+            _preparedAvatarGeneration = -1;
+            _preparedAvatarCameraPosition = new Vector3(float.NaN);
+            _avatarIndexCount = 0;
+            _avatarTriangleCount = 0;
+            _particleVertexArray = 0;
+            _particleVertexBuffer = 0;
             _program = 0;
+            _skyProgram = 0;
+            _skyVertexArray = 0;
+            _skyVertexBuffer = 0;
+            _postProgram = 0;
+            _sceneFramebuffer = 0;
+            _sceneColorTexture = 0;
+            _sceneDepthTexture = 0;
+            _sceneWidth = 0;
+            _sceneHeight = 0;
+            _probeFramebuffer = 0;
+            _probeDepthTexture = 0;
+            Array.Clear(_probeCubeTextures);
+            Array.Clear(_capturedProbeKeys);
+            _capturedProbeCount = 0;
+            _shadowFramebuffer = 0;
+            _shadowDepthTexture = 0;
+            _shadowColorTexture = 0;
+            _shadowProgram = 0;
+            _shadowReady = false;
+            Array.Clear(_shadowCascadeCaptured);
+            _shadowFrameCounter = 0;
+            _shadowSplit = 0;
+            _mirrorFramebuffer = 0;
+            _mirrorColorTexture = 0;
+            _mirrorDepthTexture = 0;
+            _mirrorReady = false;
+            _mirrorCaptured = false;
+            _mirrorFrameCounter = 0;
+            _mirrorProbe = null;
+            _mirrorViewProjection = Matrix4x4.Identity;
+            _spotShadowFramebuffer = 0;
+            _spotShadowColorTexture = 0;
+            _spotShadowDepthTexture = 0;
+            Array.Clear(_spotShadowCaptured);
             _checkerTexture = 0;
             _activeMesh = null;
+            _particles.Clear();
+            _lastParticleTimestamp = 0;
+            _lastFlexibleRebuildTimestamp = 0;
             _textureUploads.Clear();
             _gpuTextures.Clear();
             _gpuTextureBytes = 0;
@@ -536,6 +1024,13 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_vertexArray);
             api.GenBuffers(1, out _vertexBuffer);
             api.GenBuffers(1, out _indexBuffer);
+            api.GenVertexArrays(1, out _avatarVertexArray);
+            api.BindVertexArray(_avatarVertexArray);
+            api.GenBuffers(1, out _avatarVertexBuffer);
+            api.GenBuffers(1, out _avatarIndexBuffer);
+            api.GenVertexArrays(1, out _particleVertexArray);
+            api.BindVertexArray(_particleVertexArray);
+            api.GenBuffers(1, out _particleVertexBuffer);
 
             var shaderErrors = new List<string>();
             foreach (var shaderSources in GetShaderSources(gl.ContextInfo.Version.Type))
@@ -557,6 +1052,9 @@ namespace LibFopSLop.Avalonia.Controls
 
             _viewProjectionLocation = api.GetUniformLocation(_program, "uViewProjection");
             _cameraPositionLocation = api.GetUniformLocation(_program, "uCameraPosition");
+            _timeLocation = api.GetUniformLocation(_program, "uTime");
+            _fogColorLocation = api.GetUniformLocation(_program, "uFogColor");
+            _fogDensityLocation = api.GetUniformLocation(_program, "uFogDensity");
             _textureLocation = api.GetUniformLocation(_program, "uBaseTexture");
             _normalTextureLocation = api.GetUniformLocation(_program, "uNormalTexture");
             _specularTextureLocation = api.GetUniformLocation(_program, "uSpecularTexture");
@@ -596,7 +1094,58 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _terrainTextureLocations[index] = api.GetUniformLocation(_program, $"uTerrain{index}");
             }
+            _lightCountLocation = api.GetUniformLocation(_program, "uLightCount");
+            for (var index = 0; index < _lightPositionLocations.Length; index++)
+            {
+                _lightPositionLocations[index] = api.GetUniformLocation(_program, $"uLightPosition{index}");
+                _lightColorLocations[index] = api.GetUniformLocation(_program, $"uLightColor{index}");
+                _lightParamsLocations[index] = api.GetUniformLocation(_program, $"uLightParams{index}");
+            }
+            _spotCountLocation = api.GetUniformLocation(_program, "uSpotCount");
+            for (var index = 0; index < _spotPositionLocations.Length; index++)
+            {
+                _spotPositionLocations[index] = api.GetUniformLocation(_program, $"uSpotPosition{index}");
+                _spotColorLocations[index] = api.GetUniformLocation(_program, $"uSpotColor{index}");
+                _spotDirectionLocations[index] = api.GetUniformLocation(_program, $"uSpotDirection{index}");
+                _spotParamsLocations[index] = api.GetUniformLocation(_program, $"uSpotParams{index}");
+                _spotExtraLocations[index] = api.GetUniformLocation(_program, $"uSpotExtra{index}");
+                _spotMatrixLocations[index] = api.GetUniformLocation(_program, $"uSpotMatrix{index}");
+                _spotTextureLocations[index] = api.GetUniformLocation(_program, $"uSpotTexture{index}");
+            }
+            _probeCountLocation = api.GetUniformLocation(_program, "uProbeCount");
+            for (var index = 0; index < _probePositionLocations.Length; index++)
+            {
+                _probePositionLocations[index] = api.GetUniformLocation(_program, $"uProbePosition{index}");
+                _probeParamsLocations[index] = api.GetUniformLocation(_program, $"uProbeParams{index}");
+            }
+            for (var index = 0; index < _probeBoxLocations.Length; index++)
+            {
+                _probeAxisXLocations[index] = api.GetUniformLocation(_program, $"uProbeAxisX{index}");
+                _probeAxisYLocations[index] = api.GetUniformLocation(_program, $"uProbeAxisY{index}");
+                _probeAxisZLocations[index] = api.GetUniformLocation(_program, $"uProbeAxisZ{index}");
+                _probeBoxLocations[index] = api.GetUniformLocation(_program, $"uProbeBox{index}");
+            }
+            for (var index = 0; index < _environmentMapLocations.Length; index++)
+            {
+                _environmentMapLocations[index] = api.GetUniformLocation(_program, $"uEnvironmentMap{index}");
+            }
+            _environmentMapCountLocation = api.GetUniformLocation(_program, "uEnvironmentMapCount");
+            _mirrorTextureLocation = api.GetUniformLocation(_program, "uMirrorTexture");
+            _mirrorEnabledLocation = api.GetUniformLocation(_program, "uMirrorEnabled");
+            _mirrorViewProjectionLocation = api.GetUniformLocation(_program, "uMirrorViewProjection");
+            _mirrorPositionLocation = api.GetUniformLocation(_program, "uMirrorPosition");
+            _mirrorAxisXLocation = api.GetUniformLocation(_program, "uMirrorAxisX");
+            _mirrorAxisYLocation = api.GetUniformLocation(_program, "uMirrorAxisY");
+            _mirrorAxisZLocation = api.GetUniformLocation(_program, "uMirrorAxisZ");
+            _mirrorBoxLocation = api.GetUniformLocation(_program, "uMirrorBox");
+            _mirrorParamsLocation = api.GetUniformLocation(_program, "uMirrorParams");
+            CreateProbeCaptureResources(api);
             CreateCheckerTexture(api);
+            CreateSkyResources(api, gl.ContextInfo.Version.Type);
+            CreatePostResources(api, gl.ContextInfo.Version.Type);
+            CreateShadowResources(api, gl.ContextInfo.Version.Type);
+            CreateSpotShadowResources(api);
+            CreateMirrorResources(api);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthFunc(OpenGlApi.LessOrEqual);
             api.Enable(OpenGlApi.CullFaceCapability);
@@ -637,6 +1186,9 @@ namespace LibFopSLop.Avalonia.Controls
                 """;
             var fragmentBody = """
                 uniform vec3 uCameraPosition;
+                uniform float uTime;
+                uniform vec3 uFogColor;
+                uniform float uFogDensity;
                 uniform sampler2D uBaseTexture;
                 uniform sampler2D uNormalTexture;
                 uniform sampler2D uSpecularTexture;
@@ -646,6 +1198,24 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform sampler2D uTerrain1;
                 uniform sampler2D uTerrain2;
                 uniform sampler2D uTerrain3;
+                uniform samplerCube uEnvironmentMap0;
+                uniform samplerCube uEnvironmentMap1;
+                uniform int uEnvironmentMapCount;
+                uniform sampler2D uMirrorTexture;
+                uniform int uMirrorEnabled;
+                uniform mat4 uMirrorViewProjection;
+                uniform vec3 uMirrorPosition;
+                uniform vec3 uMirrorAxisX;
+                uniform vec3 uMirrorAxisY;
+                uniform vec3 uMirrorAxisZ;
+                uniform vec4 uMirrorBox;
+                uniform vec4 uMirrorParams;
+                uniform sampler2D uShadowMapAtlas;
+                uniform mat4 uShadowMatrix0;
+                uniform mat4 uShadowMatrix1;
+                uniform int uShadowCascadeCount;
+                uniform float uShadowSplit;
+                uniform float uShadowTexelSize;
                 uniform vec2 uTextureScale;
                 uniform vec2 uTextureOffset;
                 uniform float uTextureRotation;
@@ -673,6 +1243,89 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec4 uSpecular;
                 uniform vec3 uEmissive;
                 uniform float uAlphaCutoff;
+                uniform int uLightCount;
+                uniform vec3 uLightPosition0;
+                uniform vec3 uLightPosition1;
+                uniform vec3 uLightPosition2;
+                uniform vec3 uLightPosition3;
+                uniform vec3 uLightPosition4;
+                uniform vec3 uLightPosition5;
+                uniform vec3 uLightPosition6;
+                uniform vec3 uLightPosition7;
+                uniform vec3 uLightColor0;
+                uniform vec3 uLightColor1;
+                uniform vec3 uLightColor2;
+                uniform vec3 uLightColor3;
+                uniform vec3 uLightColor4;
+                uniform vec3 uLightColor5;
+                uniform vec3 uLightColor6;
+                uniform vec3 uLightColor7;
+                uniform vec4 uLightParams0;
+                uniform vec4 uLightParams1;
+                uniform vec4 uLightParams2;
+                uniform vec4 uLightParams3;
+                uniform vec4 uLightParams4;
+                uniform vec4 uLightParams5;
+                uniform vec4 uLightParams6;
+                uniform vec4 uLightParams7;
+                uniform int uSpotCount;
+                uniform vec3 uSpotPosition0;
+                uniform vec3 uSpotPosition1;
+                uniform vec3 uSpotColor0;
+                uniform vec3 uSpotColor1;
+                uniform vec3 uSpotDirection0;
+                uniform vec3 uSpotDirection1;
+                uniform vec4 uSpotParams0;
+                uniform vec4 uSpotParams1;
+                uniform vec3 uSpotExtra0;
+                uniform vec3 uSpotExtra1;
+                uniform mat4 uSpotMatrix0;
+                uniform mat4 uSpotMatrix1;
+                uniform sampler2D uSpotTexture0;
+                uniform sampler2D uSpotTexture1;
+                uniform sampler2D uSpotShadowMap0;
+                uniform mat4 uSpotShadowMatrix0;
+                uniform mat4 uSpotShadowMatrix1;
+                uniform float uSpotShadowEnabled0;
+                uniform float uSpotShadowEnabled1;
+                uniform float uSpotShadowTexelSize;
+                uniform int uPointShadowEnabled;
+                uniform vec3 uPointShadowLightPosition;
+                uniform float uPointShadowTexelSize;
+                uniform mat4 uPointShadowMatrix0;
+                uniform mat4 uPointShadowMatrix1;
+                uniform mat4 uPointShadowMatrix2;
+                uniform mat4 uPointShadowMatrix3;
+                uniform mat4 uPointShadowMatrix4;
+                uniform mat4 uPointShadowMatrix5;
+                uniform int uProbeCount;
+                uniform vec3 uProbePosition0;
+                uniform vec3 uProbePosition1;
+                uniform vec3 uProbePosition2;
+                uniform vec3 uProbePosition3;
+                uniform vec4 uProbeParams0;
+                uniform vec4 uProbeParams1;
+                uniform vec4 uProbeParams2;
+                uniform vec4 uProbeParams3;
+                uniform vec3 uProbeAxisX0;
+                uniform vec3 uProbeAxisY0;
+                uniform vec3 uProbeAxisZ0;
+                uniform vec3 uProbeAxisX1;
+                uniform vec3 uProbeAxisY1;
+                uniform vec3 uProbeAxisZ1;
+                uniform vec4 uProbeBox0;
+                uniform vec4 uProbeBox1;
+                uniform int uRenderMode;
+                uniform vec4 uTerrainHeightStarts;
+                uniform vec4 uTerrainHeightRanges;
+                VARYING vec3 vNormal;
+                VARYING vec3 vPosition;
+                VARYING vec2 vTextureCoordinate;
+                VARYING vec2 vTextureCoordinate1;
+                VARYING vec2 vTextureCoordinate2;
+                VARYING vec2 vTextureCoordinate3;
+                VARYING vec4 vColor;
+                VARYING float vHeight;
                 #if __VERSION__ >= 120
                 #define WORLD_HAS_DERIVATIVES
                 #elif defined(GL_OES_standard_derivatives)
@@ -744,17 +1397,333 @@ namespace LibFopSLop.Avalonia.Controls
                     float normalLightAngle = max(dot(normal, lightDirection), 0.0);
                     return geometrySchlickGGX(normalViewAngle, roughness) * geometrySchlickGGX(normalLightAngle, roughness);
                 }
-                uniform int uRenderMode;
-                uniform vec4 uTerrainHeightStarts;
-                uniform vec4 uTerrainHeightRanges;
-                VARYING vec3 vNormal;
-                VARYING vec3 vPosition;
-                VARYING vec2 vTextureCoordinate;
-                VARYING vec2 vTextureCoordinate1;
-                VARYING vec2 vTextureCoordinate2;
-                VARYING vec2 vTextureCoordinate3;
-                VARYING vec4 vColor;
-                VARYING float vHeight;
+                vec3 srgbToLinear(vec3 color)
+                {
+                    return pow(max(color, vec3(0.0)), vec3(2.2));
+                }
+                vec3 linearToSrgb(vec3 color)
+                {
+                    return pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+                }
+                vec3 environmentColor(vec3 direction)
+                {
+                    vec3 horizon = vec3(0.58, 0.72, 0.86);
+                    vec3 zenith = vec3(0.18, 0.38, 0.68);
+                    vec3 ground = vec3(0.15, 0.14, 0.12);
+                    if (direction.y >= 0.0)
+                    {
+                        return srgbToLinear(mix(horizon, zenith, pow(clamp(direction.y, 0.0, 1.0), 0.8)));
+                    }
+
+                    return srgbToLinear(mix(horizon, ground, pow(clamp(-direction.y, 0.0, 1.0), 0.6)));
+                }
+                float probeInfluence(
+                    vec3 position,
+                    vec3 probePosition,
+                    vec4 probeParams,
+                    vec3 axisX,
+                    vec3 axisY,
+                    vec3 axisZ,
+                    vec4 box)
+                {
+                    if (box.w > 0.5)
+                    {
+                        vec3 delta = position - probePosition;
+                        vec3 local = vec3(dot(delta, axisX), dot(delta, axisY), dot(delta, axisZ));
+                        vec3 normalized = abs(local) / max(box.xyz, vec3(0.001));
+                        float outside = max(normalized.x, max(normalized.y, normalized.z));
+                        if (outside >= 1.0)
+                        {
+                            return 0.0;
+                        }
+
+                        return clamp(probeParams.x, 0.0, 1.0) * (1.0 - outside);
+                    }
+
+                    float clipDistance = probeParams.y > 0.0 ? probeParams.y : 32.0;
+                    float probeDistance = distance(position, probePosition);
+                    if (probeDistance >= clipDistance)
+                    {
+                        return 0.0;
+                    }
+
+                    return clamp(probeParams.x, 0.0, 1.0) * (1.0 - probeDistance / clipDistance);
+                }
+                vec3 sampleEnvironment(vec3 direction)
+                {
+                    if (uEnvironmentMapCount <= 0)
+                    {
+                        return environmentColor(direction);
+                    }
+
+                    vec3 environment = srgbToLinear(CUBE(uEnvironmentMap0, direction).rgb);
+                    if (uEnvironmentMapCount > 1)
+                    {
+                        float firstInfluence = probeInfluence(vPosition, uProbePosition0, uProbeParams0, uProbeAxisX0, uProbeAxisY0, uProbeAxisZ0, uProbeBox0);
+                        float secondInfluence = probeInfluence(vPosition, uProbePosition1, uProbeParams1, uProbeAxisX1, uProbeAxisY1, uProbeAxisZ1, uProbeBox1);
+                        float blend = secondInfluence / max(firstInfluence + secondInfluence, 0.0001);
+                        environment = mix(environment, srgbToLinear(CUBE(uEnvironmentMap1, direction).rgb), clamp(blend, 0.0, 1.0));
+                    }
+
+                    return environment;
+                }
+                float shadowCascade0(vec3 position)
+                {
+                    vec4 shadowCoordinate = uShadowMatrix0 * vec4(position, 1.0);
+                    vec3 coordinate = shadowCoordinate.xyz / max(shadowCoordinate.w, 0.0001);
+                    if (coordinate.x < 0.0 || coordinate.x > 1.0
+                        || coordinate.y < 0.0 || coordinate.y > 1.0
+                        || coordinate.z > 1.0)
+                    {
+                        return 1.0;
+                    }
+
+                    float bias = 0.0015;
+                    vec2 atlasCoordinate = vec2(coordinate.x * 0.5, coordinate.y);
+                    float visible = 0.0;
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        for (int y = -1; y <= 1; y++)
+                        {
+                            vec2 sampleUv = atlasCoordinate + vec2(float(x) * uShadowTexelSize * 0.5, float(y) * uShadowTexelSize);
+                            float depth = TEX(uShadowMapAtlas, sampleUv).r;
+                            visible += coordinate.z - bias <= depth ? 1.0 : 0.0;
+                        }
+                    }
+
+                    return visible / 9.0;
+                }
+                float shadowCascade1(vec3 position)
+                {
+                    vec4 shadowCoordinate = uShadowMatrix1 * vec4(position, 1.0);
+                    vec3 coordinate = shadowCoordinate.xyz / max(shadowCoordinate.w, 0.0001);
+                    if (coordinate.x < 0.0 || coordinate.x > 1.0
+                        || coordinate.y < 0.0 || coordinate.y > 1.0
+                        || coordinate.z > 1.0)
+                    {
+                        return 1.0;
+                    }
+
+                    float bias = 0.0025;
+                    vec2 atlasCoordinate = vec2(coordinate.x * 0.5 + 0.5, coordinate.y);
+                    float visible = 0.0;
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        for (int y = -1; y <= 1; y++)
+                        {
+                            vec2 sampleUv = atlasCoordinate + vec2(float(x) * uShadowTexelSize * 0.5, float(y) * uShadowTexelSize);
+                            float depth = TEX(uShadowMapAtlas, sampleUv).r;
+                            visible += coordinate.z - bias <= depth ? 1.0 : 0.0;
+                        }
+                    }
+
+                    return visible / 9.0;
+                }
+                float shadowFactor(vec3 position)
+                {
+                    if (uShadowCascadeCount <= 0)
+                    {
+                        return 1.0;
+                    }
+                    if (uShadowCascadeCount < 2)
+                    {
+                        return shadowCascade0(position);
+                    }
+
+                    return distance(position, uCameraPosition) <= uShadowSplit
+                        ? shadowCascade0(position)
+                        : shadowCascade1(position);
+                }
+                float spotShadowFactor0(vec3 position)
+                {
+                    if (uSpotShadowEnabled0 <= 0.5)
+                    {
+                        return 1.0;
+                    }
+
+                    vec4 shadowCoordinate = uSpotShadowMatrix0 * vec4(position, 1.0);
+                    vec3 coordinate = shadowCoordinate.xyz / max(shadowCoordinate.w, 0.0001);
+                    if (coordinate.x < 0.0 || coordinate.x > 1.0
+                        || coordinate.y < 0.0 || coordinate.y > 1.0
+                        || coordinate.z > 1.0)
+                    {
+                        return 1.0;
+                    }
+
+                    vec2 atlasCoordinate = vec2(coordinate.x * 0.5, coordinate.y * 0.5);
+                    float bias = 0.0015;
+                    float visible = 0.0;
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        for (int y = -1; y <= 1; y++)
+                        {
+                            vec2 sampleUv = atlasCoordinate + vec2(float(x), float(y)) * uSpotShadowTexelSize;
+                            visible += coordinate.z - bias <= TEX(uSpotShadowMap0, sampleUv).r ? 1.0 : 0.0;
+                        }
+                    }
+
+                    return visible / 9.0;
+                }
+                float spotShadowFactor1(vec3 position)
+                {
+                    if (uSpotShadowEnabled1 <= 0.5)
+                    {
+                        return 1.0;
+                    }
+
+                    vec4 shadowCoordinate = uSpotShadowMatrix1 * vec4(position, 1.0);
+                    vec3 coordinate = shadowCoordinate.xyz / max(shadowCoordinate.w, 0.0001);
+                    if (coordinate.x < 0.0 || coordinate.x > 1.0
+                        || coordinate.y < 0.0 || coordinate.y > 1.0
+                        || coordinate.z > 1.0)
+                    {
+                        return 1.0;
+                    }
+
+                    vec2 atlasCoordinate = vec2(coordinate.x * 0.5 + 0.5, coordinate.y * 0.5);
+                    float bias = 0.0015;
+                    float visible = 0.0;
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        for (int y = -1; y <= 1; y++)
+                        {
+                            vec2 sampleUv = atlasCoordinate + vec2(float(x), float(y)) * uSpotShadowTexelSize;
+                            visible += coordinate.z - bias <= TEX(uSpotShadowMap0, sampleUv).r ? 1.0 : 0.0;
+                        }
+                    }
+
+                    return visible / 9.0;
+                }
+                float pointShadowFactor(vec3 position)
+                {
+                    if (uPointShadowEnabled == 0 || uLightCount <= 0)
+                    {
+                        return 1.0;
+                    }
+
+                    vec3 delta = position - uPointShadowLightPosition;
+                    vec3 absolute = abs(delta);
+                    int face;
+                    if (absolute.x >= absolute.y && absolute.x >= absolute.z)
+                    {
+                        face = delta.x >= 0.0 ? 0 : 1;
+                    }
+                    else if (absolute.y >= absolute.z)
+                    {
+                        face = delta.y >= 0.0 ? 2 : 3;
+                    }
+                    else
+                    {
+                        face = delta.z >= 0.0 ? 4 : 5;
+                    }
+
+                    mat4 matrix;
+                    vec2 cell;
+                    if (face == 0)
+                    {
+                        matrix = uPointShadowMatrix0;
+                        cell = vec2(0.0, 0.5);
+                    }
+                    else if (face == 1)
+                    {
+                        matrix = uPointShadowMatrix1;
+                        cell = vec2(0.25, 0.5);
+                    }
+                    else if (face == 2)
+                    {
+                        matrix = uPointShadowMatrix2;
+                        cell = vec2(0.5, 0.5);
+                    }
+                    else if (face == 3)
+                    {
+                        matrix = uPointShadowMatrix3;
+                        cell = vec2(0.75, 0.5);
+                    }
+                    else if (face == 4)
+                    {
+                        matrix = uPointShadowMatrix4;
+                        cell = vec2(0.0, 0.75);
+                    }
+                    else
+                    {
+                        matrix = uPointShadowMatrix5;
+                        cell = vec2(0.25, 0.75);
+                    }
+
+                    vec4 shadowCoordinate = matrix * vec4(position, 1.0);
+                    vec3 coordinate = shadowCoordinate.xyz / max(shadowCoordinate.w, 0.0001);
+                    if (coordinate.x < 0.0 || coordinate.x > 1.0
+                        || coordinate.y < 0.0 || coordinate.y > 1.0
+                        || coordinate.z > 1.0)
+                    {
+                        return 1.0;
+                    }
+
+                    vec2 atlasCoordinate = cell + coordinate.xy * 0.25;
+                    float bias = 0.0015;
+                    float visible = 0.0;
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        for (int y = -1; y <= 1; y++)
+                        {
+                            vec2 sampleUv = atlasCoordinate + vec2(float(x), float(y)) * uPointShadowTexelSize;
+                            visible += coordinate.z - bias <= TEX(uSpotShadowMap0, sampleUv).r ? 1.0 : 0.0;
+                        }
+                    }
+
+                    return visible / 9.0;
+                }
+                vec3 localLight(vec3 normal, vec3 position, vec3 viewDirection, vec3 baseColor,
+                    float metallic, float roughness, vec3 lightPosition, vec3 lightColor, vec4 lightParams)
+                {
+                    vec3 toLight = lightPosition - position;
+                    float distanceToLight = length(toLight);
+                    if (lightParams.x <= 0.0 || distanceToLight >= lightParams.x)
+                    {
+                        return vec3(0.0);
+                    }
+                    if (lightParams.y > 0.0 && distanceToLight > lightParams.y)
+                    {
+                        return vec3(0.0);
+                    }
+
+                    float normalizedDistance = distanceToLight / lightParams.x;
+                    float attenuation = 1.0 - clamp((normalizedDistance + lightParams.z) / (1.0 + lightParams.z), 0.0, 1.0);
+                    attenuation *= attenuation * 2.0;
+                    toLight /= max(distanceToLight, 0.0001);
+                    float normalLightAngle = max(dot(normal, toLight), 0.0);
+                    vec3 halfVector = normalize(toLight + viewDirection);
+                    vec3 reflectance = mix(vec3(0.04), baseColor.rgb, metallic);
+                    vec3 fresnel = fresnelSchlick(max(dot(halfVector, viewDirection), 0.0), reflectance);
+                    float distribution = distributionGGX(normal, halfVector, roughness);
+                    float geometry = geometrySmith(normal, viewDirection, toLight, roughness);
+                    vec3 specular = distribution * geometry * fresnel / max(4.0 * max(dot(normal, viewDirection), 0.001) * max(normalLightAngle, 0.001), 0.001);
+                    vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic) * baseColor.rgb / WorldPi;
+                    return (diffuse + specular) * lightColor * attenuation * normalLightAngle;
+                }
+                vec3 spotLightCore(vec3 normal, vec3 position, vec3 viewDirection, vec3 baseColor,
+                    float metallic, float roughness, vec3 lightPosition, vec3 lightDirection, vec3 lightColor,
+                    vec4 lightParams, vec3 extraParams, vec3 projectedColor, float shadowFactor)
+                {
+                    vec3 toLight = lightPosition - position;
+                    float distanceToLight = length(toLight);
+                    if (distanceToLight < 0.0001)
+                    {
+                        return vec3(0.0);
+                    }
+
+                    vec3 fromLight = -toLight / distanceToLight;
+                    float cone = smoothstep(lightParams.w, min(lightParams.w + 0.15, 0.999), dot(fromLight, lightDirection));
+                    if (cone <= 0.0)
+                    {
+                        return vec3(0.0);
+                    }
+
+                    cone = pow(cone, 1.0 + max(extraParams.x, 0.0));
+                    vec3 contribution = localLight(normal, position, viewDirection, baseColor, metallic, roughness, lightPosition, lightColor, lightParams);
+                    float ambiance = clamp(extraParams.y, 0.0, 1.0);
+                    return contribution * cone * projectedColor * shadowFactor + baseColor * ambiance * 0.25 * cone;
+                }
                 void main()
                 {
                     vec2 uv = transformUv(selectTextureCoordinate(uTextureCoordinateSet), vec4(uTextureScale, uTextureOffset), uTextureRotation);
@@ -775,13 +1744,17 @@ namespace LibFopSLop.Avalonia.Controls
                         float band = clamp((vHeight - blendStart) / blendRange, 0.0, 0.999) * 3.0;
                         vec4 first = band < 1.0 ? TEX(uTerrain0, uv) : (band < 2.0 ? TEX(uTerrain1, uv) : TEX(uTerrain2, uv));
                         vec4 second = band < 1.0 ? TEX(uTerrain1, uv) : (band < 2.0 ? TEX(uTerrain2, uv) : TEX(uTerrain3, uv));
-                        sampled = mix(first, second, fract(band));
+                        vec4 terrainSample = mix(first, second, fract(band));
+                        sampled = vec4(srgbToLinear(terrainSample.rgb), terrainSample.a);
                     }
                     else
                     {
                         sampled = uMaterialFlags.x > 0.5 ? TEX(uBaseTexture, uv) : vec4(1.0);
+                        sampled = vec4(srgbToLinear(sampled.rgb), sampled.a);
                     }
-                    vec4 baseColor = sampled * uMaterialColor * vColor;
+                    vec4 baseColor = vec4(
+                        sampled.rgb * srgbToLinear(uMaterialColor.rgb) * srgbToLinear(vColor.rgb),
+                        sampled.a * uMaterialColor.a * vColor.a);
                     vec3 normal = normalize(vNormal);
                     if (uMaterialFlags.y > 0.5)
                     {
@@ -793,6 +1766,18 @@ namespace LibFopSLop.Avalonia.Controls
                         #else
                         baseColor.rgb *= 0.85 + 0.15 * max(tangentNormal.z, 0.0);
                         #endif
+                    }
+                    if (uRenderMode == 2)
+                    {
+                        float rippleFade = clamp(1.0 - distance(vPosition, uCameraPosition) / 110.0, 0.2, 1.0);
+                        vec2 waterPoint = vPosition.xz;
+                        vec2 slope = vec2(0.0);
+                        slope += vec2(0.9, 0.35) * cos(dot(waterPoint, vec2(0.9, 0.35)) + uTime * 1.1) * 0.045;
+                        slope += vec2(-0.6, 1.2) * cos(dot(waterPoint, vec2(-0.6, 1.2)) + uTime * 0.8) * 0.034;
+                        slope += vec2(1.7, -1.1) * cos(dot(waterPoint, vec2(1.7, -1.1)) + uTime * 1.7) * 0.022;
+                        slope += vec2(-2.3, -1.9) * cos(dot(waterPoint, vec2(-2.3, -1.9)) + uTime * 2.3) * 0.016;
+                        slope += vec2(3.1, 0.8) * cos(dot(waterPoint, vec2(3.1, 0.8)) + uTime * 3.1) * 0.01;
+                        normal = normalize(vec3(slope.x * rippleFade, 1.0, slope.y * rippleFade));
                     }
                     if (baseColor.a < uAlphaCutoff)
                     {
@@ -820,6 +1805,24 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                     vec3 lightDirection = normalize(vec3(0.4, 0.8, 0.7));
                     vec3 viewDirection = normalize(uCameraPosition - vPosition);
+                    float reflectionProbeInfluence = 0.0;
+                    float mirrorWeight = 0.0;
+                    if (uProbeCount > 0)
+                    {
+                        reflectionProbeInfluence = max(reflectionProbeInfluence, probeInfluence(vPosition, uProbePosition0, uProbeParams0, uProbeAxisX0, uProbeAxisY0, uProbeAxisZ0, uProbeBox0));
+                    }
+                    if (uProbeCount > 1)
+                    {
+                        reflectionProbeInfluence = max(reflectionProbeInfluence, probeInfluence(vPosition, uProbePosition1, uProbeParams1, uProbeAxisX1, uProbeAxisY1, uProbeAxisZ1, uProbeBox1));
+                    }
+                    if (uProbeCount > 2)
+                    {
+                        reflectionProbeInfluence = max(reflectionProbeInfluence, probeInfluence(vPosition, uProbePosition2, uProbeParams2, vec3(0.0), vec3(0.0), vec3(0.0), vec4(0.0)));
+                    }
+                    if (uProbeCount > 3)
+                    {
+                        reflectionProbeInfluence = max(reflectionProbeInfluence, probeInfluence(vPosition, uProbePosition3, uProbeParams3, vec3(0.0), vec3(0.0), vec3(0.0), vec4(0.0)));
+                    }
                     vec3 halfVector = normalize(lightDirection + viewDirection);
                     float normalLightAngle = max(dot(normal, lightDirection), 0.0);
                     float normalViewAngle = max(dot(normal, viewDirection), 0.001);
@@ -830,17 +1833,127 @@ namespace LibFopSLop.Avalonia.Controls
                     float geometry = geometrySmith(normal, viewDirection, lightDirection, roughness);
                     vec3 specular = distribution * geometry * fresnel / max(4.0 * normalViewAngle * max(normalLightAngle, 0.001), 0.001);
                     vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic) * baseColor.rgb / WorldPi;
-                    vec3 directLighting = (diffuse + specular) * vec3(0.9, 0.88, 0.82) * normalLightAngle;
-                    vec3 ambientLighting = baseColor.rgb * (1.0 - metallic) * 0.25 * ambientOcclusion;
-                    vec3 litColor = mix(ambientLighting + directLighting, baseColor.rgb, fullbright);
-                    vec3 emissiveTexture = uEmissiveTextureEnabled > 0.5 ? TEX(uEmissiveTexture, emissiveUv).rgb : vec3(1.0);
-                    vec3 rgb = litColor + uEmissive * emissiveTexture + baseColor.rgb * uGlow;
-                    OUTPUT = vec4(rgb, baseColor.a);
+                    vec3 directLighting = (diffuse + specular) * vec3(0.9, 0.88, 0.82) * normalLightAngle * shadowFactor(vPosition);
+                    vec3 ambientEnvironment = mix(environmentColor(normal), sampleEnvironment(normal), 0.75);
+                    vec3 ambientLighting = baseColor.rgb * (1.0 - metallic) * ambientEnvironment
+                        * (0.45 + reflectionProbeInfluence * 0.25) * ambientOcclusion;
+                    float fresnelFactor = pow(1.0 - max(dot(normal, viewDirection), 0.0), 5.0);
+                    vec3 environmentSpecular = sampleEnvironment(reflect(-viewDirection, normal))
+                        * (0.04 + 0.96 * fresnelFactor)
+                        * mix(0.04, 1.0, metallic)
+                        * (1.0 - roughness * 0.85)
+                        * (1.0 + reflectionProbeInfluence * 0.5);
+                    if (uMirrorEnabled != 0)
+                    {
+                        float mirrorInfluence = probeInfluence(vPosition, uMirrorPosition, uMirrorParams,
+                            uMirrorAxisX, uMirrorAxisY, uMirrorAxisZ, uMirrorBox);
+                        if (mirrorInfluence > 0.0)
+                        {
+                            vec4 mirrorClip = uMirrorViewProjection * vec4(vPosition, 1.0);
+                            vec2 mirrorUv = mirrorClip.xy / max(mirrorClip.w, 0.0001) * 0.5 + 0.5;
+                            if (mirrorClip.w > 0.0
+                                && mirrorUv.x >= 0.0 && mirrorUv.x <= 1.0
+                                && mirrorUv.y >= 0.0 && mirrorUv.y <= 1.0)
+                            {
+                                vec3 mirrorColor = srgbToLinear(TEX(uMirrorTexture, mirrorUv).rgb);
+                                mirrorWeight = clamp(mirrorInfluence * mix(0.45, 1.0, 1.0 - roughness), 0.0, 1.0);
+                                environmentSpecular = mix(environmentSpecular, mirrorColor, mirrorWeight);
+                            }
+                        }
+                    }
+                    vec3 localLighting = vec3(0.0);
+                    if (uLightCount > 0)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition0, uLightColor0, uLightParams0)
+                            * pointShadowFactor(vPosition);
+                    }
+                    if (uLightCount > 1)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition1, uLightColor1, uLightParams1);
+                    }
+                    if (uLightCount > 2)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition2, uLightColor2, uLightParams2);
+                    }
+                    if (uLightCount > 3)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition3, uLightColor3, uLightParams3);
+                    }
+                    if (uLightCount > 4)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition4, uLightColor4, uLightParams4);
+                    }
+                    if (uLightCount > 5)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition5, uLightColor5, uLightParams5);
+                    }
+                    if (uLightCount > 6)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition6, uLightColor6, uLightParams6);
+                    }
+                    if (uLightCount > 7)
+                    {
+                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition7, uLightColor7, uLightParams7);
+                    }
+                    vec3 spotLighting = vec3(0.0);
+                    if (uSpotCount > 0)
+                    {
+                        float inside0 = 1.0;
+                        vec3 projectedColor0 = vec3(1.0);
+                        if (uSpotExtra0.z > 0.5)
+                        {
+                            vec4 projected0 = uSpotMatrix0 * vec4(vPosition, 1.0);
+                            vec2 projectedUv0 = projected0.xy / max(projected0.w, 0.0001);
+                            inside0 = projected0.w > 0.0
+                                && projectedUv0.x >= 0.0 && projectedUv0.x <= 1.0
+                                && projectedUv0.y >= 0.0 && projectedUv0.y <= 1.0 ? 1.0 : 0.0;
+                            projectedColor0 = TEX(uSpotTexture0, projectedUv0).rgb;
+                        }
+
+                        spotLighting += inside0 * spotLightCore(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uSpotPosition0, uSpotDirection0, uSpotColor0, uSpotParams0, uSpotExtra0, projectedColor0, spotShadowFactor0(vPosition));
+                    }
+                    if (uSpotCount > 1)
+                    {
+                        float inside1 = 1.0;
+                        vec3 projectedColor1 = vec3(1.0);
+                        if (uSpotExtra1.z > 0.5)
+                        {
+                            vec4 projected1 = uSpotMatrix1 * vec4(vPosition, 1.0);
+                            vec2 projectedUv1 = projected1.xy / max(projected1.w, 0.0001);
+                            inside1 = projected1.w > 0.0
+                                && projectedUv1.x >= 0.0 && projectedUv1.x <= 1.0
+                                && projectedUv1.y >= 0.0 && projectedUv1.y <= 1.0 ? 1.0 : 0.0;
+                            projectedColor1 = TEX(uSpotTexture1, projectedUv1).rgb;
+                        }
+
+                        spotLighting += inside1 * spotLightCore(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uSpotPosition1, uSpotDirection1, uSpotColor1, uSpotParams1, uSpotExtra1, projectedColor1, spotShadowFactor1(vPosition));
+                    }
+                    vec3 litColor = mix(ambientLighting + directLighting + localLighting + spotLighting, baseColor.rgb, fullbright);
+                    if (uRenderMode == 2)
+                    {
+                        vec3 waterReflection = sampleEnvironment(reflect(-viewDirection, normal));
+                        float waterFresnel = 0.02 + 0.98 * pow(1.0 - max(dot(normal, viewDirection), 0.0), 5.0);
+                        vec3 waterColor = mix(baseColor.rgb * 0.55, waterReflection, clamp(waterFresnel, 0.0, 1.0));
+                        vec3 glintHalf = normalize(lightDirection + viewDirection);
+                        float glint = pow(max(dot(normal, glintHalf), 0.0), 128.0) * normalLightAngle;
+                        litColor = waterColor + vec3(1.0, 0.9, 0.7) * glint * 0.6;
+                    }
+                    vec3 emissiveTexture = uEmissiveTextureEnabled > 0.5
+                        ? srgbToLinear(TEX(uEmissiveTexture, emissiveUv).rgb)
+                        : vec3(1.0);
+                    vec3 rgb = litColor * (1.0 - mirrorWeight * 0.85)
+                        + environmentSpecular * (1.0 - fullbright)
+                        + srgbToLinear(uEmissive) * emissiveTexture + baseColor.rgb * uGlow;
+                    float fogDistance = distance(vPosition, uCameraPosition);
+                    float fogFactor = 1.0 - exp(-pow(fogDistance * uFogDensity, 2.0));
+                    rgb = mix(rgb, srgbToLinear(uFogColor), clamp(fogFactor, 0.0, 1.0));
+                    OUTPUT = vec4(linearToSrgb(rgb), baseColor.a);
                 }
                 """;
             var modernFragment = fragmentBody
                 .Replace("VARYING", "in", StringComparison.Ordinal)
                 .Replace("TEX", "texture", StringComparison.Ordinal)
+                .Replace("CUBE", "texture", StringComparison.Ordinal)
                 .Replace("OUTPUT", "outputColor", StringComparison.Ordinal);
             modernFragment = modernFragment.Replace("uniform sampler2D uBaseTexture;", "uniform sampler2D uBaseTexture;\nout vec4 outputColor;", StringComparison.Ordinal);
             var compatibilityVertex = modernVertex
@@ -854,6 +1967,7 @@ namespace LibFopSLop.Avalonia.Controls
             var compatibilityFragment = fragmentBody
                 .Replace("VARYING", "varying", StringComparison.Ordinal)
                 .Replace("TEX", "texture2D", StringComparison.Ordinal)
+                .Replace("CUBE", "textureCube", StringComparison.Ordinal)
                 .Replace("OUTPUT", "gl_FragColor", StringComparison.Ordinal);
 
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
@@ -869,6 +1983,1419 @@ namespace LibFopSLop.Avalonia.Controls
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragment));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
             return shaderSources;
+        }
+
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSkyShaderSources(GlProfileType profileType)
+        {
+            var modernVertex = """
+                in vec2 aPosition;
+                out vec2 vNdc;
+                void main()
+                {
+                    vNdc = aPosition;
+                    gl_Position = vec4(aPosition, 0.0, 1.0);
+                }
+                """;
+            var modernFragmentBody = """
+                uniform vec3 uHorizonColor;
+                uniform vec3 uZenithColor;
+                uniform vec3 uSunDirection;
+                uniform vec3 uSunColor;
+                uniform vec3 uSkyRight;
+                uniform vec3 uSkyUp;
+                uniform vec3 uSkyForward;
+                uniform float uSkyTanHalfFov;
+                uniform float uSkyAspect;
+                uniform float uTime;
+                in vec2 vNdc;
+                out vec4 outputColor;
+                float hash21(vec2 value)
+                {
+                    value = fract(value * vec2(123.34, 456.21));
+                    value += dot(value, value + 45.32);
+                    return fract(value.x * value.y);
+                }
+                float noise2(vec2 value)
+                {
+                    vec2 cell = floor(value);
+                    vec2 local = fract(value);
+                    local = local * local * (3.0 - 2.0 * local);
+                    float bottom = mix(hash21(cell), hash21(cell + vec2(1.0, 0.0)), local.x);
+                    float top = mix(hash21(cell + vec2(0.0, 1.0)), hash21(cell + vec2(1.0, 1.0)), local.x);
+                    return mix(bottom, top, local.y);
+                }
+                float cloudNoise(vec2 value)
+                {
+                    float result = noise2(value) * 0.55;
+                    result += noise2(value * 2.03 + vec2(17.1, 9.2)) * 0.3;
+                    result += noise2(value * 4.07 + vec2(-7.3, 31.7)) * 0.15;
+                    return result;
+                }
+                void main()
+                {
+                    vec3 direction = normalize(
+                        uSkyForward
+                        + uSkyRight * (vNdc.x * uSkyTanHalfFov * uSkyAspect)
+                        + uSkyUp * (vNdc.y * uSkyTanHalfFov));
+                    vec3 color;
+                    if (direction.y >= 0.0)
+                    {
+                        color = mix(uHorizonColor, uZenithColor, pow(clamp(direction.y, 0.0, 1.0), 0.8));
+                    }
+                    else
+                    {
+                        color = mix(uHorizonColor, vec3(0.36, 0.40, 0.44), pow(clamp(-direction.y, 0.0, 1.0), 0.6));
+                    }
+
+                    if (direction.y > 0.02)
+                    {
+                        vec2 cloudUv = direction.xz / (direction.y + 0.18) * 0.7;
+                        float cloud = cloudNoise(cloudUv * 1.4 + vec2(uTime * 0.004, uTime * 0.0015));
+                        cloud = smoothstep(0.5, 0.78, cloud)
+                            * smoothstep(0.02, 0.2, direction.y)
+                            * (1.0 - smoothstep(0.72, 1.0, direction.y) * 0.6);
+                        color = mix(color, vec3(0.94, 0.96, 1.0), cloud * 0.55);
+                    }
+
+                    float sunDot = max(dot(direction, normalize(uSunDirection)), 0.0);
+                    color += uSunColor * pow(sunDot, 256.0) * 1.5;
+                    color += uSunColor * pow(sunDot, 12.0) * 0.12;
+                    outputColor = vec4(color, 1.0);
+                }
+                """;
+            var compatibilityVertex = modernVertex
+                .Replace("in vec2", "attribute vec2", StringComparison.Ordinal)
+                .Replace("out vec2", "varying vec2", StringComparison.Ordinal);
+            var compatibilityFragment = modernFragmentBody
+                .Replace("in vec2", "varying vec2", StringComparison.Ordinal)
+                .Replace("out vec4 outputColor;\n", string.Empty, StringComparison.Ordinal)
+                .Replace("outputColor", "gl_FragColor", StringComparison.Ordinal);
+            var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
+            if (profileType == GlProfileType.OpenGLES)
+            {
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+                shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
+                return shaderSources;
+            }
+
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+            shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
+            shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragmentBody));
+            shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
+            return shaderSources;
+        }
+
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetPostShaderSources(GlProfileType profileType)
+        {
+            var modernVertex = """
+                in vec2 aPosition;
+                out vec2 vUv;
+                void main()
+                {
+                    vUv = aPosition * 0.5 + 0.5;
+                    gl_Position = vec4(aPosition, 0.0, 1.0);
+                }
+                """;
+            var modernFragmentBody = """
+                uniform sampler2D uSceneTexture;
+                uniform vec2 uTexelSize;
+                in vec2 vUv;
+                out vec4 outputColor;
+                float luma(vec3 color)
+                {
+                    return dot(color, vec3(0.299, 0.587, 0.114));
+                }
+                void main()
+                {
+                    vec3 rgbM = texture(uSceneTexture, vUv).rgb;
+                    vec3 rgbNW = texture(uSceneTexture, vUv + vec2(-1.0, -1.0) * uTexelSize).rgb;
+                    vec3 rgbNE = texture(uSceneTexture, vUv + vec2(1.0, -1.0) * uTexelSize).rgb;
+                    vec3 rgbSW = texture(uSceneTexture, vUv + vec2(-1.0, 1.0) * uTexelSize).rgb;
+                    vec3 rgbSE = texture(uSceneTexture, vUv + vec2(1.0, 1.0) * uTexelSize).rgb;
+                    float lumaM = luma(rgbM);
+                    float lumaNW = luma(rgbNW);
+                    float lumaNE = luma(rgbNE);
+                    float lumaSW = luma(rgbSW);
+                    float lumaSE = luma(rgbSE);
+                    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+                    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+                    float lumaRange = lumaMax - lumaMin;
+                    if (lumaRange < max(0.0312, lumaMax * 0.125))
+                    {
+                        outputColor = vec4(rgbM, 1.0);
+                        return;
+                    }
+
+                    vec2 direction;
+                    direction.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+                    direction.y = (lumaNW + lumaSW) - (lumaNE + lumaSE);
+                    float directionReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 0.0078125);
+                    float inverseDirection = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
+                    direction = min(vec2(8.0), max(vec2(-8.0), direction * inverseDirection)) * uTexelSize;
+                    vec3 rgbA = 0.5 * (
+                        texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb
+                        + texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb);
+                    vec3 rgbB = rgbA * 0.5 + 0.25 * (
+                        texture(uSceneTexture, vUv - direction * 0.5).rgb
+                        + texture(uSceneTexture, vUv + direction * 0.5).rgb);
+                    float lumaB = luma(rgbB);
+                    outputColor = vec4((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB, 1.0);
+                }
+                """;
+            var compatibilityVertex = modernVertex
+                .Replace("in vec2", "attribute vec2", StringComparison.Ordinal)
+                .Replace("out vec2", "varying vec2", StringComparison.Ordinal);
+            var compatibilityFragment = modernFragmentBody
+                .Replace("in vec2", "varying vec2", StringComparison.Ordinal)
+                .Replace("out vec4 outputColor;\n", string.Empty, StringComparison.Ordinal)
+                .Replace("texture(", "texture2D(", StringComparison.Ordinal)
+                .Replace("outputColor", "gl_FragColor", StringComparison.Ordinal);
+            var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
+            if (profileType == GlProfileType.OpenGLES)
+            {
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+                shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
+                return shaderSources;
+            }
+
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+            shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
+            shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragmentBody));
+            shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
+            return shaderSources;
+        }
+
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetShadowShaderSources(GlProfileType profileType)
+        {
+            var modernVertex = """
+                in vec3 aPosition;
+                uniform mat4 uViewProjection;
+                void main()
+                {
+                    gl_Position = uViewProjection * vec4(aPosition, 1.0);
+                }
+                """;
+            var modernFragment = """
+                void main()
+                {
+                }
+                """;
+            var compatibilityVertex = modernVertex.Replace("in vec3", "attribute vec3", StringComparison.Ordinal);
+            var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
+            if (profileType == GlProfileType.OpenGLES)
+            {
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
+                shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + modernFragment));
+                return shaderSources;
+            }
+
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
+            shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + modernFragment));
+            shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragment));
+            shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + modernFragment));
+            return shaderSources;
+        }
+
+        private void CreateSkyResources(OpenGlApi api, GlProfileType profileType)
+        {
+            var shaderErrors = new List<string>();
+            foreach (var shaderSources in GetSkyShaderSources(profileType))
+            {
+                try
+                {
+                    _skyProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_skyProgram == 0)
+            {
+                Trace.TraceWarning($"Sky shader unavailable; using a solid background. {string.Join(" | ", shaderErrors)}");
+                return;
+            }
+
+            _skyHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uHorizonColor");
+            _skyZenithColorLocation = api.GetUniformLocation(_skyProgram, "uZenithColor");
+            _skySunDirectionLocation = api.GetUniformLocation(_skyProgram, "uSunDirection");
+            _skySunColorLocation = api.GetUniformLocation(_skyProgram, "uSunColor");
+            _skyTimeLocation = api.GetUniformLocation(_skyProgram, "uTime");
+            _skyRightLocation = api.GetUniformLocation(_skyProgram, "uSkyRight");
+            _skyUpLocation = api.GetUniformLocation(_skyProgram, "uSkyUp");
+            _skyForwardLocation = api.GetUniformLocation(_skyProgram, "uSkyForward");
+            _skyTanHalfFovLocation = api.GetUniformLocation(_skyProgram, "uSkyTanHalfFov");
+            _skyAspectLocation = api.GetUniformLocation(_skyProgram, "uSkyAspect");
+            float[] vertices = [-1, -1, 3, -1, -1, 3];
+            api.GenVertexArrays(1, out _skyVertexArray);
+            api.BindVertexArray(_skyVertexArray);
+            api.GenBuffers(1, out _skyVertexBuffer);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _skyVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, vertices);
+            api.EnableVertexAttribArray(0);
+            api.VertexAttribPointer(0, 2, OpenGlApi.Float, false, 2 * sizeof(float), IntPtr.Zero);
+        }
+
+        private void CreatePostResources(OpenGlApi api, GlProfileType profileType)
+        {
+            if (api.SupportsProbeCapture == false)
+            {
+                return;
+            }
+
+            var shaderErrors = new List<string>();
+            foreach (var shaderSources in GetPostShaderSources(profileType))
+            {
+                try
+                {
+                    _postProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_postProgram == 0)
+            {
+                Trace.TraceWarning($"Post-process shader unavailable; rendering without anti-aliasing. {string.Join(" | ", shaderErrors)}");
+                return;
+            }
+
+            _postSceneTextureLocation = api.GetUniformLocation(_postProgram, "uSceneTexture");
+            _postTexelSizeLocation = api.GetUniformLocation(_postProgram, "uTexelSize");
+        }
+
+        private bool EnsureSceneTarget(OpenGlApi api, int width, int height)
+        {
+            if (_postProgram == 0 || _skyVertexArray == 0 || api.SupportsProbeCapture == false
+                || api.GenFramebuffers is null || api.FramebufferTexture2D is null || api.CheckFramebufferStatus is null)
+            {
+                return false;
+            }
+            if (_sceneFramebuffer != 0 && _sceneWidth == width && _sceneHeight == height)
+            {
+                return true;
+            }
+
+            DeleteSceneTarget(api);
+            api.GenTextures(1, out _sceneColorTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, width, height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            api.GenTextures(1, out _sceneDepthTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _sceneDepthTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                width,
+                height,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+
+            api.GenFramebuffers(1, out _sceneFramebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _sceneFramebuffer);
+            api.FramebufferTexture2D(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.Texture2D, _sceneColorTexture, 0);
+            api.FramebufferTexture2D(OpenGlApi.Framebuffer, OpenGlApi.DepthAttachment, OpenGlApi.Texture2D, _sceneDepthTexture, 0);
+            var status = api.CheckFramebufferStatus(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (status != OpenGlApi.FramebufferComplete)
+            {
+                Trace.TraceWarning($"Anti-aliasing target unavailable: framebuffer status 0x{status:x}.");
+                DeleteSceneTarget(api);
+                return false;
+            }
+
+            _sceneWidth = width;
+            _sceneHeight = height;
+            return true;
+        }
+
+        private void DeleteSceneTarget(OpenGlApi api)
+        {
+            if (_sceneFramebuffer != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _sceneFramebuffer);
+            }
+            if (_sceneColorTexture != 0)
+            {
+                api.DeleteTextures(1, ref _sceneColorTexture);
+            }
+            if (_sceneDepthTexture != 0)
+            {
+                api.DeleteTextures(1, ref _sceneDepthTexture);
+            }
+
+            _sceneFramebuffer = 0;
+            _sceneColorTexture = 0;
+            _sceneDepthTexture = 0;
+            _sceneWidth = 0;
+            _sceneHeight = 0;
+        }
+
+        private void DeletePostResources(OpenGlApi api)
+        {
+            DeleteSceneTarget(api);
+            if (_postProgram != 0)
+            {
+                api.DeleteProgram(_postProgram);
+                _postProgram = 0;
+            }
+        }
+
+        private void DrawPostProcess(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        {
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+            api.UseProgram(_postProgram);
+            api.BindVertexArray(_skyVertexArray);
+            api.Disable(OpenGlApi.DepthTest);
+            api.Disable(OpenGlApi.CullFaceCapability);
+            api.Disable(OpenGlApi.Blend);
+            api.DepthMask(false);
+            api.ActiveTexture(OpenGlApi.Texture0);
+            api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
+            api.Uniform1i(_postSceneTextureLocation, 0);
+            api.Uniform2f(_postTexelSizeLocation, 1f / Math.Max(1, pixelWidth), 1f / Math.Max(1, pixelHeight));
+            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            api.DepthMask(true);
+            api.Enable(OpenGlApi.DepthTest);
+            api.Enable(OpenGlApi.CullFaceCapability);
+        }
+
+        private void CreateShadowResources(OpenGlApi api, GlProfileType profileType)
+        {
+            if (api.SupportsProbeCapture == false)
+            {
+                return;
+            }
+
+            var shaderErrors = new List<string>();
+            foreach (var shaderSources in GetShadowShaderSources(profileType))
+            {
+                try
+                {
+                    _shadowProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_shadowProgram == 0)
+            {
+                Trace.TraceWarning($"Shadow shader unavailable. {string.Join(" | ", shaderErrors)}");
+                return;
+            }
+
+            _shadowViewProjectionLocation = api.GetUniformLocation(_shadowProgram, "uViewProjection");
+            _shadowSamplerLocation = api.GetUniformLocation(_program, "uShadowMapAtlas");
+            for (var index = 0; index < _shadowMatrixLocations.Length; index++)
+            {
+                _shadowMatrixLocations[index] = api.GetUniformLocation(_program, $"uShadowMatrix{index}");
+            }
+            _shadowCascadeCountLocation = api.GetUniformLocation(_program, "uShadowCascadeCount");
+            _shadowSplitLocation = api.GetUniformLocation(_program, "uShadowSplit");
+            _shadowTexelSizeLocation = api.GetUniformLocation(_program, "uShadowTexelSize");
+            api.GenTextures(1, out _shadowColorTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _shadowColorTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                OpenGlApi.Rgba,
+                ShadowMapSize * 2,
+                ShadowMapSize,
+                0,
+                OpenGlApi.Rgba,
+                OpenGlApi.UnsignedByte,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.GenTextures(1, out _shadowDepthTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _shadowDepthTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                ShadowMapSize * 2,
+                ShadowMapSize,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+
+            api.GenFramebuffers!(1, out _shadowFramebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _shadowFramebuffer);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.Texture2D, _shadowColorTexture, 0);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.DepthAttachment, OpenGlApi.Texture2D, _shadowDepthTexture, 0);
+            var status = api.CheckFramebufferStatus!(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (status != OpenGlApi.FramebufferComplete)
+            {
+                Trace.TraceWarning($"Shadow map unavailable: framebuffer status 0x{status:x}.");
+                DeleteShadowResources(api);
+                return;
+            }
+
+            _shadowReady = true;
+        }
+
+        private void DeleteShadowResources(OpenGlApi api)
+        {
+            if (_shadowFramebuffer != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _shadowFramebuffer);
+            }
+            if (_shadowColorTexture != 0)
+            {
+                api.DeleteTextures(1, ref _shadowColorTexture);
+            }
+            if (_shadowDepthTexture != 0)
+            {
+                api.DeleteTextures(1, ref _shadowDepthTexture);
+            }
+            Array.Clear(_shadowCascadeCaptured);
+            if (_shadowProgram != 0)
+            {
+                api.DeleteProgram(_shadowProgram);
+            }
+
+            _shadowFramebuffer = 0;
+            _shadowDepthTexture = 0;
+            _shadowColorTexture = 0;
+            _shadowProgram = 0;
+            _shadowReady = false;
+        }
+
+        private void UpdateShadowMap(
+            OpenGlApi api,
+            int framebuffer,
+            int pixelWidth,
+            int pixelHeight,
+            float drawDistance,
+            Vector3 center)
+        {
+            if (_shadowReady == false || _shadowProgram == 0 || _activeMesh is null)
+            {
+                return;
+            }
+            if ((_shadowFrameCounter++ % 3) != 0 && _shadowCascadeCaptured[0] == true)
+            {
+                return;
+            }
+
+            var lightDirection = Vector3.Normalize(new Vector3(0.4f, 0.8f, 0.7f));
+            var up = MathF.Abs(Vector3.Dot(lightDirection, Vector3.UnitY)) > 0.95f ? Vector3.UnitZ : Vector3.UnitY;
+            _shadowSplit = MathF.Min(drawDistance * 0.35f, 48f);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _shadowFramebuffer);
+            api.UseProgram(_shadowProgram);
+            api.BindVertexArray(_vertexArray);
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthMask(true);
+            api.Enable(OpenGlApi.CullFaceCapability);
+            api.SetCullFace(OpenGlApi.Back);
+            api.Disable(OpenGlApi.Blend);
+            for (var cascade = 0; cascade < _shadowCascadeCaptured.Length; cascade++)
+            {
+                api.Viewport(cascade * ShadowMapSize, 0, ShadowMapSize, ShadowMapSize);
+                var extent = cascade == 0 ? _shadowSplit : drawDistance;
+                var eye = center + lightDirection * extent * 2.5f;
+                var view = Matrix4x4.CreateLookAt(eye, center, up);
+                var projection = Matrix4x4.CreateOrthographic(extent * 2f, extent * 2f, 0.1f, extent * 4f);
+                var bias = Matrix4x4.CreateScale(0.5f, 0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
+                _shadowMatrices[cascade] = view * projection * bias;
+                api.ClearColor(1, 1, 1, 1);
+                api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+                api.UniformMatrix4fv(_shadowViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
+                DrawShadowBatches(api);
+                _shadowCascadeCaptured[cascade] = true;
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+        }
+
+        private void SetShadowUniforms(OpenGlApi api)
+        {
+            api.ActiveTexture(OpenGlApi.Texture0 + 10);
+            api.BindTexture(OpenGlApi.Texture2D, _shadowReady == true ? _shadowDepthTexture : 0);
+            api.Uniform1i(_shadowSamplerLocation, 10);
+            for (var cascade = 0; cascade < _shadowMatrixLocations.Length; cascade++)
+            {
+                api.UniformMatrix4fv(_shadowMatrixLocations[cascade], 1, false, MatrixToOpenGlColumnMajor(_shadowMatrices[cascade]));
+            }
+
+            var count = _shadowCascadeCaptured[0] == true ? (_shadowCascadeCaptured[1] == true ? 2 : 1) : 0;
+            api.Uniform1i(_shadowCascadeCountLocation, count);
+            api.Uniform1f(_shadowSplitLocation, _shadowSplit);
+            api.Uniform1f(_shadowTexelSizeLocation, 1f / ShadowMapSize);
+        }
+
+        private void CreateSpotShadowResources(OpenGlApi api)
+        {
+            if (api.SupportsProbeCapture == false)
+            {
+                return;
+            }
+
+            _spotShadowTexelSizeLocation = api.GetUniformLocation(_program, "uSpotShadowTexelSize");
+            for (var index = 0; index < _spotShadowMapLocations.Length; index++)
+            {
+                _spotShadowMapLocations[index] = api.GetUniformLocation(_program, $"uSpotShadowMap{index}");
+                _spotShadowMatrixLocations[index] = api.GetUniformLocation(_program, $"uSpotShadowMatrix{index}");
+                _spotShadowEnabledLocations[index] = api.GetUniformLocation(_program, $"uSpotShadowEnabled{index}");
+            }
+            _pointShadowEnabledLocation = api.GetUniformLocation(_program, "uPointShadowEnabled");
+            _pointShadowLightPositionLocation = api.GetUniformLocation(_program, "uPointShadowLightPosition");
+            _pointShadowTexelSizeLocation = api.GetUniformLocation(_program, "uPointShadowTexelSize");
+            for (var index = 0; index < _pointShadowMatrixLocations.Length; index++)
+            {
+                _pointShadowMatrixLocations[index] = api.GetUniformLocation(_program, $"uPointShadowMatrix{index}");
+            }
+            api.GenTextures(1, out _spotShadowColorTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _spotShadowColorTexture);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, SpotShadowMapSize * 2, SpotShadowMapSize * 2, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.GenTextures(1, out _spotShadowDepthTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _spotShadowDepthTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                SpotShadowMapSize * 2,
+                SpotShadowMapSize * 2,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+
+            api.GenFramebuffers!(1, out _spotShadowFramebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _spotShadowFramebuffer);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.Texture2D, _spotShadowColorTexture, 0);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.DepthAttachment, OpenGlApi.Texture2D, _spotShadowDepthTexture, 0);
+            var status = api.CheckFramebufferStatus!(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (status != OpenGlApi.FramebufferComplete)
+            {
+                Trace.TraceWarning($"Spot shadow map unavailable: framebuffer status 0x{status:x}.");
+                DeleteSpotShadowResources(api);
+            }
+        }
+
+        private void DeleteSpotShadowResources(OpenGlApi api)
+        {
+            if (_spotShadowFramebuffer != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _spotShadowFramebuffer);
+            }
+            if (_spotShadowColorTexture != 0)
+            {
+                api.DeleteTextures(1, ref _spotShadowColorTexture);
+            }
+            if (_spotShadowDepthTexture != 0)
+            {
+                api.DeleteTextures(1, ref _spotShadowDepthTexture);
+            }
+
+            _spotShadowFramebuffer = 0;
+            _spotShadowColorTexture = 0;
+            _spotShadowDepthTexture = 0;
+            Array.Clear(_spotShadowCaptured);
+            _pointShadowCaptured = false;
+            Array.Clear(_pointShadowMatrices);
+        }
+
+        private void CreateMirrorResources(OpenGlApi api)
+        {
+            if (api.SupportsProbeCapture == false)
+            {
+                return;
+            }
+
+            api.GenTextures(1, out _mirrorColorTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _mirrorColorTexture);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, MirrorMapSize, MirrorMapSize, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            api.GenTextures(1, out _mirrorDepthTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _mirrorDepthTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                MirrorMapSize,
+                MirrorMapSize,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+
+            api.GenFramebuffers!(1, out _mirrorFramebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _mirrorFramebuffer);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.Texture2D, _mirrorColorTexture, 0);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.DepthAttachment, OpenGlApi.Texture2D, _mirrorDepthTexture, 0);
+            var status = api.CheckFramebufferStatus!(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (status != OpenGlApi.FramebufferComplete)
+            {
+                Trace.TraceWarning($"Mirror reflection map unavailable: framebuffer status 0x{status:x}.");
+                DeleteMirrorResources(api);
+                return;
+            }
+
+            _mirrorReady = true;
+        }
+
+        private void DeleteMirrorResources(OpenGlApi api)
+        {
+            if (_mirrorFramebuffer != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _mirrorFramebuffer);
+            }
+            if (_mirrorColorTexture != 0)
+            {
+                api.DeleteTextures(1, ref _mirrorColorTexture);
+            }
+            if (_mirrorDepthTexture != 0)
+            {
+                api.DeleteTextures(1, ref _mirrorDepthTexture);
+            }
+
+            _mirrorFramebuffer = 0;
+            _mirrorColorTexture = 0;
+            _mirrorDepthTexture = 0;
+            _mirrorReady = false;
+            _mirrorCaptured = false;
+            _mirrorProbe = null;
+            _mirrorViewProjection = Matrix4x4.Identity;
+        }
+
+        private void UpdateSpotShadowMaps(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        {
+            if (api.SupportsProbeCapture == false || _spotShadowFramebuffer == 0 || _activeMesh is null)
+            {
+                Array.Clear(_spotShadowCaptured);
+                _pointShadowCaptured = false;
+                return;
+            }
+
+            var spotCount = Math.Min(_activeMesh.SpotLights.Count, _spotShadowCaptured.Length);
+            WorldPointLight? pointLight = _pointShadowsEnabled == true
+                && _activeMesh.Lights.Count > 0
+                && _activeMesh.Lights[0].Radius > 0.05f
+                ? _activeMesh.Lights[0]
+                : null;
+            if (spotCount == 0 && pointLight is null)
+            {
+                Array.Clear(_spotShadowCaptured);
+                _pointShadowCaptured = false;
+                return;
+            }
+
+            if ((_shadowFrameCounter % 3) != 1
+                && (_spotShadowCaptured[0] == true || _pointShadowCaptured == true))
+            {
+                return;
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _spotShadowFramebuffer);
+            api.Viewport(0, 0, SpotShadowMapSize * 2, SpotShadowMapSize * 2);
+            api.ClearColor(1, 1, 1, 1);
+            api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+            api.UseProgram(_shadowProgram);
+            api.BindVertexArray(_vertexArray);
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthMask(true);
+            api.Enable(OpenGlApi.CullFaceCapability);
+            api.SetCullFace(OpenGlApi.Back);
+            api.Disable(OpenGlApi.Blend);
+            for (var slot = 0; slot < spotCount; slot++)
+            {
+                api.Viewport(slot * SpotShadowMapSize, 0, SpotShadowMapSize, SpotShadowMapSize);
+                var light = _activeMesh.SpotLights[slot];
+                api.UniformMatrix4fv(_shadowViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(light.ViewProjectionMatrix));
+                DrawShadowBatches(api);
+                _spotShadowCaptured[slot] = true;
+            }
+
+            for (var slot = spotCount; slot < _spotShadowCaptured.Length; slot++)
+            {
+                _spotShadowCaptured[slot] = false;
+            }
+
+            if (pointLight is { } shadowLight)
+            {
+                var far = MathF.Max(shadowLight.Radius, 0.5f);
+                var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1, 0.05f, far);
+                var bias = Matrix4x4.CreateScale(0.5f, 0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
+                var faces = new (Vector3 Direction, Vector3 Up)[]
+                {
+                    (Vector3.UnitX, Vector3.UnitY),
+                    (-Vector3.UnitX, Vector3.UnitY),
+                    (Vector3.UnitY, Vector3.UnitZ),
+                    (-Vector3.UnitY, Vector3.UnitZ),
+                    (Vector3.UnitZ, Vector3.UnitY),
+                    (-Vector3.UnitZ, Vector3.UnitY),
+                };
+                for (var face = 0; face < faces.Length; face++)
+                {
+                    var (direction, up) = faces[face];
+                    var view = Matrix4x4.CreateLookAt(shadowLight.Position, shadowLight.Position + direction, up);
+                    _pointShadowMatrices[face] = view * projection * bias;
+                    var column = face % 4;
+                    var row = face / 4;
+                    api.Viewport(
+                        column * PointShadowFaceSize,
+                        SpotShadowMapSize + row * PointShadowFaceSize,
+                        PointShadowFaceSize,
+                        PointShadowFaceSize);
+                    api.UniformMatrix4fv(_shadowViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
+                    DrawShadowBatches(api, shadowLight.Position, far);
+                }
+
+                _pointShadowLightPosition = shadowLight.Position;
+                _pointShadowCaptured = true;
+            }
+            else
+            {
+                _pointShadowCaptured = false;
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+        }
+
+        private void DrawShadowBatches(OpenGlApi api, Vector3? center = null, float radius = float.MaxValue)
+        {
+            foreach (var batch in _activeMesh!.Batches)
+            {
+                if (batch.Material.AlphaMode == WorldAlphaMode.Blend
+                    || (center is { } shadowCenter
+                        && Vector3.Distance(batch.SortCenter, shadowCenter) > radius + batch.BoundingRadius))
+                {
+                    continue;
+                }
+
+                api.DrawElements(
+                    OpenGlApi.Triangles,
+                    batch.IndexCount,
+                    OpenGlApi.UnsignedInt,
+                    new IntPtr(batch.StartIndex * sizeof(uint)));
+            }
+
+            if (_avatarIndexCount == 0
+                || _activeAvatarMesh is null
+                || _activeAvatarMesh.Generation != _preparedAvatarGeneration)
+            {
+                return;
+            }
+
+            api.BindVertexArray(_avatarVertexArray);
+            foreach (var batch in _activeAvatarMesh.Batches)
+            {
+                if (batch.Material.AlphaMode == WorldAlphaMode.Blend
+                    || (center is { } avatarShadowCenter
+                        && Vector3.Distance(batch.SortCenter, avatarShadowCenter) > radius + batch.BoundingRadius))
+                {
+                    continue;
+                }
+
+                api.DrawElements(
+                    OpenGlApi.Triangles,
+                    batch.IndexCount,
+                    OpenGlApi.UnsignedInt,
+                    new IntPtr(batch.StartIndex * sizeof(uint)));
+            }
+
+            api.BindVertexArray(_vertexArray);
+        }
+
+        private void SetSpotShadowUniforms(OpenGlApi api)
+        {
+            var bias = Matrix4x4.CreateScale(0.5f, 0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
+            api.ActiveTexture(OpenGlApi.Texture0 + 11);
+            api.BindTexture(OpenGlApi.Texture2D, _spotShadowDepthTexture);
+            api.Uniform1i(_spotShadowMapLocations[0], 11);
+            for (var index = 0; index < _spotShadowMatrixLocations.Length; index++)
+            {
+                var hasLight = _activeMesh is not null && index < _activeMesh.SpotLights.Count;
+                var enabled = hasLight && _spotShadowCaptured[index] == true && _spotShadowDepthTexture != 0;
+                api.Uniform1f(_spotShadowEnabledLocations[index], enabled ? 1 : 0);
+                var matrix = hasLight ? _activeMesh!.SpotLights[index].ViewProjectionMatrix * bias : Matrix4x4.Identity;
+                api.UniformMatrix4fv(_spotShadowMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(matrix));
+            }
+            api.Uniform1f(_spotShadowTexelSizeLocation, 1f / (SpotShadowMapSize * 2));
+            api.Uniform1i(_pointShadowEnabledLocation, _pointShadowCaptured == true ? 1 : 0);
+            api.Uniform3f(
+                _pointShadowLightPositionLocation,
+                _pointShadowLightPosition.X,
+                _pointShadowLightPosition.Y,
+                _pointShadowLightPosition.Z);
+            api.Uniform1f(_pointShadowTexelSizeLocation, 1f / (SpotShadowMapSize * 2));
+            for (var index = 0; index < _pointShadowMatrixLocations.Length; index++)
+            {
+                var matrix = _pointShadowCaptured == true ? _pointShadowMatrices[index] : Matrix4x4.Identity;
+                api.UniformMatrix4fv(_pointShadowMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(matrix));
+            }
+        }
+
+        private void CreateProbeCaptureResources(OpenGlApi api)
+        {
+            if (api.SupportsProbeCapture == false)
+            {
+                return;
+            }
+
+            const int size = 128;
+            for (var slot = 0; slot < _probeCubeTextures.Length; slot++)
+            {
+                api.GenTextures(1, out _probeCubeTextures[slot]);
+                api.BindTexture(OpenGlApi.CubeMap, _probeCubeTextures[slot]);
+                for (var face = 0; face < 6; face++)
+                {
+                    api.TexImage2D(OpenGlApi.CubeMapPositiveX + (uint)face, 0, OpenGlApi.Rgba, size, size, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+                }
+                api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+                api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+                api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+                api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            }
+
+            api.GenTextures(1, out _probeDepthTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _probeDepthTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                size,
+                size,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+
+            api.GenFramebuffers!(1, out _probeFramebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _probeFramebuffer);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.ColorAttachment0, OpenGlApi.CubeMapPositiveX, _probeCubeTextures[0], 0);
+            api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.DepthAttachment, OpenGlApi.Texture2D, _probeDepthTexture, 0);
+            var status = api.CheckFramebufferStatus!(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (status != OpenGlApi.FramebufferComplete)
+            {
+                Trace.TraceWarning($"Reflection-probe cubemap unavailable: framebuffer status 0x{status:x}.");
+                DeleteProbeCaptureResources(api);
+            DeleteShadowResources(api);
+            DeleteSpotShadowResources(api);
+            }
+        }
+
+        private void DeleteProbeCaptureResources(OpenGlApi api)
+        {
+            if (_probeFramebuffer != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _probeFramebuffer);
+            }
+            for (var slot = 0; slot < _probeCubeTextures.Length; slot++)
+            {
+                if (_probeCubeTextures[slot] != 0)
+                {
+                    api.DeleteTextures(1, ref _probeCubeTextures[slot]);
+                }
+                _capturedProbeKeys[slot] = null;
+            }
+            if (_probeDepthTexture != 0)
+            {
+                api.DeleteTextures(1, ref _probeDepthTexture);
+            }
+
+            _probeFramebuffer = 0;
+            _probeDepthTexture = 0;
+            _capturedProbeCount = 0;
+            _shadowFramebuffer = 0;
+            _shadowDepthTexture = 0;
+            _shadowColorTexture = 0;
+            _shadowProgram = 0;
+            _shadowReady = false;
+            Array.Clear(_shadowCascadeCaptured);
+            _shadowFrameCounter = 0;
+            _shadowSplit = 0;
+            _mirrorFramebuffer = 0;
+            _mirrorColorTexture = 0;
+            _mirrorDepthTexture = 0;
+            _mirrorReady = false;
+            _mirrorCaptured = false;
+            _mirrorFrameCounter = 0;
+            _mirrorProbe = null;
+            _mirrorViewProjection = Matrix4x4.Identity;
+            _spotShadowFramebuffer = 0;
+            _spotShadowColorTexture = 0;
+            _spotShadowDepthTexture = 0;
+            Array.Clear(_spotShadowCaptured);
+            _pointShadowCaptured = false;
+            Array.Clear(_pointShadowMatrices);
+        }
+
+        private void TryCaptureProbes(
+            OpenGlApi api,
+            int framebuffer,
+            int pixelWidth,
+            int pixelHeight,
+            float drawDistance,
+            IReadOnlyList<WorldReflectionProbe> probes)
+        {
+            if (api.SupportsProbeCapture == false
+                || _probeFramebuffer == 0
+                || _probeCubeTextures[0] == 0
+                || _probeCapableProgramMissing() == true
+                || _activeMesh is null)
+            {
+                return;
+            }
+
+            var probeLimit = Math.Min(probes.Count, _probeCubeTextures.Length);
+            if (probeLimit == 0)
+            {
+                Array.Clear(_capturedProbeKeys);
+                _capturedProbeCount = 0;
+            _shadowFramebuffer = 0;
+            _shadowDepthTexture = 0;
+            _shadowColorTexture = 0;
+            _shadowProgram = 0;
+            _shadowReady = false;
+            Array.Clear(_shadowCascadeCaptured);
+            _shadowFrameCounter = 0;
+            _shadowSplit = 0;
+            _mirrorFramebuffer = 0;
+            _mirrorColorTexture = 0;
+            _mirrorDepthTexture = 0;
+            _mirrorReady = false;
+            _mirrorCaptured = false;
+            _mirrorFrameCounter = 0;
+            _mirrorProbe = null;
+            _mirrorViewProjection = Matrix4x4.Identity;
+            _spotShadowFramebuffer = 0;
+            _spotShadowColorTexture = 0;
+            _spotShadowDepthTexture = 0;
+            Array.Clear(_spotShadowCaptured);
+                return;
+            }
+
+            var keys = new string[probeLimit];
+            var pending = new List<int>();
+            for (var slot = 0; slot < probeLimit; slot++)
+            {
+                var probe = probes[slot];
+                var dynamic = (probe.Flags & 0x2) != 0;
+                var timeBucket = dynamic ? Environment.TickCount64 / 2000 : 0;
+                keys[slot] = $"{probe.Position.X:F2},{probe.Position.Y:F2},{probe.Position.Z:F2}:{probe.Ambiance:F2}:{probe.ClipDistance:F1}:{timeBucket}";
+                if (keys[slot] != _capturedProbeKeys[slot])
+                {
+                    pending.Add(slot);
+                }
+            }
+
+            for (var slot = probeLimit; slot < _probeCubeTextures.Length; slot++)
+            {
+                _capturedProbeKeys[slot] = null;
+            }
+
+            if (pending.Count == 0)
+            {
+                _capturedProbeCount = probeLimit;
+                return;
+            }
+
+            const int size = 128;
+            var faceDirections = new[]
+            {
+                (Direction: Vector3.UnitX, Up: Vector3.UnitY),
+                (Direction: -Vector3.UnitX, Up: Vector3.UnitY),
+                (Direction: Vector3.UnitY, Up: Vector3.UnitZ),
+                (Direction: -Vector3.UnitY, Up: Vector3.UnitZ),
+                (Direction: Vector3.UnitZ, Up: Vector3.UnitY),
+                (Direction: -Vector3.UnitZ, Up: Vector3.UnitY),
+            };
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _probeFramebuffer);
+            api.Viewport(0, 0, size, size);
+            api.UseProgram(_program);
+            api.BindVertexArray(_vertexArray);
+            SetAtmosphereUniforms(api, drawDistance);
+            SetLightUniforms(api, _activeMesh.Lights);
+            SetSpotLightUniforms(api, _activeMesh.SpotLights);
+            SetProbeUniforms(api, _activeMesh.ReflectionProbes);
+            api.Uniform1i(_environmentMapCountLocation, 0);
+            api.Uniform1i(_shadowCascadeCountLocation, 0);
+            api.Uniform1i(_mirrorEnabledLocation, 0);
+            api.ActiveTexture(OpenGlApi.Texture0 + 12);
+            api.BindTexture(OpenGlApi.Texture2D, 0);
+            for (var shadowIndex = 0; shadowIndex < _spotShadowEnabledLocations.Length; shadowIndex++)
+            {
+                api.Uniform1f(_spotShadowEnabledLocations[shadowIndex], 0);
+            }
+            var capturedSlots = 0;
+            for (var slot = 0; slot < probeLimit; slot++)
+            {
+                if (pending.Contains(slot) == false && _capturedProbeKeys[slot] == keys[slot])
+                {
+                    capturedSlots++;
+                    continue;
+                }
+
+                var probe = probes[slot];
+                if (CaptureProbeCubemap(api, slot, probe, faceDirections, drawDistance) == true)
+                {
+                    _capturedProbeKeys[slot] = keys[slot];
+                    capturedSlots++;
+                }
+                else
+                {
+                    _capturedProbeKeys[slot] = null;
+                    break;
+                }
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+            _capturedProbeCount = capturedSlots;
+        }
+
+        private bool CaptureProbeCubemap(
+            OpenGlApi api,
+            int slot,
+            WorldReflectionProbe probe,
+            (Vector3 Direction, Vector3 Up)[] faceDirections,
+            float drawDistance)
+        {
+            api.Uniform3f(_cameraPositionLocation, probe.Position.X, probe.Position.Y, probe.Position.Z);
+            for (var face = 0; face < faceDirections.Length; face++)
+            {
+                api.FramebufferTexture2D!(
+                    OpenGlApi.Framebuffer,
+                    OpenGlApi.ColorAttachment0,
+                    OpenGlApi.CubeMapPositiveX + (uint)face,
+                    _probeCubeTextures[slot],
+                    0);
+                if (api.CheckFramebufferStatus!(OpenGlApi.Framebuffer) != OpenGlApi.FramebufferComplete)
+                {
+                    Trace.TraceWarning("Reflection-probe cubemap capture failed a framebuffer completeness check.");
+                    return false;
+                }
+
+                api.ClearColor(0.58f, 0.72f, 0.86f, 1);
+                api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+                var (direction, up) = faceDirections[face];
+                var view = Matrix4x4.CreateLookAt(probe.Position, probe.Position + direction, up);
+                var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1, 0.1f, drawDistance + 64f);
+                api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
+                foreach (var batch in _activeMesh!.Batches)
+                {
+                    DrawBatch(api, batch);
+                }
+
+                if (_avatarIndexCount > 0
+                    && _activeAvatarMesh is not null
+                    && _activeAvatarMesh.Generation == _preparedAvatarGeneration)
+                {
+                    api.BindVertexArray(_avatarVertexArray);
+                    foreach (var batch in _activeAvatarMesh.Batches)
+                    {
+                        DrawBatch(api, batch);
+                    }
+
+                    api.BindVertexArray(_vertexArray);
+                }
+            }
+
+            return true;
+        }
+
+        private void UpdateMirrorReflection(
+            OpenGlApi api,
+            int framebuffer,
+            int pixelWidth,
+            int pixelHeight,
+            Vector3 eyePosition,
+            Vector3 focusPosition,
+            float drawDistance,
+            IReadOnlyList<WorldReflectionProbe> probes)
+        {
+            WorldReflectionProbe? selected = null;
+            var nearest = float.MaxValue;
+            foreach (var probe in probes)
+            {
+                if (probe.IsMirror == false)
+                {
+                    continue;
+                }
+
+                var distance = Vector3.DistanceSquared(probe.Position, eyePosition);
+                if (distance < nearest)
+                {
+                    nearest = distance;
+                    selected = probe;
+                }
+            }
+
+            if (selected is not { } mirrorProbe || _mirrorReady == false || _activeMesh is null)
+            {
+                _mirrorCaptured = false;
+                _mirrorProbe = null;
+                return;
+            }
+
+            if ((_mirrorFrameCounter++ % 3) != 0 && _mirrorCaptured == true)
+            {
+                return;
+            }
+
+            var normal = mirrorProbe.AxisZ;
+            if (normal.LengthSquared() < 0.000001f || float.IsFinite(normal.LengthSquared()) == false)
+            {
+                normal = Vector3.UnitY;
+            }
+
+            var reflectedEye = ReflectAcrossPlane(eyePosition, mirrorProbe.Position, normal);
+            var reflectedFocus = ReflectAcrossPlane(focusPosition, mirrorProbe.Position, normal);
+            if (Vector3.DistanceSquared(reflectedEye, reflectedFocus) < 0.000001f)
+            {
+                _mirrorCaptured = false;
+                _mirrorProbe = null;
+                return;
+            }
+
+            var viewDirection = Vector3.Normalize(reflectedFocus - reflectedEye);
+            var up = Vector3.UnitY - 2f * Vector3.Dot(Vector3.UnitY, normal) * normal;
+            if (up.LengthSquared() < 0.0001f || MathF.Abs(Vector3.Dot(Vector3.Normalize(up), viewDirection)) > 0.98f)
+            {
+                up = MathF.Abs(viewDirection.Y) > 0.9f ? Vector3.UnitZ : Vector3.UnitY;
+            }
+
+            var view = Matrix4x4.CreateLookAt(reflectedEye, reflectedFocus, Vector3.Normalize(up));
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(
+                MathF.PI / 3f,
+                pixelWidth / (float)Math.Max(1, pixelHeight),
+                0.1f,
+                drawDistance + 64f);
+            var viewProjection = view * projection;
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _mirrorFramebuffer);
+            api.Viewport(0, 0, MirrorMapSize, MirrorMapSize);
+            api.ClearColor(0.42f, 0.62f, 0.82f, 1f);
+            api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+            DrawSky(
+                api,
+                reflectedEye,
+                reflectedFocus,
+                pixelWidth / (float)Math.Max(1, pixelHeight),
+                MathF.PI / 3f);
+            api.UseProgram(_program);
+            api.BindVertexArray(_vertexArray);
+            api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
+            api.Uniform3f(_cameraPositionLocation, reflectedEye.X, reflectedEye.Y, reflectedEye.Z);
+            SetAtmosphereUniforms(api, drawDistance);
+            api.Uniform1i(_mirrorEnabledLocation, 0);
+            api.ActiveTexture(OpenGlApi.Texture0 + 12);
+            api.BindTexture(OpenGlApi.Texture2D, 0);
+            SetLightUniforms(api, _activeMesh.Lights);
+            SetSpotLightUniforms(api, _activeMesh.SpotLights);
+            SetProbeUniforms(api, _activeMesh.ReflectionProbes);
+            SetEnvironmentMaps(api);
+            SetShadowUniforms(api);
+            SetSpotShadowUniforms(api);
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthMask(true);
+            api.Disable(OpenGlApi.CullFaceCapability);
+            api.Disable(OpenGlApi.Blend);
+            var frustum = WorldFrustum.FromViewProjection(viewProjection);
+            foreach (var batch in _activeMesh.Batches)
+            {
+                if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false
+                    || IsInsideMirrorVolume(batch.SortCenter, mirrorProbe) == true)
+                {
+                    continue;
+                }
+
+                DrawBatch(api, batch);
+            }
+
+            if (_avatarIndexCount > 0 && _activeAvatarMesh is not null && _activeAvatarMesh.Generation == _preparedAvatarGeneration)
+            {
+                api.BindVertexArray(_avatarVertexArray);
+                foreach (var batch in _activeAvatarMesh.Batches)
+                {
+                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false
+                        || IsInsideMirrorVolume(batch.SortCenter, mirrorProbe) == true)
+                    {
+                        continue;
+                    }
+
+                    DrawBatch(api, batch);
+                }
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+            api.Enable(OpenGlApi.CullFaceCapability);
+            api.SetCullFace(OpenGlApi.Back);
+            api.Disable(OpenGlApi.Blend);
+            api.DepthMask(true);
+            _mirrorProbe = mirrorProbe;
+            _mirrorViewProjection = viewProjection;
+            _mirrorCaptured = true;
+        }
+
+        private static bool IsPowerOfTwo(int value)
+        {
+            return value > 0 && (value & (value - 1)) == 0;
+        }
+
+        private static Vector3 ReflectAcrossPlane(Vector3 point, Vector3 planePoint, Vector3 normal)
+        {
+            return point - 2f * Vector3.Dot(point - planePoint, normal) * normal;
+        }
+
+        private static bool IsInsideMirrorVolume(Vector3 position, WorldReflectionProbe probe)
+        {
+            var delta = position - probe.Position;
+            var local = new Vector3(
+                Vector3.Dot(delta, probe.AxisX),
+                Vector3.Dot(delta, probe.AxisY),
+                Vector3.Dot(delta, probe.AxisZ));
+            if (probe.IsBox == true)
+            {
+                return MathF.Abs(local.X) <= probe.Extents.X * 1.05f
+                    && MathF.Abs(local.Y) <= probe.Extents.Y * 1.05f
+                    && MathF.Abs(local.Z) <= probe.Extents.Z * 1.05f;
+            }
+
+            var distance = probe.ClipDistance > 0 ? probe.ClipDistance : 32f;
+            return local.LengthSquared() <= distance * distance;
+        }
+
+        private void SetMirrorUniforms(OpenGlApi api)
+        {
+            var enabled = _mirrorReady == true && _mirrorCaptured == true && _mirrorProbe is not null;
+            api.ActiveTexture(OpenGlApi.Texture0 + 12);
+            api.BindTexture(OpenGlApi.Texture2D, enabled ? _mirrorColorTexture : 0);
+            api.Uniform1i(_mirrorTextureLocation, 12);
+            api.Uniform1i(_mirrorEnabledLocation, enabled ? 1 : 0);
+            if (enabled == false || _mirrorProbe is not { } mirrorProbe)
+            {
+                return;
+            }
+
+            api.UniformMatrix4fv(_mirrorViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(_mirrorViewProjection));
+            api.Uniform3f(_mirrorPositionLocation, mirrorProbe.Position.X, mirrorProbe.Position.Y, mirrorProbe.Position.Z);
+            api.Uniform3f(_mirrorAxisXLocation, mirrorProbe.AxisX.X, mirrorProbe.AxisX.Y, mirrorProbe.AxisX.Z);
+            api.Uniform3f(_mirrorAxisYLocation, mirrorProbe.AxisY.X, mirrorProbe.AxisY.Y, mirrorProbe.AxisY.Z);
+            api.Uniform3f(_mirrorAxisZLocation, mirrorProbe.AxisZ.X, mirrorProbe.AxisZ.Y, mirrorProbe.AxisZ.Z);
+            api.Uniform4f(
+                _mirrorBoxLocation,
+                mirrorProbe.Extents.X + 0.05f,
+                mirrorProbe.Extents.Y + 0.05f,
+                MathF.Max(mirrorProbe.Extents.Z, 0.75f),
+                mirrorProbe.IsBox ? 1 : 0);
+            api.Uniform4f(_mirrorParamsLocation, 1, mirrorProbe.ClipDistance, 0, 0);
+        }
+
+        private bool _probeCapableProgramMissing()
+        {
+            return _environmentMapLocations[0] < 0 || _environmentMapLocations[1] < 0 || _environmentMapCountLocation < 0;
+        }
+
+        private void SetAtmosphereUniforms(OpenGlApi api, float drawDistance)
+        {
+            api.Uniform1f(_timeLocation, (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds);
+            api.Uniform3f(_fogColorLocation, 0.62f, 0.75f, 0.88f);
+            api.Uniform1f(_fogDensityLocation, 1.6f / (drawDistance + 32f));
+        }
+
+        private void SetEnvironmentMaps(OpenGlApi api)
+        {
+            for (var slot = 0; slot < _environmentMapLocations.Length; slot++)
+            {
+                api.ActiveTexture(OpenGlApi.Texture0 + (uint)(8 + slot));
+                api.BindTexture(OpenGlApi.CubeMap, slot < _capturedProbeCount ? _probeCubeTextures[slot] : 0);
+                api.Uniform1i(_environmentMapLocations[slot], 8 + slot);
+            }
+            api.Uniform1i(_environmentMapCountLocation, _capturedProbeCount);
+        }
+
+        private void DrawSky(OpenGlApi api, Vector3 eye, Vector3 target, float aspect, float verticalFov)
+        {
+            if (_skyProgram == 0)
+            {
+                return;
+            }
+
+            var forward = target - eye;
+            if (forward.LengthSquared() < 0.000001f)
+            {
+                forward = Vector3.UnitX;
+            }
+
+            forward = Vector3.Normalize(forward);
+            var right = Vector3.Cross(forward, Vector3.UnitY);
+            if (right.LengthSquared() < 0.0001f)
+            {
+                right = Vector3.Cross(forward, Vector3.UnitZ);
+            }
+
+            right = Vector3.Normalize(right);
+            var up = Vector3.Normalize(Vector3.Cross(right, forward));
+            var tanHalfFov = MathF.Tan(verticalFov * 0.5f);
+            api.UseProgram(_skyProgram);
+            api.Uniform3f(_skyHorizonColorLocation, 0.62f, 0.75f, 0.88f);
+            api.Uniform3f(_skyZenithColorLocation, 0.18f, 0.38f, 0.68f);
+            api.Uniform3f(_skySunDirectionLocation, 0.4f, 0.8f, 0.7f);
+            api.Uniform3f(_skySunColorLocation, 1.0f, 0.92f, 0.75f);
+            api.Uniform1f(_skyTimeLocation, (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds);
+            api.Uniform3f(_skyRightLocation, right.X, right.Y, right.Z);
+            api.Uniform3f(_skyUpLocation, up.X, up.Y, up.Z);
+            api.Uniform3f(_skyForwardLocation, forward.X, forward.Y, forward.Z);
+            api.Uniform1f(_skyTanHalfFovLocation, tanHalfFov);
+            api.Uniform1f(_skyAspectLocation, aspect);
+            api.BindVertexArray(_skyVertexArray);
+            api.Disable(OpenGlApi.DepthTest);
+            api.DepthMask(false);
+            api.Disable(OpenGlApi.CullFaceCapability);
+            api.Disable(OpenGlApi.Blend);
+            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            api.DepthMask(true);
+            api.Enable(OpenGlApi.DepthTest);
+            api.Enable(OpenGlApi.CullFaceCapability);
         }
 
         private static uint CreateLinkedProgram(OpenGlApi api, string vertexSource, string fragmentSource)
@@ -1014,6 +3541,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.EnableVertexAttribArray(6);
             api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
             _activeMesh = mesh;
+            _lastFlexibleRebuildTimestamp = mesh.HasAnimatedFlexibleObjects ? Stopwatch.GetTimestamp() : 0;
+            _particles.SyncEmitters(mesh.ParticleEmitters, mesh.Generation);
             if (_selectedObjectId != Guid.Empty && mesh.Vertices.Any(vertex => vertex.ObjectId == _selectedObjectId) == false)
             {
                 SetSelectedObject(null);
@@ -1033,13 +3562,73 @@ namespace LibFopSLop.Avalonia.Controls
             Interlocked.Increment(ref _meshUploads);
         }
 
+        private void UploadAvatarMesh(OpenGlApi api, WorldMesh mesh)
+        {
+            const int floatsPerVertex = 18;
+            var vertexData = new float[mesh.Vertices.Length * floatsPerVertex];
+            for (var index = 0; index < mesh.Vertices.Length; index++)
+            {
+                var vertex = mesh.Vertices[index];
+                var offset = index * floatsPerVertex;
+                vertexData[offset] = vertex.Position.X;
+                vertexData[offset + 1] = vertex.Position.Y;
+                vertexData[offset + 2] = vertex.Position.Z;
+                vertexData[offset + 3] = vertex.Normal.X;
+                vertexData[offset + 4] = vertex.Normal.Y;
+                vertexData[offset + 5] = vertex.Normal.Z;
+                vertexData[offset + 6] = vertex.TextureCoordinate.X;
+                vertexData[offset + 7] = vertex.TextureCoordinate.Y;
+                vertexData[offset + 8] = vertex.TextureCoordinate1.X;
+                vertexData[offset + 9] = vertex.TextureCoordinate1.Y;
+                vertexData[offset + 10] = vertex.TextureCoordinate2.X;
+                vertexData[offset + 11] = vertex.TextureCoordinate2.Y;
+                vertexData[offset + 12] = vertex.TextureCoordinate3.X;
+                vertexData[offset + 13] = vertex.TextureCoordinate3.Y;
+                vertexData[offset + 14] = vertex.Color.X;
+                vertexData[offset + 15] = vertex.Color.Y;
+                vertexData[offset + 16] = vertex.Color.Z;
+                vertexData[offset + 17] = vertex.Color.W;
+            }
+
+            api.BindVertexArray(_avatarVertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _avatarVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, vertexData);
+            api.BindBuffer(OpenGlApi.ElementArrayBuffer, _avatarIndexBuffer);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices);
+
+            var stride = floatsPerVertex * sizeof(float);
+            api.EnableVertexAttribArray(0);
+            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
+            api.EnableVertexAttribArray(1);
+            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
+            api.EnableVertexAttribArray(2);
+            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
+            api.EnableVertexAttribArray(3);
+            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
+            api.EnableVertexAttribArray(4);
+            api.VertexAttribPointer(4, 2, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
+            api.EnableVertexAttribArray(5);
+            api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
+            api.EnableVertexAttribArray(6);
+            api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
+            _activeAvatarMesh = mesh;
+            _avatarIndexCount = mesh.Indices.Length;
+            _avatarTriangleCount = mesh.Indices.Length / 3;
+        }
+
         private void UploadPendingTextures(OpenGlApi api)
         {
             const int MaximumUploadsPerFrame = 2;
             for (var upload = 0; upload < MaximumUploadsPerFrame && _textureUploads.Count > 0; upload++)
             {
                 var texture = _textureUploads.Dequeue();
-                if (_activeMesh?.Generation != _preparedGeneration || _activeMesh.Textures.ContainsKey(texture.Id) == false)
+                var usedByScene = _activeMesh is not null
+                    && _activeMesh.Generation == _preparedGeneration
+                    && _activeMesh.Textures.ContainsKey(texture.Id) == true;
+                var usedByAvatars = _activeAvatarMesh is not null
+                    && _activeAvatarMesh.Generation == _preparedAvatarGeneration
+                    && _activeAvatarMesh.Textures.ContainsKey(texture.Id) == true;
+                if (usedByScene == false && usedByAvatars == false)
                 {
                     continue;
                 }
@@ -1056,11 +3645,22 @@ namespace LibFopSLop.Avalonia.Controls
                 var pixels = System.Runtime.InteropServices.GCHandle.Alloc(texture.Rgba, System.Runtime.InteropServices.GCHandleType.Pinned);
                 try
                 {
+                    var mipmapped = api.GenerateMipmap is not null
+                        && IsPowerOfTwo(texture.Width)
+                        && IsPowerOfTwo(texture.Height);
                     api.GenTextures(1, out var handle);
                     api.BindTexture(OpenGlApi.Texture2D, handle);
-                    api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+                    api.TexParameteri(
+                        OpenGlApi.Texture2D,
+                        OpenGlApi.TextureMinFilter,
+                        mipmapped == true ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
                     api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
                     api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, texture.Width, texture.Height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, pixels.AddrOfPinnedObject());
+                    if (mipmapped == true)
+                    {
+                        api.GenerateMipmap!(OpenGlApi.Texture2D);
+                    }
+
                     _gpuTextures[texture.Id] = new WorldGpuTexture(handle, texture.ByteCount, ++_textureAccessSequence);
                     _gpuTextureBytes += texture.ByteCount;
                 }
@@ -1140,7 +3740,9 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform4f(_specularLocation, material.SpecularColor.X, material.SpecularColor.Y, material.SpecularColor.Z, placeholderSpecular);
             api.Uniform3f(_emissiveLocation, material.EmissiveColor.X, material.EmissiveColor.Y, material.EmissiveColor.Z);
             api.Uniform1f(_alphaCutoffLocation, material.AlphaMode == WorldAlphaMode.Mask ? material.AlphaCutoff : 0);
-            api.Uniform1i(_renderModeLocation, batch.IsTerrain ? 1 : 0);
+            api.Uniform1i(
+                _renderModeLocation,
+                material.IsWater == true ? 2 : batch.IsTerrain == true ? 1 : 0);
             var starts = TerrainValues(batch.TerrainHeightStarts, 0);
             var ranges = TerrainValues(batch.TerrainHeightRanges, 1);
             api.Uniform4f(_terrainHeightStartsLocation, starts.X, starts.Y, starts.Z, starts.W);
@@ -1181,6 +3783,218 @@ namespace LibFopSLop.Avalonia.Controls
                 values.Count > 1 ? values[1] : fallback,
                 values.Count > 2 ? values[2] : fallback,
                 values.Count > 3 ? values[3] : fallback);
+        }
+
+        private void SetLightUniforms(OpenGlApi api, IReadOnlyList<WorldPointLight> lights)
+        {
+            var count = Math.Min(lights.Count, _lightPositionLocations.Length);
+            api.Uniform1i(_lightCountLocation, count);
+            for (var index = 0; index < _lightPositionLocations.Length; index++)
+            {
+                if (index < count)
+                {
+                    var light = lights[index];
+                    api.Uniform3f(_lightPositionLocations[index], light.Position.X, light.Position.Y, light.Position.Z);
+                    api.Uniform3f(_lightColorLocations[index], light.Color.X, light.Color.Y, light.Color.Z);
+                    api.Uniform4f(_lightParamsLocations[index], light.Radius, light.Cutoff, light.Falloff, 0);
+                }
+                else
+                {
+                    api.Uniform3f(_lightPositionLocations[index], 0, 0, 0);
+                    api.Uniform3f(_lightColorLocations[index], 0, 0, 0);
+                    api.Uniform4f(_lightParamsLocations[index], 0, 0, 0, 0);
+                }
+            }
+        }
+
+        private void SetSpotLightUniforms(OpenGlApi api, IReadOnlyList<WorldSpotLight> spotLights)
+        {
+            var count = Math.Min(spotLights.Count, _spotPositionLocations.Length);
+            api.Uniform1i(_spotCountLocation, count);
+            for (var index = 0; index < _spotPositionLocations.Length; index++)
+            {
+                if (index < count)
+                {
+                    var light = spotLights[index];
+                    api.Uniform3f(_spotPositionLocations[index], light.Position.X, light.Position.Y, light.Position.Z);
+                    api.Uniform3f(_spotColorLocations[index], light.Color.X, light.Color.Y, light.Color.Z);
+                    api.Uniform3f(_spotDirectionLocations[index], light.Direction.X, light.Direction.Y, light.Direction.Z);
+                    api.Uniform4f(_spotParamsLocations[index], light.Radius, light.Cutoff, light.Falloff, light.CosineOuter);
+                    var hasTexture = light.TextureId != Guid.Empty && _gpuTextures.ContainsKey(light.TextureId);
+                    api.Uniform3f(_spotExtraLocations[index], light.Focus, light.Ambiance, hasTexture ? 1 : 0);
+                    api.UniformMatrix4fv(_spotMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(light.ProjectorMatrix));
+                    BindTexture(api, 6 + index, light.TextureId);
+                    api.Uniform1i(_spotTextureLocations[index], 6 + index);
+                }
+                else
+                {
+                    api.Uniform3f(_spotPositionLocations[index], 0, 0, 0);
+                    api.Uniform3f(_spotColorLocations[index], 0, 0, 0);
+                    api.Uniform3f(_spotDirectionLocations[index], 0, 0, -1);
+                    api.Uniform4f(_spotParamsLocations[index], 0, 0, 0, 1);
+                    api.Uniform3f(_spotExtraLocations[index], 0, 0, 0);
+                    api.UniformMatrix4fv(_spotMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(Matrix4x4.Identity));
+                }
+            }
+        }
+
+        private void SetProbeUniforms(OpenGlApi api, IReadOnlyList<WorldReflectionProbe> probes)
+        {
+            var count = Math.Min(probes.Count, _probePositionLocations.Length);
+            api.Uniform1i(_probeCountLocation, count);
+            for (var index = 0; index < _probePositionLocations.Length; index++)
+            {
+                if (index < count)
+                {
+                    var probe = probes[index];
+                    api.Uniform3f(_probePositionLocations[index], probe.Position.X, probe.Position.Y, probe.Position.Z);
+                    api.Uniform4f(_probeParamsLocations[index], probe.Ambiance, probe.ClipDistance, probe.Flags, 0);
+                    if (index < _probeBoxLocations.Length)
+                    {
+                        api.Uniform3f(_probeAxisXLocations[index], probe.AxisX.X, probe.AxisX.Y, probe.AxisX.Z);
+                        api.Uniform3f(_probeAxisYLocations[index], probe.AxisY.X, probe.AxisY.Y, probe.AxisY.Z);
+                        api.Uniform3f(_probeAxisZLocations[index], probe.AxisZ.X, probe.AxisZ.Y, probe.AxisZ.Z);
+                        api.Uniform4f(_probeBoxLocations[index], probe.Extents.X, probe.Extents.Y, probe.Extents.Z, probe.IsBox ? 1 : 0);
+                    }
+                }
+                else
+                {
+                    api.Uniform3f(_probePositionLocations[index], 0, 0, 0);
+                    api.Uniform4f(_probeParamsLocations[index], 0, 0, 0, 0);
+                    if (index < _probeBoxLocations.Length)
+                    {
+                        api.Uniform3f(_probeAxisXLocations[index], 0, 0, 0);
+                        api.Uniform3f(_probeAxisYLocations[index], 0, 0, 0);
+                        api.Uniform3f(_probeAxisZLocations[index], 0, 0, 0);
+                        api.Uniform4f(_probeBoxLocations[index], 0, 0, 0, 0);
+                    }
+                }
+            }
+        }
+
+        private void DrawParticles(OpenGlApi api, Vector3 cameraPositionRender, float maximumDistance)
+        {
+            var batches = _particles.CaptureBatches(cameraPositionRender, maximumDistance);
+            if (batches.Count == 0)
+            {
+                return;
+            }
+
+            const int floatsPerVertex = 18;
+            var totalVertices = 0;
+            foreach (var batch in batches)
+            {
+                totalVertices += batch.Vertices.Length;
+            }
+
+            var vertexData = new float[totalVertices * floatsPerVertex];
+            var vertexOffset = 0;
+            foreach (var batch in batches)
+            {
+                foreach (var vertex in batch.Vertices)
+                {
+                    var offset = vertexOffset * floatsPerVertex;
+                    vertexData[offset] = vertex.Position.X;
+                    vertexData[offset + 1] = vertex.Position.Y;
+                    vertexData[offset + 2] = vertex.Position.Z;
+                    vertexData[offset + 3] = 0;
+                    vertexData[offset + 4] = 1;
+                    vertexData[offset + 5] = 0;
+                    vertexData[offset + 6] = vertex.TextureCoordinate.X;
+                    vertexData[offset + 7] = vertex.TextureCoordinate.Y;
+                    vertexData[offset + 14] = vertex.Color.X;
+                    vertexData[offset + 15] = vertex.Color.Y;
+                    vertexData[offset + 16] = vertex.Color.Z;
+                    vertexData[offset + 17] = vertex.Color.W;
+                    vertexOffset++;
+                }
+            }
+
+            api.BindVertexArray(_particleVertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _particleVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, vertexData, OpenGlApi.DynamicDraw);
+            var stride = floatsPerVertex * sizeof(float);
+            api.EnableVertexAttribArray(0);
+            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
+            api.EnableVertexAttribArray(1);
+            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
+            api.EnableVertexAttribArray(2);
+            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
+            api.EnableVertexAttribArray(3);
+            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
+            SetParticleMaterialUniforms(api);
+            api.Disable(OpenGlApi.CullFaceCapability);
+            api.Enable(OpenGlApi.Blend);
+            api.DepthMask(false);
+            var firstVertex = 0;
+            foreach (var batch in batches)
+            {
+                BindTexture(api, 0, batch.TextureId);
+                api.Uniform1i(_textureLocation, 0);
+                api.BlendFunc(ToOpenGlBlend(batch.BlendSource, destination: false), ToOpenGlBlend(batch.BlendDest, destination: true));
+                api.DrawArrays(OpenGlApi.Triangles, firstVertex, batch.Vertices.Length);
+                firstVertex += batch.Vertices.Length;
+            }
+
+            api.DepthMask(true);
+            api.Disable(OpenGlApi.Blend);
+            api.Enable(OpenGlApi.CullFaceCapability);
+        }
+
+        private void SetParticleMaterialUniforms(OpenGlApi api)
+        {
+            api.Uniform1i(_spotCountLocation, 0);
+            api.Uniform1i(_shadowCascadeCountLocation, 0);
+            api.Uniform1i(_textureLocation, 0);
+            api.Uniform1i(_normalTextureLocation, 1);
+            api.Uniform1i(_specularTextureLocation, 2);
+            api.Uniform1i(_emissiveTextureLocation, 3);
+            api.Uniform1i(_occlusionTextureLocation, 4);
+            api.Uniform2f(_textureScaleLocation, 1, 1);
+            api.Uniform2f(_textureOffsetLocation, 0, 0);
+            api.Uniform1f(_textureRotationLocation, 0);
+            api.Uniform1i(_textureCoordinateSetLocation, 0);
+            api.Uniform1i(_normalTextureCoordinateSetLocation, 0);
+            api.Uniform1i(_pbrTextureCoordinateSetLocation, 0);
+            api.Uniform1i(_emissiveTextureCoordinateSetLocation, 0);
+            api.Uniform1i(_occlusionTextureCoordinateSetLocation, 0);
+            api.Uniform4f(_normalTextureTransformLocation, 1, 1, 0, 0);
+            api.Uniform1f(_normalTextureRotationLocation, 0);
+            api.Uniform1f(_normalScaleLocation, 1);
+            api.Uniform4f(_pbrTextureTransformLocation, 1, 1, 0, 0);
+            api.Uniform1f(_pbrTextureRotationLocation, 0);
+            api.Uniform4f(_emissiveTextureTransformLocation, 1, 1, 0, 0);
+            api.Uniform1f(_emissiveTextureRotationLocation, 0);
+            api.Uniform4f(_occlusionTextureTransformLocation, 1, 1, 0, 0);
+            api.Uniform1f(_occlusionTextureRotationLocation, 0);
+            api.Uniform1f(_occlusionTextureEnabledLocation, 0);
+            api.Uniform1f(_occlusionStrengthLocation, 1);
+            api.Uniform3f(_pbrFactorsLocation, 0, 1, 0);
+            api.Uniform1f(_emissiveTextureEnabledLocation, 0);
+            api.Uniform4f(_materialColorLocation, 1, 1, 1, 1);
+            api.Uniform4f(_materialFlagsLocation, 1, 0, 0, 1);
+            api.Uniform1f(_glowLocation, 0);
+            api.Uniform4f(_specularLocation, 0, 0, 0, 0);
+            api.Uniform3f(_emissiveLocation, 0, 0, 0);
+            api.Uniform1f(_alphaCutoffLocation, 0);
+            api.Uniform1i(_renderModeLocation, 0);
+        }
+
+        /// <summary>Maps LLPartData blend functions to OpenGL; unsupported destination-alpha modes use source alpha.</summary>
+        private static uint ToOpenGlBlend(byte blend, bool destination)
+        {
+            return blend switch
+            {
+                0 => OpenGlApi.One,
+                1 => OpenGlApi.Zero,
+                2 => OpenGlApi.DestinationColor,
+                3 => OpenGlApi.SourceColor,
+                4 => OpenGlApi.OneMinusDestinationColor,
+                5 => OpenGlApi.OneMinusSourceColor,
+                7 => OpenGlApi.SourceAlpha,
+                9 => OpenGlApi.OneMinusSourceAlpha,
+                _ => destination == true ? OpenGlApi.OneMinusSourceAlpha : OpenGlApi.SourceAlpha,
+            };
         }
 
         private bool BindTexture(OpenGlApi api, int unit, Guid textureId)
@@ -1226,16 +4040,49 @@ namespace LibFopSLop.Avalonia.Controls
 
         private HashSet<Guid> ActiveTextureIds()
         {
-            return _activeMesh?.Batches
-                .SelectMany(batch => batch.TerrainTextureIds
-                    .Append(batch.Material.TextureId)
-                    .Append(batch.Material.NormalTextureId)
-                    .Append(batch.Material.SpecularTextureId)
-                    .Append(batch.Material.PbrMetallicRoughnessTextureId)
-                    .Append(batch.Material.PbrEmissiveTextureId)
-                    .Append(batch.Material.OcclusionTextureId))
-                .Where(id => id != Guid.Empty)
-                .ToHashSet() ?? [];
+            var textures = new HashSet<Guid>();
+            if (_activeMesh is not null)
+            {
+                foreach (var batch in _activeMesh.Batches)
+                {
+                    foreach (var textureId in batch.TerrainTextureIds)
+                    {
+                        textures.Add(textureId);
+                    }
+
+                    AddMaterialTextureIds(textures, batch.Material);
+                }
+
+                foreach (var emitter in _activeMesh.ParticleEmitters)
+                {
+                    textures.Add(emitter.System.TextureId);
+                }
+                foreach (var light in _activeMesh.SpotLights)
+                {
+                    textures.Add(light.TextureId);
+                }
+            }
+
+            if (_activeAvatarMesh is not null)
+            {
+                foreach (var batch in _activeAvatarMesh.Batches)
+                {
+                    AddMaterialTextureIds(textures, batch.Material);
+                }
+            }
+
+            textures.Remove(Guid.Empty);
+            return textures;
+        }
+
+        private static void AddMaterialTextureIds(HashSet<Guid> textures, WorldSurfaceMaterial material)
+        {
+            textures.Add(material.TextureId);
+            textures.Add(material.NormalTextureId);
+            textures.Add(material.SpecularTextureId);
+            textures.Add(material.PbrMetallicRoughnessTextureId);
+            textures.Add(material.PbrEmissiveTextureId);
+            textures.Add(material.OcclusionTextureId);
         }
 
         private bool EvictOldestInactiveTexture(OpenGlApi api, IReadOnlySet<Guid> activeTextures)
@@ -1265,6 +4112,11 @@ namespace LibFopSLop.Avalonia.Controls
                 FailureDetail = null;
                 _lastStatusUpdate = DateTimeOffset.UtcNow;
                 StatusText = $"{_backendName} · waiting for scene";
+                DiagnosticsHub.Record("renderer", "OpenGL renderer ready.", new
+                {
+                    backend = backendName,
+                    size = new[] { Bounds.Width, Bounds.Height },
+                });
             });
         }
 
@@ -1275,6 +4127,7 @@ namespace LibFopSLop.Avalonia.Controls
                 InitializationError = summary;
                 FailureDetail = detail;
                 StatusText = detail;
+                DiagnosticsHub.Record("renderer", summary, new { detail });
             });
         }
 
@@ -1282,6 +4135,12 @@ namespace LibFopSLop.Avalonia.Controls
         {
             Volatile.Write(ref _meshPreparationError, exception.Message);
             Interlocked.Exchange(ref _meshFailureRevision, revision);
+            DiagnosticsHub.Record("renderer", "Mesh preparation failed.", new
+            {
+                revision,
+                type = exception.GetType().Name,
+                message = exception.Message,
+            });
             Trace.TraceError($"3D mesh preparation failed: {exception}");
         }
 
@@ -1300,7 +4159,11 @@ namespace LibFopSLop.Avalonia.Controls
             var uploadDelta = uploads - _lastReportedUploads;
             var scene = Scene;
             var camera = Camera;
-            var meshStatus = $"{_triangleCount:N0} triangles";
+            var meshStatus = $"{_triangleCount + _avatarTriangleCount:N0} triangles";
+            if (_activeMesh is not null && Volatile.Read(ref _meshPreparationError) is { } staleMeshError)
+            {
+                meshStatus += $" · new mesh failed: {staleMeshError}";
+            }
             if (_activeMesh is null)
             {
                 var meshError = Volatile.Read(ref _meshPreparationError);
@@ -1333,6 +4196,36 @@ namespace LibFopSLop.Avalonia.Controls
             var batchStatus = _activeMesh is null
                 ? string.Empty
                 : $" · {_visibleBatchCount}/{_activeMesh.Batches.Count} batches visible";
+            if (_particles.EmitterCount > 0)
+            {
+                batchStatus += $" · {_particles.EmitterCount} particle sources · {_particles.ParticleCount} particles";
+            }
+            if (_capturedProbeCount > 0)
+            {
+                batchStatus += $" · probe cubemaps x{_capturedProbeCount}";
+            }
+            var shadowCascadeCount = _shadowCascadeCaptured.Count(captured => captured == true);
+            if (shadowCascadeCount > 0)
+            {
+                batchStatus += $" · shadow cascades x{shadowCascadeCount}";
+            }
+            var spotShadowCount = _spotShadowCaptured.Count(captured => captured == true);
+            if (spotShadowCount > 0)
+            {
+                batchStatus += $" · spot shadows x{spotShadowCount}";
+            }
+            if (_pointShadowCaptured == true)
+            {
+                batchStatus += " · point shadow";
+            }
+            if (_mirrorCaptured == true)
+            {
+                batchStatus += " · mirror map";
+            }
+            if (_sceneFramebuffer != 0 && _postProgram != 0)
+            {
+                batchStatus += " · FXAA";
+            }
 
             _lastReportedFrames = frames;
             _lastReportedUploads = uploads;
@@ -1340,13 +4233,13 @@ namespace LibFopSLop.Avalonia.Controls
             StatusText = $"{_backendName} · {framesPerSecond:0} FPS · {meshStatus}{batchStatus} · {uploadDelta:N0} uploads/s";
         }
 
-        private static void UploadArray<T>(OpenGlApi api, uint target, T[] data) where T : struct
+        private static void UploadArray<T>(OpenGlApi api, uint target, T[] data, uint usage = OpenGlApi.StaticDraw) where T : struct
         {
             var handle = System.Runtime.InteropServices.GCHandle.Alloc(data, System.Runtime.InteropServices.GCHandleType.Pinned);
             try
             {
                 var byteCount = checked(data.Length * System.Runtime.InteropServices.Marshal.SizeOf<T>());
-                api.BufferData(target, new IntPtr(byteCount), handle.AddrOfPinnedObject(), OpenGlApi.StaticDraw);
+                api.BufferData(target, new IntPtr(byteCount), handle.AddrOfPinnedObject(), usage);
             }
             finally
             {
@@ -1354,12 +4247,81 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        private void BeginOrbit(Point position)
+        {
+            _isOrbiting = true;
+            _lastPointerPosition = position;
+        }
+
+        private void OrbitTo(Point position)
+        {
+            if (_isOrbiting == false)
+            {
+                return;
+            }
+
+            var delta = position - _lastPointerPosition;
+            _lastPointerPosition = position;
+            Camera?.Orbit((float)-delta.X * 0.008f, (float)delta.Y * 0.006f);
+            RequestNextFrameRendering();
+        }
+
+        private void EndOrbit()
+        {
+            _isOrbiting = false;
+        }
+
+        private static void EnsureUiThread()
+        {
+            if (Dispatcher.UIThread.CheckAccess() == false)
+            {
+                throw new InvalidOperationException("World viewport interactions must run on the Avalonia UI thread.");
+            }
+        }
+
+        private void CompletePendingCapture(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        {
+            var request = Interlocked.Exchange(ref _pendingCapture, null);
+            if (request is null)
+            {
+                return;
+            }
+
+            if (api.ReadPixels is null)
+            {
+                request.Completion.TrySetException(new NotSupportedException("The OpenGL context does not provide glReadPixels."));
+                return;
+            }
+
+            try
+            {
+                api.PixelStorei?.Invoke(OpenGlApi.PackAlignment, 1);
+                api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+                api.Viewport(0, 0, pixelWidth, pixelHeight);
+                var pixels = new byte[checked(pixelWidth * pixelHeight * 4)];
+                var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try
+                {
+                    api.ReadPixels(0, 0, pixelWidth, pixelHeight, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, handle.AddrOfPinnedObject());
+                }
+                finally
+                {
+                    handle.Free();
+                }
+
+                request.Completion.TrySetResult(new WorldViewportCapture(pixelWidth, pixelHeight, pixels));
+            }
+            catch (Exception exception)
+            {
+                request.Completion.TrySetException(exception);
+            }
+        }
+
         private void SelectObjectAt(Point pointerPosition)
         {
-            var mesh = _activeMesh;
             var camera = Camera?.CaptureView();
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
-            if (mesh is null || camera is null || viewportSize.X <= 0 || viewportSize.Y <= 0)
+            if (camera is null || viewportSize.X <= 0 || viewportSize.Y <= 0)
             {
                 SetSelectedObject(null);
                 return;
@@ -1367,8 +4329,33 @@ namespace LibFopSLop.Avalonia.Controls
 
             var viewProjection = CreateViewProjection(camera.Value, viewportSize.X / viewportSize.Y, GetDrawDistance() + 64f);
             var pointer = new Vector2((float)pointerPosition.X, (float)pointerPosition.Y);
-            if (WorldMeshPicker.TryCreateRay(pointer, viewportSize, viewProjection, out var ray) == false
-                || WorldMeshPicker.TryPick(mesh, ray, out var objectId) == false)
+            if (WorldMeshPicker.TryCreateRay(pointer, viewportSize, viewProjection, out var ray) == false)
+            {
+                SetSelectedObject(null);
+                return;
+            }
+
+            var objectId = Guid.Empty;
+            var nearestDistance = float.PositiveInfinity;
+            var picked = false;
+            if (_activeMesh is not null
+                && WorldMeshPicker.TryPick(_activeMesh, ray, out var staticObjectId, out var staticDistance) == true
+                && staticDistance < nearestDistance)
+            {
+                nearestDistance = staticDistance;
+                objectId = staticObjectId;
+                picked = true;
+            }
+
+            if (_activeAvatarMesh is not null
+                && WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out var avatarObjectId, out var avatarDistance) == true
+                && avatarDistance < nearestDistance)
+            {
+                objectId = avatarObjectId;
+                picked = true;
+            }
+
+            if (picked == false)
             {
                 SetSelectedObject(null);
                 return;

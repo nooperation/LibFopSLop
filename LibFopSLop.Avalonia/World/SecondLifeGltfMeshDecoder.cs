@@ -11,6 +11,8 @@ namespace LibFopSLop.Avalonia.World
         private const int MaximumImageCount = 128;
         private const int MaximumMaterialCount = 128;
         private const int MaximumVertices = 250_000;
+        private const int MaximumSkinCount = 128;
+        private const int MaximumSkinJoints = 256;
 
         private static readonly Matrix4x4 s_gltfToSecondLife = Matrix4x4.CreateRotationX(MathF.PI / 2);
 
@@ -120,6 +122,10 @@ namespace LibFopSLop.Avalonia.World
                 : default;
             var roots = GetSceneRoots(root, nodes);
             var hasSceneDefinition = root.TryGetProperty("scenes", out var sceneArray) == true && sceneArray.ValueKind == JsonValueKind.Array;
+            var skins = ReadSkins(root, bufferList);
+            var globalNodeTransforms = nodes.ValueKind == JsonValueKind.Array
+                ? ComputeGlobalNodeTransforms(nodes)
+                : Array.Empty<Matrix4x4>();
 
             if (roots.Count == 0 && nodes.ValueKind != JsonValueKind.Array && hasSceneDefinition == false)
             {
@@ -154,7 +160,8 @@ namespace LibFopSLop.Avalonia.World
                             throw new FormatException("GltfNodeMeshInvalid");
                         }
 
-                        AddMesh(meshes[meshIndex], transform, root, bufferList, vertices, indices, materialSlots);
+                        var skin = ReadNodeSkin(node, skins);
+                        AddMesh(meshes[meshIndex], transform, root, bufferList, vertices, indices, materialSlots, skin, globalNodeTransforms);
                     }
 
                     if (node.TryGetProperty("children", out var children) == true)
@@ -549,6 +556,128 @@ namespace LibFopSLop.Avalonia.World
             return Enumerable.Range(0, nodes.GetArrayLength()).Where(index => childIndices.Contains(index) == false).ToList();
         }
 
+        private static GltfSkin?[] ReadSkins(JsonElement root, IReadOnlyList<byte[]> buffers)
+        {
+            var skins = GetOptionalArray(root, "skins");
+            if (skins.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<GltfSkin?>();
+            }
+
+            if (skins.GetArrayLength() > MaximumSkinCount)
+            {
+                throw new FormatException("GltfSkinListInvalid");
+            }
+
+            var result = new GltfSkin?[skins.GetArrayLength()];
+            for (var index = 0; index < result.Length; index++)
+            {
+                var skin = skins[index];
+                if (skin.ValueKind != JsonValueKind.Object)
+                {
+                    throw new FormatException("GltfSkinInvalid");
+                }
+
+                var joints = ReadIntegerArray(skin, "joints");
+                if (joints.Count is 0 or > MaximumSkinJoints)
+                {
+                    throw new FormatException("GltfSkinJointLimitExceeded");
+                }
+
+                Matrix4x4[] inverseBindMatrices;
+                if (skin.TryGetProperty("inverseBindMatrices", out var inverseBindElement) == true)
+                {
+                    inverseBindMatrices = ReadMatrixAccessor(root, buffers, inverseBindElement.GetInt32());
+                    if (inverseBindMatrices.Length < joints.Count)
+                    {
+                        throw new FormatException("GltfSkinInverseBindMatrixCountMismatch");
+                    }
+                }
+                else
+                {
+                    inverseBindMatrices = Enumerable.Repeat(Matrix4x4.Identity, joints.Count).ToArray();
+                }
+
+                result[index] = new GltfSkin(joints.ToArray(), inverseBindMatrices);
+            }
+
+            return result;
+        }
+
+        private static GltfSkin? ReadNodeSkin(JsonElement node, IReadOnlyList<GltfSkin?> skins)
+        {
+            if (node.TryGetProperty("skin", out var skinElement) == false)
+            {
+                return null;
+            }
+
+            var skinIndex = skinElement.GetInt32();
+            if (skinIndex < 0 || skinIndex >= skins.Count || skins[skinIndex] is not { } skin)
+            {
+                throw new FormatException("GltfNodeSkinInvalid");
+            }
+
+            return skin;
+        }
+
+        private static Matrix4x4[] ComputeGlobalNodeTransforms(JsonElement nodes)
+        {
+            var count = nodes.GetArrayLength();
+            var transforms = new Matrix4x4[count];
+            var computed = new bool[count];
+            var visiting = new bool[count];
+            var parents = Enumerable.Repeat(-1, count).ToArray();
+            for (var index = 0; index < count; index++)
+            {
+                if (nodes[index].TryGetProperty("children", out var children) == false)
+                {
+                    continue;
+                }
+
+                if (children.ValueKind != JsonValueKind.Array)
+                {
+                    throw new FormatException("GltfNodeChildrenInvalid");
+                }
+
+                foreach (var child in children.EnumerateArray())
+                {
+                    var childIndex = child.GetInt32();
+                    if (childIndex < 0 || childIndex >= count)
+                    {
+                        throw new FormatException("GltfNodeHierarchyInvalid");
+                    }
+
+                    parents[childIndex] = index;
+                }
+            }
+
+            for (var index = 0; index < count; index++)
+            {
+                Compute(index);
+            }
+
+            return transforms;
+
+            Matrix4x4 Compute(int index)
+            {
+                if (computed[index] == true)
+                {
+                    return transforms[index];
+                }
+                if (visiting[index] == true)
+                {
+                    throw new FormatException("GltfNodeHierarchyInvalid");
+                }
+
+                visiting[index] = true;
+                var local = ReadNodeTransform(nodes[index]);
+                transforms[index] = parents[index] < 0 ? local : local * Compute(parents[index]);
+                visiting[index] = false;
+                computed[index] = true;
+                return transforms[index];
+            }
+        }
+
         private static void AddMesh(
             JsonElement mesh,
             Matrix4x4 nodeTransform,
@@ -556,7 +685,9 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyList<byte[]> buffers,
             List<WorldVertexData> vertices,
             List<uint> indices,
-            List<int> materialSlots)
+            List<int> materialSlots,
+            GltfSkin? skin = null,
+            IReadOnlyList<Matrix4x4>? globalNodeTransforms = null)
         {
             if (mesh.TryGetProperty("primitives", out var primitives) == false || primitives.ValueKind != JsonValueKind.Array)
             {
@@ -566,6 +697,7 @@ namespace LibFopSLop.Avalonia.World
             var transform = nodeTransform * s_gltfToSecondLife;
             Matrix4x4.Invert(transform, out var inverseTransform);
             var normalTransform = Matrix4x4.Transpose(inverseTransform);
+            var nodeTransforms = globalNodeTransforms ?? Array.Empty<Matrix4x4>();
             foreach (var primitive in primitives.EnumerateArray())
             {
                 var mode = primitive.TryGetProperty("mode", out var modeElement) == true ? modeElement.GetInt32() : 4;
@@ -601,7 +733,16 @@ namespace LibFopSLop.Avalonia.World
                 var sourceTextureCoordinates3 = attributes.TryGetProperty("TEXCOORD_3", out var textureAccessor3Element) == true
                     ? ReadVector2Accessor(root, buffers, textureAccessor3Element.GetInt32())
                     : Array.Empty<Vector2>();
-                if ((sourceNormals.Length > 0 && sourceNormals.Length != sourcePositions.Length)
+                var sourceJoints = skin is not null && attributes.TryGetProperty("JOINTS_0", out var jointsAccessorElement) == true
+                    ? ReadVector4Accessor(root, buffers, jointsAccessorElement.GetInt32(), joints: true)
+                    : Array.Empty<Vector4>();
+                var sourceWeights = skin is not null && attributes.TryGetProperty("WEIGHTS_0", out var weightsAccessorElement) == true
+                    ? ReadVector4Accessor(root, buffers, weightsAccessorElement.GetInt32(), joints: false)
+                    : Array.Empty<Vector4>();
+                if ((sourceJoints.Length > 0 && sourceJoints.Length != sourcePositions.Length)
+                    || (sourceWeights.Length > 0 && sourceWeights.Length != sourcePositions.Length)
+                    || (sourceJoints.Length != sourceWeights.Length)
+                    || (sourceNormals.Length > 0 && sourceNormals.Length != sourcePositions.Length)
                     || (sourceTextureCoordinates.Length > 0 && sourceTextureCoordinates.Length != sourcePositions.Length)
                     || (sourceTextureCoordinates1.Length > 0 && sourceTextureCoordinates1.Length != sourcePositions.Length)
                     || (sourceTextureCoordinates2.Length > 0 && sourceTextureCoordinates2.Length != sourcePositions.Length)
@@ -629,10 +770,21 @@ namespace LibFopSLop.Avalonia.World
 
                 for (var index = 0; index < sourcePositions.Length; index++)
                 {
-                    var position = Vector3.Transform(sourcePositions[index], transform);
+                    var vertexTransform = transform;
+                    var vertexNormalTransform = normalTransform;
+                    if (sourceJoints.Length > 0)
+                    {
+                        var skinMatrix = ComputeSkinMatrix(sourceJoints[index], sourceWeights[index], skin!, nodeTransforms);
+                        vertexTransform = skinMatrix * s_gltfToSecondLife;
+                        vertexNormalTransform = Matrix4x4.Invert(vertexTransform, out var inverseVertexTransform) == true
+                            ? Matrix4x4.Transpose(inverseVertexTransform)
+                            : normalTransform;
+                    }
+
+                    var position = Vector3.Transform(sourcePositions[index], vertexTransform);
                     var normal = sourceNormals.Length == 0
                         ? Vector3.Zero
-                        : Vector3.TransformNormal(sourceNormals[index], normalTransform);
+                        : Vector3.TransformNormal(sourceNormals[index], vertexNormalTransform);
                     var textureCoordinate = sourceTextureCoordinates.Length == 0
                         ? Vector2.Zero
                         : new Vector2(sourceTextureCoordinates[index].X, 1 - sourceTextureCoordinates[index].Y);
@@ -746,6 +898,123 @@ namespace LibFopSLop.Avalonia.World
             return values;
         }
 
+        private static Vector4[] ReadVector4Accessor(
+            JsonElement root,
+            IReadOnlyList<byte[]> buffers,
+            int accessorIndex,
+            bool joints)
+        {
+            var accessor = GetAccessor(root, buffers, accessorIndex);
+            var validComponentType = joints
+                ? accessor.ComponentType is 5121 or 5123
+                : accessor.ComponentType == 5126
+                    || ((accessor.ComponentType == 5121 || accessor.ComponentType == 5123) && accessor.Normalized == true);
+            if (accessor.Type != "VEC4" || validComponentType == false)
+            {
+                throw new FormatException(joints ? "GltfJointAccessorInvalid" : "GltfWeightAccessorInvalid");
+            }
+
+            var values = new Vector4[accessor.Count];
+            for (var index = 0; index < values.Length; index++)
+            {
+                var offset = accessor.Offset + index * accessor.Stride;
+                values[index] = new Vector4(
+                    ReadComponent(accessor, offset),
+                    ReadComponent(accessor, offset + ComponentSize(accessor.ComponentType)),
+                    ReadComponent(accessor, offset + ComponentSize(accessor.ComponentType) * 2),
+                    ReadComponent(accessor, offset + ComponentSize(accessor.ComponentType) * 3));
+            }
+
+            return values;
+        }
+
+        private static Matrix4x4[] ReadMatrixAccessor(JsonElement root, IReadOnlyList<byte[]> buffers, int accessorIndex)
+        {
+            var accessor = GetAccessor(root, buffers, accessorIndex);
+            if (accessor.Type != "MAT4" || accessor.ComponentType != 5126)
+            {
+                throw new FormatException("GltfMatrixAccessorInvalid");
+            }
+
+            var values = new Matrix4x4[accessor.Count];
+            for (var index = 0; index < values.Length; index++)
+            {
+                var offset = accessor.Offset + index * accessor.Stride;
+                values[index] = new Matrix4x4(
+                    ReadFloat(accessor.Buffer, offset),
+                    ReadFloat(accessor.Buffer, offset + 4),
+                    ReadFloat(accessor.Buffer, offset + 8),
+                    ReadFloat(accessor.Buffer, offset + 12),
+                    ReadFloat(accessor.Buffer, offset + 16),
+                    ReadFloat(accessor.Buffer, offset + 20),
+                    ReadFloat(accessor.Buffer, offset + 24),
+                    ReadFloat(accessor.Buffer, offset + 28),
+                    ReadFloat(accessor.Buffer, offset + 32),
+                    ReadFloat(accessor.Buffer, offset + 36),
+                    ReadFloat(accessor.Buffer, offset + 40),
+                    ReadFloat(accessor.Buffer, offset + 44),
+                    ReadFloat(accessor.Buffer, offset + 48),
+                    ReadFloat(accessor.Buffer, offset + 52),
+                    ReadFloat(accessor.Buffer, offset + 56),
+                    ReadFloat(accessor.Buffer, offset + 60));
+            }
+
+            return values;
+        }
+
+        private static Matrix4x4 ComputeSkinMatrix(
+            Vector4 joints,
+            Vector4 weights,
+            GltfSkin skin,
+            IReadOnlyList<Matrix4x4> globalNodeTransforms)
+        {
+            var skinMatrix = new Matrix4x4();
+            var totalWeight = 0f;
+            for (var index = 0; index < 4; index++)
+            {
+                var weight = Component(weights, index);
+                if (weight <= 0)
+                {
+                    continue;
+                }
+
+                var joint = (int)MathF.Round(Component(joints, index));
+                if (joint < 0 || joint >= skin.Joints.Length)
+                {
+                    throw new FormatException("GltfSkinJointIndexInvalid");
+                }
+
+                var nodeIndex = skin.Joints[joint];
+                if (nodeIndex < 0 || nodeIndex >= globalNodeTransforms.Count)
+                {
+                    throw new FormatException("GltfSkinJointNodeInvalid");
+                }
+
+                skinMatrix += skin.InverseBindMatrices[joint] * globalNodeTransforms[nodeIndex] * weight;
+                totalWeight += weight;
+            }
+
+            if (totalWeight <= 0)
+            {
+                return Matrix4x4.Identity;
+            }
+
+            return MathF.Abs(totalWeight - 1) > 0.0001f
+                ? Matrix4x4.Multiply(skinMatrix, 1 / totalWeight)
+                : skinMatrix;
+        }
+
+        private static float Component(Vector4 value, int index)
+        {
+            return index switch
+            {
+                0 => value.X,
+                1 => value.Y,
+                2 => value.Z,
+                _ => value.W,
+            };
+        }
+
         private static uint[] ReadIndexAccessor(JsonElement root, IReadOnlyList<byte[]> buffers, int accessorIndex)
         {
             var accessor = GetAccessor(root, buffers, accessorIndex);
@@ -819,6 +1088,7 @@ namespace LibFopSLop.Avalonia.World
                 "VEC2" => 2,
                 "VEC3" => 3,
                 "VEC4" => 4,
+                "MAT4" => 16,
                 _ => throw new FormatException("GltfAccessorTypeUnsupported"),
             };
             var elementSize = componentSize * componentCount;
@@ -931,6 +1201,8 @@ namespace LibFopSLop.Avalonia.World
                 ? throw new FormatException("GltfStringMissing")
                 : value.GetString()!;
         }
+
+        private sealed record GltfSkin(int[] Joints, Matrix4x4[] InverseBindMatrices);
 
         private readonly record struct AccessorData(
             byte[] Buffer,

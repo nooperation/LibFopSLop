@@ -43,11 +43,85 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("distributionGGX", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("geometrySmith", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uNormalScale", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uLightCount", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uLightPosition7", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uLightParams3", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("localLight(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("environmentColor(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("environmentSpecular", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uProbeCount", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uProbePosition3", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uProbeBox0", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uProbeAxisZ1", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("probeInfluence(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uEnvironmentMap0", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uEnvironmentMapCount", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uMirrorTexture", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uMirrorViewProjection", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uMirrorEnabled", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uShadowMapAtlas", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uShadowMatrix0", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("shadowFactor(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uShadowCascadeCount", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("shadowCascade1(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("sampleEnvironment(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotCount", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotDirection1", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotMatrix0", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotTexture1", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotShadowMap0", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotShadowMatrix1", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSpotShadowMatrix0", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("spotShadowFactor0(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uPointShadowEnabled", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uPointShadowMatrix5", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("pointShadowFactor(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("spotLightCore(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("textureCube", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.DoesNotContain("CUBE(", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("vTextureCoordinate1", shaders[0].VertexShader, StringComparison.Ordinal);
         Assert.Contains("vTextureCoordinate3", shaders[0].VertexShader, StringComparison.Ordinal);
         Assert.Contains("coordinateSet == 3", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uOcclusionTextureCoordinateSet", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("GL_OES_standard_derivatives", shaders[1].FragmentShader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FragmentShaderStaysWithinTheSixteenSamplerBudget()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        var samplerCount = System.Text.RegularExpressions.Regex.Matches(
+            shader,
+            @"uniform\s+sampler(?:2D|Cube)\s+").Count;
+
+        Assert.Equal(16, samplerCount);
+    }
+
+    [Fact]
+    public void PostProcessShaderProvidesFxaaCompatibilityVariants()
+    {
+        var shaders = GetPostShaderSources(GlProfileType.OpenGL);
+
+        Assert.Equal(4, shaders.Count);
+        Assert.Contains("luma", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uTexelSize", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("texture2D", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SkyGradientShadersProvideCompatibilityVariants()
+    {
+        var shaders = GetSkyShaderSources(GlProfileType.OpenGL);
+
+        Assert.Equal(4, shaders.Count);
+        Assert.Contains("uZenithColor", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSunDirection", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uSkyForward", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("vNdc", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("attribute vec2 aPosition", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.DoesNotContain(" in vec2 ", shaders[3].VertexShader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -71,6 +145,22 @@ public sealed class WorldViewportShaderTests
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetShaderSources(GlProfileType profileType)
     {
         var method = typeof(WorldViewport).GetMethod("GetShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetPostShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetPostShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSkyShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetSkyShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
             method.Invoke(null, [profileType]));

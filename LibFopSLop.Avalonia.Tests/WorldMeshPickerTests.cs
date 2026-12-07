@@ -47,6 +47,39 @@ public sealed class WorldMeshPickerTests
         Assert.Equal(nearId, selectedId);
     }
 
+    [Fact]
+    public void TryPickReportsTheNearestHitDistance()
+    {
+        var staticId = new Guid("33333333-3333-3333-3333-333333333333");
+        var avatarId = new Guid("44444444-4444-4444-4444-444444444444");
+        var staticMesh = CreateTriangleMesh(4, staticId);
+        var avatarMesh = CreateTriangleMesh(2, avatarId);
+        var ray = new WorldRay(Vector3.Zero, Vector3.UnitZ);
+
+        var staticHit = WorldMeshPicker.TryPick(staticMesh, ray, out var staticObjectId, out var staticDistance);
+        var avatarHit = WorldMeshPicker.TryPick(avatarMesh, ray, out var avatarObjectId, out var avatarDistance);
+
+        Assert.True(staticHit);
+        Assert.True(avatarHit);
+        Assert.Equal(staticId, staticObjectId);
+        Assert.Equal(avatarId, avatarObjectId);
+        Assert.True(avatarDistance < staticDistance);
+    }
+
+    private static WorldMesh CreateTriangleMesh(float z, Guid objectId)
+    {
+        return new WorldMesh(
+            [
+                CreateVertex(-1, -1, z, objectId),
+                CreateVertex(1, -1, z, objectId),
+                CreateVertex(0, 1, z, objectId),
+            ],
+            [0, 1, 2],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+    }
+
     private static WorldVertex CreateVertex(float x, float y, float z, Guid objectId)
     {
         return new WorldVertex(new Vector3(x, y, z), Vector3.UnitZ, Vector2.Zero, Vector4.One)

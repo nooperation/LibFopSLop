@@ -5,8 +5,31 @@ namespace LibFopSLop.Protocol.Http
 {
     internal static partial class GridLoginXml
     {
-        private static readonly string[] s_loginOptions = ["login-flags", "inventory-root", "inventory-skeleton", "inventory-lib-root", "inventory-skel-lib",
-            "inventory-lib-owner", "gestures", "event_categories", "event_notifications", "classified_categories", "buddy-list"];
+        private static readonly string[] s_loginOptions =
+        [
+            "login-flags",
+            "inventory-root",
+            "inventory-skeleton",
+            "inventory-lib-root",
+            "inventory-skel-lib",
+            "inventory-lib-owner",
+            "initial-outfit",
+            "gestures",
+            "display_names",
+            "event_categories",
+            "event_notifications",
+            "classified_categories",
+            "adult_compliant",
+            "buddy-list",
+            "newuser-config",
+            "ui-config",
+            "advanced-mode",
+            "max-agent-groups",
+            "map-server-url",
+            "voice-config",
+            "tutorial_setting",
+            "global-textures",
+        ];
 
         /// <summary>Reads the active gesture rows; the viewer ignores null item or asset ids (llstartup.cpp:2368-2379).</summary>
         private static IReadOnlyList<LoginGesture>? ReadGestures(Dictionary<string, XElement> fields)

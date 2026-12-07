@@ -23,7 +23,12 @@ namespace LibFopSLop.Avalonia.World
                 Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 4),
                 new Vector3(4, 2, 3),
                 WorldPrimitiveShape.Box,
-                new Vector4(0.75f, 0.35f, 0.18f, 1)));
+                new Vector4(0.75f, 0.35f, 0.18f, 1))
+            {
+                ReflectionProbe = new WorldReflectionProbeParameters(0.8f, 24, 1),
+                Light = new WorldLocalLight(new Vector3(1f, 0.6f, 0.2f) * 0.8f, 10, 0, 0.5f),
+                LightImage = new WorldLightImageParameters(s_particleTexture, new Vector3(MathF.PI / 2f, 0, 0.2f)),
+            });
             scene.AddOrUpdate(new WorldSceneObject(
                 new Guid("22222222-2222-2222-2222-222222222222"),
                 101,
@@ -41,9 +46,190 @@ namespace LibFopSLop.Avalonia.World
                 Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2),
                 new Vector3(0.75f),
                 WorldPrimitiveShape.Sphere,
-                new Vector4(0.65f, 0.25f, 0.75f, 1)));
+                new Vector4(0.65f, 0.25f, 0.75f, 1))
+            {
+                ReflectionProbe = new WorldReflectionProbeParameters(0.45f, 18, 0),
+            });
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("77777777-7777-7777-7777-777777777777"),
+                103,
+                0,
+                new Vector3(134, 129, 23.5f),
+                Quaternion.Identity,
+                new Vector3(0.3f),
+                WorldPrimitiveShape.Box,
+                new Vector4(0.9f, 0.7f, 0.2f, 1))
+            {
+                Particles = new WorldParticleSystem
+                {
+                    Crc = 0x5EED,
+                    Pattern = 0x02,
+                    BurstRate = 0.08f,
+                    BurstRadius = 0.35f,
+                    BurstSpeedMinimum = 0.4f,
+                    BurstSpeedMaximum = 1.6f,
+                    BurstPartCount = 10,
+                    Particle = new WorldParticleData
+                    {
+                        Flags = 0x01 | 0x02 | 0x20 | 0x100,
+                        MaxAge = 2f,
+                        StartColor = new Vector4(1f, 0.9f, 0.35f, 1f),
+                        EndColor = new Vector4(0.9f, 0.12f, 0.03f, 0f),
+                        StartScale = new Vector2(0.4f, 0.4f),
+                        EndScale = new Vector2(0.08f, 0.08f),
+                        StartGlow = 0.7f,
+                        EndGlow = 0,
+                    },
+                    TextureId = s_particleTexture,
+                },
+                Light = new WorldLocalLight(new Vector3(1f, 0.6f, 0.2f) * 0.8f, 8, 0, 0.5f),
+            });
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("99999999-9999-9999-9999-999999999999"),
+                104,
+                0,
+                new Vector3(132, 126, 23),
+                Quaternion.Identity,
+                new Vector3(0.15f, 1.6f, 3.5f),
+                WorldPrimitiveShape.Box,
+                new Vector4(0.25f, 0.75f, 0.45f, 1))
+            {
+                Flexible = new WorldFlexibleParameters(1.5f, 0.5f, 3f, 8f, new Vector3(0.4f, 0, 0.6f), 4),
+                Light = new WorldLocalLight(new Vector3(0.3f, 0.5f, 1f) * 0.7f, 9, 0, 0.5f),
+                LightImage = new WorldLightImageParameters(Guid.Empty, new Vector3(MathF.PI / 3f, 0, 0.1f)),
+            });
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+                105,
+                0,
+                new Vector3(132, 128, 23),
+                Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 2),
+                new Vector3(6, 5, 0.25f),
+                WorldPrimitiveShape.Box,
+                new Vector4(0.72f, 0.78f, 0.85f, 1))
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial
+                    {
+                        Color = new Vector4(0.72f, 0.78f, 0.85f, 1),
+                        Roughness = 0.08f,
+                        Metallic = 0.2f,
+                    },
+                ],
+                ReflectionProbe = new WorldReflectionProbeParameters(1f, 24, 0x5),
+            });
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+                106,
+                0,
+                new Vector3(129, 126, 23.5f),
+                Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 5),
+                new Vector3(1.8f),
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial
+                    {
+                        TextureId = s_pbrBaseTexture,
+                        NormalTextureId = s_pbrNormalTexture,
+                        PbrMetallicRoughnessTextureId = s_pbrMetallicRoughnessTexture,
+                        PbrEmissiveTextureId = s_pbrEmissiveTexture,
+                        OcclusionTextureId = s_pbrOcclusionTexture,
+                        Metallic = 1,
+                        Roughness = 1,
+                        NormalScale = 1,
+                        OcclusionStrength = 0.8f,
+                        EmissiveColor = new Vector3(0.9f, 0.7f, 0.2f),
+                    },
+                ],
+            });
+            scene.SetWaterHeight(20);
+            var generation = scene.Capture().Generation;
+            scene.ApplyTexture(generation, CreateParticleTexture());
+            foreach (var texture in CreatePbrTextures())
+            {
+                scene.ApplyTexture(generation, texture);
+            }
 
             return scene;
+        }
+
+        private static readonly Guid s_particleTexture = new("88888888-8888-8888-8888-888888888888");
+        private static readonly Guid s_pbrBaseTexture = new("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        private static readonly Guid s_pbrNormalTexture = new("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        private static readonly Guid s_pbrMetallicRoughnessTexture = new("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+        private static readonly Guid s_pbrEmissiveTexture = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
+        private static readonly Guid s_pbrOcclusionTexture = new("12121212-1212-1212-1212-121212121212");
+
+        private static IEnumerable<WorldTextureAsset> CreatePbrTextures()
+        {
+            const int size = 64;
+            var basePixels = new byte[size * size * 4];
+            var normalPixels = new byte[size * size * 4];
+            var metallicRoughnessPixels = new byte[size * size * 4];
+            var emissivePixels = new byte[size * size * 4];
+            var occlusionPixels = new byte[size * size * 4];
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    var offset = (y * size + x) * 4;
+                    var checker = ((x / 8 + y / 8) & 1) == 0;
+                    basePixels[offset] = checker ? (byte)230 : (byte)40;
+                    basePixels[offset + 1] = checker ? (byte)120 : (byte)160;
+                    basePixels[offset + 2] = checker ? (byte)40 : (byte)220;
+                    basePixels[offset + 3] = byte.MaxValue;
+                    var wave = (byte)(128 + 60 * MathF.Sin(x * 0.25f) * MathF.Cos(y * 0.3f));
+                    normalPixels[offset] = wave;
+                    normalPixels[offset + 1] = wave;
+                    normalPixels[offset + 2] = byte.MaxValue;
+                    normalPixels[offset + 3] = byte.MaxValue;
+                    metallicRoughnessPixels[offset] = byte.MaxValue;
+                    metallicRoughnessPixels[offset + 1] = checker ? (byte)50 : (byte)220;
+                    metallicRoughnessPixels[offset + 2] = checker ? (byte)230 : (byte)30;
+                    metallicRoughnessPixels[offset + 3] = byte.MaxValue;
+                    var stripe = (x / 6 + y / 6) % 2 == 0;
+                    emissivePixels[offset] = stripe ? (byte)255 : (byte)20;
+                    emissivePixels[offset + 1] = stripe ? (byte)200 : (byte)10;
+                    emissivePixels[offset + 2] = stripe ? (byte)60 : (byte)0;
+                    emissivePixels[offset + 3] = byte.MaxValue;
+                    occlusionPixels[offset] = (byte)(checker ? 255 : 160);
+                    occlusionPixels[offset + 1] = occlusionPixels[offset];
+                    occlusionPixels[offset + 2] = occlusionPixels[offset];
+                    occlusionPixels[offset + 3] = byte.MaxValue;
+                }
+            }
+
+            yield return new WorldTextureAsset(s_pbrBaseTexture, size, size, basePixels, HasAlpha: false);
+            yield return new WorldTextureAsset(s_pbrNormalTexture, size, size, normalPixels, HasAlpha: false);
+            yield return new WorldTextureAsset(s_pbrMetallicRoughnessTexture, size, size, metallicRoughnessPixels, HasAlpha: false);
+            yield return new WorldTextureAsset(s_pbrEmissiveTexture, size, size, emissivePixels, HasAlpha: false);
+            yield return new WorldTextureAsset(s_pbrOcclusionTexture, size, size, occlusionPixels, HasAlpha: false);
+        }
+
+        private static WorldTextureAsset CreateParticleTexture()
+        {
+            const int size = 32;
+            var pixels = new byte[size * size * 4];
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    var offsetX = (x + 0.5f) / size * 2 - 1;
+                    var offsetY = (y + 0.5f) / size * 2 - 1;
+                    var alpha = Math.Clamp(1 - MathF.Sqrt(offsetX * offsetX + offsetY * offsetY), 0, 1);
+                    var offset = (y * size + x) * 4;
+                    pixels[offset] = byte.MaxValue;
+                    pixels[offset + 1] = byte.MaxValue;
+                    pixels[offset + 2] = byte.MaxValue;
+                    pixels[offset + 3] = (byte)(alpha * alpha * byte.MaxValue);
+                }
+            }
+
+            return new WorldTextureAsset(s_particleTexture, size, size, pixels, HasAlpha: true);
         }
 
         private static float[] CreateHeights(int patchX, int patchY)

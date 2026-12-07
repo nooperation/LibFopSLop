@@ -21,6 +21,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case RegionEnteredEvent entered:
                     HandleRegionEntered(entered);
                     break;
+                case OutfitInitializationEvent outfit:
+                    DiagnosticsHub.Record("outfit", "Outfit initialization stage changed.", new
+                    {
+                        stage = outfit.Stage.ToString(),
+                        cofVersion = outfit.CofVersion,
+                        error = outfit.ErrorCode?.ToString(),
+                        message = outfit.Message,
+                    });
+                    break;
                 case NeighborRegionAnnouncedEvent announced:
                     HandleNeighborAnnounced(announced);
                     break;
@@ -42,6 +51,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case AvatarChangedEvent avatarChanged:
                     HandleAvatarChanged(avatarChanged);
+                    break;
+                case AvatarAnimationStateEvent avatarAnimation:
+                    HandleAvatarAnimationState(avatarAnimation);
                     break;
                 case ObjectChangedEvent objectChanged:
                     HandleRenderObjectChanged(objectChanged);
@@ -319,8 +331,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatarAppearance.Appearance.VisualParameters);
                     break;
                 case SelfAppearanceReceivedEvent selfAppearance:
+                    // The self appearance can arrive while the session connect is still completing,
+                    // before the view model has copied SelfId. Fall back to the client's agent id so
+                    // the appearance is not cached under an empty id and lost.
+                    var selfAppearanceId = _selfId;
+                    if (selfAppearanceId == Guid.Empty && _session.Client is { } appearanceClient)
+                    {
+                        selfAppearanceId = appearanceClient.Avatar.Id;
+                    }
+                    if (selfAppearanceId == Guid.Empty)
+                    {
+                        selfAppearanceId = _session.SelfId;
+                    }
+                    DiagnosticsHub.Record("avatar-appearance", "Self appearance received.", new
+                    {
+                        avatarId = selfAppearanceId,
+                        appearanceVersion = selfAppearance.Appearance.AppearanceVersion,
+                        cofVersion = selfAppearance.Appearance.CofVersion,
+                        textureEntryBytes = selfAppearance.Appearance.TextureEntry.Length,
+                        visualParameterBytes = selfAppearance.Appearance.VisualParameters.Length,
+                    });
                     ApplyAvatarAppearance(
-                        _selfId,
+                        selfAppearanceId,
                         selfAppearance.Appearance.TextureEntry,
                         selfAppearance.Appearance.VisualParameters);
                     StatusDetail = "Appearance applied.";
@@ -366,8 +398,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             var previous = RegionName;
             RegionName = entered.Name;
             RenderScene.Clear();
-            _avatarAppearanceMaterials.Clear();
-            _avatarAppearanceScales.Clear();
+            // Avatar appearance is keyed by the global avatar UUID and stays valid across region
+            // crossings. Keeping it lets re-observed avatars rebuild immediately instead of
+            // rendering as untextured proxies until the simulator resends their appearance.
             BeginPresenceSeeding();
             ForceParcelRefresh();
             if (State == SessionState.Connected)

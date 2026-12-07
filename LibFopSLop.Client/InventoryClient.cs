@@ -618,6 +618,22 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Downloads a server-baked avatar texture from the login's agent-appearance service. Part names are the
+        /// viewer's baked texture slots: head, upper, lower, eyes, skirt, hair.
+        /// </summary>
+        public Task<byte[]> GetAvatarBakedTextureAsync(
+            Guid avatarId,
+            string textureName,
+            Guid textureId,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(textureId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(textureName);
+            return GetConnectedSession().GetAvatarBakedTextureAsync(avatarId, textureName, textureId, cancellationToken);
+        }
+
+        /// <summary>
         /// Reads an item's asset bytes, preferring ViewerAsset and falling back to the authorized
         /// transfer path for an owned personal item. Library items use ViewerAsset only.
         /// </summary>
@@ -675,6 +691,31 @@ namespace LibFopSLop.Client
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(45));
                 var url = $"{TextureCdnBaseUrl}?sound_id={soundId:D}";
+                return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Reads an animation through ViewerAsset and falls back to the public Second Life asset CDN by UUID.
+        /// The default stand/walk animations are served from this CDN when the region asset capability does not
+        /// return them; requested media is read-only public asset data.
+        /// </summary>
+        public async Task<byte[]> GetAnimationAsync(Guid animationId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(animationId, Guid.Empty);
+            try
+            {
+                return await GetAssetAsync(animationId, ViewerAssetType.Animation, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                var url = $"{TextureCdnBaseUrl}?animatn_id={animationId:D}";
                 return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
             }
         }

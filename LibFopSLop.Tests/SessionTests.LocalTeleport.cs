@@ -82,6 +82,53 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task LocalTeleportAfterTeleportStartKeepsMovementUpdatesFlowing()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                var target = new Vector3(130, 132, 25);
+                var pending = client.Movement.TeleportWithinRegionAsync(target, Vector3.UnitY, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                grid.Simulator.Ack(205, request.Sequence);
+                var startBody = new byte[4];
+                BinaryPrimitives.WriteUInt32LittleEndian(startBody, 0x10);
+                grid.Simulator.Send(MessageId.TeleportStart, 206, startBody, PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.TeleportLocal, 207, LocalTeleportBody(GridFixture.Agent, target));
+                var result = await pending.WaitAsync(token);
+                Assert.Equal(target, result.Position);
+
+                var beforeDiagnostics = client.Movement.Diagnostics;
+                await client.Movement.SetInputAsync(MovementControls.Forward, token);
+                var afterDiagnostics = client.Movement.Diagnostics;
+                Assert.True(
+                    afterDiagnostics.AgentUpdatesSent > beforeDiagnostics.AgentUpdatesSent,
+                    $"AgentUpdates {beforeDiagnostics.AgentUpdatesSent}->{afterDiagnostics.AgentUpdatesSent}, "
+                    + $"held={afterDiagnostics.HeldControls}, suppressed={afterDiagnostics.TeleportSuppressedUpdates}");
+                Assert.Equal(MovementControls.Forward, afterDiagnostics.HeldControls);
+                var forwardControl = (uint)MovementControls.Forward;
+                var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                while ((Controls(update) & forwardControl) == 0)
+                {
+                    update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                }
+
+                Assert.NotEqual(0u, Controls(update) & forwardControl);
+                await client.Movement.StopAsync(token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task LocalTeleportRejectsOutsideRegionAndInvalidDirectionBeforeConnecting()
         {
             await using var client = new SecondLifeClient();

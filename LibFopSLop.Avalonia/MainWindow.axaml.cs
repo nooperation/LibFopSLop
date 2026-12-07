@@ -61,6 +61,24 @@ public partial class MainWindow : Window
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
     }
 
+    /// <summary>The World tab viewport, exposed for the optional diagnostics endpoint.</summary>
+    public WorldViewport? Viewport => WorldViewport;
+
+    /// <summary>Selects the centre Chat or World tab for the optional diagnostics endpoint.</summary>
+    public void SelectCenterTab(string tab)
+    {
+        if (Dispatcher.UIThread.CheckAccess() == false)
+        {
+            throw new InvalidOperationException("Center tab selection must run on the Avalonia UI thread.");
+        }
+
+        CenterTabs.SelectedIndex = string.Equals(tab, "world", StringComparison.OrdinalIgnoreCase) == true
+            ? 1
+            : string.Equals(tab, "chat", StringComparison.OrdinalIgnoreCase) == true
+                ? 0
+                : throw new ArgumentOutOfRangeException(nameof(tab), "Use 'chat' or 'world'.");
+    }
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);

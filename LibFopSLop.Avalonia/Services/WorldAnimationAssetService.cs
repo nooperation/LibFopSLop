@@ -1,0 +1,99 @@
+using System.Diagnostics;
+using LibFopSLop.Avalonia.Character;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
+
+namespace LibFopSLop.Avalonia.Services
+{
+    /// <summary>Downloads and caches decoded .anm animation assets through the viewer asset capability.</summary>
+    public sealed class WorldAnimationAssetService
+    {
+        private const int MaximumCacheEntries = 256;
+        private const int MaximumSourceBytes = 8 * 1024 * 1024;
+        private readonly Lock _gate = new();
+        private readonly Dictionary<Guid, Task<SecondLifeAnimation?>> _cache = [];
+        private readonly Queue<Guid> _order = new();
+
+        public Task<SecondLifeAnimation?> GetAsync(SecondLifeClient client, Guid animationId, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(client);
+            if (animationId == Guid.Empty)
+            {
+                return Task.FromResult<SecondLifeAnimation?>(null);
+            }
+
+            Task<SecondLifeAnimation?> task;
+            lock (_gate)
+            {
+                if (_cache.TryGetValue(animationId, out var existing) == false)
+                {
+                    existing = DownloadAndDecodeAsync(client, animationId);
+                    _cache[animationId] = existing;
+                    _order.Enqueue(animationId);
+                    while (_order.Count > MaximumCacheEntries)
+                    {
+                        if (_cache.Remove(_order.Dequeue(), out var removed) == true)
+                        {
+                            _ = removed.ContinueWith(
+                                completed => _ = completed.Exception,
+                                CancellationToken.None,
+                                TaskContinuationOptions.OnlyOnFaulted,
+                                TaskScheduler.Default);
+                        }
+                    }
+                }
+
+                task = existing;
+            }
+
+            return task.WaitAsync(cancellationToken);
+        }
+
+        private static async Task<SecondLifeAnimation?> DownloadAndDecodeAsync(SecondLifeClient client, Guid animationId)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                var bytes = await client.Inventory
+                    .GetAnimationAsync(animationId, timeout.Token)
+                    .ConfigureAwait(false);
+                if (bytes.Length == 0 || bytes.Length > MaximumSourceBytes)
+                {
+                    DiagnosticsHub.Record("animation", "Animation source size was rejected.", new
+                    {
+                        animationId,
+                        bytes = bytes.Length,
+                    });
+                    return null;
+                }
+
+                var animation = await Task.Run(() => SecondLifeAnimation.Load(bytes)).ConfigureAwait(false);
+                DiagnosticsHub.Record("animation", "Decoded avatar animation.", new
+                {
+                    animationId,
+                    animation.BasePriority,
+                    animation.Duration,
+                    animation.Loop,
+                    joints = animation.Joints.Count,
+                    rotationKeys = animation.Joints.Sum(joint => joint.RotationKeys.Count),
+                    positionKeys = animation.Joints.Sum(joint => joint.PositionKeys.Count),
+                });
+                return animation;
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("animation", "Animation download or decode failed.", new
+                {
+                    animationId,
+                    type = exception.GetType().Name,
+                    code = (exception as GridException)?.Code.ToString(),
+                    status = (exception as GridException)?.HttpStatus,
+                    requestError = (exception as GridException)?.RequestError?.ToString(),
+                    message = exception.Message,
+                });
+                Debug.WriteLine($"Animation {animationId} could not be loaded: {exception}");
+                return null;
+            }
+        }
+    }
+}

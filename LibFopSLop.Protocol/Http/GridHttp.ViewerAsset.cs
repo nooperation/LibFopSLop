@@ -96,5 +96,28 @@ namespace LibFopSLop.Protocol.Http
 
             return response.Body.ToArray();
         }
+
+        /// <summary>
+        /// GETs an absolute asset URL such as an agent-appearance service baked texture. The viewer's texture
+        /// fetcher sends <c>Accept: image/x-j2c</c> for these requests (lltexturefetch.cpp:2476-2477).
+        /// </summary>
+        public async Task<byte[]> GetAbsoluteAssetAsync(Uri uri, CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(uri);
+            if (IsAssetUri(uri) == false)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse);
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Accept.ParseAdd("image/x-j2c");
+            var response = await SendAsync(request, accept: null, token, timeout: TimeSpan.FromSeconds(45)).ConfigureAwait(false);
+            if (response.Status is < 200 or >= 300 || response.Body.Length == 0)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+            }
+
+            return response.Body;
+        }
     }
 }

@@ -294,6 +294,7 @@
         <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" />
 
         <TabControl Grid.Column="2"
+                    x:Name="CenterTabs"
                     Margin="0,8,0,8"
                     SelectedIndex="0"
                     AutomationProperties.Name="Center view">

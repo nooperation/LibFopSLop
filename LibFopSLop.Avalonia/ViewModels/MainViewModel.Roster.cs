@@ -627,7 +627,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (changed.Change == SceneChange.Removed)
                 {
                     _avatarAppearanceMaterials.Remove(changed.Entity.Id);
-                    _avatarAppearanceScales.Remove(changed.Entity.Id);
+                    _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                    ForgetAvatarAnimationState(changed.Entity.Id);
                     RenderScene.Remove(changed.Entity.Id);
                     return;
                 }
@@ -639,7 +640,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (changed.Change == SceneChange.Removed)
             {
                 _avatarAppearanceMaterials.Remove(changed.Entity.Id);
-                _avatarAppearanceScales.Remove(changed.Entity.Id);
+                _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                ForgetAvatarAnimationState(changed.Entity.Id);
                 var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
                 RenderScene.Remove(changed.Entity.Id);
                 if (_avatarMap.Remove(changed.Entity.Id, out var removed))
@@ -682,6 +684,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                         // Keep the last standing position when the seat cannot be resolved.
                         entity = entity with { Position = previousPosition };
                     }
+                }
+
+                if (entity.ParentLocalId != 0)
+                {
+                    SetAvatarLocomotion(entity.Id, AvatarLocomotion.Idle, 0);
+                }
+                else if (entity.Position is { } locomotionPosition)
+                {
+                    TrackAvatarLocomotion(entity.Id, locomotionPosition);
                 }
 
                 var isNew = _avatarPositions.ContainsKey(entity.Id) == false;

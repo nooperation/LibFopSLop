@@ -8,6 +8,8 @@ namespace LibFopSLop.Protocol.Http
 {
     internal static partial class GridLoginXml
     {
+        public const string ViewerVersion = "26.5.0";
+
         public static string CreateRequest(string username, LoginCredential credential, string start)
         {
             (var first, var last) = SplitUsername(username);
@@ -19,7 +21,9 @@ namespace LibFopSLop.Protocol.Http
                 Member("passwd", new XElement("string", credential.FormatForLogin())),
                 Member("start", new XElement("string", startLocation)),
                 Member("channel", new XElement("string", "LibFopSLop")),
-                Member("version", new XElement("string", "0.1.0")),
+                // The login service gates modern fields (including agent_appearance_service) on the viewer
+                // version. This client implements the matching viewer generation's protocol surface.
+                Member("version", new XElement("string", ViewerVersion)),
                 Member("agree_to_tos", new XElement("boolean", "0")),
                 Member("read_critical", new XElement("boolean", "0")),
                 Member("extended_errors", new XElement("boolean", "1")),
@@ -83,8 +87,41 @@ namespace LibFopSLop.Protocol.Http
                 throw new GridException(GridErrorCode.InvalidSeedEndpoint);
             }
 
+            Uri? appearanceService = null;
+            var appearanceStatus = "absent";
+            string? appearanceHost = null;
+            if (fields.ContainsKey("agent_appearance_service") == true)
+            {
+                var appearanceText = RequireScalar(fields, "agent_appearance_service", "string");
+                if (appearanceText.Length == 0)
+                {
+                    appearanceStatus = "empty";
+                }
+                else if (Uri.TryCreate(appearanceText, UriKind.Absolute, out var parsedAppearance) == false)
+                {
+                    appearanceStatus = "invalid";
+                }
+                else
+                {
+                    appearanceHost = parsedAppearance.Host;
+                    if (GridHttp.IsAssetUri(parsedAppearance) == true)
+                    {
+                        appearanceService = parsedAppearance;
+                        appearanceStatus = parsedAppearance.Scheme == Uri.UriSchemeHttps ? "valid" : "valid-http";
+                    }
+                    else
+                    {
+                        appearanceStatus = "invalid-scheme:" + parsedAppearance.Scheme;
+                    }
+                }
+            }
+
             return new LoginData(agent, session, circuitCode, new IPEndPoint(address, (int)port), regionHandle, seed)
             {
+                AppearanceService = appearanceService,
+                AppearanceServiceStatus = appearanceStatus,
+                AppearanceServiceHost = appearanceHost,
+                ResponseFields = fields.Keys.OrderBy(name => name, StringComparer.Ordinal).ToArray(),
                 Inventory = ReadInventory(fields, "inventory-root", "inventory-skeleton"),
                 Library = ReadInventory(fields, "inventory-lib-root", "inventory-skel-lib"),
                 LibraryOwnerId = ReadLibraryOwner(fields),

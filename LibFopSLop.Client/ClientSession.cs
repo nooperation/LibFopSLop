@@ -795,6 +795,7 @@ namespace LibFopSLop.Client
                     ObserveKilledAttachmentObjects(packet, login);
                     break;
                 case MessageId.AvatarAnimation when _circuitConfirmed == true && _closing == false:
+                    Interlocked.Increment(ref _avatarAnimationRawPackets);
                     ObserveAvatarAnimations(packet, login, login.RegionHandle);
                     break;
                 case MessageId.TransferInfo or MessageId.TransferPacket or MessageId.TransferAbort when _ready == true && _closing == false:

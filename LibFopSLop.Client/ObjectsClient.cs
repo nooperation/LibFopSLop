@@ -309,6 +309,9 @@ namespace LibFopSLop.Client
         public byte[]? TextureEntry { get; init; }
         public ObjectShapeParameters? Shape { get; init; }
         public SimExtraParams? ExtraParams { get; init; }
+
+        /// <summary>The object's particle source from the last update that carried one; null when it has none.</summary>
+        public SimParticleSystem? ParticleSystem { get; init; }
     }
 
     public sealed record ObjectChangedEvent(SceneChange Change, WorldObjectSnapshot Object) : ClientEvent;

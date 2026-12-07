@@ -1,0 +1,373 @@
+using System.Globalization;
+using System.Numerics;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace LibFopSLop.Avalonia.Character
+{
+    /// <summary>One joint in the viewer avatar skeleton, in XML depth-first order.</summary>
+    public sealed class SecondLifeSkeletonBone
+    {
+        internal SecondLifeSkeletonBone(
+            int index,
+            int depthFirstIndex,
+            string name,
+            IReadOnlyList<string> aliases,
+            int parentIndex,
+            Vector3 position,
+            Vector3 rotationDegrees,
+            Vector3 scale,
+            Vector3 pivot,
+            bool isBaseSupport)
+        {
+            Index = index;
+            DepthFirstIndex = depthFirstIndex;
+            Name = name;
+            Aliases = aliases;
+            ParentIndex = parentIndex;
+            Position = position;
+            RotationDegrees = rotationDegrees;
+            Scale = scale;
+            Pivot = pivot;
+            IsBaseSupport = isBaseSupport;
+        }
+
+        public int Index { get; }
+
+        public int DepthFirstIndex { get; }
+
+        public string Name { get; }
+
+        public IReadOnlyList<string> Aliases { get; }
+
+        /// <summary>Parent joint index, or -1 for a top-level bone whose parent is the implicit root.</summary>
+        public int ParentIndex { get; }
+
+        public Vector3 Position { get; }
+
+        /// <summary>Euler angles in degrees, applied X then Y then Z (the viewer's mayaQ XYZ order).</summary>
+        public Vector3 RotationDegrees { get; }
+
+        public Vector3 Scale { get; }
+
+        public Vector3 Pivot { get; }
+
+        public bool IsBaseSupport { get; }
+
+        internal List<int> ChildIndexes { get; } = [];
+    }
+
+    /// <summary>The viewer's avatar_skeleton.xml, including the implicit root joint used by skinning.</summary>
+    public sealed class SecondLifeSkeleton
+    {
+        public const string DefaultFileName = "avatar_skeleton.xml";
+
+        private readonly Dictionary<string, int> _indexByName;
+
+        private SecondLifeSkeleton(IReadOnlyList<SecondLifeSkeletonBone> bones, IReadOnlyList<int> topLevelIndexes)
+        {
+            Bones = bones;
+            TopLevelIndexes = topLevelIndexes;
+            _indexByName = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var bone in bones)
+            {
+                _indexByName[bone.Name] = bone.Index;
+                foreach (var alias in bone.Aliases)
+                {
+                    _indexByName.TryAdd(alias, bone.Index);
+                }
+            }
+        }
+
+        public IReadOnlyList<SecondLifeSkeletonBone> Bones { get; }
+
+        public IReadOnlyList<int> TopLevelIndexes { get; }
+
+        public static SecondLifeSkeleton LoadDefault()
+        {
+            return Load(ViewerCharacterAssets.Open(DefaultFileName));
+        }
+
+        public static SecondLifeSkeleton Load(Stream stream)
+        {
+            ArgumentNullException.ThrowIfNull(stream);
+
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreWhitespace = true,
+                IgnoreComments = true,
+            };
+            using var reader = XmlReader.Create(stream, settings);
+            var document = XDocument.Load(reader);
+
+            var root = document.Root;
+            if (root is null || string.Equals(root.Name.LocalName, "linden_skeleton", StringComparison.Ordinal) == false)
+            {
+                throw new InvalidDataException("The avatar skeleton document has no linden_skeleton root.");
+            }
+
+            var bones = new List<SecondLifeSkeletonBone>();
+            var topLevelIndexes = new List<int>();
+            foreach (var element in root.Elements())
+            {
+                if (string.Equals(element.Name.LocalName, "bone", StringComparison.Ordinal) == true)
+                {
+                    topLevelIndexes.Add(ParseBone(element, -1, bones));
+                }
+            }
+
+            var expectedBones = ParseIntAttribute(root, "num_bones", 0);
+            if (expectedBones > 0 && expectedBones != bones.Count)
+            {
+                throw new InvalidDataException($"The avatar skeleton declares {expectedBones} bones but contains {bones.Count}.");
+            }
+
+            return new SecondLifeSkeleton(bones.AsReadOnly(), topLevelIndexes.AsReadOnly());
+        }
+
+        public bool TryGetBone(string name, out SecondLifeSkeletonBone bone)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (_indexByName.TryGetValue(name, out var index) == true)
+            {
+                bone = Bones[index];
+                return true;
+            }
+
+            bone = null!;
+            return false;
+        }
+
+        public int IndexOf(string name)
+        {
+            return _indexByName.TryGetValue(name, out var index) == true ? index : -1;
+        }
+
+        /// <summary>
+        /// Builds world transforms for the skeleton after visual-parameter distortions. Distortion arrays are indexed
+        /// by <see cref="SecondLifeSkeletonBone.Index"/> and add to the XML position and scale, matching
+        /// LLPolySkeletalDistortion::apply.
+        /// </summary>
+        public SecondLifeSkeletonPose CreatePose(
+            IReadOnlyList<Vector3>? positionOffsets = null,
+            IReadOnlyList<Vector3>? scaleOffsets = null,
+            SecondLifeAnimationSample? animation = null)
+        {
+            if (positionOffsets is not null && positionOffsets.Count != Bones.Count)
+            {
+                throw new ArgumentException("Position offset count must match the skeleton bone count.", nameof(positionOffsets));
+            }
+            if (scaleOffsets is not null && scaleOffsets.Count != Bones.Count)
+            {
+                throw new ArgumentException("Scale offset count must match the skeleton bone count.", nameof(scaleOffsets));
+            }
+
+            var pose = new SecondLifeSkeletonPose(Bones.Count);
+            for (var index = 0; index < Bones.Count; index++)
+            {
+                var bone = Bones[index];
+                var animatedPosition = animation?.PositionFor(index);
+                var animatedRotation = animation?.RotationFor(index);
+                var position = animatedPosition
+                    ?? (bone.Position + (positionOffsets is null ? Vector3.Zero : positionOffsets[index]));
+                var scale = bone.Scale + (scaleOffsets is null ? Vector3.Zero : scaleOffsets[index]);
+                pose.LocalPositions[index] = position;
+                pose.LocalScales[index] = scale;
+                pose.LocalRotations[index] = animatedRotation is { } rotation
+                    ? Matrix4x4.CreateFromQuaternion(rotation)
+                    : CreateRotation(bone.RotationDegrees);
+
+                if (bone.ParentIndex < 0)
+                {
+                    pose.WorldPositions[index] = position;
+                    pose.WorldRotations[index] = pose.LocalRotations[index];
+                }
+                else
+                {
+                    var parentIndex = bone.ParentIndex;
+                    var parentScale = pose.LocalScales[parentIndex];
+                    var scaledPosition = new Vector3(
+                        position.X * parentScale.X,
+                        position.Y * parentScale.Y,
+                        position.Z * parentScale.Z);
+                    pose.WorldPositions[index] = pose.WorldPositions[parentIndex] + Vector3.Transform(scaledPosition, pose.WorldRotations[parentIndex]);
+                    pose.WorldRotations[index] = pose.LocalRotations[index] * pose.WorldRotations[parentIndex];
+                }
+
+                pose.WorldMatrices[index] = Matrix4x4.CreateScale(pose.LocalScales[index])
+                    * pose.WorldRotations[index]
+                    * Matrix4x4.CreateTranslation(pose.WorldPositions[index]);
+            }
+
+            return pose;
+        }
+
+        public static Matrix4x4 CreateRotation(Vector3 degrees)
+        {
+            var radians = degrees * (MathF.PI / 180f);
+            return Matrix4x4.CreateFromAxisAngle(Vector3.UnitX, radians.X)
+                * Matrix4x4.CreateFromAxisAngle(Vector3.UnitY, radians.Y)
+                * Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, radians.Z);
+        }
+
+        /// <summary>The viewer's totalSkinOffset: the summed pivot of this joint and every base-support ancestor.</summary>
+        internal Vector3 TotalSkinOffset(int boneIndex)
+        {
+            var total = Vector3.Zero;
+            var current = boneIndex;
+            while (current >= 0)
+            {
+                var bone = Bones[current];
+                if (bone.IsBaseSupport == true)
+                {
+                    total += bone.Pivot;
+                }
+
+                current = bone.ParentIndex;
+            }
+
+            return total;
+        }
+
+        internal int GetBaseSkeletonAncestor(int boneIndex)
+        {
+            var parentIndex = Bones[boneIndex].ParentIndex;
+            while (parentIndex >= 0 && Bones[parentIndex].ParentIndex >= 0 && Bones[parentIndex].IsBaseSupport == false)
+            {
+                parentIndex = Bones[parentIndex].ParentIndex;
+            }
+
+            return parentIndex;
+        }
+
+        private static int ParseBone(XElement element, int parentIndex, List<SecondLifeSkeletonBone> bones)
+        {
+            var name = ParseStringAttribute(element, "name");
+            if (string.IsNullOrEmpty(name) == true)
+            {
+                throw new InvalidDataException("An avatar skeleton bone has no name.");
+            }
+
+            var aliases = ParseStringAttribute(element, "aliases")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var boneIndex = bones.Count;
+            var bone = new SecondLifeSkeletonBone(
+                boneIndex,
+                bones.Count,
+                name,
+                Array.AsReadOnly(aliases),
+                parentIndex,
+                ParseVector3Attribute(element, "pos"),
+                ParseVector3Attribute(element, "rot"),
+                ParseVector3Attribute(element, "scale", Vector3.One),
+                ParseVector3Attribute(element, "pivot"),
+                string.Equals(ParseStringAttribute(element, "support", "base"), "base", StringComparison.OrdinalIgnoreCase) == true);
+            bones.Add(bone);
+            if (parentIndex >= 0)
+            {
+                bones[parentIndex].ChildIndexes.Add(boneIndex);
+            }
+
+            foreach (var child in element.Elements())
+            {
+                if (string.Equals(child.Name.LocalName, "bone", StringComparison.Ordinal) == true)
+                {
+                    ParseBone(child, boneIndex, bones);
+                }
+            }
+
+            return boneIndex;
+        }
+
+        internal static string ParseStringAttribute(XElement element, string name, string defaultValue = "")
+        {
+            var attribute = element.Attribute(name);
+            return attribute?.Value ?? defaultValue;
+        }
+
+        internal static int ParseIntAttribute(XElement element, string name, int defaultValue)
+        {
+            var attribute = element.Attribute(name);
+            if (attribute is null)
+            {
+                return defaultValue;
+            }
+
+            return int.TryParse(attribute.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) == true
+                ? value
+                : defaultValue;
+        }
+
+        internal static float ParseFloatAttribute(XElement element, string name, float defaultValue)
+        {
+            var attribute = element.Attribute(name);
+            if (attribute is null)
+            {
+                return defaultValue;
+            }
+
+            return float.TryParse(attribute.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) == true
+                ? value
+                : defaultValue;
+        }
+
+        internal static bool ParseBoolAttribute(XElement element, string name, bool defaultValue)
+        {
+            var attribute = element.Attribute(name);
+            if (attribute is null)
+            {
+                return defaultValue;
+            }
+
+            return bool.TryParse(attribute.Value, out var value) == true ? value : defaultValue;
+        }
+
+        internal static Vector3 ParseVector3Attribute(XElement element, string name, Vector3? defaultValue = null)
+        {
+            var attribute = element.Attribute(name);
+            if (attribute is null)
+            {
+                return defaultValue ?? Vector3.Zero;
+            }
+
+            var parts = attribute.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length < 3
+                || float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) == false
+                || float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var y) == false
+                || float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var z) == false)
+            {
+                return defaultValue ?? Vector3.Zero;
+            }
+
+            return new Vector3(x, y, z);
+        }
+    }
+
+    /// <summary>World-space transforms for one distorted skeleton.</summary>
+    public sealed class SecondLifeSkeletonPose
+    {
+        internal SecondLifeSkeletonPose(int boneCount)
+        {
+            LocalPositions = new Vector3[boneCount];
+            LocalScales = new Vector3[boneCount];
+            LocalRotations = new Matrix4x4[boneCount];
+            WorldPositions = new Vector3[boneCount];
+            WorldRotations = new Matrix4x4[boneCount];
+            WorldMatrices = new Matrix4x4[boneCount];
+        }
+
+        public Vector3[] LocalPositions { get; }
+
+        public Vector3[] LocalScales { get; }
+
+        public Matrix4x4[] LocalRotations { get; }
+
+        public Vector3[] WorldPositions { get; }
+
+        public Matrix4x4[] WorldRotations { get; }
+
+        public Matrix4x4[] WorldMatrices { get; }
+    }
+}

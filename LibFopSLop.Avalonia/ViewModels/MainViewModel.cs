@@ -24,6 +24,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly SlSessionService _session = new();
         private readonly DispatcherTimer _worldTimer;
         private readonly DispatcherTimer _worldCameraTimer;
+        private readonly DispatcherTimer _avatarAnimationTimer;
         private readonly ConversationViewModel _nearbyConversation;
 
         private CancellationTokenSource? _connectCancellation;
@@ -112,6 +113,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _worldCameraTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _worldCameraTimer.Tick += (_, _) => RefreshRenderCamera();
+
+            _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _avatarAnimationTimer.Tick += (_, _) => AdvanceAvatarAnimations();
 
             _radarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             _radarTimer.Tick += (_, _) => RefreshRadar();
@@ -583,6 +587,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
                 _worldTimer.Start();
                 _worldCameraTimer.Start();
+                _avatarAnimationTimer.Start();
                 _radarTimer.Start();
                 UpdateWorldState();
                 RefreshRenderCamera();
@@ -671,10 +676,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _worldTimer.Stop();
             _worldCameraTimer.Stop();
+            _avatarAnimationTimer.Stop();
             _radarTimer.Stop();
             RenderScene.Clear();
             _avatarAppearanceMaterials.Clear();
-            _avatarAppearanceScales.Clear();
+            _avatarAppearanceProportions.Clear();
+            _avatarAppearanceParameters.Clear();
+            _avatarAppearanceGeometry.Clear();
+            _avatarAppearanceOptions.Clear();
+            _avatarAnimationPlaybacks.Clear();
+            _avatarAnimationSignals.Clear();
+            _avatarAnimationRequestSequences.Clear();
+            _avatarAnimationPending.Clear();
+            _avatarAnimationNextAttempt.Clear();
+            _avatarAnimationInFlight.Clear();
+            _avatarLocomotion.Clear();
+            _avatarMotionSamples.Clear();
             _heldMovementControls = MovementControls.None;
             StopResidentPursuitSilently();
             EndGroupRosterSync();
@@ -1209,6 +1226,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _disposed = true;
             _worldTimer.Stop();
             _worldCameraTimer.Stop();
+            _avatarAnimationTimer.Stop();
             _radarTimer.Stop();
             _groupRosterSyncTimer.Stop();
             RenderScene.Clear();

@@ -74,6 +74,27 @@ namespace LibFopSLop.Avalonia.World
         public WorldObjectMesh? Geometry { get; init; }
 
         public IReadOnlyList<WorldSurfaceMaterial> FaceMaterials { get; init; } = Array.Empty<WorldSurfaceMaterial>();
+
+        /// <summary>A scripted particle source attached to this object, or null when the object emits none.</summary>
+        public WorldParticleSystem? Particles { get; init; }
+
+        /// <summary>A scripted local point light attached to this object, or null when it emits none.</summary>
+        public WorldLocalLight? Light { get; init; }
+
+        /// <summary>Decoded avatar body proportions for proxy rendering; null for non-avatars and unknown avatars.</summary>
+        public WorldAvatarProportions? Avatar { get; init; }
+
+        /// <summary>True avatar body geometry built from the viewer character assets; null uses the low-poly proxy.</summary>
+        public WorldAvatarGeometry? AvatarGeometry { get; init; }
+
+        /// <summary>Scripted flexible-path parameters; null for rigid prims.</summary>
+        public WorldFlexibleParameters? Flexible { get; init; }
+
+        /// <summary>Scripted reflection-probe parameters; null when the object is not a probe.</summary>
+        public WorldReflectionProbeParameters? ReflectionProbe { get; init; }
+
+        /// <summary>Scripted projector parameters; null for ordinary local lights.</summary>
+        public WorldLightImageParameters? LightImage { get; init; }
     }
 
     public sealed record WorldTerrainPatch(int PatchX, int PatchY, int Size, float[] Heights)
@@ -90,19 +111,26 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyList<WorldSceneObject> Objects,
         IReadOnlyList<WorldTerrainPatch> Terrain,
         IReadOnlyDictionary<Guid, WorldTextureAsset> Textures,
-        WorldTerrainMaterial TerrainMaterial);
+        WorldTerrainMaterial TerrainMaterial)
+    {
+        /// <summary>The region's water plane height, or null when the region reported no water.</summary>
+        public float? WaterHeight { get; init; }
+    }
 
     public sealed class WorldScene
     {
-        private const int MaximumTextureCount = 96;
-        private const long MaximumTextureBytes = 96L * 1024 * 1024;
+        private const int MaximumTextureCount = 192;
+        private const long MaximumTextureBytes = 128L * 1024 * 1024;
 
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, WorldSceneObject> _objects = [];
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
         private readonly Dictionary<Guid, WorldTextureAsset> _textures = [];
         private readonly Dictionary<Guid, long> _textureAccess = [];
+        private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarGeometry = [];
+        private long _avatarGeometryVersion;
         private WorldTerrainMaterial _terrainMaterial = WorldTerrainMaterial.Default;
+        private float? _waterHeight;
         private long _textureBytes;
         private long _textureAccessSequence;
         private long _revision;
@@ -144,8 +172,53 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
+                _avatarGeometry.Remove(id);
+                _avatarGeometryVersion++;
                 _revision++;
                 return true;
+            }
+        }
+
+        /// <summary>
+        /// Replaces one avatar's skinned geometry without advancing the object revision. The viewport builds
+        /// avatars into a separate overlay mesh, so animation frames never rebuild the region's static mesh.
+        /// </summary>
+        public void SetAvatarGeometry(Guid avatarId, WorldAvatarGeometry geometry)
+        {
+            ArgumentNullException.ThrowIfNull(geometry);
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_avatarGeometry.TryGetValue(avatarId, out var previous) == true && ReferenceEquals(previous, geometry) == true)
+                {
+                    return;
+                }
+
+                _avatarGeometry[avatarId] = geometry;
+                _avatarGeometryVersion++;
+            }
+        }
+
+        public long AvatarGeometryVersion
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _avatarGeometryVersion;
+                }
+            }
+        }
+
+        public IReadOnlyDictionary<Guid, WorldAvatarGeometry> CaptureAvatarGeometry()
+        {
+            lock (_gate)
+            {
+                return new Dictionary<Guid, WorldAvatarGeometry>(_avatarGeometry);
             }
         }
 
@@ -201,13 +274,47 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        public void SetWaterHeight(float? waterHeight)
+        {
+            if (waterHeight is { } height && float.IsFinite(height) == false)
+            {
+                waterHeight = null;
+            }
+
+            lock (_gate)
+            {
+                if (_waterHeight == waterHeight)
+                {
+                    return;
+                }
+
+                _waterHeight = waterHeight;
+                _revision++;
+            }
+        }
+
         public bool ApplyTexture(long generation, WorldTextureAsset texture)
+        {
+            return ApplyTextureCore(generation, texture);
+        }
+
+        /// <summary>
+        /// Applies an asset that is not tied to a scene generation, such as an avatar's baked texture. The texture
+        /// still evicts by the usual bounds; it is simply not discarded when a teleport advanced the generation
+        /// while the download was in flight.
+        /// </summary>
+        public void ApplyTexture(WorldTextureAsset texture)
+        {
+            _ = ApplyTextureCore(generation: null, texture);
+        }
+
+        private bool ApplyTextureCore(long? generation, WorldTextureAsset texture)
         {
             ArgumentNullException.ThrowIfNull(texture);
 
             lock (_gate)
             {
-                if (_generation != generation)
+                if (generation.HasValue == true && _generation != generation.Value)
                 {
                     return false;
                 }
@@ -222,15 +329,23 @@ namespace LibFopSLop.Avalonia.World
                 _textureBytes += texture.ByteCount;
                 while (_textures.Count > MaximumTextureCount || _textureBytes > MaximumTextureBytes)
                 {
-                    var oldest = _textureAccess.MinBy(pair => pair.Value);
+                    var oldest = _textureAccess
+                        .Where(pair => _textures.TryGetValue(pair.Key, out var texture) == true && texture.Retain == false)
+                        .MinBy(pair => pair.Value);
+                    if (oldest.Equals(default(KeyValuePair<Guid, long>)))
+                    {
+                        oldest = _textureAccess.MinBy(pair => pair.Value);
+                    }
                     if (oldest.Equals(default(KeyValuePair<Guid, long>)))
                     {
                         break;
                     }
 
                     _textureAccess.Remove(oldest.Key);
-                    _textureBytes -= _textures[oldest.Key].ByteCount;
-                    _textures.Remove(oldest.Key);
+                    if (_textures.Remove(oldest.Key, out var removed) == true)
+                    {
+                        _textureBytes -= removed.ByteCount;
+                    }
                 }
 
                 _revision++;
@@ -284,8 +399,11 @@ namespace LibFopSLop.Avalonia.World
                 _terrain.Clear();
                 _textures.Clear();
                 _textureAccess.Clear();
+                _avatarGeometry.Clear();
+                _avatarGeometryVersion++;
                 _textureBytes = 0;
                 _terrainMaterial = WorldTerrainMaterial.Default;
+                _waterHeight = null;
                 _generation++;
                 _revision++;
             }
@@ -301,7 +419,10 @@ namespace LibFopSLop.Avalonia.World
                     _objects.Values.ToArray(),
                     _terrain.Values.ToArray(),
                     new Dictionary<Guid, WorldTextureAsset>(_textures),
-                    _terrainMaterial);
+                    _terrainMaterial)
+                {
+                    WaterHeight = _waterHeight,
+                };
             }
         }
 
@@ -310,6 +431,18 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 return _revision == revision && _generation == generation;
+            }
+        }
+
+        /// <summary>
+        /// True while no Clear has occurred since the generation was captured. Renderer snapshots accepted by
+        /// generation remain valid when object updates arrive faster than a mesh can be built.
+        /// </summary>
+        public bool IsCurrentGeneration(long generation)
+        {
+            lock (_gate)
+            {
+                return _generation == generation;
             }
         }
     }

@@ -108,6 +108,9 @@ namespace LibFopSLop.Client
                 return;
             }
             _lastTeleportSequence = packet.Sequence;
+            // A simulator may announce TeleportStart before completing the move locally. TeleportLocal is
+            // the terminal message for this teleport, so movement must resume before the new AgentUpdate.
+            _teleportMoving = false;
             var login = _login!;
             if (_avatarSequence is not { } avatarSequence || unchecked((int)(packet.Sequence - avatarSequence)) > 0)
             {

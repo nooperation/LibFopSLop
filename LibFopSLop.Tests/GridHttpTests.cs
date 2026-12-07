@@ -61,6 +61,31 @@ namespace LibFopSLop.Tests
             Assert.Equal(GridFixture.Simulator, result.Simulator);
             Assert.Equal(GridFixture.RegionHandle, result.RegionHandle);
             Assert.Equal(GridFixture.Seed, result.Seed);
+            Assert.Equal(GridFixture.AppearanceService, result.AppearanceService);
+        }
+
+        [Fact]
+        public async Task AbsoluteAssetGetUsesTheAppearanceServiceUri()
+        {
+            var bytes = new byte[] { 1, 2, 3, 4 };
+            Uri? requestedUri = null;
+            string? accept = null;
+            using var grid = new GridHttp(new StubHttpHandler((request, _) =>
+            {
+                requestedUri = request.RequestUri;
+                accept = request.Headers.Accept.ToString();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(bytes),
+                });
+            }));
+            var uri = new Uri("https://appearance.example/texture/11111111-1111-1111-1111-111111111111/head/22222222-2222-2222-2222-222222222222");
+
+            var result = await grid.GetAbsoluteAssetAsync(uri, TestContext.Current.CancellationToken);
+
+            Assert.Equal(bytes, result);
+            Assert.Equal(uri, requestedUri);
+            Assert.Contains("image/x-j2c", accept);
         }
 
         [Fact]

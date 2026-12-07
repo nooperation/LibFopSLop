@@ -148,6 +148,70 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void AvatarProportionsDecodeTransmittedBodyShapeParameters()
+    {
+        var parameters = new byte[158];
+        parameters[25] = byte.MaxValue;
+        parameters[26] = byte.MaxValue;
+        parameters[28] = byte.MaxValue;
+        parameters[29] = byte.MaxValue;
+        parameters[30] = byte.MaxValue;
+        parameters[85] = byte.MaxValue;
+        parameters[117] = byte.MaxValue;
+        parameters[120] = byte.MaxValue;
+        parameters[121] = byte.MaxValue;
+        parameters[125] = byte.MaxValue;
+        parameters[126] = byte.MaxValue;
+        parameters[147] = byte.MaxValue;
+        parameters[157] = byte.MaxValue;
+
+        Assert.True(WorldAvatarVisualParameters.TryGetProportions(parameters, out var proportions));
+        Assert.True(proportions.HeightScale > 1);
+        Assert.True(proportions.ThicknessScale > 1);
+        Assert.True(proportions.ShoulderScale > 1);
+        Assert.True(proportions.HipWidthScale > 1);
+        Assert.True(proportions.TorsoScale > 1);
+        Assert.True(proportions.LegScale > 1);
+        Assert.True(proportions.ArmScale > 1);
+        Assert.True(proportions.NeckLengthScale > 1);
+        Assert.True(proportions.NeckThicknessScale > 1);
+        Assert.True(proportions.HeadScale > 1);
+        Assert.True(proportions.HeadLengthScale > 1);
+        Assert.True(proportions.HandScale > 1);
+        Assert.True(proportions.FootScale > 1);
+
+        Assert.False(WorldAvatarVisualParameters.TryGetProportions([], out var neutral));
+        Assert.Equal(WorldAvatarProportions.Neutral, neutral);
+    }
+
+    [Fact]
+    public void AvatarBodyProportionsChangeProxyGeometry()
+    {
+        var neutral = new WorldSceneObject(
+            Guid.NewGuid(),
+            100,
+            0,
+            Vector3.Zero,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Avatar,
+            Vector4.One);
+        var broad = neutral with
+        {
+            Avatar = new WorldAvatarProportions(1, 1, 1.2f, 1.2f, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
+        };
+        var scene = new WorldScene();
+        scene.AddOrUpdate(neutral);
+        var narrowMesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+        scene.AddOrUpdate(broad);
+        var broadMesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+
+        var narrowWidth = narrowMesh.Vertices.Max(vertex => vertex.Position.X) - narrowMesh.Vertices.Min(vertex => vertex.Position.X);
+        var broadWidth = broadMesh.Vertices.Max(vertex => vertex.Position.X) - broadMesh.Vertices.Min(vertex => vertex.Position.X);
+        Assert.True(broadWidth > narrowWidth);
+    }
+
+    [Fact]
     public void AvatarProxyBuildsDetailedLowPolyGeometryWithValidNormals()
     {
         var avatar = new WorldSceneObject(
@@ -255,6 +319,35 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void AvatarAttachmentsSitOnTheAvatarTransform()
+    {
+        var avatar = new WorldSceneObject(
+            Guid.NewGuid(),
+            100,
+            0,
+            new Vector3(10, 10, 20),
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2),
+            Vector3.One,
+            WorldPrimitiveShape.Avatar,
+            Vector4.One);
+        var attachment = CreateObject(Guid.NewGuid(), new Vector3(0.2f, 0, 1.2f)) with
+        {
+            LocalId = 5,
+            ParentLocalId = avatar.LocalId,
+        };
+        var objects = new Dictionary<uint, WorldSceneObject>
+        {
+            [avatar.LocalId] = avatar,
+            [attachment.LocalId] = attachment,
+        };
+
+        var transform = SecondLifeCoordinates.ResolveObjectTransform(attachment, objects);
+        var position = Vector3.Transform(Vector3.Zero, transform);
+
+        AssertVector(new Vector3(10, 10.2f, 21.2f), position);
+    }
+
+    [Fact]
     public void MissingLinkedParentUsesChildTransform()
     {
         var child = CreateObject(Guid.NewGuid(), new Vector3(3, 4, 5)) with
@@ -320,6 +413,21 @@ public sealed class WorldSceneTests
         Assert.True(cleared.Generation > afterRemove.Generation);
         Assert.False(scene.IsCurrent(afterRemove.Revision, afterRemove.Generation));
         Assert.True(scene.IsCurrent(cleared.Revision, cleared.Generation));
+    }
+
+    [Fact]
+    public void StaleRevisionStillBelongsToTheCurrentSceneGeneration()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero));
+        var snapshot = scene.Capture();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.UnitX));
+
+        Assert.False(scene.IsCurrent(snapshot.Revision, snapshot.Generation));
+        Assert.True(scene.IsCurrentGeneration(snapshot.Generation));
+
+        scene.Clear();
+        Assert.False(scene.IsCurrentGeneration(snapshot.Generation));
     }
 
     [Fact]
@@ -472,6 +580,26 @@ public sealed class WorldSceneTests
         Assert.Equal(4032, mesh.Indices.Length);
         Assert.True(mesh.Vertices.Max(vertex => vertex.Position.Y) > 1.3f);
         Assert.All(mesh.Vertices, vertex => Assert.True(IsFinite(vertex.Position)));
+    }
+
+    [Fact]
+    public void FlexibleVolumeBendsTowardGravityAndUserForce()
+    {
+        var rigid = BuildObjectMesh(new WorldPrimitiveParameters());
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            Flexible = new WorldFlexibleParameters(0.5f, 0.5f, 10f, 4f, new Vector3(0.5f, 0, 0), 4),
+        });
+        var flexible = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+
+        Assert.NotEqual(MeshSignature(rigid), MeshSignature(flexible));
+        Assert.True(flexible.HasAnimatedFlexibleObjects);
+        Assert.Contains(flexible.Vertices, vertex => vertex.Position.X > rigid.Vertices.Max(rigidVertex => rigidVertex.Position.X) + 0.001f);
+        Assert.True(flexible.Vertices.Max(vertex => vertex.Position.Y) < rigid.Vertices.Max(vertex => vertex.Position.Y) - 0.001f);
+
+        var later = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10, animationTime: 1.3f);
+        Assert.NotEqual(MeshSignature(flexible), MeshSignature(later));
     }
 
     [Fact]
@@ -632,7 +760,7 @@ public sealed class WorldSceneTests
     {
         var scene = new WorldScene();
         var generation = scene.Capture().Generation;
-        var ids = Enumerable.Range(0, 97).Select(_ => Guid.NewGuid()).ToArray();
+        var ids = Enumerable.Range(0, 193).Select(_ => Guid.NewGuid()).ToArray();
         foreach (var id in ids)
         {
             Assert.True(scene.ApplyTexture(generation, new WorldTextureAsset(id, 1, 1, [0, 0, 0, 255], false)));
@@ -640,9 +768,93 @@ public sealed class WorldSceneTests
 
         var textures = scene.Capture().Textures;
 
-        Assert.Equal(96, textures.Count);
+        Assert.Equal(192, textures.Count);
         Assert.DoesNotContain(ids[0], textures.Keys);
         Assert.Contains(ids[^1], textures.Keys);
+    }
+
+    [Fact]
+    public void RetainedTexturesSurviveEviction()
+    {
+        var scene = new WorldScene();
+        var generation = scene.Capture().Generation;
+        var retainedId = Guid.NewGuid();
+        scene.ApplyTexture(generation, new WorldTextureAsset(retainedId, 1, 1, [0, 0, 0, 255], false)
+        {
+            Retain = true,
+        });
+        var ids = Enumerable.Range(0, 192).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var id in ids)
+        {
+            scene.ApplyTexture(generation, new WorldTextureAsset(id, 1, 1, [0, 0, 0, 255], false));
+        }
+
+        var textures = scene.Capture().Textures;
+
+        Assert.Equal(192, textures.Count);
+        Assert.Contains(retainedId, textures.Keys);
+        Assert.DoesNotContain(ids[0], textures.Keys);
+    }
+
+    [Fact]
+    public void MeshBuilderSeparatesProjectedSpotlightsFromPointLights()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(4, 0, 0)) with
+        {
+            Light = new WorldLocalLight(new Vector3(1, 0.5f, 0.25f), 12, 0, 0.5f),
+            LightImage = new WorldLightImageParameters(Guid.NewGuid(), new Vector3(MathF.PI / 2, 0, 0.25f)),
+        });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 32);
+        var spot = Assert.Single(mesh.SpotLights);
+
+        Assert.Empty(mesh.Lights);
+        Assert.InRange(spot.CosineOuter, 0.69f, 0.72f);
+        Assert.Equal(0.25f, spot.Ambiance);
+        Assert.Equal(SecondLifeCoordinates.ToRenderDirection(-Vector3.UnitZ), spot.Direction);
+    }
+
+    [Fact]
+    public void MeshBuilderKeepsTheFourNearestReflectionProbes()
+    {
+        var scene = new WorldScene();
+        for (var index = 0; index < 7; index++)
+        {
+            scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(index * 2, 0, 0)) with
+            {
+                LocalId = (uint)(index + 1),
+                ReflectionProbe = new WorldReflectionProbeParameters(0.25f * index, 32, 1),
+            });
+        }
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 64);
+
+        Assert.Equal(4, mesh.ReflectionProbes.Count);
+        Assert.Equal(0f, mesh.ReflectionProbes[0].Ambiance);
+        Assert.Equal(0.75f, mesh.ReflectionProbes[^1].Ambiance);
+        Assert.Equal(SecondLifeCoordinates.ToRenderPosition(new Vector3(6, 0, 0)), mesh.ReflectionProbes[^1].Position);
+        Assert.True(mesh.ReflectionProbes[0].IsBox);
+        Assert.Equal(new Vector3(0.5f), mesh.ReflectionProbes[0].Extents);
+    }
+
+    [Fact]
+    public void WaterHeightAddsABlendedDoubleSidedPlane()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, new float[16 * 16]));
+        scene.SetWaterHeight(20);
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 32);
+        var water = Assert.Single(mesh.Batches, batch => batch.Material.DoubleSided == true);
+
+        Assert.Equal(WorldAlphaMode.Blend, water.Material.AlphaMode);
+        Assert.InRange(water.Material.Color.W, 0.6f, 0.7f);
+        Assert.Contains(mesh.Vertices, vertex => Math.Abs(vertex.Position.Y - 20) < 0.001f);
+
+        scene.SetWaterHeight(null);
+        Assert.DoesNotContain(WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 32).Batches,
+            batch => batch.Material.DoubleSided == true);
     }
 
     [Fact]

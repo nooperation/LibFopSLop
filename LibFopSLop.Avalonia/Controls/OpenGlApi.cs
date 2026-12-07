@@ -8,6 +8,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint ArrayBuffer = 0x8892;
         public const uint ElementArrayBuffer = 0x8893;
         public const uint StaticDraw = 0x88E4;
+        public const uint DynamicDraw = 0x88E8;
         public const uint Float = 0x1406;
         public const uint UnsignedInt = 0x1405;
         public const uint Triangles = 0x0004;
@@ -23,16 +24,35 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint Back = 0x0405;
         public const uint Framebuffer = 0x8D40;
         public const uint Texture2D = 0x0DE1;
+        public const uint CubeMap = 0x8513;
+        public const uint CubeMapPositiveX = 0x8515;
+        public const uint ColorAttachment0 = 0x8CE0;
+        public const uint DepthAttachment = 0x8D00;
+        public const uint DepthComponent16 = 0x81A5;
+        public const uint DepthComponent = 0x1902;
+        public const uint UnsignedShort = 0x1403;
+        public const uint FramebufferComplete = 0x8CD5;
+        public const uint ClampToEdge = 0x812F;
+        public const uint TextureWrapS = 0x2802;
+        public const uint TextureWrapT = 0x2803;
         public const uint TextureMinFilter = 0x2801;
         public const uint TextureMagFilter = 0x2800;
         public const int Nearest = 0x2600;
         public const int Linear = 0x2601;
+        public const int LinearMipmapLinear = 0x2703;
         public const int Rgba = 0x1908;
         public const uint UnsignedByte = 0x1401;
         public const uint Texture0 = 0x84C0;
         public const uint Blend = 0x0BE2;
+        public const uint Zero = 0x0000;
+        public const uint One = 0x0001;
+        public const uint SourceColor = 0x0300;
+        public const uint OneMinusSourceColor = 0x0301;
         public const uint SourceAlpha = 0x0302;
         public const uint OneMinusSourceAlpha = 0x0303;
+        public const uint DestinationColor = 0x0306;
+        public const uint OneMinusDestinationColor = 0x0307;
+        public const uint PackAlignment = 0x0D05;
 
         public OpenGlApi(GlInterface gl)
         {
@@ -76,13 +96,21 @@ namespace LibFopSLop.Avalonia.Controls
             DepthFunc = Load<GlDepthFunc>(gl, "glDepthFunc");
             SetCullFace = Load<GlCullFace>(gl, "glCullFace");
             DrawElements = Load<GlDrawElements>(gl, "glDrawElements");
+            DrawArrays = Load<GlDrawArrays>(gl, "glDrawArrays");
             BindFramebuffer = Load<GlBindFramebuffer>(gl, "glBindFramebuffer");
+            GenFramebuffers = TryLoad<GlGenFramebuffers>(gl, "glGenFramebuffers");
+            DeleteFramebuffers = TryLoad<GlDeleteFramebuffers>(gl, "glDeleteFramebuffers");
+            FramebufferTexture2D = TryLoad<GlFramebufferTexture2D>(gl, "glFramebufferTexture2D");
+            CheckFramebufferStatus = TryLoad<GlCheckFramebufferStatus>(gl, "glCheckFramebufferStatus");
             GenTextures = Load<GlGenTextures>(gl, "glGenTextures");
             BindTexture = Load<GlBindTexture>(gl, "glBindTexture");
             TexParameteri = Load<GlTexParameteri>(gl, "glTexParameteri");
             TexImage2D = Load<GlTexImage2D>(gl, "glTexImage2D");
+            GenerateMipmap = TryLoad<GlGenerateMipmap>(gl, "glGenerateMipmap");
             ActiveTexture = Load<GlActiveTexture>(gl, "glActiveTexture");
             DeleteTextures = Load<GlDeleteTextures>(gl, "glDeleteTextures");
+            ReadPixels = TryLoad<GlReadPixels>(gl, "glReadPixels");
+            PixelStorei = TryLoad<GlPixelStorei>(gl, "glPixelStorei");
         }
 
         public GlGenVertexArrays GenVertexArrays { get; }
@@ -125,13 +153,23 @@ namespace LibFopSLop.Avalonia.Controls
         public GlDepthFunc DepthFunc { get; }
         public GlCullFace SetCullFace { get; }
         public GlDrawElements DrawElements { get; }
+        public GlDrawArrays DrawArrays { get; }
         public GlBindFramebuffer BindFramebuffer { get; }
+        public GlGenFramebuffers? GenFramebuffers { get; }
+        public GlDeleteFramebuffers? DeleteFramebuffers { get; }
+        public GlFramebufferTexture2D? FramebufferTexture2D { get; }
+        public GlCheckFramebufferStatus? CheckFramebufferStatus { get; }
+        public bool SupportsProbeCapture => GenFramebuffers is not null && DeleteFramebuffers is not null
+            && FramebufferTexture2D is not null && CheckFramebufferStatus is not null;
         public GlGenTextures GenTextures { get; }
         public GlBindTexture BindTexture { get; }
         public GlTexParameteri TexParameteri { get; }
         public GlTexImage2D TexImage2D { get; }
+        public GlGenerateMipmap? GenerateMipmap { get; }
         public GlActiveTexture ActiveTexture { get; }
         public GlDeleteTextures DeleteTextures { get; }
+        public GlReadPixels? ReadPixels { get; }
+        public GlPixelStorei? PixelStorei { get; }
 
         private static T Load<T>(GlInterface gl, string name) where T : Delegate
         {
@@ -142,6 +180,12 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             return Marshal.GetDelegateForFunctionPointer<T>(address);
+        }
+
+        private static T? TryLoad<T>(GlInterface gl, string name) where T : Delegate
+        {
+            var address = gl.GetProcAddress(name);
+            return address == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer<T>(address);
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenVertexArrays(int count, out uint arrays);
@@ -184,12 +228,20 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDepthFunc(uint function);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCullFace(uint mode);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawElements(uint mode, int count, uint type, IntPtr indices);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawArrays(uint mode, int first, int count);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindFramebuffer(uint target, uint framebuffer);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenFramebuffers(int count, out uint framebuffers);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteFramebuffers(int count, ref uint framebuffers);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlFramebufferTexture2D(uint target, uint attachment, uint textarget, uint texture, int level);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlCheckFramebufferStatus(uint target);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenTextures(int count, out uint textures);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindTexture(uint target, uint texture);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexParameteri(uint target, uint parameter, int value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexImage2D(uint target, int level, int internalFormat, int width, int height, int border, uint format, uint type, IntPtr data);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenerateMipmap(uint target);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlActiveTexture(uint texture);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteTextures(int count, ref uint textures);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlReadPixels(int x, int y, int width, int height, uint format, uint type, IntPtr pixels);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlPixelStorei(uint parameter, int value);
     }
 }

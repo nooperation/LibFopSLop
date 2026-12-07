@@ -6,6 +6,15 @@ namespace LibFopSLop.Client
 
     public sealed record AvatarAnimationStateEvent(AvatarAnimationState State) : ClientEvent;
 
+    /// <summary>Local packet counters for avatar animation broadcasts; they describe reception, not playback.</summary>
+    public sealed record AvatarAnimationDiagnostics(
+        long RawPackets,
+        long PacketsReceived,
+        long DroppedUnknownAvatar,
+        long DroppedCapacity,
+        Guid? LastAvatarId,
+        uint LastSequence);
+
     public sealed record AvatarAnimationTrackingLimitEvent(int Capacity) : ClientEvent;
 
     public sealed record AnimationUpdateUnconfirmedEvent(Guid AnimationId, bool Playing, string Code) : ClientEvent;
@@ -22,6 +31,18 @@ namespace LibFopSLop.Client
 
     public sealed class AnimationsClient
     {
+        /// <summary>The viewer's default stand animation, used as the base pose when a character signals none.</summary>
+        public static Guid StandAnimationId { get; } = new("2408fe9e-df1d-1d7d-f4ff-1384fa7b350f");
+
+        /// <summary>The viewer's built-in walk animation, selected locally from an avatar's observed speed.</summary>
+        public static Guid WalkAnimationId { get; } = new("6ed24bd8-91aa-4b12-ccc7-c97c857ab4e0");
+
+        /// <summary>The viewer's built-in run animation, selected locally from an avatar's observed speed.</summary>
+        public static Guid RunAnimationId { get; } = new("05ddbff8-aaa9-92a1-2b74-8fe77a29b445");
+
+        /// <summary>Local avatar-animation broadcast counters for diagnostics.</summary>
+        public AvatarAnimationDiagnostics Diagnostics => _client.GetConnectedSession().GetAvatarAnimationDiagnostics();
+
         /// <summary>Latest signaled object-animation state for one animated object, or null when none has arrived.</summary>
         public ObjectAnimationState? GetObjectState(Guid objectId)
         {

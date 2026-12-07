@@ -2933,6 +2933,7 @@ namespace LibFopSLop.Client
                             Kind = IdentifyShape(row.Shape),
                             Shape = row.Shape is { } shape ? ToShapeParameters(shape) : previous?.Shape,
                             ExtraParams = row.ExtraParams ?? previous?.ExtraParams,
+                            ParticleSystem = row.HasParticleSystem ? row.ParticleSystem : previous?.ParticleSystem,
                             // Compressed updates omit text unless FLAGS_TEXT is set; an absent flag clears it,
                             // exactly as LLViewerObject::processUpdateMessage does (llviewerobject.cpp:1843-1852).
                             Text = row.HasText ? row.Text : null,

@@ -23,6 +23,8 @@ namespace LibFopSLop.Client
 
             private MovementControls _heldControls;
             private bool _flying;
+            private long _agentUpdatesSent;
+            private long _teleportSuppressedUpdates;
 
             public bool Flying => _flying;
             public Vector3 Heading => new(
@@ -228,6 +230,18 @@ namespace LibFopSLop.Client
                 request.Completion.TrySetResult();
             }
 
+            internal MovementDiagnostics GetDiagnostics()
+            {
+                var controlsExpire = _controlsExpire is { } expires
+                    ? (double?)Math.Max(0, (expires - session.Now).TotalSeconds)
+                    : null;
+                return new MovementDiagnostics(
+                    Interlocked.Read(ref _agentUpdatesSent),
+                    Interlocked.Read(ref _teleportSuppressedUpdates),
+                    _heldControls,
+                    controlsExpire);
+            }
+
             public void Tick(LoginData login, Movement movement, TimeSpan now)
             {
                 UpdateApproach();
@@ -332,6 +346,7 @@ namespace LibFopSLop.Client
                 // re-asserts the real position and controls.
                 if (Volatile.Read(ref session._teleportPending) != 0 || session._teleportMoving == true)
                 {
+                    Interlocked.Increment(ref _teleportSuppressedUpdates);
                     return;
                 }
 
@@ -373,9 +388,15 @@ namespace LibFopSLop.Client
 
                 var position = session._avatarPosition ?? movement.Position;
                 session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, position, forward, controls, _renderState, _agentFlags, _drawDistance), reliable, true, now);
+                Interlocked.Increment(ref _agentUpdatesSent);
                 var active = _heldControls != MovementControls.None || _repeatNeutral;
                 _nextAgentUpdate = now + (active ? s_tickInterval : TimeSpan.FromSeconds(1));
             }
+        }
+
+        internal MovementDiagnostics GetMovementDiagnostics()
+        {
+            return _motion.GetDiagnostics();
         }
     }
 }

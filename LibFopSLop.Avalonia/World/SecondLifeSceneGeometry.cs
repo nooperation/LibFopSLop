@@ -20,7 +20,19 @@ namespace LibFopSLop.Avalonia.World
         uint[] Indices,
         IReadOnlyList<WorldDrawBatch> Batches,
         IReadOnlyDictionary<Guid, WorldTextureAsset> Textures,
-        long Generation);
+        long Generation)
+    {
+        public IReadOnlyList<WorldParticleEmitter> ParticleEmitters { get; init; } = Array.Empty<WorldParticleEmitter>();
+
+        public IReadOnlyList<WorldPointLight> Lights { get; init; } = Array.Empty<WorldPointLight>();
+
+        /// <summary>True when the mesh contains flexible prims that need periodic rebuilds for animation.</summary>
+        public bool HasAnimatedFlexibleObjects { get; init; }
+
+        public IReadOnlyList<WorldReflectionProbe> ReflectionProbes { get; init; } = Array.Empty<WorldReflectionProbe>();
+
+        public IReadOnlyList<WorldSpotLight> SpotLights { get; init; } = Array.Empty<WorldSpotLight>();
+    }
 
     public static class SecondLifeCoordinates
     {
@@ -106,15 +118,26 @@ namespace LibFopSLop.Avalonia.World
             return 0;
         }
 
-        public static WorldMesh Build(WorldSceneSnapshot scene, Vector3 cameraPosition, float drawDistance)
+        public static WorldMesh Build(
+            WorldSceneSnapshot scene,
+            Vector3 cameraPosition,
+            float drawDistance,
+            float animationTime = 0,
+            bool includeAvatars = true)
         {
             ArgumentNullException.ThrowIfNull(scene);
 
             var vertices = new List<WorldVertex>();
             var indices = new List<uint>();
             var slots = new List<MaterialSlot>();
+            var hasAnimatedFlexibleObjects = false;
             var maximumDistanceSquared = drawDistance * drawDistance;
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
+            var objectsById = scene.Objects.ToDictionary(worldObject => worldObject.Id);
+            var emitters = new List<WorldParticleEmitter>();
+            var lights = new List<WorldPointLightCandidate>();
+            var spotLights = new List<WorldSpotLightCandidate>();
+            var reflectionProbes = new List<WorldReflectionProbeCandidate>();
             var terrainByCoordinate = scene.Terrain.ToDictionary(patch => (patch.PatchX, patch.PatchY));
             var terrainStep = TerrainDetailStep(drawDistance);
             var terrainSlot = slots.Count;
@@ -137,8 +160,32 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            if (scene.WaterHeight is { } waterHeight)
+            {
+                var waterSlot = slots.Count;
+                slots.Add(new MaterialSlot(
+                    new WorldSurfaceMaterial
+                    {
+                        Color = new Vector4(0.16f, 0.34f, 0.44f, 0.66f),
+                        AlphaMode = WorldAlphaMode.Blend,
+                        DoubleSided = true,
+                        Roughness = 0.25f,
+                        IsWater = true,
+                    },
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()));
+                AddWaterPlane(vertices, indices, cameraPosition, drawDistance, waterHeight, waterSlot);
+            }
+
             foreach (var worldObject in scene.Objects)
             {
+                if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    continue;
+                }
+
                 var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
                 if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
                 {
@@ -156,6 +203,84 @@ namespace LibFopSLop.Avalonia.World
 
                 var firstVertex = vertices.Count;
                 var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                if (worldObject.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
+                {
+                    var rotation = Matrix4x4.Decompose(transform, out _, out var decomposedRotation, out _) == true
+                        ? decomposedRotation
+                        : Quaternion.Identity;
+                    var targetPosition = TryResolveObjectPosition(particles.TargetId, objectsById, objectsByLocalId) ?? worldPosition;
+                    emitters.Add(new WorldParticleEmitter(worldObject.Id, worldPosition, rotation, particles, targetPosition));
+                }
+                if (worldObject.Light is { } light)
+                {
+                    var lightDistanceSquared = HorizontalDistanceSquared(cameraPosition, worldPosition);
+                    if (worldObject.LightImage is { } lightImage)
+                    {
+                        var decomposed = Matrix4x4.Decompose(transform, out var scale, out var decomposedRotation, out _);
+                        var rotation = decomposed == true ? decomposedRotation : Quaternion.Identity;
+                        var renderPosition = SecondLifeCoordinates.ToRenderPosition(worldPosition);
+                        var direction = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(-Vector3.UnitZ, rotation)));
+                        var up = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
+                        var fov = Math.Clamp(lightImage.Parameters.X, 0.1f, MathF.PI - 0.1f);
+                        var aspect = MathF.Max(MathF.Abs(scale.X), 0.01f) / MathF.Max(MathF.Abs(scale.Y), 0.01f);
+                        var near = 0.1f;
+                        var far = MathF.Max(light.Radius * 1.5f, 1f);
+                        var origin = renderPosition - direction * MathF.Max(MathF.Abs(scale.Z), 0.1f) * 0.5f;
+                        var view = Matrix4x4.CreateLookAt(origin, origin + direction, up);
+                        var projection = Matrix4x4.CreatePerspectiveFieldOfView(fov, aspect, near, far);
+                        var bias = Matrix4x4.CreateScale(0.5f, -0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
+                        var viewProjection = view * projection;
+                        spotLights.Add(new WorldSpotLightCandidate(
+                            new WorldSpotLight(
+                                renderPosition,
+                                light.Color,
+                                direction,
+                                lightImage.TextureId,
+                                viewProjection * bias,
+                                viewProjection,
+                                light.Radius,
+                                light.Cutoff,
+                                light.Falloff,
+                                Math.Clamp(MathF.Cos(fov * 0.5f), 0.01f, 0.9f),
+                                lightImage.Parameters.Y,
+                                lightImage.Parameters.Z),
+                            lightDistanceSquared));
+                    }
+                    else
+                    {
+                        lights.Add(new WorldPointLightCandidate(
+                            new WorldPointLight(
+                                SecondLifeCoordinates.ToRenderPosition(worldPosition),
+                                light.Color,
+                                light.Radius,
+                                light.Cutoff,
+                                light.Falloff),
+                            lightDistanceSquared));
+                    }
+                }
+                if (worldObject.ReflectionProbe is { } probe)
+                {
+                    var decomposed = Matrix4x4.Decompose(transform, out var probeScale, out var probeRotation, out _);
+                    var rotation = decomposed == true ? probeRotation : Quaternion.Identity;
+                    var axisX = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitX, rotation)));
+                    var axisY = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
+                    var axisZ = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitZ, rotation)));
+                    reflectionProbes.Add(new WorldReflectionProbeCandidate(
+                        new WorldReflectionProbe(
+                            SecondLifeCoordinates.ToRenderPosition(worldPosition),
+                            probe.Ambiance,
+                            probe.ClipDistance,
+                            probe.Flags,
+                            axisX,
+                            axisY,
+                            axisZ,
+                            new Vector3(
+                                MathF.Max(MathF.Abs(probeScale.X), 0.05f) * 0.5f,
+                                MathF.Max(MathF.Abs(probeScale.Y), 0.05f) * 0.5f,
+                                MathF.Max(MathF.Abs(probeScale.Z), 0.05f) * 0.5f)),
+                        HorizontalDistanceSquared(cameraPosition, worldPosition)));
+                }
+
                 if (worldObject.Geometry is not null)
                 {
                     AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
@@ -171,7 +296,8 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
-                    WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
+                    hasAnimatedFlexibleObjects |= worldObject.Flexible is not null;
+                    WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, animationTime);
                 }
 
                 SetObjectId(vertices, firstVertex, worldObject.Id);
@@ -183,7 +309,40 @@ namespace LibFopSLop.Avalonia.World
                 slots[terrainSlot] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
             }
 
-            return BuildBatches(vertices, indices, slots, scene.Textures, scene.Generation, cameraPosition);
+            var mesh = BuildBatches(vertices, indices, slots, scene.Textures, scene.Generation, cameraPosition);
+            return mesh with
+            {
+                ParticleEmitters = emitters,
+                Lights = lights
+                    .OrderBy(candidate => candidate.DistanceSquared)
+                    .Take(8)
+                    .Select(candidate => candidate.Light)
+                    .ToArray(),
+                HasAnimatedFlexibleObjects = hasAnimatedFlexibleObjects,
+                ReflectionProbes = reflectionProbes
+                    .OrderBy(candidate => candidate.DistanceSquared)
+                    .Take(4)
+                    .Select(candidate => candidate.Probe)
+                    .ToArray(),
+                SpotLights = spotLights
+                    .OrderBy(candidate => candidate.DistanceSquared)
+                    .Take(2)
+                    .Select(candidate => candidate.Light)
+                    .ToArray(),
+            };
+        }
+
+        private static Vector3? TryResolveObjectPosition(
+            Guid objectId,
+            IReadOnlyDictionary<Guid, WorldSceneObject> objectsById,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            if (objectId == Guid.Empty || objectsById.TryGetValue(objectId, out var target) == false)
+            {
+                return null;
+            }
+
+            return Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(target, objectsByLocalId));
         }
 
         private static void AddObjectMesh(
@@ -481,6 +640,44 @@ namespace LibFopSLop.Avalonia.World
             return 1;
         }
 
+        private static void AddWaterPlane(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3 center,
+            float drawDistance,
+            float height,
+            int materialSlot)
+        {
+            var extent = drawDistance + 32;
+            var minimumX = center.X - extent;
+            var maximumX = center.X + extent;
+            var minimumY = center.Y - extent;
+            var maximumY = center.Y + extent;
+            var first = checked((uint)vertices.Count);
+            AddWaterVertex(vertices, new Vector3(minimumX, minimumY, height), materialSlot);
+            AddWaterVertex(vertices, new Vector3(maximumX, minimumY, height), materialSlot);
+            AddWaterVertex(vertices, new Vector3(maximumX, maximumY, height), materialSlot);
+            AddWaterVertex(vertices, new Vector3(minimumX, maximumY, height), materialSlot);
+            indices.Add(first);
+            indices.Add(first + 1);
+            indices.Add(first + 2);
+            indices.Add(first);
+            indices.Add(first + 2);
+            indices.Add(first + 3);
+        }
+
+        private static void AddWaterVertex(List<WorldVertex> vertices, Vector3 position, int materialSlot)
+        {
+            vertices.Add(new WorldVertex(
+                SecondLifeCoordinates.ToRenderPosition(position),
+                SecondLifeCoordinates.ToRenderDirection(Vector3.UnitZ),
+                new Vector2(position.X / 8f, position.Y / 8f),
+                Vector4.One)
+            {
+                MaterialSlot = materialSlot,
+            });
+        }
+
         private static void AddCheckerboard(List<WorldVertex> vertices, List<uint> indices, Vector3 center)
         {
             const int cells = 8;
@@ -668,6 +865,12 @@ namespace LibFopSLop.Avalonia.World
             indices.Add(first + 2);
             indices.Add(first + 3);
         }
+
+        private readonly record struct WorldPointLightCandidate(WorldPointLight Light, float DistanceSquared);
+
+        private readonly record struct WorldReflectionProbeCandidate(WorldReflectionProbe Probe, float DistanceSquared);
+
+        private readonly record struct WorldSpotLightCandidate(WorldSpotLight Light, float DistanceSquared);
 
         private sealed record MaterialSlot(
             WorldSurfaceMaterial Material,

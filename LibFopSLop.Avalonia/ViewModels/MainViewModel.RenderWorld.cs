@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Numerics;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -11,8 +14,41 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly WorldGeometryAssetService _worldGeometryAssets = new();
         private readonly WorldTextureAssetService _worldTextureAssets = new();
         private readonly WorldMaterialAssetService _worldMaterialAssets = new();
+        private readonly WorldAnimationAssetService _worldAnimations = new();
         private readonly Dictionary<Guid, IReadOnlyList<WorldSurfaceMaterial>> _avatarAppearanceMaterials = new();
-        private readonly Dictionary<Guid, Vector3> _avatarAppearanceScales = new();
+        private readonly Dictionary<Guid, WorldAvatarProportions> _avatarAppearanceProportions = new();
+        private readonly Dictionary<Guid, byte[]> _avatarAppearanceParameters = new();
+        private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarAppearanceGeometry = new();
+        private readonly Dictionary<Guid, SecondLifeAvatarGeometryOptions> _avatarAppearanceOptions = new();
+        private readonly Dictionary<Guid, AvatarAnimationPlayback> _avatarAnimationPlaybacks = new();
+        private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationSignals = new();
+        private readonly Dictionary<Guid, int> _avatarAnimationRequestSequences = new();
+        private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationPending = new();
+        private readonly Dictionary<Guid, long> _avatarAnimationNextAttempt = new();
+        private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
+        private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
+        private readonly HashSet<Guid> _avatarAnimationInFlight = [];
+
+        private enum AvatarLocomotion
+        {
+            Idle,
+            Walk,
+            Run,
+        }
+
+        private sealed record AvatarAnimationPlayback(
+            IReadOnlyList<SecondLifeAnimation> Animations,
+            long StartedTimestamp);
+        private static readonly (int Face, string Name)[] s_avatarBakedTextureNames =
+        [
+            (SecondLifeAvatarGeometryBuilder.HeadMaterialFace, "head"),
+            (SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace, "upper"),
+            (SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace, "lower"),
+            (SecondLifeAvatarGeometryBuilder.EyesMaterialFace, "eyes"),
+            (SecondLifeAvatarGeometryBuilder.SkirtMaterialFace, "skirt"),
+            (SecondLifeAvatarGeometryBuilder.HairMaterialFace, "hair"),
+        ];
+        private static readonly int[] s_avatarTextureFaces = s_avatarBakedTextureNames.Select(entry => entry.Face).ToArray();
 
         public WorldScene RenderScene { get; } = new();
 
@@ -49,6 +85,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RenderScene.AddOrUpdate(patch);
             }
 
+            var generation = RenderScene.Capture().Generation;
+            foreach (var texture in fixture.Textures.Values)
+            {
+                RenderScene.ApplyTexture(generation, texture);
+            }
+            RenderScene.SetWaterHeight(fixture.WaterHeight);
             RenderCamera.Update(new Vector3(128, 128, 24), Vector3.UnitX);
             KeepChatOpenAfterDisconnect = true;
         }
@@ -100,8 +142,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             var faceMaterials = _avatarAppearanceMaterials.TryGetValue(entity.Id, out var appearanceMaterials) == true
                 ? appearanceMaterials
                 : existing?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>();
-            var appearanceScale = _avatarAppearanceScales.TryGetValue(entity.Id, out var cachedAppearanceScale) == true
-                ? cachedAppearanceScale
+            var proportions = _avatarAppearanceProportions.TryGetValue(entity.Id, out var cachedProportions) == true
+                ? cachedProportions
+                : WorldAvatarProportions.Neutral;
+            var geometry = _avatarAppearanceGeometry.TryGetValue(entity.Id, out var cachedGeometry) == true
+                ? cachedGeometry
+                : null;
+            var scale = geometry is null
+                ? new Vector3(proportions.ThicknessScale, proportions.ThicknessScale, 1.5f * proportions.HeightScale)
                 : Vector3.One;
             var avatar = new WorldSceneObject(
                 entity.Id,
@@ -109,11 +157,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 0,
                 avatarPosition,
                 rotation,
-                new Vector3(appearanceScale.X, appearanceScale.Y, 1.5f * appearanceScale.Z),
+                scale,
                 WorldPrimitiveShape.Avatar,
                 Vector4.One)
             {
                 FaceMaterials = faceMaterials,
+                Avatar = proportions,
+                AvatarGeometry = geometry,
             };
             RenderScene.AddOrUpdate(avatar);
 
@@ -139,6 +189,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var materials = _avatarAppearanceMaterials.TryGetValue(avatarId, out var cachedMaterials) == true
                 ? cachedMaterials
                 : avatar?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>();
+            var materialsChanged = false;
             if (textureEntry.IsEmpty == false)
             {
                 try
@@ -147,15 +198,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var decodedMaterials = Enumerable.Range(0, surfaces.Count)
                         .Select(_ => new WorldSurfaceMaterial())
                         .ToArray();
-                    foreach (var faceIndex in new[] { 8, 9, 10 })
+                    foreach (var faceIndex in s_avatarTextureFaces)
                     {
                         if (faceIndex < surfaces.Count)
                         {
-                            decodedMaterials[faceIndex] = ToWorldMaterial(surfaces[faceIndex]);
+                            decodedMaterials[faceIndex] = ApplyAvatarFaceAlpha(faceIndex, ToWorldMaterial(surfaces[faceIndex]));
                         }
                     }
 
-                    materials = Array.AsReadOnly(decodedMaterials);
+                    var decoded = Array.AsReadOnly(decodedMaterials);
+                    materialsChanged = decoded.SequenceEqual(materials) == false;
+                    materials = decoded;
                     _avatarAppearanceMaterials[avatarId] = materials;
                 }
                 catch (ObjectException exception)
@@ -164,13 +217,42 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            var appearanceScale = _avatarAppearanceScales.TryGetValue(avatarId, out var cachedAppearanceScale) == true
-                ? cachedAppearanceScale
-                : Vector3.One;
-            if (WorldAvatarVisualParameters.TryGetProxyScale(visualParameters.Span, out var decodedAppearanceScale) == true)
+            var parameters = visualParameters.IsEmpty == true ? Array.Empty<byte>() : visualParameters.ToArray();
+            var parametersChanged = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == false
+                || cachedParameters.AsSpan().SequenceEqual(parameters) == false;
+            _avatarAppearanceParameters[avatarId] = parameters;
+
+            var proportions = _avatarAppearanceProportions.TryGetValue(avatarId, out var cachedProportions) == true
+                ? cachedProportions
+                : WorldAvatarProportions.Neutral;
+            if (WorldAvatarVisualParameters.TryGetProportions(visualParameters.Span, out var decodedProportions) == true)
             {
-                appearanceScale = decodedAppearanceScale;
-                _avatarAppearanceScales[avatarId] = appearanceScale;
+                proportions = decodedProportions;
+                _avatarAppearanceProportions[avatarId] = proportions;
+            }
+
+            var geometryNeedsRebuild = parametersChanged == true
+                || materialsChanged == true
+                || _avatarAppearanceGeometry.ContainsKey(avatarId) == false;
+            WorldAvatarGeometry? geometry = _avatarAppearanceGeometry.TryGetValue(avatarId, out var cachedGeometry) == true
+                ? cachedGeometry
+                : null;
+            if (geometryNeedsRebuild == true)
+            {
+                var options = CreateAvatarGeometryOptions(materials);
+                _avatarAppearanceOptions[avatarId] = options;
+                geometry = TryBuildAvatarGeometry(avatarId, parameters, options);
+                if (geometry is not null)
+                {
+                    // An empty result is meaningful: every body face was alpha-masked or used a sentinel
+                    // texture, so the avatar should render nothing rather than fall back to the proxy.
+                    _avatarAppearanceGeometry[avatarId] = geometry;
+                    RenderScene.SetAvatarGeometry(avatarId, geometry);
+                }
+                else
+                {
+                    _avatarAppearanceGeometry.Remove(avatarId);
+                }
             }
 
             if (avatar is null)
@@ -178,19 +260,385 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var materialsChanged = avatar.FaceMaterials.SequenceEqual(materials) == false;
-            var updatedScale = new Vector3(appearanceScale.X, appearanceScale.Y, 1.5f * appearanceScale.Z);
+            var updatedScale = geometry is null
+                ? new Vector3(proportions.ThicknessScale, proportions.ThicknessScale, 1.5f * proportions.HeightScale)
+                : Vector3.One;
             var scaleChanged = avatar.Scale != updatedScale;
-            if (materialsChanged == false && scaleChanged == false)
+            var proportionsChanged = avatar.Avatar != proportions;
+            var geometryChanged = ReferenceEquals(avatar.AvatarGeometry, geometry) == false;
+            if (materialsChanged == false && scaleChanged == false && proportionsChanged == false && geometryChanged == false)
             {
                 return;
             }
 
-            var updated = avatar with { FaceMaterials = materials, Scale = updatedScale };
+            var updated = avatar with
+            {
+                FaceMaterials = materials,
+                Scale = updatedScale,
+                Avatar = proportions,
+                AvatarGeometry = geometry,
+            };
             RenderScene.AddOrUpdate(updated);
-            if (materialsChanged == true && _session.Client is { } client)
+            if ((materialsChanged == true || geometryChanged == true) && _session.Client is { } client)
             {
                 QueueRenderAssets(client, updated);
+            }
+        }
+
+        private static SecondLifeAvatarGeometryOptions CreateAvatarGeometryOptions(IReadOnlyList<WorldSurfaceMaterial> materials)
+        {
+            return new SecondLifeAvatarGeometryOptions
+            {
+                IncludeHead = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.HeadMaterialFace),
+                IncludeUpperBody = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace),
+                IncludeLowerBody = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace),
+                IncludeHair = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.HairMaterialFace),
+                IncludeSkirt = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.SkirtMaterialFace),
+                IncludeEyes = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.EyesMaterialFace),
+                IncludeEyelashes = false,
+            };
+        }
+
+        private static WorldAvatarGeometry? TryBuildAvatarGeometry(
+            Guid avatarId,
+            ReadOnlySpan<byte> parameters,
+            SecondLifeAvatarGeometryOptions options)
+        {
+            try
+            {
+                var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(parameters, options);
+                DiagnosticsHub.Record("avatar-geometry", "Built avatar body geometry.", new
+                {
+                    avatarId,
+                    vertices = geometry.VertexCount,
+                    triangles = geometry.TriangleCount,
+                    includeHead = options.IncludeHead,
+                    includeUpperBody = options.IncludeUpperBody,
+                    includeLowerBody = options.IncludeLowerBody,
+                    includeHair = options.IncludeHair,
+                    includeSkirt = options.IncludeSkirt,
+                    includeEyes = options.IncludeEyes,
+                    parameterBytes = parameters.Length,
+                });
+                return geometry;
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+            {
+                DiagnosticsHub.Record("avatar-geometry", "Avatar body geometry failed.", new
+                {
+                    avatarId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+                Debug.WriteLine($"Could not build avatar geometry for {avatarId}: {exception.Message}");
+                return null;
+            }
+        }
+
+        private static bool HasAvatarTexture(IReadOnlyList<WorldSurfaceMaterial> materials, int faceIndex)
+        {
+            return faceIndex >= 0
+                && faceIndex < materials.Count
+                && SecondLifeAvatarTextureIds.IsRenderable(materials[faceIndex].TextureId);
+        }
+
+        private void HandleAvatarAnimationState(AvatarAnimationStateEvent animation)
+        {
+            if (animation.State.AvatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            var signals = animation.State.Animations.ToArray();
+            _avatarAnimationSignals[animation.State.AvatarId] = signals;
+            if (DiagnosticsHub.IsEnabled == true)
+            {
+                DiagnosticsHub.Record("avatar-animation-state", "Avatar animation state changed.", new
+                {
+                    avatarId = animation.State.AvatarId,
+                    animations = signals.Select(signal => new
+                    {
+                        signal.Id,
+                        signal.Sequence,
+                        signal.SourceObjectId,
+                    }).ToArray(),
+                });
+            }
+
+            RequestAvatarAnimations(animation.State.AvatarId, signals);
+        }
+
+        /// <summary>
+        /// Observes region-local position updates to choose the viewer's locally simulated walk or run
+        /// animation. The simulator does not broadcast locomotion animations for other avatars; each
+        /// viewer derives them from movement speed.
+        /// </summary>
+        private void TrackAvatarLocomotion(Guid avatarId, Vector3 position)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            if (_avatarMotionSamples.TryGetValue(avatarId, out var previous) == false)
+            {
+                _avatarMotionSamples[avatarId] = (position, now);
+                return;
+            }
+
+            var elapsed = Stopwatch.GetElapsedTime(previous.Timestamp, now).TotalSeconds;
+            _avatarMotionSamples[avatarId] = (position, now);
+            if (elapsed <= 0.02 || elapsed > 1.5)
+            {
+                return;
+            }
+
+            var delta = Vector2.Distance(
+                new Vector2(previous.Position.X, previous.Position.Y),
+                new Vector2(position.X, position.Y));
+            if (delta > 12)
+            {
+                // A local teleport or region crossing is not locomotion.
+                SetAvatarLocomotion(avatarId, AvatarLocomotion.Idle, 0);
+                return;
+            }
+
+            var speed = delta / elapsed;
+            var current = _avatarLocomotion.GetValueOrDefault(avatarId);
+            var mode = speed >= 4.2
+                ? AvatarLocomotion.Run
+                : speed >= 0.35
+                    ? AvatarLocomotion.Walk
+                    : current;
+            if (mode != current)
+            {
+                SetAvatarLocomotion(avatarId, mode, speed);
+            }
+        }
+
+        private void SetAvatarLocomotion(Guid avatarId, AvatarLocomotion mode, double speed)
+        {
+            var current = _avatarLocomotion.GetValueOrDefault(avatarId);
+            if (current == mode)
+            {
+                return;
+            }
+
+            if (mode == AvatarLocomotion.Idle)
+            {
+                _avatarLocomotion.Remove(avatarId);
+            }
+            else
+            {
+                _avatarLocomotion[avatarId] = mode;
+            }
+
+            DiagnosticsHub.Record("avatar-locomotion", "Avatar locomotion changed.", new
+            {
+                avatarId,
+                mode = mode.ToString(),
+                speed,
+            });
+            var signals = _avatarAnimationSignals.GetValueOrDefault(avatarId) ?? Array.Empty<AvatarAnimationSignal>();
+            RequestAvatarAnimations(avatarId, signals);
+        }
+
+        private void ForgetAvatarAnimationState(Guid avatarId)
+        {
+            _avatarAnimationSignals.Remove(avatarId);
+            _avatarAnimationPlaybacks.Remove(avatarId);
+            _avatarAnimationRequestSequences.Remove(avatarId);
+            _avatarAnimationPending.Remove(avatarId);
+            _avatarAnimationNextAttempt.Remove(avatarId);
+            _avatarAnimationInFlight.Remove(avatarId);
+            _avatarLocomotion.Remove(avatarId);
+            _avatarMotionSamples.Remove(avatarId);
+        }
+
+        private void RequestAvatarAnimations(Guid avatarId, IReadOnlyList<AvatarAnimationSignal> signals)
+        {
+            if (_disposed == true || avatarId == Guid.Empty || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            if (_avatarAnimationInFlight.Contains(avatarId) == true)
+            {
+                _avatarAnimationPending[avatarId] = signals;
+                return;
+            }
+
+            var baseAnimationId = _avatarLocomotion.GetValueOrDefault(avatarId) switch
+            {
+                AvatarLocomotion.Walk => AnimationsClient.WalkAnimationId,
+                AvatarLocomotion.Run => AnimationsClient.RunAnimationId,
+                _ => AnimationsClient.StandAnimationId,
+            };
+            var animationIds = new List<Guid> { baseAnimationId };
+            foreach (var signal in signals)
+            {
+                if (signal.Id != Guid.Empty && animationIds.Contains(signal.Id) == false)
+                {
+                    animationIds.Add(signal.Id);
+                }
+            }
+
+            var sequence = _avatarAnimationRequestSequences.TryGetValue(avatarId, out var previous) == true
+                ? previous + 1
+                : 1;
+            _avatarAnimationRequestSequences[avatarId] = sequence;
+            _avatarAnimationInFlight.Add(avatarId);
+            _ = LoadAvatarAnimationsAsync(client, avatarId, animationIds, sequence, _sessionLifetime.Token);
+        }
+
+        private async Task LoadAvatarAnimationsAsync(
+            SecondLifeClient client,
+            Guid avatarId,
+            IReadOnlyList<Guid> animationIds,
+            int sequence,
+            CancellationToken cancellationToken)
+        {
+            var animations = new List<SecondLifeAnimation>();
+            try
+            {
+                foreach (var animationId in animationIds)
+                {
+                    var animation = await _worldAnimations.GetAsync(client, animationId, cancellationToken).ConfigureAwait(false);
+                    if (animation is not null)
+                    {
+                        animations.Add(animation);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => _avatarAnimationInFlight.Remove(avatarId));
+                return;
+            }
+
+            var ordered = animations.OrderBy(animation => animation.BasePriority).ToArray();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_avatarAnimationRequestSequences.TryGetValue(avatarId, out var current) == false || current != sequence)
+                {
+                    return;
+                }
+
+                _avatarAnimationInFlight.Remove(avatarId);
+                if (_disposed == true)
+                {
+                    return;
+                }
+
+                if (ordered.Length > 0)
+                {
+                    _avatarAnimationPlaybacks[avatarId] = new AvatarAnimationPlayback(ordered, Stopwatch.GetTimestamp());
+                    _avatarAnimationNextAttempt.Remove(avatarId);
+                    DiagnosticsHub.Record("avatar-animation", "Avatar animation ready.", new
+                    {
+                        avatarId,
+                        animations = ordered.Select(animation => new
+                        {
+                            animation.BasePriority,
+                            animation.Duration,
+                            animation.Loop,
+                            joints = animation.Joints.Count,
+                        }).ToArray(),
+                    });
+                }
+                else
+                {
+                    _avatarAnimationNextAttempt[avatarId] = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 30;
+                    DiagnosticsHub.Record("avatar-animation", "No animation asset was available for an avatar.", new
+                    {
+                        avatarId,
+                        requested = animationIds.Count,
+                    });
+                }
+
+                if (_avatarAnimationPending.Remove(avatarId, out var pending) == true)
+                {
+                    RequestAvatarAnimations(avatarId, pending);
+                }
+            });
+        }
+
+        private void AdvanceAvatarAnimations()
+        {
+            if (_disposed == true || IsConnected == false)
+            {
+                return;
+            }
+
+            var scene = RenderScene.Capture();
+            if (scene.Objects.Count == 0)
+            {
+                return;
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            foreach (var avatar in scene.Objects)
+            {
+                if (avatar.Shape != WorldPrimitiveShape.Avatar
+                    || avatar.AvatarGeometry is not { VertexCount: > 0 }
+                    || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false
+                    || _avatarAppearanceOptions.TryGetValue(avatar.Id, out var options) == false
+                    || _avatarAppearanceParameters.TryGetValue(avatar.Id, out var parameters) == false)
+                {
+                    continue;
+                }
+
+                if (_avatarLocomotion.ContainsKey(avatar.Id) == true
+                    && (_avatarMotionSamples.TryGetValue(avatar.Id, out var motionSample) == false
+                        || Stopwatch.GetElapsedTime(motionSample.Timestamp, now).TotalSeconds >= 0.7))
+                {
+                    SetAvatarLocomotion(avatar.Id, AvatarLocomotion.Idle, 0);
+                }
+
+                if (_avatarAnimationPlaybacks.TryGetValue(avatar.Id, out var playback) == false)
+                {
+                    if (_avatarAnimationInFlight.Contains(avatar.Id) == false
+                        && _avatarAnimationPending.ContainsKey(avatar.Id) == false
+                        && (_avatarAnimationNextAttempt.TryGetValue(avatar.Id, out var nextAttempt) == false || now >= nextAttempt))
+                    {
+                        RequestAvatarAnimations(avatar.Id, Array.Empty<AvatarAnimationSignal>());
+                    }
+
+                    continue;
+                }
+
+                var elapsed = (float)Stopwatch.GetElapsedTime(playback.StartedTimestamp, now).TotalSeconds;
+                var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities)>(playback.Animations.Count);
+                foreach (var animation in playback.Animations)
+                {
+                    samples.Add((
+                        animation.Sample(skeleton, animation.ResolveTime(elapsed)),
+                        animation.GetJointPriorities(skeleton)));
+                }
+
+                var blended = SecondLifeAnimation.Blend(samples);
+                if (blended is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(parameters, options, blended);
+                    if (geometry.VertexCount == 0)
+                    {
+                        continue;
+                    }
+
+                    _avatarAppearanceGeometry[avatar.Id] = geometry;
+                    RenderScene.SetAvatarGeometry(avatar.Id, geometry);
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+                {
+                    Debug.WriteLine($"Could not animate avatar {avatar.Id}: {exception.Message}");
+                }
             }
         }
 
@@ -283,13 +731,94 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void QueueRenderAssets(SecondLifeClient client, WorldSceneObject worldObject)
         {
             QueueRenderGeometry(client, worldObject);
-            QueueRenderTextures(client, worldObject.FaceMaterials);
+            if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+            {
+                QueueAvatarBakedTextures(client, worldObject);
+            }
+            else
+            {
+                QueueRenderTextures(client, worldObject.FaceMaterials);
+            }
+            if (worldObject.Particles is { TextureId: var particleTextureId } && particleTextureId != Guid.Empty)
+            {
+                QueueRenderTexture(client, particleTextureId);
+            }
+            if (worldObject.LightImage is { TextureId: var lightImageTextureId } && lightImageTextureId != Guid.Empty)
+            {
+                QueueRenderTexture(client, lightImageTextureId);
+            }
+
             foreach (var material in worldObject.FaceMaterials)
             {
                 if (material.LegacyMaterialId != Guid.Empty)
                 {
                     _ = LoadRenderMaterialAsync(client, worldObject.Id, material.LegacyMaterialId, _sessionLifetime.Token);
                 }
+            }
+        }
+
+        private void QueueAvatarBakedTextures(SecondLifeClient client, WorldSceneObject avatar)
+        {
+            var queued = new List<object>();
+            foreach (var (face, name) in s_avatarBakedTextureNames)
+            {
+                if (face >= avatar.FaceMaterials.Count)
+                {
+                    continue;
+                }
+
+                var textureId = avatar.FaceMaterials[face].TextureId;
+                if (SecondLifeAvatarTextureIds.IsRenderable(textureId) == false)
+                {
+                    continue;
+                }
+
+                queued.Add(new { face, name, textureId });
+                _ = LoadAvatarBakedTextureAsync(client, avatar.Id, name, textureId, _sessionLifetime.Token);
+            }
+
+            if (queued.Count > 0)
+            {
+                DiagnosticsHub.Record("avatar-texture", "Queued baked avatar textures.", new
+                {
+                    avatarId = avatar.Id,
+                    parts = queued,
+                });
+            }
+        }
+
+        private async Task LoadAvatarBakedTextureAsync(
+            SecondLifeClient client,
+            Guid avatarId,
+            string textureName,
+            Guid textureId,
+            CancellationToken cancellationToken)
+        {
+            var texture = await _worldTextureAssets
+                .GetAvatarBakedAsync(client, avatarId, textureName, textureId, cancellationToken)
+                .ConfigureAwait(false);
+            if (texture is null)
+            {
+                DiagnosticsHub.Record("avatar-texture", "Baked avatar texture unavailable.", new
+                {
+                    avatarId,
+                    textureName,
+                    textureId,
+                });
+                return;
+            }
+
+            if (cancellationToken.IsCancellationRequested == false)
+            {
+                RenderScene.ApplyTexture(texture);
+                DiagnosticsHub.Record("avatar-texture", "Applied baked avatar texture.", new
+                {
+                    avatarId,
+                    textureName,
+                    textureId,
+                    texture.Width,
+                    texture.Height,
+                });
             }
         }
 
@@ -396,7 +925,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void QueueRenderTexture(SecondLifeClient client, Guid textureId)
         {
-            if (textureId == Guid.Empty)
+            if (textureId == Guid.Empty
+                || textureId == SecondLifeAvatarTextureIds.Invisible
+                || textureId == SecondLifeAvatarTextureIds.DefaultAvatar)
             {
                 return;
             }
@@ -466,6 +997,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 PbrTransformsAdvertised = features?.PbrTerrainTransformsEnabled == true,
             };
             RenderScene.SetTerrainMaterial(material);
+            RenderScene.SetWaterHeight(handshake.WaterHeight > 0.01f ? handshake.WaterHeight : null);
             foreach (var textureId in material.LegacyTextureIds)
             {
                 QueueRenderTexture(client, textureId);
@@ -539,7 +1071,75 @@ namespace LibFopSLop.Avalonia.ViewModels
                 GeometryAssetId = sculpt?.TextureId ?? Guid.Empty,
                 GeometryType = sculpt?.SculptType ?? 0,
                 FaceMaterials = DecodeFaceMaterials(worldObject, color, materialOverride),
+                Particles = worldObject.ParticleSystem is { } particleSystem ? ToRenderParticles(particleSystem) : null,
+                Light = worldObject.ExtraParams?.Light is { } light ? ToRenderLight(light) : null,
+                Flexible = worldObject.ExtraParams?.Flexible is { } flexible ? ToRenderFlexible(flexible) : null,
+                ReflectionProbe = worldObject.ExtraParams?.ReflectionProbe is { } probe
+                    ? new WorldReflectionProbeParameters(probe.Ambiance, probe.ClipDistance, probe.Flags)
+                    : null,
+                LightImage = worldObject.ExtraParams?.LightImage is { } lightImage
+                    ? new WorldLightImageParameters(lightImage.TextureId, lightImage.Direction)
+                    : null,
             };
+        }
+
+        private static WorldFlexibleParameters ToRenderFlexible(SimFlexibleParams flexible)
+        {
+            return new WorldFlexibleParameters(
+                flexible.Tension,
+                flexible.AirFriction,
+                flexible.Gravity,
+                flexible.WindSensitivity,
+                flexible.UserForce,
+                flexible.SimulateLod);
+        }
+
+        private static WorldParticleSystem ToRenderParticles(SimParticleSystem system)
+        {
+            var particle = system.Particle;
+            return new WorldParticleSystem
+            {
+                Crc = system.Crc,
+                SourceFlags = system.SourceFlags,
+                Pattern = system.Pattern,
+                MaxAge = system.MaxAge,
+                StartAge = system.StartAge,
+                InnerAngle = system.InnerAngle,
+                OuterAngle = system.OuterAngle,
+                BurstRate = system.BurstRate,
+                BurstRadius = system.BurstRadius,
+                BurstSpeedMinimum = system.BurstSpeedMinimum,
+                BurstSpeedMaximum = system.BurstSpeedMaximum,
+                BurstPartCount = system.BurstPartCount,
+                AngularVelocity = system.AngularVelocity,
+                Acceleration = system.Acceleration,
+                TextureId = system.TextureId,
+                TargetId = system.TargetId,
+                Particle = new WorldParticleData
+                {
+                    Flags = particle.Flags,
+                    MaxAge = particle.MaxAge,
+                    StartColor = particle.StartColor,
+                    EndColor = particle.EndColor,
+                    StartScale = particle.StartScale,
+                    EndScale = particle.EndScale,
+                    StartGlow = particle.StartGlow,
+                    EndGlow = particle.EndGlow,
+                    BlendSource = particle.BlendSource,
+                    BlendDest = particle.BlendDest,
+                },
+            };
+        }
+
+        private static WorldLocalLight ToRenderLight(SimLightParams light)
+        {
+            var intensity = light.Alpha / (float)byte.MaxValue;
+            var color = new Vector3(light.Red, light.Green, light.Blue) / byte.MaxValue * intensity;
+            return new WorldLocalLight(
+                color,
+                MathF.Max(light.Radius, 0),
+                MathF.Max(light.Cutoff, 0),
+                Math.Clamp(light.Falloff, 0, 2));
         }
 
         private static IReadOnlyList<WorldSurfaceMaterial> DecodeFaceMaterials(
@@ -594,6 +1194,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return merged;
+        }
+
+        /// <summary>
+        /// Avatar hair and skirt bakes use texture alpha for cutout cards, while the body and clothing bakes
+        /// are opaque. Blend those two faces instead of drawing their transparent texels as opaque white.
+        /// </summary>
+        private static WorldSurfaceMaterial ApplyAvatarFaceAlpha(int face, WorldSurfaceMaterial material)
+        {
+            return face switch
+            {
+                SecondLifeAvatarGeometryBuilder.HairMaterialFace or SecondLifeAvatarGeometryBuilder.SkirtMaterialFace
+                    => material with { AlphaMode = WorldAlphaMode.Blend, AlphaCutoff = 0, DoubleSided = true },
+                _ => material,
+            };
         }
 
         private static WorldSurfaceMaterial ToWorldMaterial(ObjectSurfaceFace face)

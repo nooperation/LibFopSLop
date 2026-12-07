@@ -24,6 +24,22 @@ namespace LibFopSLop.Protocol.Http
         public IPEndPoint Simulator { get; }
         public ulong RegionHandle { get; }
         public Uri Seed { get; }
+
+        /// <summary>
+        /// The login response's agent_appearance_service base URL. Server-baked avatar textures are fetched from
+        /// <c>&lt;base&gt;/texture/&lt;avatar&gt;/&lt;part&gt;/&lt;texture&gt;</c>; null when the login omitted it.
+        /// </summary>
+        public Uri? AppearanceService { get; init; }
+
+        /// <summary>Diagnostic classification of agent_appearance_service: absent, empty, invalid, valid, or a scheme.</summary>
+        public string AppearanceServiceStatus { get; init; } = "absent";
+
+        /// <summary>The appearance service host when the login supplied a parseable URL; no path or query.</summary>
+        public string? AppearanceServiceHost { get; init; }
+
+        /// <summary>The top-level login response field names, used by diagnostics to explain capability gaps.</summary>
+        public IReadOnlyList<string> ResponseFields { get; init; } = Array.Empty<string>();
+
         public LoginInventory? Inventory { get; init; }
         public LoginInventory? Library { get; init; }
 

@@ -2,10 +2,10 @@
 
 FopSLop Viewer is a modern Second Life client built with Avalonia and LibFopSLop. It is designed
 for keyboard-only use and for people who use a screen reader. The optional **World** tab provides a
-desktop OpenGL view of nearby terrain, prims, supported mesh/sculpt/GLTF geometry, and low-poly avatar
-proxies that use baked head/upper/lower textures when available; Chat remains the default center tab.
-Profile pictures and Second Life map tiles are shown as images, while conversations and actions are
-also presented as text.
+desktop OpenGL view of nearby terrain, prims, supported mesh/sculpt/GLTF geometry, and skinned avatar
+meshes with baked appearance textures, morph targets, and animation playback; Chat remains the default
+center tab. Profile pictures and Second Life map tiles are shown as images, while conversations and
+actions are also presented as text.
 
 The main window puts the two things that matter most in the centre of the experience:
 
@@ -216,7 +216,13 @@ folder. The script-dialog and group-notice fixtures live in `LibFopSLop.LiveTest
 (`gui-script-fixture` and `gui-group-notice-fixture`); they create their own objects or notices and
 clean up after the check where possible. The library live tests also expose `script-dialogs`,
 `script-permissions`, `group-notice-detail`, `cleanup-gui-fixtures`, and `notecard-recovery` for
-direct protocol checks.
+direct protocol checks. `gui-peer-walk` logs the second smoke account in at a requested start
+location, plays the built-in hello gesture, and then walks it back and forth for animation
+observation; an optional `--target` UUID also logs that resident's observed positions:
+
+```powershell
+dotnet run --project LibFopSLop.LiveTests -- --feature gui-peer-walk --location 'Sandbox%20Island/172/150/26'
+```
 
 It prints status lines and saves screenshots to `%TEMP%\fopslop-live-*.png`. Credentials and the
 digest are never printed. The Debug-only auto-login hook is compiled out of Release builds; it is
@@ -227,28 +233,92 @@ If the incoming-checks fail, make sure the first account has not muted the secon
 **View → Mute list** in the viewer and unmute it. Server mutes suppress both nearby chat and IMs by
 design.
 
+## Renderer diagnostics
+
+The viewer has an optional diagnostics server for renderer feedback. It is off by default; normal
+clients and bots never open a socket or keep event history. Set any of these environment variables
+before starting the viewer:
+
+- `LIBFOPSLOP_DIAGNOSTICS=1` enables it on the default loopback port, or set it to a port number.
+- `LIBFOPSLOP_DIAGNOSTICS_PORT=46290` selects another port and also enables it.
+- `LIBFOPSLOP_DIAGNOSTICS_TOKEN=...` requires `?token=...`, `X-Diagnostics-Token`, or a bearer token.
+- `LIBFOPSLOP_DIAGNOSTICS_LOG=...` appends JSON events to a file and also enables it.
+
+The server binds only to `127.0.0.1`. Endpoints are `/status`, `/world`, `/events` (or `/logs`,
+optionally `?after=<sequence>`), `/screenshot` (PNG), `/config`, `/health`, and `POST /input`.
+Synthetic input actions are `selectWorld`, `selectChat`, `press`, `move`, `release`, `wheel`, `orbit`,
+`zoom`, `resetCamera`, `teleport`, `turn`, `walk`, `stopWalking`, `stand`, `pickAvatar`, and
+`pointShadows` (which takes `{"enabled":false}` for A/B captures). `pickAvatar` tests
+the animated avatar layer alone, which is useful when an attachment or transparent object intercepts
+a normal click. Screenshots are raw framebuffer captures at the viewport's device resolution.
+
+```powershell
+$env:LIBFOPSLOP_DIAGNOSTICS = '1'
+curl.exe 'http://127.0.0.1:46290/status'
+curl.exe -X POST 'http://127.0.0.1:46290/input' -H 'Content-Type: application/json' -d '{"action":"selectWorld"}'
+curl.exe -o view.png 'http://127.0.0.1:46290/screenshot'
+```
+
+The `/world` summary includes each avatar's face textures, material faces, vertex geometry hash, and
+the avatar geometry version, plus nearby objects' face materials and texture-loaded state, so animation
+and missing-texture checks can be done without comparing pixels. The
+`/status` movement block includes the held controls and AgentUpdate send/teleport-suppression
+counters, which help separate local input state from simulator movement. Its `animations` block
+counts received and filtered avatar-animation broadcasts. When a token is configured, append
+`?token=...` to every request. The diagnostics log never contains account credentials.
+
 ## Deliberate limits
 
-- The optional desktop OpenGL World tab renders nearby terrain, prims, tracked avatar proxies,
-  classic mesh and sculpt geometry, and static GLTF mesh primitives with node transforms. Classic mesh
-  LOD is selected from an estimated projected object size. Avatar appearance texture entries and visual
-  parameters are retained; baked head, upper, and lower texture slots are mapped onto the proxy, and
-  the viewer-ordered Height and Thickness parameters modestly scale its proportions. This is only a
-  proxy-level approximation: visual-parameter morphs, rigged meshes, skeleton transforms, wearables, and
-  animation are unsupported. Static GLTF materials load UUID-based base-color, normal,
-  metallic-roughness, emissive, and occlusion textures, including texture transforms, occlusion
-  strength, alpha mode, double-sided state, and independent UV0–UV3 selection per texture channel.
-  Derivative-based tangent-space normal mapping is enabled where standard derivatives are available,
-  with a visual fallback on older GLES profiles. Direct lighting uses a lightweight Cook–Torrance/GGX
-  approximation with a single directional light and ambient term; environment maps, reflection probes,
-  per-region lights, skinned GLTF, shadows, and complete transparency/material parity remain unsupported. Click
-  selection is available.
+- The optional desktop OpenGL World tab renders nearby terrain, water, sky, prims, flexible prims,
+  scripted particle systems, skinned avatar meshes, classic mesh and sculpt geometry, and static GLTF
+  mesh primitives with node transforms. Classic mesh LOD is selected from an estimated projected object
+  size. Avatar geometry comes from the viewer's LGPL-licensed skeleton and body definitions; visual
+  parameters, driver curves, morph targets, and skeletal distortions are applied, head/upper/lower/eyes/
+  hair/skirt faces use the appearance service's baked images when the region supplies them, and the
+  stand animation plus simulator-signaled animations are priority-blended and played. Walk and run are
+  selected locally from observed avatar speed, because simulators do not broadcast other residents'
+  locomotion animations. Wearable layers that are not baked into those images, attachment bone
+  following, and soft-skirt physics are not implemented. Attachments are drawn at their
+  avatar-parented transforms.
+  Static GLTF materials load UUID-based base-color, normal, metallic-roughness, emissive, and occlusion
+  textures, including texture transforms, occlusion strength, alpha mode, double-sided state, and
+  independent UV0–UV3 selection per texture channel. Derivative-based tangent-space normal mapping is
+  enabled where standard derivatives are available, with a visual fallback on older GLES profiles.
+  Direct lighting uses a lightweight Cook–Torrance/GGX approximation with a directional light, a
+  procedural sky/ground environment term, and up to eight scripted local point lights with the viewer's
+  legacy distance attenuation. Lighting is evaluated in linear space: base, emissive, and environment
+  textures are decoded from sRGB, and the final color is encoded back to sRGB. A world-space procedural
+  sky adds a sun disc, glow, and FBM clouds; distance fog blends geometry into the same atmosphere.
+  Water uses animated multi-directional ripples, Fresnel-weighted environment reflection, and a sun
+  glint. Particle sources emulate drops, explosions, angle/cone emission, bursts,
+  wind, gravity, source-following, target interpolation, bounce, colour/scale/glow interpolation and the
+  common blend functions; ordinary particles are camera-facing billboards, beams stretch from source to
+  target, and follow-velocity/ribbon particles orient along their motion. Scripted reflection probes
+  contribute their ambiance with clip-distance falloff for the four nearest probes; the two nearest
+  probes' captured 128×128 cubemaps are blended by influence, and dynamic probes recapture periodically.
+  Directional sunlight uses two 1024² shadow cascades packed into one 2048×1024 depth atlas with a
+  9-tap PCF filter; the two nearest spot/projector lights use 512² shadow faces in the bottom half of
+  a shared 1024² shadow atlas, and the nearest point light uses six 256² cube faces in its top half.
+  The nearest mirror-flagged reflection probe renders a 512² planar reflection and applies it to
+  surfaces inside its volume. Scene textures use mipmaps when they are uploaded, and the frame is
+  rendered through an offscreen target and an FXAA post-process before presentation.
+  Static GLTF bind-pose skinning applies joints, inverse bind matrices and vertex weights; avatar
+  bodies are skinned to the imported viewer skeleton. Classic mesh attachments still render in their
+  authored bind pose. `LightImage` objects render as textured
+  spot cones using their fov/focus/ambiance parameters and projector matrix. Box-shaped probes use
+  oriented box volumes. Multiple simultaneous mirror probes, attachment skeleton following,
+  continuous ribbon strips, full per-section flexible-prim physics, and complete transparency/material
+  parity remain unsupported. Click selection is available.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed
   locally and played in world, and animations can be played or stopped. Some regions do not grant
   ViewerAsset, so textures fall back to the public Second Life asset CDN by UUID, and personal/Library
   assets fall back to the authorized inventory transfer path where the grid allows it.
+- For an offline visual check, start the viewer with `LIBFOPSLOP_WORLD_FIXTURE=1` and open the
+  World tab. The fixture draws terrain, water, the sky gradient, linked prims, a local light and a
+  radial particle burst without signing in; `renderer-todo.md` records the interactive validation
+  results.
 - No voice. Some region assets and visual effects remain unsupported as listed above.
 - No MFA or terms-acceptance flow. Those logins are reported with an explanation.
 - Uploads accept caller-encoded assets only: JPEG2000 for textures and snapshots, Ogg Vorbis for

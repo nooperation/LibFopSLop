@@ -14,6 +14,7 @@ namespace LibFopSLop.Avalonia;
 public partial class App : Application
 {
     private static ViewerTheme _currentTheme = ViewerTheme.System;
+    private static DiagnosticsServer? s_diagnosticsServer;
 
     public override void Initialize()
     {
@@ -24,6 +25,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            DiagnosticsHub.ConfigureFromEnvironment();
             var settings = ViewerSettings.Load();
 #if DEBUG
             // The live GUI smoke uses a separate neighbour-region limit without changing the saved preference.
@@ -44,6 +46,16 @@ public partial class App : Application
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
             var window = new MainWindow { DataContext = viewModel };
+            s_diagnosticsServer = DiagnosticsServer.StartFromEnvironment(
+                viewModel,
+                () => window.Viewport,
+                tab => window.SelectCenterTab(tab));
+            desktop.Exit += (_, _) =>
+            {
+                _ = s_diagnosticsServer?.DisposeAsync();
+                s_diagnosticsServer = null;
+                DiagnosticsHub.Shutdown();
+            };
 #if DEBUG
             // The focused theme-color smoke uses an isolated settings file; remove it when the app exits.
             var testSettingsPath = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_SETTINGS");

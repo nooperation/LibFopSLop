@@ -90,6 +90,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "gui-peer-chat"] => (1, "gui-peer-chat"),
                 ["--feature", "inventory-skeleton"] => (1, "inventory-skeleton"),
                 ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
+                ["--feature", "gui-peer-walk"] => (1, "gui-peer-walk"),
                 ["--feature", "gui-peer-neighbor"] => (1, "gui-peer-neighbor"),
                 ["--feature", "gui-peer-teleport-request"] => (1, "gui-peer-teleport-request"),
                 ["--feature", "gui-peer-friend-offer"] => (1, "gui-peer-friend-offer"),
@@ -184,7 +185,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|inventory-links|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|inventory-links|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-walk|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -221,7 +222,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, Guid? targetId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -250,7 +251,7 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
-            if (feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
+            if (feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
@@ -551,6 +552,80 @@ namespace LibFopSLop.LiveTests
                     if (received == false)
                     {
                         throw new LiveCheckException("OutboundGUI chat was not received by the peer.");
+                    }
+                }
+                else if (feature == "gui-peer-walk")
+                {
+                    var start = clients[0].Avatar.Location ?? throw new LiveCheckException("PeerWalkPositionMissing");
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-walk",
+                        code = "Positioned",
+                        position = FormattableString.Invariant($"{start.Position.X:0.0},{start.Position.Y:0.0},{start.Position.Z:0.0}"),
+                    }));
+
+                    // Give the GUI session time to move its camera into view before the peer starts moving.
+                    using var observationStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    var observation = targetId is { } observedTarget
+                        ? ObserveTargetAsync(clients[0], observedTarget, observationStop.Token)
+                        : Task.CompletedTask;
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+                        var helloAnimationId = new Guid("9b29cd61-c45b-5689-ded2-91756b8d76a9");
+                        try
+                        {
+                            await clients[0].Animations.StartAsync(helloAnimationId, token).ConfigureAwait(false);
+                            Console.WriteLine("{\"kind\":\"gui-peer-walk\",\"code\":\"Gesture\"}");
+                            await Task.Delay(TimeSpan.FromSeconds(8), token).ConfigureAwait(false);
+                            await clients[0].Animations.StopAsync(helloAnimationId, token).ConfigureAwait(false);
+                        }
+                        catch (AnimationException error)
+                        {
+                            Console.WriteLine(JsonSerializer.Serialize(new
+                            {
+                                kind = "gui-peer-walk",
+                                code = "GestureFailed",
+                                error = error.Code,
+                            }));
+                        }
+
+                        var direction = Vector3.UnitX;
+                        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(40);
+                        var step = 0;
+                        while (DateTimeOffset.UtcNow < deadline && token.IsCancellationRequested == false)
+                        {
+                            await clients[0].Movement.TurnTowardAsync(direction, token).ConfigureAwait(false);
+                            await clients[0].Movement.SetInputAsync(MovementControls.Forward, token).ConfigureAwait(false);
+                            await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                            await clients[0].Movement.StopAsync(token).ConfigureAwait(false);
+                            await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
+                            direction = new Vector3(-direction.X, -direction.Y, 0);
+                            step++;
+                            if (clients[0].Avatar.Location is { } current)
+                            {
+                                Console.WriteLine(JsonSerializer.Serialize(new
+                                {
+                                    kind = "gui-peer-walk",
+                                    code = "Step",
+                                    step,
+                                    position = FormattableString.Invariant($"{current.Position.X:0.0},{current.Position.Y:0.0},{current.Position.Z:0.0}"),
+                                }));
+                            }
+                        }
+
+                        Console.WriteLine("{\"kind\":\"gui-peer-walk\",\"code\":\"Walked\"}");
+                    }
+                    finally
+                    {
+                        observationStop.Cancel();
+                        try
+                        {
+                            await observation.ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (observationStop.IsCancellationRequested)
+                        {
+                        }
                     }
                 }
                 else if (feature == "gui-peer-neighbor")
@@ -1047,6 +1122,36 @@ namespace LibFopSLop.LiveTests
                         WriteStatus("simulator-alert", ClassifyAlert(alert), bot);
                         break;
                 }
+            }
+        }
+
+        private static async Task ObserveTargetAsync(SecondLifeClient observer, Guid targetId, CancellationToken token)
+        {
+            using var updates = observer.Subscribe<AvatarChangedEvent>();
+            var lastReport = DateTimeOffset.MinValue;
+            try
+            {
+                await foreach (var changed in updates.ReadAllAsync(token).ConfigureAwait(false))
+                {
+                    if (changed.Entity.Id != targetId
+                        || changed.Change == SceneChange.Removed
+                        || changed.Entity.Position is not { } position
+                        || (DateTimeOffset.UtcNow - lastReport).TotalMilliseconds < 300)
+                    {
+                        continue;
+                    }
+
+                    lastReport = DateTimeOffset.UtcNow;
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-observe",
+                        code = "Target",
+                        position = FormattableString.Invariant($"{position.X:0.0},{position.Y:0.0},{position.Z:0.0}"),
+                    }));
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
             }
         }
 

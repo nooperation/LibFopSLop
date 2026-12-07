@@ -25,6 +25,13 @@ namespace LibFopSLop.Protocol.Wire
         /// <summary>True when this update carried the text field; compressed updates omit it unless FLAGS_TEXT is set.</summary>
         public bool HasText { get; init; }
         public SimExtraParams? ExtraParams { get; init; }
+
+        /// <summary>The object's packed particle source, null when the row has none or it failed to decode.</summary>
+        public SimParticleSystem? ParticleSystem { get; init; }
+
+        /// <summary>True when the row replaces the object's particle source; a compressed row without the particle flag preserves it.</summary>
+        public bool HasParticleSystem { get; init; }
+
         public Vector3? Velocity { get; init; }
         public Vector3? Acceleration { get; init; }
         public Vector3? AngularVelocity { get; init; }
@@ -142,6 +149,7 @@ namespace LibFopSLop.Protocol.Wire
                         out var sculpted,
                         out var textureEntry,
                         out var mediaUrl,
+                        out var particleSystem,
                         out var extraParams,
                         out var text,
                         out var textColor,
@@ -187,6 +195,8 @@ namespace LibFopSLop.Protocol.Wire
                     TextColor = textColor.IsEmpty == true ? null : InvertTextColorAlpha(textColor),
                     HasText = true,
                     ExtraParams = extraParams,
+                    ParticleSystem = particleSystem,
+                    HasParticleSystem = true,
                     GenericData = genericData.IsEmpty == true ? default : genericData.ToArray(),
                     HasAttachedSound = true,
                     SoundId = soundId,
@@ -265,7 +275,8 @@ namespace LibFopSLop.Protocol.Wire
 
             var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape, out var text, out var textColor,
                 out var nameValues, out var readOnlyNameValues, out var extraParams, out var textureEntry, out var mediaUrl,
-                out var genericData, out var soundId, out var soundGain, out var soundFlags, out var soundRadius);
+                out var particleSystem, out var hasParticleSystem, out var genericData, out var soundId, out var soundGain,
+                out var soundFlags, out var soundRadius);
             entries.Add(new SimSceneObject(localId, parent, objectId, item, false, FinitePosition(body[40..]))
             {
                 Scale = FinitePosition(body[28..]),
@@ -292,6 +303,8 @@ namespace LibFopSLop.Protocol.Wire
                 NameValues = nameValues,
                 ReadOnlyNameValues = readOnlyNameValues,
                 ExtraParams = extraParams,
+                ParticleSystem = particleSystem,
+                HasParticleSystem = hasParticleSystem,
                 TextureEntry = textureEntry,
                 Crc = crc,
                 // The viewer resets acceleration on every compressed full update and only replaces omega when present.
@@ -400,7 +413,8 @@ namespace LibFopSLop.Protocol.Wire
         private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape,
             out string? text, out byte[]? textColor, out IReadOnlyDictionary<string, string>? nameValues,
             out IReadOnlyCollection<string>? readOnlyNameValues, out SimExtraParams extraParams,
-            out ReadOnlyMemory<byte> textureEntry, out string? mediaUrl, out ReadOnlyMemory<byte> genericData,
+            out ReadOnlyMemory<byte> textureEntry, out string? mediaUrl, out SimParticleSystem? particleSystem,
+            out bool hasParticleSystem, out ReadOnlyMemory<byte> genericData,
             out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius)
         {
             shape = null;
@@ -411,6 +425,8 @@ namespace LibFopSLop.Protocol.Wire
             extraParams = new SimExtraParams();
             textureEntry = ReadOnlyMemory<byte>.Empty;
             mediaUrl = null;
+            particleSystem = null;
+            hasParticleSystem = false;
             genericData = default;
             soundId = Guid.Empty;
             soundGain = 0;
@@ -469,7 +485,23 @@ namespace LibFopSLop.Protocol.Wire
                 mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             }
 
-            if (((flags & 8) != 0 && SkipBytes(ref tail, 86) == false) || tail.IsEmpty)
+            // A compressed update only carries the legacy 86-byte particle block. Without it the source is cleared
+            // unless special code 0x400 marks a non-legacy source that this message cannot represent
+            // (llviewerobject.cpp:1883-1894).
+            hasParticleSystem = (flags & 0x400) == 0;
+            if ((flags & 8) != 0)
+            {
+                if (tail.Length < 86)
+                {
+                    return Guid.Empty;
+                }
+
+                hasParticleSystem = true;
+                SimParticles.TryDecodeLegacy(tail[..86], out particleSystem);
+                tail = tail[86..];
+            }
+
+            if (tail.IsEmpty)
             {
                 return Guid.Empty;
             }
@@ -601,17 +633,17 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted)
         {
-            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
+            return TrySkipObjectFields(ref body, out nameValues, out ownerId, out sculpted, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _, out _);
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
@@ -624,6 +656,7 @@ namespace LibFopSLop.Protocol.Wire
                 out sculpted,
                 out textureEntry,
                 out mediaUrl,
+                out _,
                 out extraParams,
                 out text,
                 out textColor,
@@ -635,7 +668,8 @@ namespace LibFopSLop.Protocol.Wire
         }
 
         private static bool TrySkipObjectFields(ref ReadOnlySpan<byte> body, out ReadOnlySpan<byte> nameValues, out Guid ownerId, out bool sculpted,
-            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor,
+            out ReadOnlySpan<byte> textureEntry, out string? mediaUrl, out SimParticleSystem? particleSystem,
+            out SimExtraParams extraParams, out string? text, out ReadOnlySpan<byte> textColor,
             out ReadOnlySpan<byte> genericData, out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius)
         {
             nameValues = default;
@@ -643,6 +677,7 @@ namespace LibFopSLop.Protocol.Wire
             sculpted = false;
             textureEntry = default;
             mediaUrl = null;
+            particleSystem = null;
             extraParams = new SimExtraParams();
             text = null;
             textColor = default;
@@ -669,11 +704,16 @@ namespace LibFopSLop.Protocol.Wire
             var textColorField = body[..4];
             body = body[4..];
             if (TryReadField(ref body, 0, 1, out var mediaField) == false
-                || TryReadField(ref body, 0, 1, out _) == false
+                || TryReadField(ref body, 0, 1, out var particleField) == false
                 || TryReadField(ref body, 0, 1, out var extraParameters) == false
                 || body.Length < 66)
             {
                 return false;
+            }
+
+            if (particleField.IsEmpty == false)
+            {
+                SimParticles.TryDecode(particleField, out particleSystem);
             }
 
             ownerId = ReadGuid(body[GuidSize..]);

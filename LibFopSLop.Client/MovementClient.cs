@@ -2,6 +2,13 @@ using System.Numerics;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>Read-only movement counters for diagnostics; they describe local sends, not simulator acceptance.</summary>
+    public sealed record MovementDiagnostics(
+        long AgentUpdatesSent,
+        long TeleportSuppressedUpdates,
+        MovementControls HeldControls,
+        double? SecondsUntilControlExpiry);
+
     public sealed class MovementClient
     {
         private readonly SecondLifeClient _client;
@@ -10,6 +17,9 @@ namespace LibFopSLop.Client
         {
             _client = client;
         }
+
+        /// <summary>Local AgentUpdate send counters and the currently held movement controls.</summary>
+        public MovementDiagnostics Diagnostics => GetConnectedSession().GetMovementDiagnostics();
 
         private ClientSession GetConnectedSession()
         {

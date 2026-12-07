@@ -27,4 +27,16 @@
   <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Character\Assets\avatar_skeleton.xml">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.avatar_skeleton.xml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Character\Assets\avatar_lad.xml">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.avatar_lad.xml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Character\Assets\*.llm">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
 </Project>

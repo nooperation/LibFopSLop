@@ -94,6 +94,21 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
+    public void GltfSkinnedMeshAppliesBindPoseJointAndIgnoresMeshNodeTransform()
+    {
+        var fixture = CreateSkinnedGltfAsset();
+
+        var mesh = SecondLifeGltfMeshDecoder.Decode(fixture.Asset, [fixture.Buffer]);
+
+        Assert.Equal(3, mesh.Positions.Length);
+        Assert.Equal(11f, mesh.Positions[0].X);
+        Assert.Equal(10f, mesh.Positions[1].X);
+        Assert.Equal(1f, mesh.Positions[1].Z);
+        Assert.Equal(-1f, mesh.Positions[2].Y);
+        Assert.All(mesh.Positions, position => Assert.True(float.IsFinite(position.X)));
+    }
+
+    [Fact]
     public void GltfMaterialRejectsTextureCoordinateSetsBeyondUv3()
     {
         var fixture = CreateGltfAsset();
@@ -356,6 +371,74 @@ public sealed class WorldAssetMeshDecoderTests
         });
 
         return (asset, bufferId, buffer);
+    }
+
+    private static (byte[] Asset, byte[] Buffer) CreateSkinnedGltfAsset()
+    {
+        var buffer = new byte[168];
+        WriteFloat(buffer, 0, 1);
+        WriteFloat(buffer, 4, 0);
+        WriteFloat(buffer, 8, 0);
+        WriteFloat(buffer, 12, 0);
+        WriteFloat(buffer, 16, 1);
+        WriteFloat(buffer, 20, 0);
+        WriteFloat(buffer, 24, 0);
+        WriteFloat(buffer, 28, 0);
+        WriteFloat(buffer, 32, 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(36, 2), 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(38, 2), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(40, 2), 2);
+        for (var vertex = 0; vertex < 3; vertex++)
+        {
+            var jointsOffset = 44 + vertex * 4;
+            buffer[jointsOffset] = 0;
+            var weightsOffset = 56 + vertex * 16;
+            WriteFloat(buffer, weightsOffset, 1);
+            WriteFloat(buffer, weightsOffset + 4, 0);
+            WriteFloat(buffer, weightsOffset + 8, 0);
+            WriteFloat(buffer, weightsOffset + 12, 0);
+        }
+
+        for (var index = 0; index < 16; index++)
+        {
+            WriteFloat(buffer, 104 + index * 4, index % 5 == 0 ? 1 : 0);
+        }
+
+        var asset = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            asset = new { version = "2.0" },
+            buffers = new[] { new { uri = Guid.NewGuid().ToString("D"), byteLength = buffer.Length } },
+            bufferViews = new[]
+            {
+                new { buffer = 0, byteOffset = 0, byteLength = 36 },
+                new { buffer = 0, byteOffset = 36, byteLength = 6 },
+                new { buffer = 0, byteOffset = 44, byteLength = 12 },
+                new { buffer = 0, byteOffset = 56, byteLength = 48 },
+                new { buffer = 0, byteOffset = 104, byteLength = 64 },
+            },
+            accessors = new[]
+            {
+                new { bufferView = 0, componentType = 5126, count = 3, type = "VEC3" },
+                new { bufferView = 1, componentType = 5123, count = 3, type = "SCALAR" },
+                new { bufferView = 2, componentType = 5121, count = 3, type = "VEC4" },
+                new { bufferView = 3, componentType = 5126, count = 3, type = "VEC4" },
+                new { bufferView = 4, componentType = 5126, count = 1, type = "MAT4" },
+            },
+            meshes = new[]
+            {
+                new { primitives = new[] { new { attributes = new { POSITION = 0, JOINTS_0 = 2, WEIGHTS_0 = 3 }, indices = 1, mode = 4 } } },
+            },
+            skins = new[] { new { joints = new[] { 1 }, inverseBindMatrices = 4 } },
+            nodes = new object[]
+            {
+                new { mesh = 0, skin = 0, translation = new[] { 5f, 0f, 0f } },
+                new { translation = new[] { 10f, 0f, 0f } },
+            },
+            scenes = new[] { new { nodes = new[] { 0, 1 } } },
+            scene = 0,
+        });
+
+        return (asset, buffer);
     }
 
     private static void WriteFloat(byte[] target, int offset, float value)

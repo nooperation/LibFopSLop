@@ -87,9 +87,21 @@ namespace LibFopSLop.Client
 
                 var next = new LoginData(previous.Agent, previous.Session, previous.CircuitCode, simulator.EndPoint, simulator.RegionHandle, seed)
                 {
+                    AppearanceService = previous.AppearanceService,
+                    AppearanceServiceStatus = previous.AppearanceServiceStatus,
+                    AppearanceServiceHost = previous.AppearanceServiceHost,
+                    ResponseFields = previous.ResponseFields,
                     Inventory = previous.Inventory,
                     Library = previous.Library,
+                    LibraryOwnerId = previous.LibraryOwnerId,
                     Benefits = previous.Benefits,
+                    Gestures = previous.Gestures,
+                    EventCategories = previous.EventCategories,
+                    EventNotifications = previous.EventNotifications,
+                    ClassifiedCategories = previous.ClassifiedCategories,
+                    Buddies = previous.Buddies,
+                    AgentAccessMax = previous.AgentAccessMax,
+                    AgentRegionAccess = previous.AgentRegionAccess,
                 };
 
                 var stale = _transport;
