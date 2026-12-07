@@ -131,7 +131,10 @@ namespace LibFopSLop.Protocol.Wire
                         sum += alpha * block[y * size + frequency] * cosine[x, frequency];
                     }
 
-                    temporary[y * size + x] = factor * sum;
+                    // The viewer's decompressor applies the 2/size normalization on the second
+                    // IDCT pass only; applying it to both passes scales every coefficient down by
+                    // another 2/size and flattens the terrain.
+                    temporary[y * size + x] = sum;
                 }
             }
 

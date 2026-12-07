@@ -97,6 +97,144 @@ namespace LibFopSLop.Avalonia.Character
     /// <summary>One morph target declaration on a mesh in avatar_lad.xml.</summary>
     public sealed record SecondLifeMeshMorphParameter(int Id, string Name, bool IsShared);
 
+    /// <summary>Texture indices shared by the avatar texture entry and wearable asset texture maps.</summary>
+    public static class SecondLifeAvatarTextureIndices
+    {
+        public const int HeadBodyPaint = 0;
+        public const int UpperShirt = 1;
+        public const int LowerPants = 2;
+        public const int EyesIris = 3;
+        public const int Hair = 4;
+        public const int UpperBodyPaint = 5;
+        public const int LowerBodyPaint = 6;
+        public const int LowerShoes = 7;
+        public const int HeadBaked = 8;
+        public const int UpperBaked = 9;
+        public const int LowerBaked = 10;
+        public const int EyesBaked = 11;
+        public const int LowerSocks = 12;
+        public const int UpperJacket = 13;
+        public const int LowerJacket = 14;
+        public const int UpperGloves = 15;
+        public const int UpperUndershirt = 16;
+        public const int LowerUnderpants = 17;
+        public const int Skirt = 18;
+        public const int SkirtBaked = 19;
+        public const int HairBaked = 20;
+        public const int LowerAlpha = 21;
+        public const int UpperAlpha = 22;
+        public const int HeadAlpha = 23;
+        public const int EyesAlpha = 24;
+        public const int HairAlpha = 25;
+        public const int HeadTattoo = 26;
+        public const int UpperTattoo = 27;
+        public const int LowerTattoo = 28;
+        public const int HeadUniversalTattoo = 29;
+        public const int UpperUniversalTattoo = 30;
+        public const int LowerUniversalTattoo = 31;
+        public const int SkirtTattoo = 32;
+        public const int HairTattoo = 33;
+        public const int EyesTattoo = 34;
+
+        private static readonly Dictionary<string, int> s_byName = new(StringComparer.Ordinal)
+        {
+            ["head_bodypaint"] = HeadBodyPaint,
+            ["upper_shirt"] = UpperShirt,
+            ["lower_pants"] = LowerPants,
+            ["eyes_iris"] = EyesIris,
+            ["hair_grain"] = Hair,
+            ["upper_bodypaint"] = UpperBodyPaint,
+            ["lower_bodypaint"] = LowerBodyPaint,
+            ["lower_shoes"] = LowerShoes,
+            ["head-baked"] = HeadBaked,
+            ["upper-baked"] = UpperBaked,
+            ["lower-baked"] = LowerBaked,
+            ["eyes-baked"] = EyesBaked,
+            ["lower_socks"] = LowerSocks,
+            ["upper_jacket"] = UpperJacket,
+            ["lower_jacket"] = LowerJacket,
+            ["upper_gloves"] = UpperGloves,
+            ["upper_undershirt"] = UpperUndershirt,
+            ["lower_underpants"] = LowerUnderpants,
+            ["skirt"] = Skirt,
+            ["skirt-baked"] = SkirtBaked,
+            ["hair-baked"] = HairBaked,
+            ["lower_alpha"] = LowerAlpha,
+            ["upper_alpha"] = UpperAlpha,
+            ["head_alpha"] = HeadAlpha,
+            ["eyes_alpha"] = EyesAlpha,
+            ["hair_alpha"] = HairAlpha,
+            ["head_tattoo"] = HeadTattoo,
+            ["upper_tattoo"] = UpperTattoo,
+            ["lower_tattoo"] = LowerTattoo,
+            ["head_universal_tattoo"] = HeadUniversalTattoo,
+            ["upper_universal_tattoo"] = UpperUniversalTattoo,
+            ["lower_universal_tattoo"] = LowerUniversalTattoo,
+            ["skirt_tattoo"] = SkirtTattoo,
+            ["hair_tattoo"] = HairTattoo,
+            ["eyes_tattoo"] = EyesTattoo,
+        };
+
+        public static int FromName(string name)
+        {
+            return s_byName.TryGetValue(name, out var index) ? index : -1;
+        }
+    }
+
+    public enum SecondLifeLayerColorOperation
+    {
+        Add,
+        Multiply,
+        Blend,
+    }
+
+    public sealed record SecondLifeLayerParamColorDefinition(
+        int Id,
+        SecondLifeLayerColorOperation Operation,
+        IReadOnlyList<Vector4> Colors,
+        float MinWeight,
+        float MaxWeight,
+        float DefaultWeight,
+        SecondLifeVisualParamSex Sex);
+
+    public sealed record SecondLifeLayerParamAlphaDefinition(
+        int Id,
+        string StaticImageFileName,
+        float Domain,
+        bool MultiplyBlend,
+        bool SkipIfZero,
+        float MinWeight,
+        float MaxWeight,
+        float DefaultWeight,
+        SecondLifeVisualParamSex Sex);
+
+    public sealed record SecondLifeLayerDefinition(
+        string Name,
+        int LocalTextureIndex,
+        string LocalTextureName,
+        string GlobalColor,
+        Vector4 FixedColor,
+        bool WriteAllChannels,
+        bool IsVisibilityMask,
+        bool IsBump,
+        bool UseLocalTextureAlphaOnly,
+        string StaticImageFileName,
+        bool StaticImageIsMask,
+        IReadOnlyList<SecondLifeLayerParamColorDefinition> ColorParams,
+        IReadOnlyList<SecondLifeLayerParamAlphaDefinition> AlphaParams);
+
+    public sealed record SecondLifeLayerSetDefinition(
+        string BodyRegion,
+        int Width,
+        int Height,
+        bool ClearAlpha,
+        string StaticAlphaFileName,
+        IReadOnlyList<SecondLifeLayerDefinition> Layers);
+
+    public sealed record SecondLifeGlobalColorDefinition(
+        string Name,
+        IReadOnlyList<SecondLifeLayerParamColorDefinition> ColorParams);
+
     /// <summary>One `<mesh>` entry in avatar_lad.xml, including its LOD level and morph parameters.</summary>
     public sealed record SecondLifeMeshDefinition(
         string Type,
@@ -122,7 +260,9 @@ namespace LibFopSLop.Avalonia.Character
             IReadOnlyList<SecondLifeMeshDefinition> meshes,
             IReadOnlyDictionary<int, SecondLifeVisualParamDefinition> paramsById,
             IReadOnlyList<SecondLifeVisualParamDefinition> transmittedParameters,
-            IReadOnlyList<SecondLifeAttachmentPointDefinition> attachmentPoints)
+            IReadOnlyList<SecondLifeAttachmentPointDefinition> attachmentPoints,
+            IReadOnlyDictionary<string, SecondLifeLayerSetDefinition> layerSets,
+            IReadOnlyDictionary<string, SecondLifeGlobalColorDefinition> globalColors)
         {
             Skeleton = skeleton;
             Meshes = meshes;
@@ -130,6 +270,8 @@ namespace LibFopSLop.Avalonia.Character
             TransmittedParameters = transmittedParameters;
             AttachmentPoints = attachmentPoints;
             _attachmentPointsById = attachmentPoints.ToDictionary(point => point.Id);
+            LayerSets = layerSets;
+            GlobalColors = globalColors;
         }
 
         public SecondLifeSkeleton Skeleton { get; }
@@ -137,6 +279,11 @@ namespace LibFopSLop.Avalonia.Character
         public IReadOnlyList<SecondLifeMeshDefinition> Meshes { get; }
 
         public IReadOnlyList<SecondLifeAttachmentPointDefinition> AttachmentPoints { get; }
+
+        /// <summary>Texture layer sets keyed by body region: head, upper_body, lower_body, eyes, hair, skirt.</summary>
+        public IReadOnlyDictionary<string, SecondLifeLayerSetDefinition> LayerSets { get; }
+
+        public IReadOnlyDictionary<string, SecondLifeGlobalColorDefinition> GlobalColors { get; }
 
         public IReadOnlyDictionary<int, SecondLifeVisualParamDefinition> ParametersById => _paramsById;
 
@@ -212,12 +359,34 @@ namespace LibFopSLop.Avalonia.Character
                 .OrderBy(parameter => parameter.Id)
                 .ToArray();
 
+            var globalColors = new Dictionary<string, SecondLifeGlobalColorDefinition>(StringComparer.Ordinal);
+            foreach (var element in root.Elements("global_color"))
+            {
+                var color = ParseGlobalColor(element);
+                if (color is not null)
+                {
+                    globalColors[color.Name] = color;
+                }
+            }
+
+            var layerSets = new Dictionary<string, SecondLifeLayerSetDefinition>(StringComparer.Ordinal);
+            foreach (var element in root.Elements("layer_set"))
+            {
+                var layerSet = ParseLayerSet(element);
+                if (layerSet is not null)
+                {
+                    layerSets[layerSet.BodyRegion] = layerSet;
+                }
+            }
+
             return new SecondLifeAvatarDefinition(
                 skeleton,
                 meshes.AsReadOnly(),
                 paramsById,
                 Array.AsReadOnly(transmitted),
-                attachmentPoints.AsReadOnly());
+                attachmentPoints.AsReadOnly(),
+                layerSets,
+                globalColors);
         }
 
         public SecondLifeVisualParamDefinition? GetParameter(int id)
@@ -256,6 +425,209 @@ namespace LibFopSLop.Avalonia.Character
         public SecondLifeAttachmentPointDefinition? GetAttachmentPoint(byte id)
         {
             return _attachmentPointsById.TryGetValue(id, out var point) == true ? point : null;
+        }
+
+        private static SecondLifeGlobalColorDefinition? ParseGlobalColor(XElement element)
+        {
+            var name = SecondLifeSkeleton.ParseStringAttribute(element, "name");
+            if (name.Length == 0)
+            {
+                return null;
+            }
+
+            var colors = new List<SecondLifeLayerParamColorDefinition>();
+            foreach (var parameter in element.Elements("param"))
+            {
+                var color = ParseLayerParamColor(parameter);
+                if (color is not null)
+                {
+                    colors.Add(color);
+                }
+            }
+
+            return new SecondLifeGlobalColorDefinition(name, colors.AsReadOnly());
+        }
+
+        private static SecondLifeLayerSetDefinition? ParseLayerSet(XElement element)
+        {
+            var bodyRegion = SecondLifeSkeleton.ParseStringAttribute(element, "body_region");
+            if (bodyRegion.Length == 0)
+            {
+                return null;
+            }
+
+            var layers = new List<SecondLifeLayerDefinition>();
+            foreach (var layerElement in element.Elements("layer"))
+            {
+                var layer = ParseLayer(layerElement);
+                if (layer is not null)
+                {
+                    layers.Add(layer);
+                }
+            }
+
+            return new SecondLifeLayerSetDefinition(
+                bodyRegion,
+                Math.Max(1, SecondLifeSkeleton.ParseIntAttribute(element, "width", 512)),
+                Math.Max(1, SecondLifeSkeleton.ParseIntAttribute(element, "height", 512)),
+                SecondLifeSkeleton.ParseBoolAttribute(element, "clear_alpha", false),
+                SecondLifeSkeleton.ParseStringAttribute(element, "alpha_tga_file"),
+                layers.AsReadOnly());
+        }
+
+        private static SecondLifeLayerDefinition? ParseLayer(XElement element)
+        {
+            var name = SecondLifeSkeleton.ParseStringAttribute(element, "name");
+            if (name.Length == 0)
+            {
+                return null;
+            }
+
+            var texture = element.Elements("texture").FirstOrDefault();
+            var localTextureName = texture is null
+                ? string.Empty
+                : SecondLifeSkeleton.ParseStringAttribute(texture, "local_texture");
+            var staticImage = texture is null
+                ? string.Empty
+                : SecondLifeSkeleton.ParseStringAttribute(texture, "tga_file");
+            var colorParams = new List<SecondLifeLayerParamColorDefinition>();
+            var alphaParams = new List<SecondLifeLayerParamAlphaDefinition>();
+            foreach (var parameter in element.Elements("param"))
+            {
+                var color = ParseLayerParamColor(parameter);
+                if (color is not null)
+                {
+                    colorParams.Add(color);
+                }
+
+                var alpha = ParseLayerParamAlpha(parameter);
+                if (alpha is not null)
+                {
+                    alphaParams.Add(alpha);
+                }
+            }
+
+            return new SecondLifeLayerDefinition(
+                name,
+                SecondLifeAvatarTextureIndices.FromName(localTextureName),
+                localTextureName,
+                SecondLifeSkeleton.ParseStringAttribute(element, "global_color"),
+                ParseColor(SecondLifeSkeleton.ParseStringAttribute(element, "fixed_color")),
+                SecondLifeSkeleton.ParseBoolAttribute(element, "write_all_channels", false),
+                SecondLifeSkeleton.ParseBoolAttribute(element, "visibility_mask", false),
+                string.Equals(
+                    SecondLifeSkeleton.ParseStringAttribute(element, "render_pass"),
+                    "bump",
+                    StringComparison.Ordinal),
+                texture is not null && SecondLifeSkeleton.ParseBoolAttribute(texture, "local_texture_alpha_only", false),
+                staticImage,
+                texture is not null && SecondLifeSkeleton.ParseBoolAttribute(texture, "file_is_mask", false),
+                colorParams.AsReadOnly(),
+                alphaParams.AsReadOnly());
+        }
+
+        private static SecondLifeLayerParamColorDefinition? ParseLayerParamColor(XElement parameter)
+        {
+            var colorElement = parameter.Element("param_color");
+            if (colorElement is null)
+            {
+                return null;
+            }
+
+            var (id, minWeight, maxWeight, defaultWeight, sex) = ParseParamHeader(parameter);
+            if (id < 0)
+            {
+                return null;
+            }
+
+            var operation = SecondLifeSkeleton.ParseStringAttribute(colorElement, "operation", "add") switch
+            {
+                "multiply" => SecondLifeLayerColorOperation.Multiply,
+                "blend" => SecondLifeLayerColorOperation.Blend,
+                _ => SecondLifeLayerColorOperation.Add,
+            };
+            var colors = colorElement.Elements("value")
+                .Select(value => ParseColor(SecondLifeSkeleton.ParseStringAttribute(value, "color")))
+                .ToArray();
+            if (colors.Length == 0)
+            {
+                return null;
+            }
+
+            return new SecondLifeLayerParamColorDefinition(
+                id,
+                operation,
+                colors,
+                minWeight,
+                maxWeight,
+                defaultWeight,
+                sex);
+        }
+
+        private static SecondLifeLayerParamAlphaDefinition? ParseLayerParamAlpha(XElement parameter)
+        {
+            var alphaElement = parameter.Element("param_alpha");
+            if (alphaElement is null)
+            {
+                return null;
+            }
+
+            var (id, minWeight, maxWeight, defaultWeight, sex) = ParseParamHeader(parameter);
+            if (id < 0)
+            {
+                return null;
+            }
+
+            return new SecondLifeLayerParamAlphaDefinition(
+                id,
+                SecondLifeSkeleton.ParseStringAttribute(alphaElement, "tga_file"),
+                SecondLifeSkeleton.ParseFloatAttribute(alphaElement, "domain", 0),
+                SecondLifeSkeleton.ParseBoolAttribute(alphaElement, "multiply_blend", false),
+                SecondLifeSkeleton.ParseBoolAttribute(alphaElement, "skip_if_zero", false),
+                minWeight,
+                maxWeight,
+                defaultWeight,
+                sex);
+        }
+
+        private static (int Id, float MinWeight, float MaxWeight, float DefaultWeight, SecondLifeVisualParamSex Sex) ParseParamHeader(XElement parameter)
+        {
+            var id = SecondLifeSkeleton.ParseIntAttribute(parameter, "id", -1);
+            var minWeight = SecondLifeSkeleton.ParseFloatAttribute(parameter, "value_min", 0);
+            var maxWeight = SecondLifeSkeleton.ParseFloatAttribute(parameter, "value_max", 1);
+            if (maxWeight < minWeight)
+            {
+                (minWeight, maxWeight) = (maxWeight, minWeight);
+            }
+
+            var defaultWeight = Math.Clamp(SecondLifeSkeleton.ParseFloatAttribute(parameter, "value_default", 0), minWeight, maxWeight);
+            var sex = SecondLifeSkeleton.ParseStringAttribute(parameter, "sex", "both").ToLowerInvariant() switch
+            {
+                "male" => SecondLifeVisualParamSex.Male,
+                "female" => SecondLifeVisualParamSex.Female,
+                _ => SecondLifeVisualParamSex.Both,
+            };
+            return (id, minWeight, maxWeight, defaultWeight, sex);
+        }
+
+        private static Vector4 ParseColor(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return new Vector4(1, 1, 1, 1);
+            }
+
+            var parts = value.Split(',', StringSplitOptions.TrimEntries);
+            var components = new float[4];
+            for (var index = 0; index < components.Length; index++)
+            {
+                components[index] = index < parts.Length
+                    && float.TryParse(parts[index], NumberStyles.Float, CultureInfo.InvariantCulture, out var component)
+                    ? Math.Clamp(component / 255f, 0, 1)
+                    : 1f;
+            }
+
+            return new Vector4(components[0], components[1], components[2], components[3]);
         }
 
         private static SecondLifeAttachmentPointDefinition? ParseAttachmentPoint(XElement element)

@@ -38,5 +38,8 @@
     <EmbeddedResource Include="Character\Assets\*.llm">
       <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Character\Assets\Layers\*.tga">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

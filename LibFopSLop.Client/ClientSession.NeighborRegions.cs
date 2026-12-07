@@ -426,6 +426,11 @@ namespace LibFopSLop.Client
                 case MessageId.EnableSimulator:
                     ObserveRegionTransition(packet);
                     break;
+                case MessageId.LayerData when _ready == true && _closing == false:
+                    // The viewer renders neighbour terrain too; LayerData on a child circuit carries the
+                    // same group header and patch payload as the current region.
+                    PublishTerrainPatches(packet.Body, regionHandle);
+                    break;
                 case MessageId.ObjectUpdate or MessageId.ObjectUpdateCompressed or MessageId.ObjectUpdateCached or MessageId.ImprovedTerseObjectUpdate:
                     Objects.Observe(packet, regionHandle);
                     ApplyPostponedAttachedSounds();

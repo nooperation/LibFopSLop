@@ -130,6 +130,8 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly int[] _spotShadowEnabledLocations = new int[2];
         private int _spotShadowTexelSizeLocation;
         private bool _pointShadowsEnabled = true;
+        private bool _directionalShadowsEnabled = true;
+        private bool _terrainDebugEnabled;
         private bool _pointShadowCaptured;
         private Vector3 _pointShadowLightPosition;
         private readonly Matrix4x4[] _pointShadowMatrices = new Matrix4x4[6];
@@ -226,6 +228,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _emissiveLocation;
         private int _alphaCutoffLocation;
         private int _renderModeLocation;
+        private int _terrainDebugLocation;
         private int _terrainHeightStartsLocation;
         private int _terrainHeightRangesLocation;
         private int _lightCountLocation;
@@ -396,6 +399,22 @@ namespace LibFopSLop.Avalonia.Controls
         {
             EnsureUiThread();
             _pointShadowsEnabled = enabled;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>Turns the directional sunlight cascades on or off for diagnostics and A/B captures.</summary>
+        public void SetDirectionalShadowsEnabled(bool enabled)
+        {
+            EnsureUiThread();
+            _directionalShadowsEnabled = enabled;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>Renders the terrain composition band as red/green for diagnostics.</summary>
+        public void SetTerrainDebugEnabled(bool enabled)
+        {
+            EnsureUiThread();
+            _terrainDebugEnabled = enabled;
             RequestNextFrameRendering();
         }
 
@@ -1107,6 +1126,7 @@ namespace LibFopSLop.Avalonia.Controls
             _emissiveLocation = api.GetUniformLocation(_program, "uEmissive");
             _alphaCutoffLocation = api.GetUniformLocation(_program, "uAlphaCutoff");
             _renderModeLocation = api.GetUniformLocation(_program, "uRenderMode");
+            _terrainDebugLocation = api.GetUniformLocation(_program, "uTerrainDebug");
             _terrainHeightStartsLocation = api.GetUniformLocation(_program, "uTerrainHeightStarts");
             _terrainHeightRangesLocation = api.GetUniformLocation(_program, "uTerrainHeightRanges");
             for (var index = 0; index < _terrainTextureLocations.Length; index++)
@@ -1335,6 +1355,7 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec4 uProbeBox0;
                 uniform vec4 uProbeBox1;
                 uniform int uRenderMode;
+                uniform int uTerrainDebug;
                 uniform vec4 uTerrainHeightStarts;
                 uniform vec4 uTerrainHeightRanges;
                 VARYING vec3 vNormal;
@@ -1784,6 +1805,11 @@ namespace LibFopSLop.Avalonia.Controls
                             + (terrainNoise2(worldXZ * 0.4064) * 0.5 + terrainNoise2(worldXZ * 0.2032)) * 2.25
                         ) * 2.0;
                         float band = clamp((vHeight + twiddle - blendStart) * 4.0 / blendRange, 0.0, 2.999);
+                        if (uTerrainDebug > 0)
+                        {
+                            OUTPUT = vec4(band / 3.0, fract(band), 0.0, 1.0);
+                            return;
+                        }
                         vec4 first = band < 1.0 ? TEX(uTerrain0, uv) : (band < 2.0 ? TEX(uTerrain1, uv) : TEX(uTerrain2, uv));
                         vec4 second = band < 1.0 ? TEX(uTerrain1, uv) : (band < 2.0 ? TEX(uTerrain2, uv) : TEX(uTerrain3, uv));
                         vec4 terrainSample = mix(first, second, fract(band));
@@ -2883,7 +2909,9 @@ namespace LibFopSLop.Avalonia.Controls
                 api.UniformMatrix4fv(_shadowMatrixLocations[cascade], 1, false, MatrixToOpenGlColumnMajor(_shadowMatrices[cascade]));
             }
 
-            var count = _shadowCascadeCaptured[0] == true ? (_shadowCascadeCaptured[1] == true ? 2 : 1) : 0;
+            var count = _directionalShadowsEnabled == true
+                ? (_shadowCascadeCaptured[0] == true ? (_shadowCascadeCaptured[1] == true ? 2 : 1) : 0)
+                : 0;
             api.Uniform1i(_shadowCascadeCountLocation, count);
             api.Uniform1f(_shadowSplitLocation, _shadowSplit);
             api.Uniform1f(_shadowTexelSizeLocation, 1f / ShadowMapSize);
@@ -4082,6 +4110,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(
                 _renderModeLocation,
                 material.IsWater == true ? 2 : batch.IsTerrain == true ? 1 : 0);
+            api.Uniform1i(_terrainDebugLocation, batch.IsTerrain == true && _terrainDebugEnabled == true ? 1 : 0);
             var starts = TerrainValues(batch.TerrainHeightStarts, 0);
             var ranges = TerrainValues(batch.TerrainHeightRanges, 1);
             api.Uniform4f(_terrainHeightStartsLocation, starts.X, starts.Y, starts.Z, starts.W);
@@ -4317,6 +4346,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform3f(_emissiveLocation, 0, 0, 0);
             api.Uniform1f(_alphaCutoffLocation, 0);
             api.Uniform1i(_renderModeLocation, 0);
+            api.Uniform1i(_terrainDebugLocation, 0);
         }
 
         /// <summary>Maps LLPartData blend functions to OpenGL; unsupported destination-alpha modes use source alpha.</summary>

@@ -25,6 +25,22 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AvatarDefinitionParsesLayerSetsAndGlobalColors()
+        {
+            var definition = s_definition.Value;
+
+            Assert.Equal(11, definition.LayerSets.Count);
+            Assert.True(definition.LayerSets.TryGetValue("upper_body", out var upper));
+            Assert.True(upper.Width >= 512);
+            Assert.Contains(upper.Layers, layer => layer.LocalTextureName == "upper_shirt");
+            Assert.Contains(upper.Layers, layer => layer.LocalTextureName == "upper_alpha" && layer.IsVisibilityMask);
+            Assert.Contains(upper.Layers, layer => layer.ColorParams.Count > 0);
+            Assert.Equal(3, definition.GlobalColors.Count);
+            Assert.Contains("skin_color", definition.GlobalColors.Keys);
+            Assert.NotEmpty(definition.GlobalColors["skin_color"].ColorParams);
+        }
+
+        [Fact]
         public void AvatarDefinitionUsesTheViewerTransmissionOrder()
         {
             var definition = s_definition.Value;

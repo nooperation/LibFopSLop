@@ -89,6 +89,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "cross-region-walk"] or ["--bots", "2", "--feature", "cross-region-walk"] => (2, "cross-region-walk"),
                 ["--feature", "gui-peer-chat"] => (1, "gui-peer-chat"),
                 ["--feature", "inventory-skeleton"] => (1, "inventory-skeleton"),
+                ["--feature", "library-skirt"] => (1, "library-skirt"),
                 ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
                 ["--feature", "gui-peer-walk"] => (1, "gui-peer-walk"),
                 ["--feature", "gui-peer-neighbor"] => (1, "gui-peer-neighbor"),
@@ -740,6 +741,10 @@ namespace LibFopSLop.LiveTests
                         text = nonce,
                     }));
                     await Task.Delay(TimeSpan.FromSeconds(180), token);
+                }
+                else if (feature == "library-skirt")
+                {
+                    await LibraryOutfitChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "inventory-skeleton")
                 {

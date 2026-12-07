@@ -397,6 +397,13 @@ namespace LibFopSLop.Avalonia.World
             var mirror = (worldObject.SculptType & 0x80) != 0;
             var invert = (worldObject.SculptType & 0x40) != 0;
             var reverseWinding = mirror != invert;
+            var skin = mesh.Skin;
+            var skinWeights = mesh.SkinWeights;
+            var skinned = skinPalette is { Count: > 0 }
+                && skin is not null
+                && skinWeights is not null
+                && skinWeights.JointIndices.Length == mesh.Positions.Length * 4
+                && skinWeights.Weights.Length == mesh.Positions.Length;
             for (var index = 0; index < mesh.Positions.Length; index++)
             {
                 var localPosition = mesh.Positions[index];
@@ -412,8 +419,54 @@ namespace LibFopSLop.Avalonia.World
                     localNormal = -localNormal;
                 }
 
-                var position = Vector3.Transform(localPosition, transform);
-                var normal = Vector3.TransformNormal(localNormal, normalTransform);
+                Vector3 position;
+                Vector3 normal;
+                if (skinned == true)
+                {
+                    var bindPosition = Vector3.Transform(localPosition, skin!.BindShapeMatrix);
+                    var bindNormal = Vector3.TransformNormal(localNormal, skin.BindShapeMatrix);
+                    var weightedPosition = Vector3.Zero;
+                    var weightedNormal = Vector3.Zero;
+                    var weightSum = 0f;
+                    var vertexWeights = skinWeights!.Weights[index];
+                    var jointOffset = index * 4;
+                    for (var influence = 0; influence < 4; influence++)
+                    {
+                        var amount = vertexWeights[influence];
+                        if (amount <= 0f)
+                        {
+                            continue;
+                        }
+
+                        var joint = skinWeights.JointIndices[jointOffset + influence];
+                        if (joint >= skinPalette!.Count)
+                        {
+                            continue;
+                        }
+
+                        var jointMatrix = skinPalette[joint];
+                        weightedPosition += Vector3.Transform(bindPosition, jointMatrix) * amount;
+                        weightedNormal += Vector3.TransformNormal(bindNormal, jointMatrix) * amount;
+                        weightSum += amount;
+                    }
+
+                    if (weightSum > 0.000001f)
+                    {
+                        position = Vector3.Transform(weightedPosition / weightSum, transform);
+                        normal = Vector3.TransformNormal(weightedNormal / weightSum, normalTransform);
+                    }
+                    else
+                    {
+                        position = Vector3.Transform(bindPosition, transform);
+                        normal = Vector3.TransformNormal(bindNormal, normalTransform);
+                    }
+                }
+                else
+                {
+                    position = Vector3.Transform(localPosition, transform);
+                    normal = Vector3.TransformNormal(localNormal, normalTransform);
+                }
+
                 if (normal.LengthSquared() < 0.000001f)
                 {
                     normal = Vector3.UnitZ;

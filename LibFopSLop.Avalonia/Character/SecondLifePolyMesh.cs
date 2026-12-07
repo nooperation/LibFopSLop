@@ -301,6 +301,7 @@ namespace LibFopSLop.Avalonia.Character
 
                 var morph = ReadMorphTarget(reader, morphName, declaredVertexCount, fileName);
                 morphs.TryAdd(morphName, morph);
+                AddPhysicsClones(morphs, morphName, morph);
             }
 
             SkipVertexRemaps(reader);
@@ -322,6 +323,104 @@ namespace LibFopSLop.Avalonia.Character
                 jointNames.AsReadOnly(),
                 morphs,
                 reference: null);
+        }
+
+        /// <summary>
+        /// Synthesizes the hidden physics morphs the viewer clones while loading a mesh (llpolymesh.cpp).
+        /// Each physics proxy parameter is driven at runtime and the clone gives it a stable morph target.
+        /// </summary>
+        private static void AddPhysicsClones(
+            Dictionary<string, SecondLifeMorphTarget> morphs,
+            string sourceName,
+            SecondLifeMorphTarget source)
+        {
+            switch (sourceName)
+            {
+                case "Breast_Female_Cleavage":
+                    morphs.TryAdd(
+                        "Breast_Physics_LeftRight_Driven",
+                        CloneCleavage(source, "Breast_Physics_LeftRight_Driven", 0.75f));
+                    morphs.TryAdd(
+                        "Breast_Physics_InOut_Driven",
+                        CloneDuplicate(source, "Breast_Physics_InOut_Driven"));
+                    break;
+                case "Breast_Gravity":
+                    morphs.TryAdd(
+                        "Breast_Physics_UpDown_Driven",
+                        CloneDuplicate(source, "Breast_Physics_UpDown_Driven"));
+                    break;
+                case "Big_Belly_Torso":
+                    morphs.TryAdd(
+                        "Belly_Physics_Torso_UpDown_Driven",
+                        CloneDirection(source, "Belly_Physics_Torso_UpDown_Driven", new Vector3(0, 0, 0.05f)));
+                    break;
+                case "Big_Belly_Legs":
+                    morphs.TryAdd(
+                        "Belly_Physics_Legs_UpDown_Driven",
+                        CloneDirection(source, "Belly_Physics_Legs_UpDown_Driven", new Vector3(0, 0, 0.05f)));
+                    break;
+                case "skirt_belly":
+                    morphs.TryAdd(
+                        "Belly_Physics_Skirt_UpDown_Driven",
+                        CloneDirection(source, "Belly_Physics_Skirt_UpDown_Driven", new Vector3(0, 0, 0.05f)));
+                    break;
+                case "Small_Butt":
+                    morphs.TryAdd(
+                        "Butt_Physics_UpDown_Driven",
+                        CloneDirection(source, "Butt_Physics_UpDown_Driven", new Vector3(0, 0, 0.05f)));
+                    morphs.TryAdd(
+                        "Butt_Physics_LeftRight_Driven",
+                        CloneDirection(source, "Butt_Physics_LeftRight_Driven", new Vector3(0, 0.03f, 0)));
+                    break;
+            }
+        }
+
+        private static SecondLifeMorphTarget CloneDuplicate(SecondLifeMorphTarget source, string name)
+        {
+            return new SecondLifeMorphTarget(
+                name,
+                source.VertexIndexes,
+                source.PositionDeltas,
+                source.NormalDeltas,
+                source.BinormalDeltas,
+                source.TextureCoordinateDeltas);
+        }
+
+        private static SecondLifeMorphTarget CloneDirection(SecondLifeMorphTarget source, string name, Vector3 direction)
+        {
+            var positions = new Vector3[source.PositionDeltas.Length];
+            Array.Fill(positions, direction);
+            return new SecondLifeMorphTarget(
+                name,
+                source.VertexIndexes,
+                positions,
+                new Vector3[source.NormalDeltas.Length],
+                new Vector3[source.BinormalDeltas.Length],
+                source.TextureCoordinateDeltas);
+        }
+
+        private static SecondLifeMorphTarget CloneCleavage(SecondLifeMorphTarget source, string name, float scale)
+        {
+            var positions = new Vector3[source.PositionDeltas.Length];
+            var normals = new Vector3[source.NormalDeltas.Length];
+            var binormals = new Vector3[source.BinormalDeltas.Length];
+            var flipped = new Vector3(scale, -scale, scale);
+            var normal = new Vector3(scale, scale, scale);
+            for (var index = 0; index < positions.Length; index++)
+            {
+                var factor = source.PositionDeltas[index].Y < 0 ? flipped : normal;
+                positions[index] = source.PositionDeltas[index] * factor;
+                normals[index] = source.NormalDeltas[index] * factor;
+                binormals[index] = source.BinormalDeltas[index] * factor;
+            }
+
+            return new SecondLifeMorphTarget(
+                name,
+                source.VertexIndexes,
+                positions,
+                normals,
+                binormals,
+                source.TextureCoordinateDeltas);
         }
 
         private static SecondLifeMorphTarget ReadMorphTarget(BinaryReader reader, string name, int vertexCount, string fileName)

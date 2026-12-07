@@ -351,10 +351,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                         textureEntryBytes = selfAppearance.Appearance.TextureEntry.Length,
                         visualParameterBytes = selfAppearance.Appearance.VisualParameters.Length,
                     });
+                    var cofChanged = _selfCofVersion != selfAppearance.Appearance.CofVersion;
+                    _selfCofVersion = selfAppearance.Appearance.CofVersion;
                     ApplyAvatarAppearance(
                         selfAppearanceId,
                         selfAppearance.Appearance.TextureEntry,
-                        selfAppearance.Appearance.VisualParameters);
+                        selfAppearance.Appearance.VisualParameters,
+                        cofChanged);
                     StatusDetail = "Appearance applied.";
                     break;
                 case HomeLocationUpdatedEvent home:

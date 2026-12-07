@@ -130,6 +130,51 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void SkinnedAttachmentUsesAvatarLocalPaletteAndIgnoresAttachmentTransform()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var geometry = new WorldObjectMesh(
+                [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
+                [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
+                [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
+                [0, 1, 2])
+            {
+                Skin = new WorldMeshSkin(
+                    ["mPelvis"],
+                    [Matrix4x4.CreateTranslation(2, 0, 0)],
+                    Matrix4x4.CreateTranslation(1, 0, 0)),
+                SkinWeights = new WorldMeshSkinWeights(
+                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    [new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0), new Vector4(1, 0, 0, 0)]),
+            };
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2) with
+            {
+                Geometry = geometry,
+                Position = new Vector3(999, 999, 999),
+            });
+            scene.SetAvatarAttachmentSkins(new Dictionary<Guid, Matrix4x4[]>
+            {
+                // inverseBind (2 m) * posed joint (3 m), as the view model composes it.
+                [attachmentId] = [Matrix4x4.CreateTranslation(5, 0, 0)],
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            Assert.Equal(3, overlay.Vertices.Length);
+            Assert.Equal(new Vector3(16, 20, -10), overlay.Vertices[0].Position);
+            Assert.Equal(new Vector3(17, 20, -10), overlay.Vertices[1].Position);
+            Assert.Equal(new Vector3(16, 20, -11), overlay.Vertices[2].Position);
+            Assert.All(overlay.Vertices, vertex => Assert.Equal(attachmentId, vertex.ObjectId));
+        }
+
+        [Fact]
         public void EmptyAvatarGeometryDoesNotProduceAnOverlayBatch()
         {
             var scene = new WorldScene();

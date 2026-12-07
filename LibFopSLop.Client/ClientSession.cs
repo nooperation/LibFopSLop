@@ -748,20 +748,7 @@ namespace LibFopSLop.Client
                     PublishChat(packet.Body);
                     break;
                 case MessageId.LayerData when _circuitConfirmed == true && _closing == false:
-                    if (SimMessages.TryReadTerrainPatches(packet.Body, out var terrainPatches) == true)
-                    {
-                        foreach (var patch in terrainPatches)
-                        {
-                            _events.TryWrite(new TerrainPatchReceivedEvent(
-                                login.RegionHandle,
-                                patch.LayerType,
-                                patch.PatchX,
-                                patch.PatchY,
-                                patch.Size,
-                                patch.Heights));
-                        }
-                    }
-
+                    PublishTerrainPatches(packet.Body, login.RegionHandle);
                     break;
                 case MessageId.ObjectUpdate when _circuitConfirmed:
                     Objects.Observe(packet, login.RegionHandle);
@@ -1102,6 +1089,25 @@ namespace LibFopSLop.Client
             }
 
             _connected.TrySetResult();
+        }
+
+        private void PublishTerrainPatches(ReadOnlySpan<byte> body, ulong regionHandle)
+        {
+            if (SimMessages.TryReadTerrainPatches(body, out var patches) == false)
+            {
+                return;
+            }
+
+            foreach (var patch in patches)
+            {
+                _events.TryWrite(new TerrainPatchReceivedEvent(
+                    regionHandle,
+                    patch.LayerType,
+                    patch.PatchX,
+                    patch.PatchY,
+                    patch.Size,
+                    patch.Heights));
+            }
         }
 
         private void PublishChat(byte[] body)

@@ -210,6 +210,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/world") => JsonResponse(200, BuildWorldSnapshot()),
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
+                    ("GET", "/texture") => TextureResponse(request.Query),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
                     {
@@ -353,6 +354,9 @@ namespace LibFopSLop.Avalonia.Services
                 .Select(worldObject => BuildAvatarSnapshot(worldObject, avatarGeometry))
                 .ToArray();
             var meshObjects = scene.Objects.Count(worldObject => worldObject.Geometry is not null || worldObject.GeometryAssetId != Guid.Empty);
+            var skinnedAttachments = scene.Objects.Count(worldObject =>
+                worldObject.AttachmentPoint != 0 && worldObject.Geometry?.Skin is not null);
+            var attachmentSkinPalettes = scene.AvatarAttachmentSkins.Count;
             var geometryObjects = scene.Objects
                 .Where(worldObject => worldObject.GeometryAssetId != Guid.Empty)
                 .Select(worldObject => new
@@ -379,6 +383,9 @@ namespace LibFopSLop.Avalonia.Services
                     worldObject.GeometryType,
                     geometryLod = worldObject.GeometryLod,
                     hasGeometry = worldObject.Geometry is not null,
+                    hasSkin = worldObject.Geometry?.Skin is not null,
+                    skinJointCount = worldObject.Geometry?.Skin?.JointNames.Length ?? 0,
+                    hasSkinWeights = worldObject.Geometry?.SkinWeights is not null,
                     attachmentPoint = worldObject.AttachmentPoint,
                     hasParticles = worldObject.Particles is not null,
                     hasLight = worldObject.Light is not null,
@@ -445,6 +452,8 @@ namespace LibFopSLop.Avalonia.Services
                 avatarGeometryVersion = _viewModel.RenderScene.AvatarGeometryVersion,
                 shapeCounts,
                 meshObjects,
+                skinnedAttachments,
+                attachmentSkinPalettes,
                 terrainPatches = scene.Terrain.Count,
                 terrainMinHeight,
                 terrainMaxHeight,
@@ -494,6 +503,7 @@ namespace LibFopSLop.Avalonia.Services
                     .OrderBy(entry => entry.position[0])
                     .ToArray(),
                 geometryObjects,
+                capabilities = _viewModel.Client?.Capabilities.GetGranted() ?? Array.Empty<string>(),
                 terrainMaterial = new
                 {
                     scene.TerrainMaterial.PbrAdvertised,
@@ -525,7 +535,7 @@ namespace LibFopSLop.Avalonia.Services
             return hash;
         }
 
-        private static object BuildAvatarSnapshot(
+        private object BuildAvatarSnapshot(
             WorldSceneObject worldObject,
             IReadOnlyDictionary<Guid, WorldAvatarGeometry> geometries)
         {
@@ -581,6 +591,10 @@ namespace LibFopSLop.Avalonia.Services
                             worldObject.FaceMaterials[face].Color.W,
                         },
                     })
+                    .ToArray(),
+                physicsDrivenWeights = _viewModel.GetAvatarPhysicsDrivenWeights(worldObject.Id)
+                    .OrderBy(pair => pair.Key)
+                    .Select(pair => new { id = pair.Key, weight = pair.Value })
                     .ToArray(),
             };
         }
@@ -652,6 +666,32 @@ namespace LibFopSLop.Avalonia.Services
             return new HttpResponse(200, "image/png", png);
         }
 
+        private HttpResponse TextureResponse(IReadOnlyDictionary<string, string> query)
+        {
+            if (query.TryGetValue("id", out var idText) == false
+                || Guid.TryParse(idText, out var textureId) == false
+                || textureId == Guid.Empty)
+            {
+                return JsonResponse(400, new { error = "Pass the loaded texture id as ?id=<uuid>." });
+            }
+
+            var scene = _viewModel.RenderScene.Capture();
+            if (scene.Textures.TryGetValue(textureId, out var texture) == false)
+            {
+                return JsonResponse(404, new { error = "The texture is not loaded in the scene cache.", textureId });
+            }
+
+            try
+            {
+                var png = PngEncoder.EncodeRgbaTopDown(texture.Width, texture.Height, texture.Rgba);
+                return new HttpResponse(200, "image/png", png);
+            }
+            catch (ArgumentException exception)
+            {
+                return JsonResponse(409, new { error = exception.Message, textureId });
+            }
+        }
+
         private async Task<HttpResponse> HandleInputAsync(HttpRequest request, CancellationToken token)
         {
             using var document = JsonDocument.Parse(request.Body);
@@ -693,6 +733,20 @@ namespace LibFopSLop.Avalonia.Services
                 var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
                 await client.Movement.StandAsync(token).ConfigureAwait(false);
                 return JsonResponse(200, new { ok = true, action = "stand" });
+            }
+
+            if (string.Equals(action, "physicsTest", StringComparison.Ordinal) == true)
+            {
+                var physicsTestEnabled = root.TryGetProperty("enabled", out var physicsTestProperty) == true
+                    && physicsTestProperty.ValueKind == JsonValueKind.True;
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.SetPhysicsTestEnabled(physicsTestEnabled));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "physicsTest",
+                    enabled = physicsTestEnabled,
+                });
             }
 
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -755,6 +809,16 @@ namespace LibFopSLop.Avalonia.Services
                         var pointShadowsEnabled = root.TryGetProperty("enabled", out var enabledProperty) == true
                             && enabledProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetPointShadowsEnabled(pointShadowsEnabled);
+                        break;
+                    case "directionalShadows":
+                        var directionalShadowsEnabled = root.TryGetProperty("enabled", out var directionalProperty) == true
+                            && directionalProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().SetDirectionalShadowsEnabled(directionalShadowsEnabled);
+                        break;
+                    case "terrainDebug":
+                        var terrainDebugEnabled = root.TryGetProperty("enabled", out var terrainDebugProperty) == true
+                            && terrainDebugProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().SetTerrainDebugEnabled(terrainDebugEnabled);
                         break;
                     case "bloom":
                         var bloomEnabled = root.TryGetProperty("enabled", out var bloomProperty) == true

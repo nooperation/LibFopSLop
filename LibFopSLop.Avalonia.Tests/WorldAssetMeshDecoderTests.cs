@@ -43,6 +43,25 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
+    public void MeshAssetDecodesSkinBindingsAndVertexWeights()
+    {
+        var asset = CreateMeshAsset(includeSkin: true);
+
+        var mesh = SecondLifeAssetMeshDecoder.DecodeMesh(asset);
+
+        var skin = Assert.IsType<WorldMeshSkin>(mesh.Skin);
+        Assert.Equal(new[] { "mPelvis", "mTorso" }, skin.JointNames);
+        Assert.Equal(Matrix4x4.Identity, skin.InverseBindMatrices[0]);
+        Assert.Equal(Matrix4x4.Identity, skin.BindShapeMatrix);
+        var weights = Assert.IsType<WorldMeshSkinWeights>(mesh.SkinWeights);
+        Assert.Equal(new byte[] { 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0 }, weights.JointIndices);
+        Assert.Equal(0.999f, weights.Weights[0].X, 3);
+        Assert.Equal(0.5f, weights.Weights[1].X, 3);
+        Assert.Equal(0.5f, weights.Weights[2].X, 3);
+        Assert.Equal(0.5f, weights.Weights[2].Y, 3);
+    }
+
+    [Fact]
     public void MeshAssetSelectsTheRequestedLodAndDefaultsToMedium()
     {
         var asset = CreateMeshAsset();
@@ -514,11 +533,11 @@ public sealed class WorldAssetMeshDecoderTests
         BinaryPrimitives.WriteInt32LittleEndian(target.AsSpan(offset, 4), BitConverter.SingleToInt32Bits(value));
     }
 
-    private static byte[] CreateMeshAsset(bool includeHeader = false)
+    private static byte[] CreateMeshAsset(bool includeHeader = false, bool includeSkin = false)
     {
-        var medium = CreateMeshLodBlock(-0.5, 0.5);
+        var medium = CreateMeshLodBlock(-0.5, 0.5, includeSkin ? CreateMeshWeights() : null);
         var high = CreateMeshLodBlock(2, 3);
-        var header = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        var entries = new Dictionary<string, LlsdXml.Value>
         {
             ["medium_lod"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
@@ -530,11 +549,58 @@ public sealed class WorldAssetMeshDecoderTests
                 ["offset"] = new LlsdXml.Scalar<int>(medium.Length),
                 ["size"] = new LlsdXml.Scalar<int>(high.Length),
             }),
-        });
-        return [.. LlsdBinary.Write(header, includeHeader), .. medium, .. high];
+        };
+        var skin = includeSkin ? CreateMeshSkinBlock() : [];
+        if (includeSkin == true)
+        {
+            entries["skin"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["offset"] = new LlsdXml.Scalar<int>(medium.Length + high.Length),
+                ["size"] = new LlsdXml.Scalar<int>(skin.Length),
+            });
+        }
+
+        var header = new LlsdXml.Map(entries);
+        return [.. LlsdBinary.Write(header, includeHeader), .. medium, .. high, .. skin];
     }
 
-    private static byte[] CreateMeshLodBlock(double minimumX, double maximumX)
+    private static byte[] CreateMeshWeights()
+    {
+        return
+        [
+            0, 0xFF, 0xFF, 0xFF,
+            1, 0x00, 0x80, 0xFF,
+            0, 0x00, 0x80, 1, 0x00, 0x80, 0xFF,
+        ];
+    }
+
+    private static byte[] CreateMeshSkinBlock()
+    {
+        var identity = new LlsdXml.Array(
+            Enumerable.Range(0, 16)
+                .Select(index => (LlsdXml.Value)new LlsdXml.Scalar<double>(index % 5 == 0 ? 1 : 0))
+                .ToArray());
+        var skin = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        {
+            ["joint_names"] = new LlsdXml.Array(
+            [
+                new LlsdXml.Scalar<string>("mPelvis"),
+                new LlsdXml.Scalar<string>("mTorso"),
+            ]),
+            ["inverse_bind_matrix"] = new LlsdXml.Array([identity, identity]),
+            ["bind_shape_matrix"] = identity,
+        });
+        var body = LlsdBinary.Write(skin, includeHeader: false);
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            zlib.Write(body);
+        }
+
+        return output.ToArray();
+    }
+
+    private static byte[] CreateMeshLodBlock(double minimumX, double maximumX, byte[]? weights = null)
     {
         var positions = new byte[18];
         WriteVector(positions, 0, 0, 0, 32768);
@@ -544,12 +610,18 @@ public sealed class WorldAssetMeshDecoderTests
         BinaryPrimitives.WriteUInt16LittleEndian(triangle.AsSpan(0, 2), 0);
         BinaryPrimitives.WriteUInt16LittleEndian(triangle.AsSpan(2, 2), 1);
         BinaryPrimitives.WriteUInt16LittleEndian(triangle.AsSpan(4, 2), 2);
-        var face = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        var faceEntries = new Dictionary<string, LlsdXml.Value>
         {
             ["Position"] = Binary(positions),
             ["TriangleList"] = Binary(triangle),
             ["PositionDomain"] = Domain([minimumX, -0.5, -0.5], [maximumX, 0.5, 0.5]),
-        });
+        };
+        if (weights is not null)
+        {
+            faceEntries["Weights"] = Binary(weights);
+        }
+
+        var face = new LlsdXml.Map(faceEntries);
         var body = LlsdBinary.Write(new LlsdXml.Array([face]), includeHeader: false);
         using var output = new MemoryStream();
         using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))

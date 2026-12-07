@@ -122,7 +122,16 @@ namespace LibFopSLop.Avalonia.World
                 var transform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform) == true
                     ? posedTransform
                     : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
-                AddAttachment(vertices, groups, attachment, transform, scene.Textures, cameraPosition, maximumDistanceSquared);
+                AddAttachment(
+                    vertices,
+                    groups,
+                    attachment,
+                    transform,
+                    scene.Textures,
+                    cameraPosition,
+                    maximumDistanceSquared,
+                    scene.AvatarAttachmentSkins,
+                    objectsByLocalId);
             }
 
             var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
@@ -181,8 +190,22 @@ namespace LibFopSLop.Avalonia.World
             Matrix4x4 transform,
             IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
             Vector3 cameraPosition,
-            float maximumDistanceSquared)
+            float maximumDistanceSquared,
+            IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
         {
+            IReadOnlyList<Matrix4x4>? skinPalette = null;
+            if (worldObject.Geometry?.Skin is not null
+                && attachmentSkins.TryGetValue(worldObject.Id, out var palette) == true
+                && objectsByLocalId.TryGetValue(worldObject.ParentLocalId, out var avatar) == true
+                && avatar.Shape == WorldPrimitiveShape.Avatar)
+            {
+                // The viewer's rigged meshes ignore the attachment model matrix: vertices are
+                // skinned in avatar space and then placed by the avatar's root transform.
+                skinPalette = palette;
+                transform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
+            }
+
             var worldPosition = Vector3.Transform(Vector3.Zero, transform);
             if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
             {
@@ -207,7 +230,7 @@ namespace LibFopSLop.Avalonia.World
             }
             else if (worldObject.Geometry is not null)
             {
-                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count);
+                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count, skinPalette);
             }
             else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
             {

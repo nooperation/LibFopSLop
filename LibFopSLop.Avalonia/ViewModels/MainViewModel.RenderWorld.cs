@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Services;
@@ -15,7 +17,20 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly WorldTextureAssetService _worldTextureAssets = new();
         private readonly WorldMaterialAssetService _worldMaterialAssets = new();
         private readonly WorldAnimationAssetService _worldAnimations = new();
+        private readonly SecondLifeSelfWearableService _selfWearables = new(new WorldTextureAssetService());
         private readonly Dictionary<Guid, IReadOnlyList<WorldSurfaceMaterial>> _avatarAppearanceMaterials = new();
+        private readonly Dictionary<Guid, IReadOnlyDictionary<int, WorldSurfaceMaterial>> _avatarCompositionMaterials = new();
+        private readonly Dictionary<Guid, int> _avatarAppearanceCompositionVersions = [];
+        private int? _selfCofVersion;
+        private readonly Dictionary<string, int> _selfCompositionTextureFaces = new(StringComparer.Ordinal)
+        {
+            ["head"] = SecondLifeAvatarGeometryBuilder.HeadMaterialFace,
+            ["upper_body"] = SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace,
+            ["lower_body"] = SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace,
+            ["eyes"] = SecondLifeAvatarGeometryBuilder.EyesMaterialFace,
+            ["skirt"] = SecondLifeAvatarGeometryBuilder.SkirtMaterialFace,
+            ["hair"] = SecondLifeAvatarGeometryBuilder.HairMaterialFace,
+        };
         private readonly Dictionary<Guid, WorldAvatarProportions> _avatarAppearanceProportions = new();
         private readonly Dictionary<Guid, byte[]> _avatarAppearanceParameters = new();
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarAppearanceGeometry = new();
@@ -26,10 +41,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationPending = new();
         private readonly Dictionary<Guid, long> _avatarAnimationNextAttempt = new();
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
+        private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4> s_emptyAttachmentTransforms = new Dictionary<Guid, Matrix4x4>();
+        private static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> s_emptyAttachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
+        private static readonly IReadOnlyDictionary<int, float> s_emptyPhysicsWeights = new Dictionary<int, float>();
         private bool _attachmentBonesEnabled = true;
+        private bool _physicsTestEnabled;
 
         private enum AvatarLocomotion
         {
@@ -100,13 +119,26 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void RefreshRenderCamera()
         {
             var client = _session.Client;
-            var location = client?.Avatar.Location;
-            if (client is null || location is null)
+            if (client is null)
             {
                 return;
             }
 
-            RenderCamera.Update(location.Position, client.Avatar.Heading);
+            try
+            {
+                var location = client.Avatar.Location;
+                if (location is null)
+                {
+                    return;
+                }
+
+                RenderCamera.Update(location.Position, client.Avatar.Heading);
+            }
+            catch (InvalidOperationException)
+            {
+                // Position events can race the session teardown/connect handshake; the camera timer
+                // retries as soon as the session is usable again.
+            }
         }
 
         private void UpsertRenderAvatar(SceneEntity entity, bool isSelf)
@@ -141,9 +173,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var existing = RenderScene.Capture().Objects.FirstOrDefault(worldObject =>
                 worldObject.Id == entity.Id && worldObject.Shape == WorldPrimitiveShape.Avatar);
-            var faceMaterials = _avatarAppearanceMaterials.TryGetValue(entity.Id, out var appearanceMaterials) == true
-                ? appearanceMaterials
-                : existing?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>();
+            var faceMaterials = ApplyAvatarComposition(
+                entity.Id,
+                _avatarAppearanceMaterials.TryGetValue(entity.Id, out var appearanceMaterials) == true
+                    ? appearanceMaterials
+                    : existing?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>());
             var proportions = _avatarAppearanceProportions.TryGetValue(entity.Id, out var cachedProportions) == true
                 ? cachedProportions
                 : WorldAvatarProportions.Neutral;
@@ -179,7 +213,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ApplyAvatarAppearance(
             Guid avatarId,
             ReadOnlyMemory<byte> textureEntry,
-            ReadOnlyMemory<byte> visualParameters)
+            ReadOnlyMemory<byte> visualParameters,
+            bool compositionInvalidated = false)
         {
             if (avatarId == Guid.Empty)
             {
@@ -191,7 +226,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var materials = _avatarAppearanceMaterials.TryGetValue(avatarId, out var cachedMaterials) == true
                 ? cachedMaterials
                 : avatar?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>();
-            var materialsChanged = false;
+            var bakedChanged = false;
             if (textureEntry.IsEmpty == false)
             {
                 try
@@ -209,9 +244,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     var decoded = Array.AsReadOnly(decodedMaterials);
-                    materialsChanged = decoded.SequenceEqual(materials) == false;
+                    bakedChanged = decoded.SequenceEqual(materials) == false;
                     materials = decoded;
-                    _avatarAppearanceMaterials[avatarId] = materials;
+                    _avatarAppearanceMaterials[avatarId] = decoded;
                 }
                 catch (ObjectException exception)
                 {
@@ -219,10 +254,45 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            // Client-composed wearable layers win over the server bake, but keep the bake underneath so any
+            // region the compositor did not produce still has its server texture.
+            materials = ApplyAvatarComposition(avatarId, materials);
+            var materialsChanged = bakedChanged == true
+                || (avatar is not null && materials.SequenceEqual(avatar.FaceMaterials) == false);
+
             var parameters = visualParameters.IsEmpty == true ? Array.Empty<byte>() : visualParameters.ToArray();
             var parametersChanged = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == false
                 || cachedParameters.AsSpan().SequenceEqual(parameters) == false;
             _avatarAppearanceParameters[avatarId] = parameters;
+            var isSelf = avatarId == _selfId
+                || avatarId == _session.SelfId
+                || avatarId == _session.Client?.Avatar.Id;
+            if (isSelf == true && parametersChanged == true && parameters.Length > 0)
+            {
+                var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(parameters);
+                var definition = SecondLifeAvatarGeometryBuilder.Definition;
+                var settings = definition.ParametersById.Values
+                    .Where(parameter => parameter.Name.Contains("_Physics_", StringComparison.Ordinal))
+                    .Select(parameter => new
+                    {
+                        parameter.Name,
+                        weight = physicsWeights.TryGetValue(parameter.Id, out var weight) ? weight : 0f,
+                    })
+                    .Where(setting => setting.weight != 0)
+                    .ToArray();
+                DiagnosticsHub.Record("avatar-physics", "Self avatar physics parameters.", new
+                {
+                    avatarId,
+                    settings,
+                });
+            }
+
+            if (isSelf == true
+                && parameters.Length > 0
+                && (parametersChanged == true || compositionInvalidated == true))
+            {
+                StartSelfWearableComposition(avatarId, visualParameters);
+            }
 
             var proportions = _avatarAppearanceProportions.TryGetValue(avatarId, out var cachedProportions) == true
                 ? cachedProportions
@@ -285,6 +355,168 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 QueueRenderAssets(client, updated);
             }
+        }
+
+        private void StartSelfWearableComposition(Guid avatarId, ReadOnlyMemory<byte> visualParameters)
+        {
+            if (_session.Client is not { } client)
+            {
+                return;
+            }
+
+            var version = _avatarAppearanceCompositionVersions.TryGetValue(avatarId, out var current)
+                ? current + 1
+                : 1;
+            _avatarAppearanceCompositionVersions[avatarId] = version;
+            _ = ComposeSelfWearablesAsync(client, avatarId, visualParameters.ToArray(), version);
+        }
+
+        private async Task ComposeSelfWearablesAsync(
+            SecondLifeClient client,
+            Guid avatarId,
+            byte[] visualParameters,
+            int version)
+        {
+            IReadOnlyList<SecondLifeComposedTexture>? composed;
+            try
+            {
+                composed = await _selfWearables.ComposeAsync(
+                    client,
+                    avatarId,
+                    visualParameters,
+                    _sessionLifetime.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (composed is null || composed.Count == 0)
+            {
+                return;
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_disposed == true
+                    || _avatarAppearanceCompositionVersions.TryGetValue(avatarId, out var current) == false
+                    || current != version)
+                {
+                    return;
+                }
+
+                var overrides = new Dictionary<int, WorldSurfaceMaterial>();
+                var applied = new List<object>();
+                foreach (var region in composed)
+                {
+                    if (_selfCompositionTextureFaces.TryGetValue(region.BodyRegion, out var face) == false)
+                    {
+                        continue;
+                    }
+
+                    var textureId = CompositionTextureId(avatarId, region.BodyRegion);
+                    var hasAlpha = false;
+                    for (var index = 3; index < region.Rgba.Length; index += 4)
+                    {
+                        if (region.Rgba[index] < 255)
+                        {
+                            hasAlpha = true;
+                            break;
+                        }
+                    }
+
+                    RenderScene.ApplyTexture(new WorldTextureAsset(
+                        textureId,
+                        region.Width,
+                        region.Height,
+                        region.Rgba,
+                        hasAlpha)
+                    {
+                        Retain = true,
+                    });
+                    var doubleSided = face is SecondLifeAvatarGeometryBuilder.HairMaterialFace
+                        or SecondLifeAvatarGeometryBuilder.SkirtMaterialFace;
+                    var alphaMode = doubleSided == true
+                        ? WorldAlphaMode.Blend
+                        : hasAlpha == true ? WorldAlphaMode.Mask : WorldAlphaMode.Opaque;
+                    overrides[face] = new WorldSurfaceMaterial
+                    {
+                        TextureId = textureId,
+                        AlphaMode = alphaMode,
+                        AlphaCutoff = alphaMode == WorldAlphaMode.Mask ? 0.5f : 0,
+                        DoubleSided = doubleSided,
+                    };
+                    applied.Add(new
+                    {
+                        region = region.BodyRegion,
+                        face,
+                        textureId,
+                        region.Width,
+                        region.Height,
+                    });
+                }
+
+                if (overrides.Count == 0)
+                {
+                    return;
+                }
+
+                _avatarCompositionMaterials[avatarId] = overrides;
+                RenderScene.ApplyFaceMaterialOverrides(avatarId, overrides);
+                var baked = _avatarAppearanceMaterials.TryGetValue(avatarId, out var cachedMaterials) == true
+                    ? cachedMaterials
+                    : Array.Empty<WorldSurfaceMaterial>();
+                var materials = ApplyAvatarComposition(avatarId, baked);
+
+                var options = CreateAvatarGeometryOptions(materials);
+                _avatarAppearanceOptions[avatarId] = options;
+                var parameters = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == true
+                    ? cachedParameters
+                    : visualParameters;
+                var geometry = TryBuildAvatarGeometry(avatarId, parameters, options);
+                if (geometry is not null)
+                {
+                    _avatarAppearanceGeometry[avatarId] = geometry;
+                    RenderScene.SetAvatarGeometry(avatarId, geometry);
+                }
+                else
+                {
+                    _avatarAppearanceGeometry.Remove(avatarId);
+                }
+
+                DiagnosticsHub.Record("avatar-wearable", "Composed self wearable textures.", new
+                {
+                    avatarId,
+                    regions = applied,
+                    bakeFaces = _avatarAppearanceMaterials.TryGetValue(avatarId, out var bake) == true
+                        ? bake.Count
+                        : 0,
+                });
+            });
+        }
+
+        /// <summary>
+        /// Layers the client-composed wearable textures over the baked materials. The compositor only owns six
+        /// body faces; every other face, and any region it did not produce, keeps the server bake.
+        /// </summary>
+        private IReadOnlyList<WorldSurfaceMaterial> ApplyAvatarComposition(
+            Guid avatarId,
+            IReadOnlyList<WorldSurfaceMaterial> materials)
+        {
+            return _avatarCompositionMaterials.TryGetValue(avatarId, out var overrides) == true
+                ? SecondLifeAvatarComposition.Apply(materials, overrides)
+                : materials;
+        }
+
+        private static Guid CompositionTextureId(Guid avatarId, string bodyRegion)
+        {
+            Span<byte> avatarBytes = stackalloc byte[16];
+            avatarId.TryWriteBytes(avatarBytes);
+            var regionBytes = Encoding.UTF8.GetBytes(bodyRegion);
+            var input = new byte[avatarBytes.Length + regionBytes.Length];
+            avatarBytes.CopyTo(input);
+            regionBytes.CopyTo(input, avatarBytes.Length);
+            return new Guid(MD5.HashData(input));
         }
 
         private static SecondLifeAvatarGeometryOptions CreateAvatarGeometryOptions(IReadOnlyList<WorldSurfaceMaterial> materials)
@@ -583,6 +815,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             var attachmentTransforms = new Dictionary<Guid, Matrix4x4>();
+            var attachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
@@ -623,26 +856,63 @@ namespace LibFopSLop.Avalonia.ViewModels
                     blended = SecondLifeAnimation.Blend(samples);
                 }
 
+                SecondLifeSkeletonPose? pose = null;
                 try
                 {
-                    var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(parameters, blended);
+                    pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(parameters, blended);
                     CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, attachmentTransforms);
+                    CollectAttachmentSkinPalettes(scene, avatar, pose, attachmentSkins);
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
                 {
                     Debug.WriteLine($"Could not pose avatar {avatar.Id}: {exception.Message}");
                 }
 
-                if (blended is null
-                    || avatar.AvatarGeometry is not { VertexCount: > 0 }
-                    || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false)
+                // The viewer runs the same spring/damper physics for every avatar. Peer physics tuning
+                // parameters are transmitted in the appearance; the driven morph values are not.
+                var physicsChanged = false;
+                if (pose is not null)
+                {
+                    if (_avatarPhysics.TryGetValue(avatar.Id, out var physics) == false)
+                    {
+                        physics = SecondLifeAvatarPhysicsController.Create(SecondLifeAvatarGeometryBuilder.Definition);
+                        if (physics is not null)
+                        {
+                            _avatarPhysics[avatar.Id] = physics;
+                        }
+                    }
+
+                    if (physics is not null)
+                    {
+                        var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(parameters);
+                        physicsChanged = physics.Update(
+                            now / (double)Stopwatch.Frequency,
+                            pose,
+                            physicsWeights,
+                            avatar.Position,
+                            avatar.Rotation,
+                            _physicsTestEnabled);
+                    }
+                }
+
+                if (avatar.AvatarGeometry is not { VertexCount: > 0 }
+                    || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false
+                    || (blended is null && physicsChanged == false))
                 {
                     continue;
                 }
 
                 try
                 {
-                    var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(parameters, options, blended);
+                    var physicsOverrides = _avatarPhysics.TryGetValue(avatar.Id, out var activePhysics) == true
+                        && activePhysics.HasDrivenWeights
+                        ? activePhysics.DrivenWeights
+                        : null;
+                    var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(
+                        parameters,
+                        options,
+                        blended,
+                        physicsOverrides);
                     if (geometry.VertexCount == 0)
                     {
                         continue;
@@ -657,14 +927,52 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            if (_avatarPhysics.Count > 0)
+            {
+                var activeAvatars = new HashSet<Guid>();
+                foreach (var worldObject in scene.Objects)
+                {
+                    if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        activeAvatars.Add(worldObject.Id);
+                    }
+                }
+
+                foreach (var avatarId in _avatarPhysics.Keys.ToArray())
+                {
+                    if (activeAvatars.Contains(avatarId) == false)
+                    {
+                        _avatarPhysics.Remove(avatarId);
+                    }
+                }
+            }
+
             ResolveAttachmentChildren(scene.Objects, objectsByLocalId, attachmentTransforms);
             RenderScene.SetAvatarAttachmentTransforms(_attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms);
+            RenderScene.SetAvatarAttachmentSkins(_attachmentBonesEnabled == true ? attachmentSkins : s_emptyAttachmentSkins);
         }
 
         /// <summary>Enables or disables pose-following for worn attachments; used by diagnostics A/B captures.</summary>
         public void SetAttachmentBonesEnabled(bool enabled)
         {
             _attachmentBonesEnabled = enabled;
+        }
+
+        /// <summary>
+        /// Forces every physics motion to its maximum effect, like the viewer's physics_test switch, so the
+        /// deformation can be exercised live without editing the account's physics wearable.
+        /// </summary>
+        public void SetPhysicsTestEnabled(bool enabled)
+        {
+            _physicsTestEnabled = enabled;
+        }
+
+        /// <summary>Driven physics morph weights for one avatar, for live diagnostics.</summary>
+        public IReadOnlyDictionary<int, float> GetAvatarPhysicsDrivenWeights(Guid avatarId)
+        {
+            return _avatarPhysics.TryGetValue(avatarId, out var physics) == true && physics.HasDrivenWeights
+                ? physics.DrivenWeights
+                : s_emptyPhysicsWeights;
         }
 
         private static void CollectAttachmentTransforms(
@@ -689,6 +997,44 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 transforms[worldObject.Id] = WorldAttachmentTransforms.Compose(worldObject, attachmentPoint, pose, avatarTransform);
+            }
+        }
+
+        private static void CollectAttachmentSkinPalettes(
+            WorldSceneSnapshot scene,
+            WorldSceneObject avatar,
+            SecondLifeSkeletonPose pose,
+            Dictionary<Guid, Matrix4x4[]> palettes)
+        {
+            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var pelvisIndex = skeleton.IndexOf("mPelvis");
+            foreach (var worldObject in scene.Objects)
+            {
+                var geometry = worldObject.Geometry;
+                if (worldObject.AttachmentPoint == 0
+                    || worldObject.ParentLocalId != avatar.LocalId
+                    || geometry?.Skin is not { } skin
+                    || geometry.SkinWeights is null)
+                {
+                    continue;
+                }
+
+                var palette = new Matrix4x4[skin.JointNames.Length];
+                for (var index = 0; index < palette.Length; index++)
+                {
+                    var boneIndex = skeleton.IndexOf(skin.JointNames[index]);
+                    if (boneIndex < 0)
+                    {
+                        // The viewer scrubs unknown joint names to mPelvis before skinning.
+                        boneIndex = pelvisIndex;
+                    }
+
+                    palette[index] = boneIndex >= 0 && boneIndex < pose.WorldMatrices.Length
+                        ? skin.InverseBindMatrices[index] * pose.WorldMatrices[boneIndex]
+                        : skin.InverseBindMatrices[index];
+                }
+
+                palettes[worldObject.Id] = palette;
             }
         }
 
@@ -836,9 +1182,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void QueueAvatarBakedTextures(SecondLifeClient client, WorldSceneObject avatar)
         {
             var queued = new List<object>();
+            var composed = _avatarCompositionMaterials.TryGetValue(avatar.Id, out var compositionFaces) == true
+                ? compositionFaces
+                : null;
             foreach (var (face, name) in s_avatarBakedTextureNames)
             {
-                if (face >= avatar.FaceMaterials.Count)
+                // Never ask the appearance service for a face the client compositor owns: the service
+                // answer is cached under the composed texture id and would replace the client bake.
+                if (face >= avatar.FaceMaterials.Count
+                    || (composed is not null && composed.ContainsKey(face) == true))
                 {
                     continue;
                 }
@@ -1008,16 +1360,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var generation = RenderScene.Capture().Generation;
-            _ = LoadRenderTextureAsync(client, textureId, generation, _sessionLifetime.Token);
+            _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token);
         }
 
-        private async Task LoadRenderTextureAsync(SecondLifeClient client, Guid textureId, long generation, CancellationToken cancellationToken)
+        private async Task LoadRenderTextureAsync(
+            SecondLifeClient client,
+            Guid textureId,
+            CancellationToken cancellationToken)
         {
             var texture = await _worldTextureAssets.GetAsync(client, textureId, cancellationToken).ConfigureAwait(false);
             if (texture is not null && cancellationToken.IsCancellationRequested == false)
             {
-                RenderScene.ApplyTexture(generation, texture);
+                // Textures are content-addressed and remain valid across a scene generation change.
+                // The old generation guard discarded downloads that completed during region entry or
+                // a teleport, leaving mesh and attachment faces untextured with no retry.
+                RenderScene.ApplyTexture(texture);
             }
         }
 
@@ -1074,9 +1431,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
             RenderScene.SetTerrainMaterial(material);
             RenderScene.SetWaterHeight(handshake.WaterHeight > 0.01f ? handshake.WaterHeight : null);
-            foreach (var textureId in material.LegacyTextureIds)
+            RefreshTerrainTextures(client);
+        }
+
+        /// <summary>
+        /// Terrain detail textures are region assets referenced by the handshake rather than by scene objects.
+        /// Keep retrying any that are not in the texture cache yet; a completed download is applied without the
+        /// scene-generation guard so a region-entry clear cannot permanently discard it.
+        /// </summary>
+        private void RefreshTerrainTextures(SecondLifeClient client)
+        {
+            var snapshot = RenderScene.Capture();
+            foreach (var textureId in snapshot.TerrainMaterial.LegacyTextureIds)
             {
-                QueueRenderTexture(client, textureId);
+                if (textureId != Guid.Empty && snapshot.Textures.ContainsKey(textureId) == false)
+                {
+                    QueueRenderTexture(client, textureId);
+                }
             }
         }
 
@@ -1086,15 +1457,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             const byte LandExtendedLayer = 0x4D;
             var location = _session.Client?.Avatar.Location;
             if (location is null
-                || patch.RegionHandle != location.RegionHandle
-                || patch.LayerType is not (LandLayer or LandExtendedLayer))
+                || patch.LayerType is not (LandLayer or LandExtendedLayer)
+                || WorldTerrainCoordinates.TryGetPatchOffset(
+                    location.RegionHandle,
+                    patch.RegionHandle,
+                    patch.Size,
+                    out var offsetX,
+                    out var offsetY) == false)
             {
                 return;
             }
 
             RenderScene.AddOrUpdate(new WorldTerrainPatch(
-                patch.PatchX,
-                patch.PatchY,
+                patch.PatchX + offsetX,
+                patch.PatchY + offsetY,
                 patch.Size,
                 patch.Heights));
         }

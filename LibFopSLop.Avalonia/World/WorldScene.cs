@@ -459,6 +459,69 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Replaces named face materials on whatever version of the object is currently in the scene. Unlike
+        /// <see cref="ApplyFaceMaterials"/>, this does not require the caller's snapshot to still match, so a
+        /// concurrent movement update cannot drop client-composed avatar textures.
+        /// </summary>
+        public bool ApplyFaceMaterialOverrides(
+            Guid objectId,
+            IReadOnlyDictionary<int, WorldSurfaceMaterial> overrides)
+        {
+            ArgumentNullException.ThrowIfNull(overrides);
+            if (overrides.Count == 0)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(objectId, out var current) == false)
+                {
+                    return false;
+                }
+
+                var required = 0;
+                foreach (var face in overrides.Keys)
+                {
+                    required = Math.Max(required, face + 1);
+                }
+
+                if (current.FaceMaterials.Count >= required)
+                {
+                    var unchanged = true;
+                    foreach (var pair in overrides)
+                    {
+                        if (current.FaceMaterials[pair.Key] != pair.Value)
+                        {
+                            unchanged = false;
+                            break;
+                        }
+                    }
+
+                    if (unchanged == true)
+                    {
+                        return false;
+                    }
+                }
+
+                var materials = new WorldSurfaceMaterial[Math.Max(current.FaceMaterials.Count, required)];
+                for (var index = 0; index < current.FaceMaterials.Count; index++)
+                {
+                    materials[index] = current.FaceMaterials[index];
+                }
+
+                foreach (var pair in overrides)
+                {
+                    materials[pair.Key] = pair.Value;
+                }
+
+                _objects[objectId] = current with { FaceMaterials = Array.AsReadOnly(materials) };
+                _revision++;
+                return true;
+            }
+        }
+
         public bool ApplyFaceMaterials(
             Guid objectId,
             IReadOnlyList<WorldSurfaceMaterial> expected,

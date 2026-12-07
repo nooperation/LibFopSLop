@@ -109,12 +109,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 UpdateWorldState();
                 RefreshRenderObjectLods();
+                if (_session.Client is { } worldClient)
+                {
+                    RefreshTerrainTextures(worldClient);
+                }
             };
 
             _worldCameraTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _worldCameraTimer.Tick += (_, _) => RefreshRenderCamera();
 
-            _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
             _avatarAnimationTimer.Tick += (_, _) => AdvanceAvatarAnimations();
 
             _radarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };

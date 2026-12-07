@@ -56,20 +56,33 @@ namespace LibFopSLop.Avalonia.Character
 
         public static SecondLifeSkeleton Skeleton => s_defaultDefinition.Value.Skeleton;
 
+        public static SecondLifeAvatarDefinition Definition => s_defaultDefinition.Value;
+
         /// <summary>
         /// Builds the same distorted skeleton pose used for a skinned body, without building geometry. Worn
         /// attachments use it to follow their attachment-point joint during animations.
         /// </summary>
         public static SecondLifeSkeletonPose BuildPoseDefault(
             ReadOnlySpan<byte> visualParameters,
-            SecondLifeAnimationSample? animationSample)
+            SecondLifeAnimationSample? animationSample,
+            IReadOnlyDictionary<int, float>? weightOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
             var weights = DecodeVisualParameterWeights(definition, visualParameters);
             var sex = ResolveSex(definition, weights);
             ApplyDrivers(definition, weights);
+            ApplyWeightOverrides(definition, weights, weightOverrides);
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
             return definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample);
+        }
+
+        /// <summary>Decodes one appearance packet to parameter weights after the avatar_lad driver pass.</summary>
+        public static Dictionary<int, float> DecodeDefaultWeights(ReadOnlySpan<byte> visualParameters)
+        {
+            var definition = s_defaultDefinition.Value;
+            var weights = DecodeVisualParameterWeights(definition, visualParameters);
+            ApplyDrivers(definition, weights);
+            return weights;
         }
 
         public static SecondLifeAttachmentPointDefinition? GetAttachmentPoint(byte id)
@@ -81,18 +94,20 @@ namespace LibFopSLop.Avalonia.Character
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options = null,
             SecondLifeAnimation? animation = null,
-            float animationTime = 0)
+            float animationTime = 0,
+            IReadOnlyDictionary<int, float>? weightOverrides = null)
         {
-            return Build(s_defaultDefinition.Value, visualParameters, options, animation, animationTime);
+            return Build(s_defaultDefinition.Value, visualParameters, options, animation, animationTime, weightOverrides);
         }
 
         public static WorldAvatarGeometry BuildDefault(
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options,
-            SecondLifeAnimationSample? animationSample)
+            SecondLifeAnimationSample? animationSample,
+            IReadOnlyDictionary<int, float>? weightOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
-            return BuildCore(definition, visualParameters, options, animationSample);
+            return BuildCore(definition, visualParameters, options, animationSample, weightOverrides);
         }
 
         public static WorldAvatarGeometry Build(
@@ -100,17 +115,24 @@ namespace LibFopSLop.Avalonia.Character
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options = null,
             SecondLifeAnimation? animation = null,
-            float animationTime = 0)
+            float animationTime = 0,
+            IReadOnlyDictionary<int, float>? weightOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
-            return BuildCore(definition, visualParameters, options, animation?.Sample(definition.Skeleton, animationTime));
+            return BuildCore(
+                definition,
+                visualParameters,
+                options,
+                animation?.Sample(definition.Skeleton, animationTime),
+                weightOverrides);
         }
 
         private static WorldAvatarGeometry BuildCore(
             SecondLifeAvatarDefinition definition,
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAvatarGeometryOptions? options,
-            SecondLifeAnimationSample? animationSample)
+            SecondLifeAnimationSample? animationSample,
+            IReadOnlyDictionary<int, float>? weightOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             options ??= SecondLifeAvatarGeometryOptions.Default;
@@ -118,6 +140,7 @@ namespace LibFopSLop.Avalonia.Character
             var weights = DecodeVisualParameterWeights(definition, visualParameters);
             var sex = ResolveSex(definition, weights);
             ApplyDrivers(definition, weights);
+            ApplyWeightOverrides(definition, weights, weightOverrides);
 
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
             var pose = definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample);
@@ -176,7 +199,7 @@ namespace LibFopSLop.Avalonia.Character
                     LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         }
 
-        private static Dictionary<int, float> DecodeVisualParameterWeights(
+        public static Dictionary<int, float> DecodeVisualParameterWeights(
             SecondLifeAvatarDefinition definition,
             ReadOnlySpan<byte> visualParameters)
         {
@@ -204,7 +227,7 @@ namespace LibFopSLop.Avalonia.Character
             return weights;
         }
 
-        private static SecondLifeVisualParamSex ResolveSex(
+        public static SecondLifeVisualParamSex ResolveSex(
             SecondLifeAvatarDefinition definition,
             IReadOnlyDictionary<int, float> weights)
         {
@@ -219,7 +242,7 @@ namespace LibFopSLop.Avalonia.Character
             return SecondLifeVisualParamSex.Female;
         }
 
-        private static void ApplyDrivers(
+        public static void ApplyDrivers(
             SecondLifeAvatarDefinition definition,
             IDictionary<int, float> weights)
         {
@@ -242,6 +265,26 @@ namespace LibFopSLop.Avalonia.Character
                     var drivenWeight = GetDrivenWeight(driver, driven, drivenInfo, driverWeight);
                     weights[driven.Id] = Math.Clamp(drivenWeight, driven.MinWeight, driven.MaxWeight);
                 }
+            }
+        }
+
+        /// <summary>Runtime parameter values, such as physics-driven morphs, replace the driver pass results.</summary>
+        private static void ApplyWeightOverrides(
+            SecondLifeAvatarDefinition definition,
+            IDictionary<int, float> weights,
+            IReadOnlyDictionary<int, float>? overrides)
+        {
+            if (overrides is null)
+            {
+                return;
+            }
+
+            foreach (var pair in overrides)
+            {
+                var parameter = definition.GetParameter(pair.Key);
+                weights[pair.Key] = parameter is null
+                    ? pair.Value
+                    : Math.Clamp(pair.Value, parameter.MinWeight, parameter.MaxWeight);
             }
         }
 

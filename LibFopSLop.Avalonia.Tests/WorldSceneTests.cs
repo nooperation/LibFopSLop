@@ -19,6 +19,37 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void TerrainPatchOffsetsMapNeighborRegionsIntoCurrentSceneSpace()
+    {
+        var current = ((ulong)1000 << 32) | 2000UL;
+        var east = ((ulong)(1000 + WorldTerrainCoordinates.RegionSize) << 32) | 2000UL;
+        var northEast = ((ulong)(1000 + WorldTerrainCoordinates.RegionSize) << 32)
+            | (2000UL + WorldTerrainCoordinates.RegionSize);
+
+        Assert.True(WorldTerrainCoordinates.TryGetPatchOffset(current, current, 16, out var sameX, out var sameY));
+        Assert.Equal(0, sameX);
+        Assert.Equal(0, sameY);
+        Assert.True(WorldTerrainCoordinates.TryGetPatchOffset(current, east, 16, out var eastX, out var eastY));
+        Assert.Equal(16, eastX);
+        Assert.Equal(0, eastY);
+        Assert.True(WorldTerrainCoordinates.TryGetPatchOffset(current, northEast, 16, out var diagonalX, out var diagonalY));
+        Assert.Equal(16, diagonalX);
+        Assert.Equal(16, diagonalY);
+        Assert.False(WorldTerrainCoordinates.TryGetPatchOffset(
+            current,
+            ((ulong)(1000 + WorldTerrainCoordinates.RegionSize * 2) << 32) | 2000UL,
+            16,
+            out _,
+            out _));
+        Assert.False(WorldTerrainCoordinates.TryGetPatchOffset(
+            current,
+            ((ulong)(1000 + 200) << 32) | 2000UL,
+            16,
+            out _,
+            out _));
+    }
+
+    [Fact]
     public void ClassicMeshLodUsesProjectedObjectSizeAndCameraDistance()
     {
         var worldObject = new WorldSceneObject(
@@ -636,6 +667,24 @@ public sealed class WorldSceneTests
 
         var later = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10, animationTime: 1.3f);
         Assert.NotEqual(MeshSignature(flexible), MeshSignature(later));
+    }
+
+    [Fact]
+    public void PrimitiveProfilesMatchViewerBoundingExtents()
+    {
+        var sphere = BuildObjectMesh(new WorldPrimitiveParameters { PathCurve = 0x20, ProfileCurve = 0x05 });
+        Assert.InRange(sphere.Vertices.Max(vertex => MathF.Abs(vertex.Position.X)), 0.45f, 0.55f);
+        Assert.InRange(sphere.Vertices.Max(vertex => MathF.Abs(vertex.Position.Y)), 0.45f, 0.55f);
+        Assert.InRange(sphere.Vertices.Max(vertex => MathF.Abs(vertex.Position.Z)), 0.45f, 0.55f);
+
+        var square = BuildObjectMesh(new WorldPrimitiveParameters { PathCurve = 0x10, ProfileCurve = 0x01 });
+        Assert.InRange(square.Vertices.Max(vertex => MathF.Abs(vertex.Position.X)), 0.49f, 0.51f);
+        Assert.InRange(square.Vertices.Max(vertex => MathF.Abs(vertex.Position.Z)), 0.49f, 0.51f);
+
+        var triangle = BuildObjectMesh(new WorldPrimitiveParameters { PathCurve = 0x10, ProfileCurve = 0x02 });
+        Assert.InRange(triangle.Vertices.Max(vertex => vertex.Position.X), 0.49f, 0.51f);
+        Assert.InRange(triangle.Vertices.Min(vertex => vertex.Position.X), -0.26f, -0.24f);
+        Assert.InRange(triangle.Vertices.Max(vertex => MathF.Abs(vertex.Position.Z)), 0.42f, 0.45f);
     }
 
     [Fact]

@@ -12,6 +12,16 @@ namespace LibFopSLop.Avalonia.Services
 
         public static byte[] EncodeRgbaBottomUp(int width, int height, ReadOnlySpan<byte> pixels)
         {
+            return EncodeRgba(width, height, pixels, bottomUp: true);
+        }
+
+        public static byte[] EncodeRgbaTopDown(int width, int height, ReadOnlySpan<byte> pixels)
+        {
+            return EncodeRgba(width, height, pixels, bottomUp: false);
+        }
+
+        private static byte[] EncodeRgba(int width, int height, ReadOnlySpan<byte> pixels, bool bottomUp)
+        {
             if (width <= 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(width));
@@ -45,7 +55,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var destinationOffset = row * (rowBytes + 1);
                 scanlines[destinationOffset] = 0;
-                var sourceRow = height - 1 - row;
+                var sourceRow = bottomUp == true ? height - 1 - row : row;
                 pixels.Slice(sourceRow * rowBytes, rowBytes).CopyTo(scanlines.AsSpan(destinationOffset + 1, rowBytes));
             }
 

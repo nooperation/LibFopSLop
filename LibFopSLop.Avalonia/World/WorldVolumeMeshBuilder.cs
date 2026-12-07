@@ -61,40 +61,44 @@ namespace LibFopSLop.Avalonia.World
                 {
                     var u0 = profile.FractionAt(profileIndex) * profileTextureRepeat;
                     var u1 = profile.FractionAt(profileIndex + 1) * profileTextureRepeat;
-                    var v0 = pathIndex / (float)(path.Count - 1);
-                    var v1 = (pathIndex + 1) / (float)(path.Count - 1);
-                    AddQuad(
+                    var v0 = path[pathIndex].TextureT;
+                    var v1 = path[pathIndex + 1].TextureT;
+                    // LLVolume orders a side quad's vertices s + mNumS*t and emits (BL,TR,TL)
+                    // then (BL,BR,TR). The old order pointed every outer side face inward.
+                    AddSideQuad(
                         vertices,
                         indices,
                         outer[pathIndex, profileIndex],
-                        outer[pathIndex + 1, profileIndex],
-                        outer[pathIndex + 1, profileIndex + 1],
                         outer[pathIndex, profileIndex + 1],
+                        outer[pathIndex + 1, profileIndex + 1],
+                        outer[pathIndex + 1, profileIndex],
                         new Vector2(u0, v0),
-                        new Vector2(u0, v1),
-                        new Vector2(u1, v1),
                         new Vector2(u1, v0),
+                        new Vector2(u1, v1),
+                        new Vector2(u0, v1),
                         objectTransform,
                         Vector4.One,
                         MaterialSlot(firstMaterialSlot, materialCount, profileIndex),
-                        flexible);
+                        flexible,
+                        inward: false);
                     if (inner is not null)
                     {
-                        AddQuad(
+                        AddSideQuad(
                             vertices,
                             indices,
+                            inner[pathIndex, profileIndex],
                             inner[pathIndex, profileIndex + 1],
                             inner[pathIndex + 1, profileIndex + 1],
                             inner[pathIndex + 1, profileIndex],
-                            inner[pathIndex, profileIndex],
                             new Vector2(u1, v0),
-                            new Vector2(u1, v1),
-                            new Vector2(u0, v1),
                             new Vector2(u0, v0),
+                            new Vector2(u0, v1),
+                            new Vector2(u1, v1),
                             objectTransform,
                             Vector4.One,
                             MaterialSlot(firstMaterialSlot, materialCount, profile.Count + profileIndex),
-                            flexible);
+                            flexible,
+                            inward: true);
                     }
                 }
             }
@@ -252,7 +256,7 @@ namespace LibFopSLop.Avalonia.World
             var transformed = new Vector3[pathCount * profileCount];
             for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
             {
-                var v = pathIndex / (float)(pathCount - 1);
+                var v = path[pathIndex].TextureT;
                 for (var profileIndex = 0; profileIndex < profileCount; profileIndex++)
                 {
                     // The viewer scales flat-profile texture coordinates by the profile's face count
@@ -285,8 +289,9 @@ namespace LibFopSLop.Avalonia.World
                     var b = (pathIndex + 1) * profileCount + profileIndex;
                     var c = (pathIndex + 1) * profileCount + profileIndex + 1;
                     var d = pathIndex * profileCount + profileIndex + 1;
-                    AddSculptTriangle(indices, accumulated, transformed, a, b, c, firstVertex, mirror);
-                    AddSculptTriangle(indices, accumulated, transformed, a, c, d, firstVertex, mirror);
+                    // Viewer order: (BL,TR,TL) = (a,c,b) and (BL,BR,TR) = (a,d,c).
+                    AddSculptTriangle(indices, accumulated, transformed, a, c, b, firstVertex);
+                    AddSculptTriangle(indices, accumulated, transformed, a, d, c, firstVertex);
                 }
             }
 
@@ -309,30 +314,17 @@ namespace LibFopSLop.Avalonia.World
             int a,
             int b,
             int c,
-            int firstVertex,
-            bool mirror)
+            int firstVertex)
         {
+            // The vertex order already produces the viewer's outward winding; mirroring only
+            // changes sampling and the X coordinate, never the surface orientation.
             var normal = Vector3.Cross(positions[b] - positions[a], positions[c] - positions[a]);
-            if (mirror == true)
-            {
-                normal = -normal;
-            }
-
             accumulated[a] += normal;
             accumulated[b] += normal;
             accumulated[c] += normal;
-            if (mirror == true)
-            {
-                indices.Add(checked((uint)(firstVertex + a)));
-                indices.Add(checked((uint)(firstVertex + c)));
-                indices.Add(checked((uint)(firstVertex + b)));
-            }
-            else
-            {
-                indices.Add(checked((uint)(firstVertex + a)));
-                indices.Add(checked((uint)(firstVertex + b)));
-                indices.Add(checked((uint)(firstVertex + c)));
-            }
+            indices.Add(checked((uint)(firstVertex + a)));
+            indices.Add(checked((uint)(firstVertex + b)));
+            indices.Add(checked((uint)(firstVertex + c)));
         }
 
         private static int MaterialSlot(int firstMaterialSlot, int materialCount, int face)
@@ -411,15 +403,16 @@ namespace LibFopSLop.Avalonia.World
 
         private static Vector2 ProfilePoint(byte profileType, float fraction)
         {
+            // LLProfile::genNGon scales a square's corners out to radius sqrt(2)/2 so the
+            // profile fills its one-metre bounding box, and starts both polygons at the
+            // viewer's canonical angle. Triangles all use the same three-point profile.
             return profileType switch
             {
                 0x00 => CirclePoint(fraction),
-                0x01 => PolygonPoint(fraction, 4, MathF.PI / 4),
-                0x02 => PolygonPoint(fraction, 3, MathF.PI / 2),
-                0x03 => PolygonPoint(fraction, 3, MathF.PI / 2),
-                0x04 => RightTrianglePoint(fraction),
+                0x01 => PolygonPoint(fraction, 4, -3f * MathF.PI / 4f, 0.70710678f),
+                0x02 or 0x03 or 0x04 => PolygonPoint(fraction, 3, 0, 0.5f),
                 0x05 => HalfCirclePoint(fraction),
-                _ => PolygonPoint(fraction, 4, MathF.PI / 4),
+                _ => PolygonPoint(fraction, 4, -3f * MathF.PI / 4f, 0.70710678f),
             };
         }
 
@@ -431,28 +424,22 @@ namespace LibFopSLop.Avalonia.World
 
         private static Vector2 HalfCirclePoint(float fraction)
         {
-            var angle = -MathF.PI / 2 + fraction * MathF.PI;
-            return new Vector2(MathF.Cos(angle) - 0.5f, MathF.Sin(angle)) * 0.5f;
+            // The viewer's half-circle profile runs from (-0.5, 0) through (0, -0.5)
+            // to (0.5, 0); revolving it around its diameter produces a sphere.
+            var angle = MathF.PI + fraction * MathF.PI;
+            return new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * 0.5f;
         }
 
-        private static Vector2 PolygonPoint(float fraction, int sides, float rotation)
+        private static Vector2 PolygonPoint(float fraction, int sides, float rotation, float radius)
         {
             var scaled = fraction * sides;
             var side = Math.Min(sides - 1, (int)MathF.Floor(scaled));
             var amount = scaled - side;
             var angle0 = rotation + side * MathF.Tau / sides;
             var angle1 = rotation + (side + 1) * MathF.Tau / sides;
-            var first = new Vector2(MathF.Cos(angle0), MathF.Sin(angle0)) * 0.5f;
-            var second = new Vector2(MathF.Cos(angle1), MathF.Sin(angle1)) * 0.5f;
+            var first = new Vector2(MathF.Cos(angle0), MathF.Sin(angle0)) * radius;
+            var second = new Vector2(MathF.Cos(angle1), MathF.Sin(angle1)) * radius;
             return Vector2.Lerp(first, second, amount);
-        }
-
-        private static Vector2 RightTrianglePoint(float fraction)
-        {
-            Vector2[] points = [new(-0.5f, -0.5f), new(0.5f, -0.5f), new(-0.5f, 0.5f)];
-            var scaled = fraction * 3;
-            var side = Math.Min(2, (int)MathF.Floor(scaled));
-            return Vector2.Lerp(points[side], points[(side + 1) % 3], scaled - side);
         }
 
         private static PathPoints BuildPath(WorldPrimitiveParameters parameters)
@@ -506,7 +493,7 @@ namespace LibFopSLop.Avalonia.World
                 var lineCenter = new Vector3(shearX * t, shearY * t, t - 0.5f);
                 var lineAxisU = new Vector3(MathF.Cos(twist), MathF.Sin(twist), 0);
                 var lineAxisV = new Vector3(-MathF.Sin(twist), MathF.Cos(twist), 0);
-                return new PathPoint(lineCenter, lineAxisU, lineAxisV, scaleX, scaleY);
+                return new PathPoint(lineCenter, lineAxisU, lineAxisV, scaleX, scaleY, t);
             }
 
             var angle = MathF.Tau * revolutions * t;
@@ -526,7 +513,7 @@ namespace LibFopSLop.Avalonia.World
             var radial = Vector3.Normalize(new Vector3(0, cosine, sine));
             var axisU = RotateAroundAxis(Vector3.UnitX, tangent, twist);
             var axisV = RotateAroundAxis(radial, tangent, twist);
-            return new PathPoint(center, axisU, axisV, scaleX, scaleY);
+            return new PathPoint(center, axisU, axisV, scaleX, scaleY, t);
 
             static int indexParity(float value)
             {
@@ -717,6 +704,59 @@ namespace LibFopSLop.Avalonia.World
             indices.Add(first + 3);
         }
 
+        /// <summary>
+        /// One side quad in the viewer's (s, t) order: (BL, TR, TL) then (BL, BR, TR), with the
+        /// normal derived from the first triangle. Inner (hollow) faces reverse both.
+        /// </summary>
+        private static void AddSideQuad(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            Vector3 bottomLeft,
+            Vector3 bottomRight,
+            Vector3 topRight,
+            Vector3 topLeft,
+            Vector2 uvBottomLeft,
+            Vector2 uvBottomRight,
+            Vector2 uvTopRight,
+            Vector2 uvTopLeft,
+            Matrix4x4 transform,
+            Vector4 color,
+            int materialSlot,
+            FlexibleContext? flexible,
+            bool inward)
+        {
+            var transformedA = Vector3.Transform(FlexiblePoint(bottomLeft, flexible), transform);
+            var transformedB = Vector3.Transform(FlexiblePoint(bottomRight, flexible), transform);
+            var transformedC = Vector3.Transform(FlexiblePoint(topRight, flexible), transform);
+            var transformedD = Vector3.Transform(FlexiblePoint(topLeft, flexible), transform);
+            var normal = inward == true
+                ? SafeNormal(transformedA, transformedD, transformedC)
+                : SafeNormal(transformedA, transformedC, transformedD);
+            var first = checked((uint)vertices.Count);
+            AddVertex(vertices, transformedA, normal, uvBottomLeft, color, materialSlot);
+            AddVertex(vertices, transformedB, normal, uvBottomRight, color, materialSlot);
+            AddVertex(vertices, transformedC, normal, uvTopRight, color, materialSlot);
+            AddVertex(vertices, transformedD, normal, uvTopLeft, color, materialSlot);
+            if (inward == true)
+            {
+                indices.Add(first);
+                indices.Add(first + 3);
+                indices.Add(first + 2);
+                indices.Add(first);
+                indices.Add(first + 2);
+                indices.Add(first + 1);
+            }
+            else
+            {
+                indices.Add(first);
+                indices.Add(first + 2);
+                indices.Add(first + 3);
+                indices.Add(first);
+                indices.Add(first + 1);
+                indices.Add(first + 2);
+            }
+        }
+
         private static void AddTriangle(
             List<WorldVertex> vertices,
             List<uint> indices,
@@ -812,6 +852,7 @@ namespace LibFopSLop.Avalonia.World
             Vector3 AxisU,
             Vector3 AxisV,
             float ScaleX,
-            float ScaleY);
+            float ScaleY,
+            float TextureT);
     }
 }

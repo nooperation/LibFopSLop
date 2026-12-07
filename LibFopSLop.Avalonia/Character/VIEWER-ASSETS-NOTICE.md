@@ -6,6 +6,7 @@ viewer source tree (`newview/character`):
 - `avatar_skeleton.xml` - joint hierarchy, pivots, collision volumes and attachment points
 - `avatar_lad.xml` - visual parameters, skeletal distortions, morph targets, layers and drivers
 - `avatar_*.llm` - Linden Binary Mesh base bodies and LODs
+- `Assets/Layers/*.tga` - the monochrome alpha masks referenced by `avatar_lad.xml` layer parameters
 
 They were copied without modification. The viewer source distributes these files with the
 GNU Lesser General Public License, version 2.1. A copy of that license is included at

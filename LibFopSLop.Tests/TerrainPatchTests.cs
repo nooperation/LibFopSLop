@@ -17,6 +17,36 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void LayerDataAppliesTheViewerIdctNormalizationOnce()
+        {
+            var body = CreateSingleCoefficientPatchBody((3 << 5) | 5);
+
+            Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
+            var patch = Assert.Single(patches);
+            // DC coefficient 1 / patch size 16, then range 4660 / 4 and the +2350 add value.
+            Assert.All(patch.Heights, height => Assert.InRange(height, 2422.812f, 2422.813f));
+        }
+
+        [Theory]
+        [InlineData(0, 1)]
+        [InlineData(1, 2)]
+        [InlineData(16, 3)]
+        [InlineData(17, 1)]
+        [InlineData(255, 2)]
+        public void LayerDataIdctMatchesTheViewerCoefficientAndZigzagOrder(int coefficientIndex, int magnitude)
+        {
+            var body = CreateCoefficientPatchBody((3 << 5) | 5, coefficientIndex, magnitude);
+
+            Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
+            var patch = Assert.Single(patches);
+            var expected = DecodeReference(patch.Heights.Length == 256 ? 16 : 32, coefficientIndex, magnitude);
+            for (var index = 0; index < expected.Length; index++)
+            {
+                Assert.InRange(patch.Heights[index], expected[index] - 0.001f, expected[index] + 0.001f);
+            }
+        }
+
+        [Fact]
         public void LayerDataReadsTenBitPatchIdsAsLittleEndianByteChunks()
         {
             var body = CreateConstantPatchBody((10 << 5) | 9);
@@ -24,6 +54,198 @@ namespace LibFopSLop.Tests
             Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
             var patch = Assert.Single(patches);
             Assert.Equal((10, 9), (patch.PatchX, patch.PatchY));
+        }
+
+        private static byte[] CreateCoefficientPatchBody(int patchId, int coefficientIndex, int magnitude)
+        {
+            var bits = new BitWriter();
+            bits.WriteUInt16LittleEndian(0x0110);
+            bits.Write(16, 8);
+            bits.Write(0x4C, 8);
+            bits.Write(0x10, 8);
+            foreach (var value in BitConverter.GetBytes(20f))
+            {
+                bits.Write(value, 8);
+            }
+
+            bits.WriteUInt16LittleEndian(0x1234);
+            WritePatchId(bits, patchId);
+            for (var index = 0; index < 256; index++)
+            {
+                if (index != coefficientIndex)
+                {
+                    bits.Write(0, 1);
+                    continue;
+                }
+
+                bits.Write(1, 1);
+                bits.Write(1, 1);
+                bits.Write(0, 1);
+                bits.Write((uint)magnitude, 2);
+            }
+
+            bits.Write(97, 8);
+
+            var payload = bits.ToArray();
+            var body = new byte[payload.Length + 3];
+            body[0] = 0x4C;
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(1), checked((ushort)payload.Length));
+            payload.CopyTo(body, 3);
+            return body;
+        }
+
+        private static float[] DecodeReference(int size, int coefficientIndex, int magnitude)
+        {
+            var coefficients = new int[size * size];
+            coefficients[coefficientIndex] = magnitude;
+
+            // LLGroupHeader/patch_idct.cpp build_decopy_matrix.
+            var decopy = new int[size * size];
+            var i = 0;
+            var j = 0;
+            var count = 0;
+            var diagonal = false;
+            var right = true;
+            while (i < size && j < size)
+            {
+                decopy[j * size + i] = count++;
+                if (diagonal == false)
+                {
+                    if (right == true)
+                    {
+                        if (i < size - 1)
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            j++;
+                        }
+
+                        right = false;
+                        diagonal = true;
+                    }
+                    else
+                    {
+                        if (j < size - 1)
+                        {
+                            j++;
+                        }
+                        else
+                        {
+                            i++;
+                        }
+
+                        right = true;
+                        diagonal = true;
+                    }
+                }
+                else if (right == true)
+                {
+                    i++;
+                    j--;
+                    if (i == size - 1 || j == 0)
+                    {
+                        diagonal = false;
+                    }
+                }
+                else
+                {
+                    i--;
+                    j++;
+                    if (i == 0 || j == size - 1)
+                    {
+                        diagonal = false;
+                    }
+                }
+            }
+
+            var block = new float[size * size];
+            for (var row = 0; row < size; row++)
+            {
+                for (var column = 0; column < size; column++)
+                {
+                    block[row * size + column] = coefficients[decopy[row * size + column]]
+                        * (1 + 2 * (column + row));
+                }
+            }
+
+            float Cosine(int sample, int frequency) =>
+                MathF.Cos((2 * sample + 1) * frequency * MathF.PI / (2 * size));
+            var inverseSqrtTwo = 1f / MathF.Sqrt(2f);
+            var factor = 2f / size;
+            var temporary = new float[size * size];
+            for (var row = 0; row < size; row++)
+            {
+                for (var column = 0; column < size; column++)
+                {
+                    var sum = 0f;
+                    for (var frequency = 0; frequency < size; frequency++)
+                    {
+                        var alpha = frequency == 0 ? inverseSqrtTwo : 1f;
+                        sum += alpha * block[row * size + frequency] * Cosine(column, frequency);
+                    }
+
+                    temporary[row * size + column] = sum;
+                }
+            }
+
+            var output = new float[size * size];
+            for (var row = 0; row < size; row++)
+            {
+                for (var column = 0; column < size; column++)
+                {
+                    var sum = 0f;
+                    for (var frequency = 0; frequency < size; frequency++)
+                    {
+                        var alpha = frequency == 0 ? inverseSqrtTwo : 1f;
+                        sum += alpha * temporary[frequency * size + column] * Cosine(row, frequency);
+                    }
+
+                    output[row * size + column] = sum * factor;
+                }
+            }
+
+            const int prequant = 3;
+            const int quantize = 1 << prequant;
+            const float multiplier = 0x1234 / (float)quantize;
+            var addValue = multiplier * (1 << (prequant - 1)) + 20f;
+            for (var index = 0; index < output.Length; index++)
+            {
+                output[index] = output[index] * multiplier + addValue;
+            }
+
+            return output;
+        }
+
+        private static byte[] CreateSingleCoefficientPatchBody(int patchId)
+        {
+            var bits = new BitWriter();
+            bits.WriteUInt16LittleEndian(0x0110);
+            bits.Write(16, 8);
+            bits.Write(0x4C, 8);
+            bits.Write(0, 8);
+            foreach (var value in BitConverter.GetBytes(20f))
+            {
+                bits.Write(value, 8);
+            }
+
+            bits.WriteUInt16LittleEndian(0x1234);
+            WritePatchId(bits, patchId);
+            bits.Write(1, 1);
+            bits.Write(1, 1);
+            bits.Write(0, 1);
+            bits.Write(1, 2);
+            bits.Write(1, 1);
+            bits.Write(0, 1);
+            bits.Write(97, 8);
+
+            var payload = bits.ToArray();
+            var body = new byte[payload.Length + 3];
+            body[0] = 0x4C;
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(1), checked((ushort)payload.Length));
+            payload.CopyTo(body, 3);
+            return body;
         }
 
         private static byte[] CreateConstantPatchBody(int patchId)

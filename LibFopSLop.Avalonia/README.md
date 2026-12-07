@@ -245,10 +245,14 @@ before starting the viewer:
 - `LIBFOPSLOP_DIAGNOSTICS_LOG=...` appends JSON events to a file and also enables it.
 
 The server binds only to `127.0.0.1`. Endpoints are `/status`, `/world`, `/events` (or `/logs`,
-optionally `?after=<sequence>`), `/screenshot` (PNG), `/config`, `/health`, and `POST /input`.
-Synthetic input actions are `selectWorld`, `selectChat`, `press`, `move`, `release`, `wheel`, `orbit`,
-`zoom`, `resetCamera`, `teleport`, `turn`, `walk`, `stopWalking`, `stand`, `pickAvatar`, and
-`pointShadows` (which takes `{"enabled":false}` for A/B captures). `pickAvatar` tests
+optionally `?after=<sequence>`), `/screenshot` (PNG), `/texture?id=<uuid>` (PNG for a loaded scene
+texture), `/config`, `/health`, and `POST /input`. Synthetic input actions are `selectWorld`,
+`selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `teleport`, `turn`,
+`walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `directionalShadows`, `terrainDebug`,
+`bloom`, `attachmentBones`, `physicsTest`, and `water`; the toggle actions take
+`{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
+weights.
+`pickAvatar` tests
 the animated avatar layer alone, which is useful when an attachment or transparent object intercepts
 a normal click. Screenshots are raw framebuffer captures at the viewport's device resolution.
 
@@ -271,10 +275,16 @@ counts received and filtered avatar-animation broadcasts. When a token is config
 
 - The optional desktop OpenGL World tab renders nearby terrain, water, sky, prims, flexible prims,
   scripted particle systems, skinned avatar meshes, classic mesh and sculpt geometry, and static GLTF
-  mesh primitives with node transforms. Terrain is assembled from decoded LayerData patches using the
-  viewer's 8+2-bit patch-ID field order, a neutral surface colour, the default 12 m detail-texture
-  scale, render-stride normals, and the viewer's four-slot height composition with low-frequency value
-  noise and two turbulence octaves blending the four legacy detail layers. Sculpted
+  mesh primitives with node transforms. Terrain is assembled from decoded LayerData patches for the
+  current and adjacent announced regions, using the viewer's 8+2-bit patch-ID field order, the single
+  `2/patchSize` IDCT normalization, a neutral surface colour, the default 12 m detail-texture scale,
+  render-stride normals, and the viewer's four-slot height composition with low-frequency value noise
+  and two turbulence octaves blending the four legacy detail layers. The four handshake detail
+  textures are fetched as region assets, survive scene-generation changes, and are retried until
+  cached. Neighbour patch coordinates are offset into the current scene space from the region handles'
+  global metre values, so adjacent terrain stitches at the border. Legacy prim profiles follow
+  `LLProfile::genNGon` (√2/2 square corners, canonical triangle orientation, and the half-circle sphere
+  profile). Sculpted
   prims are generated from their prim path and profile with the viewer's sculpt topology,
   invert/mirror handling and sculpt-derived mesh resolution, continuous path/profile texture
   coordinates, and smooth normals. Classic mesh assets are decoded from the compressed LLSD LOD blocks,
@@ -283,10 +293,16 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   object size. Avatar geometry comes from the viewer's LGPL-licensed skeleton and body definitions; visual
   parameters, driver curves, morph targets, and skeletal distortions are applied, head/upper/lower/eyes/
   hair/skirt faces use the appearance service's baked images when the region supplies them, and the
-  stand animation plus simulator-signaled animations are priority-blended and played. Walk and run are
+  stand animation plus simulator-signaled animations are priority-blended and sampled at 20 Hz. Walk and run are
   selected locally from observed avatar speed, because simulators do not broadcast other residents'
-  locomotion animations. Wearable layers that are not baked into those images and soft-skirt
-  physics are not implemented. Worn attachments follow their viewer attachment-point joint and the
+  locomotion animations. The self avatar's wearable layers are also composed client-side from the
+  Current Outfit Folder: `SecondLifeWearableCompositor` applies the `avatar_lad.xml` layer sets
+  (global and parameter colors, alpha parameters, static color and mask TGA layers, visibility masks,
+  and the `IMG_INVISIBLE` sentinel), publishes head/upper/lower/eyes/hair/skirt composites at up to
+  512 pixels, and routes them to the self avatar's baked faces without touching peers. The viewer's
+  `LLPhysicsMotion` spring/damper model runs for self and peer avatars at 20 Hz, driving parameters
+  1200–1207 including the soft-skirt morph; the diagnostics `physicsTest` input can force maximum
+  effect for A/B captures. Worn attachments follow their viewer attachment-point joint and the
   animated skeleton; the diagnostics `attachmentBones` input toggles that pose following for A/B
   captures. HUD attachment points fall back to the avatar root. Avatar overlay batches resolve
   loaded texture alpha, so masks present in the server-baked body textures blend like static
@@ -316,12 +332,14 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   post-process before presentation. The diagnostics `bloom` input toggles bloom for A/B captures.
   Static GLTF bind-pose skinning applies joints, inverse bind matrices and vertex weights; avatar
   bodies are skinned to the imported viewer skeleton, and worn attachments are rebuilt in the
-  animated avatar overlay at their attachment-point joint. A GLTF attachment's own internal skin
-  still renders in its authored bind pose. `LightImage` objects render as textured
+  animated avatar overlay at their attachment-point joint. Classic mesh assets with a skin block use
+  their `joint_names`, inverse bind matrices and four-influence vertex weights to follow the animated
+  skeleton in avatar space; like the viewer, the attachment model matrix is ignored for those rigged
+  meshes. A GLTF attachment's own internal skin still renders in its authored bind pose. `LightImage`
+  objects render as textured
   spot cones using their fov/focus/ambiance parameters and projector matrix. Box-shaped probes use
-  oriented box volumes. Rigged classic-mesh attachments also remain in their authored bind pose because
-  their mesh skin block is not applied to the avatar skeleton, and PBR terrain overrides plus
-  neighbouring-region terrain are not rendered. Multiple simultaneous mirror probes, continuous
+  oriented box volumes. PBR terrain material overrides are not rendered; neighbouring-region terrain
+  uses the current region's legacy detail layers. Multiple simultaneous mirror probes, continuous
   ribbon strips, full per-section flexible-prim physics, and complete transparency/material parity
   remain unsupported. Click selection is available.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
