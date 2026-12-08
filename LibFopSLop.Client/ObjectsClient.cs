@@ -1733,6 +1733,16 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Reads the active region's four PBR terrain material overrides through the ModifyRegion capability
+        /// (llpbrterrainfeatures.cpp:84-140). Each override's Face is the terrain swatch index (0-3) and is applied as a
+        /// delta over the material asset named by the matching terrain detail id.
+        /// </summary>
+        public Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetTerrainMaterialOverridesAsync(cancellationToken);
+        }
+
+        /// <summary>
         /// Reads every legacy bluff material the region knows through the RenderMaterials capability
         /// (llmaterialmgr.cpp:804-860), keyed by the 16-byte material id carried as a Guid.
         /// </summary>

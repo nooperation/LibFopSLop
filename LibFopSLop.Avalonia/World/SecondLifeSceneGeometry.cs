@@ -27,7 +27,7 @@ namespace LibFopSLop.Avalonia.World
         public IReadOnlyList<WorldPointLight> Lights { get; init; } = Array.Empty<WorldPointLight>();
 
         /// <summary>True when the mesh contains flexible prims that need periodic rebuilds for animation.</summary>
-        public bool HasAnimatedFlexibleObjects { get; init; }
+        public bool HasAnimatedObjects { get; init; }
 
         public IReadOnlyList<WorldReflectionProbe> ReflectionProbes { get; init; } = Array.Empty<WorldReflectionProbe>();
 
@@ -124,15 +124,19 @@ namespace LibFopSLop.Avalonia.World
             WorldSceneSnapshot scene,
             Vector3 cameraPosition,
             float drawDistance,
-            float animationTime = 0,
-            bool includeAvatars = true)
+            bool includeAvatars = true,
+            WorldFlexibleSimulator? flexibleSimulator = null,
+            float timeSeconds = 0)
         {
             ArgumentNullException.ThrowIfNull(scene);
 
             var vertices = new List<WorldVertex>();
             var indices = new List<uint>();
             var slots = new List<MaterialSlot>();
-            var hasAnimatedFlexibleObjects = false;
+            var hasAnimatedObjects = false;
+            var flexibleFrame = flexibleSimulator is null
+                ? null
+                : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds);
             var maximumDistanceSquared = drawDistance * drawDistance;
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             var objectsById = scene.Objects.ToDictionary(worldObject => worldObject.Id);
@@ -143,12 +147,32 @@ namespace LibFopSLop.Avalonia.World
             var terrainByCoordinate = scene.Terrain.ToDictionary(patch => (patch.PatchX, patch.PatchY));
             var terrainStep = TerrainDetailStep(drawDistance);
             var terrainSlot = slots.Count;
+            var legacyTerrainTextureIds = scene.TerrainMaterial.LegacyTextureIds.Take(4).ToArray();
+
+            // LLTerrainMaterials::getMaterialType: any ready detail texture selects legacy texture terrain;
+            // otherwise the swatches render as GLTF materials once at least one has resolved.
+            var terrainTextures = scene.Textures;
+            WorldTerrainPbrLayers? terrainPbr = null;
+            if (legacyTerrainTextureIds.Any(id => id != Guid.Empty && scene.Textures.ContainsKey(id)) == false)
+            {
+                terrainPbr = WorldTerrainPbrAtlas.Build(scene.TerrainMaterial.PbrMaterials, scene.Textures, out var atlases);
+                if (terrainPbr is not null)
+                {
+                    terrainTextures = new WorldTextureOverlay(scene.Textures, atlases);
+                }
+            }
+
             slots.Add(new MaterialSlot(
                 new WorldSurfaceMaterial { Color = Vector4.One },
                 true,
-                scene.TerrainMaterial.LegacyTextureIds.Take(4).ToArray(),
+                terrainPbr is null
+                    ? legacyTerrainTextureIds
+                    : [terrainPbr.BaseColorAtlasId, terrainPbr.NormalAtlasId, terrainPbr.MetallicRoughnessAtlasId, terrainPbr.EmissiveAtlasId],
                 scene.TerrainMaterial.HeightStarts,
-                scene.TerrainMaterial.HeightRanges));
+                scene.TerrainMaterial.HeightRanges)
+            {
+                TerrainPbr = terrainPbr,
+            });
 
             foreach (var patch in scene.Terrain)
             {
@@ -200,7 +224,7 @@ namespace LibFopSLop.Avalonia.World
                 var firstMaterialSlot = slots.Count;
                 foreach (var material in faceMaterials)
                 {
-                    slots.Add(new MaterialSlot(ResolveTextureAlpha(material, scene.Textures), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()));
+                    slots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()));
                 }
 
                 var firstVertex = vertices.Count;
@@ -304,7 +328,8 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else if (worldObject.Geometry is not null)
                 {
-                    AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
+                    hasAnimatedObjects |= worldObject.Geometry.GltfAnimation is not null;
+                    AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, gltfAnimationTime: timeSeconds);
                 }
                 else if (worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {
@@ -317,10 +342,11 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
-                    hasAnimatedFlexibleObjects |= worldObject.Flexible is not null;
-                    WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, animationTime);
+                    hasAnimatedObjects |= WorldVolumeMeshBuilder.IsFlexible(worldObject);
+                    WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, flexibleFrame);
                 }
 
+                ApplyPlanarMapping(vertices, firstVertex, worldObject, transform, faceMaterials, firstMaterialSlot);
                 SetObjectId(vertices, firstVertex, worldObject.Id);
             }
 
@@ -330,7 +356,7 @@ namespace LibFopSLop.Avalonia.World
                 slots[terrainSlot] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
             }
 
-            var mesh = BuildBatches(vertices, indices, slots, scene.Textures, scene.Generation, cameraPosition);
+            var mesh = BuildBatches(vertices, indices, slots, terrainTextures, scene.Generation, cameraPosition);
             return mesh with
             {
                 ParticleEmitters = emitters,
@@ -339,7 +365,7 @@ namespace LibFopSLop.Avalonia.World
                     .Take(8)
                     .Select(candidate => candidate.Light)
                     .ToArray(),
-                HasAnimatedFlexibleObjects = hasAnimatedFlexibleObjects,
+                HasAnimatedObjects = hasAnimatedObjects,
                 ReflectionProbes = reflectionProbes
                     .OrderBy(candidate => candidate.DistanceSquared)
                     .Take(4)
@@ -373,9 +399,15 @@ namespace LibFopSLop.Avalonia.World
             Matrix4x4 transform,
             int firstMaterialSlot,
             int materialCount,
-            IReadOnlyList<Matrix4x4>? skinPalette = null)
+            IReadOnlyList<Matrix4x4>? skinPalette = null,
+            float? gltfAnimationTime = null)
         {
             var mesh = worldObject.Geometry!;
+            if (mesh.GltfAnimation is { } animation && gltfAnimationTime is { } animationTime)
+            {
+                mesh = animation.Pose(mesh, animationTime);
+            }
+
             var textureCoordinates1 = mesh.TextureCoordinates1;
             var textureCoordinates2 = mesh.TextureCoordinates2;
             var textureCoordinates3 = mesh.TextureCoordinates3;
@@ -647,24 +679,38 @@ namespace LibFopSLop.Avalonia.World
                     group.Slot.TerrainHeightRanges)
                 {
                     BoundingRadius = MathF.Sqrt(maximumDistanceSquared),
+                    TerrainPbr = group.Slot.TerrainPbr,
                 });
             }
 
             return new WorldMesh(vertices.ToArray(), sortedIndices.ToArray(), batches, textures, generation);
         }
 
-        private static WorldSurfaceMaterial ResolveTextureAlpha(
-            WorldSurfaceMaterial material,
-            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        internal static void ApplyPlanarMapping(List<WorldVertex> vertices, int firstVertex, WorldSceneObject worldObject, Matrix4x4 transform, IReadOnlyList<WorldSurfaceMaterial> materials, int firstMaterialSlot)
         {
-            if (material.AlphaMode != WorldAlphaMode.Opaque
-                || textures.TryGetValue(material.TextureId, out var texture) == false
-                || texture.HasAlpha == false)
+            if (materials.Any(material => material.PlanarMapping) == false || Matrix4x4.Invert(transform, out var inverse) == false)
             {
-                return material;
+                return;
             }
 
-            return material with { AlphaMode = WorldAlphaMode.Blend };
+            var normalToLocal = Matrix4x4.Transpose(transform);
+            for (var index = firstVertex; index < vertices.Count; index++)
+            {
+                var vertex = vertices[index];
+                var face = vertex.MaterialSlot - firstMaterialSlot;
+                if (face < 0 || face >= materials.Count || materials[face].PlanarMapping == false)
+                {
+                    continue;
+                }
+
+                var position = Vector3.Transform(new Vector3(vertex.Position.X, -vertex.Position.Z, vertex.Position.Y), inverse) * worldObject.Scale;
+                var normal = Vector3.Normalize(Vector3.TransformNormal(new Vector3(vertex.Normal.X, -vertex.Normal.Z, vertex.Normal.Y), normalToLocal));
+                var binormal = MathF.Abs(normal.X) >= 0.5f
+                    ? new Vector3(0, normal.X < 0 ? -1 : 1, 0)
+                    : new Vector3(normal.Y > 0 ? -1 : 1, 0, 0);
+                var tangent = Vector3.Cross(binormal, normal);
+                vertices[index] = vertex with { TextureCoordinate = new Vector2(0.5f + 2 * Vector3.Dot(binormal, position), 0.5f - 2 * Vector3.Dot(tangent, position)) };
+            }
         }
 
         private static void SetMaterialSlot(List<WorldVertex> vertices, int firstVertex, int materialSlot)
@@ -987,7 +1033,10 @@ namespace LibFopSLop.Avalonia.World
             bool IsTerrain,
             IReadOnlyList<Guid> TerrainTextureIds,
             IReadOnlyList<float> TerrainHeightStarts,
-            IReadOnlyList<float> TerrainHeightRanges);
+            IReadOnlyList<float> TerrainHeightRanges)
+        {
+            public WorldTerrainPbrLayers? TerrainPbr { get; init; }
+        }
 
         private readonly record struct BatchKey(
             WorldSurfaceMaterial Material,

@@ -291,24 +291,7 @@ namespace LibFopSLop.Client
 
                 // The viewer applies the override LLSD as a delta on a default material; an undefined ("!") entry
                 // therefore means "reset this face to the material default".
-                var overrideData = overrides.Items[index] as LlsdXml.Map;
-                records.Add(new ObjectMaterialFaceOverride(
-                    face.Data,
-                    ReadUuids(overrideData, "tex"),
-                    ReadReals(overrideData, "bc"),
-                    ReadReals(overrideData, "ec"),
-                    ReadReal(overrideData, "mf"),
-                    ReadReal(overrideData, "rf"))
-                {
-                    AlphaMode = overrideData?.Entries.GetValueOrDefault("am") is LlsdXml.Scalar<int> alphaMode
-                        ? alphaMode.Data
-                        : null,
-                    AlphaCutoff = ReadReal(overrideData, "ac"),
-                    DoubleSided = overrideData?.Entries.GetValueOrDefault("ds") is LlsdXml.Scalar<bool> doubleSided
-                        ? doubleSided.Data
-                        : null,
-                    TextureTransforms = ReadTextureTransforms(overrideData),
-                });
+                records.Add(ReadMaterialOverride(face.Data, overrides.Items[index] as LlsdXml.Map));
             }
 
             localId = unchecked((uint)id.Data);
@@ -316,10 +299,58 @@ namespace LibFopSLop.Client
             return true;
         }
 
+        /// <summary>Reads one LLGLTFMaterial::applyOverrideLLSD delta map; a null map is an empty override.</summary>
+        private static ObjectMaterialFaceOverride ReadMaterialOverride(int face, LlsdXml.Map? overrideData)
+        {
+            return new ObjectMaterialFaceOverride(
+                face,
+                ReadUuids(overrideData, "tex"),
+                ReadReals(overrideData, "bc"),
+                ReadReals(overrideData, "ec"),
+                ReadReal(overrideData, "mf"),
+                ReadReal(overrideData, "rf"))
+            {
+                AlphaMode = overrideData?.Entries.GetValueOrDefault("am") is LlsdXml.Scalar<int> alphaMode
+                    ? alphaMode.Data
+                    : null,
+                AlphaCutoff = ReadReal(overrideData, "ac"),
+                DoubleSided = overrideData?.Entries.GetValueOrDefault("ds") is LlsdXml.Scalar<bool> doubleSided
+                    ? doubleSided.Data
+                    : null,
+                TextureTransforms = ReadTextureTransforms(overrideData),
+            };
+        }
+
+        /// <summary>
+        /// GETs the region's four PBR terrain material overrides through ModifyRegion
+        /// (LLPBRTerrainFeatures::queryRegionCoro, llpbrterrainfeatures.cpp:84-140). Each entry's Face is the terrain
+        /// swatch index. A reply without success or with fewer than four overrides is rejected like the viewer does.
+        /// </summary>
+        internal async Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesAsync(CancellationToken token)
+        {
+            const int TerrainAssetCount = 4;
+            var reply = await SendCapabilityAsync("ModifyRegion", HttpMethod.Get, token, null, null, null, allowRedirect: true).ConfigureAwait(false);
+            if (reply.ReadLlsdXml() is not LlsdXml.Map map
+                || map.Entries.GetValueOrDefault("success") is not LlsdXml.Scalar<bool> { Data: true }
+                || map.Entries.GetValueOrDefault("overrides") is not LlsdXml.Array overrides
+                || overrides.Items.Count < TerrainAssetCount)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
+            }
+
+            var records = new ObjectMaterialFaceOverride[TerrainAssetCount];
+            for (var index = 0; index < TerrainAssetCount; index++)
+            {
+                records[index] = ReadMaterialOverride(index, overrides.Items[index] as LlsdXml.Map);
+            }
+
+            return Array.AsReadOnly(records);
+        }
+
         private static IReadOnlyList<Guid> ReadUuids(LlsdXml.Map? map, string key)
         {
             return map?.Entries.GetValueOrDefault(key) is LlsdXml.Array array
-                ? Array.AsReadOnly(array.Items.OfType<LlsdXml.Scalar<Guid>>().Select(item => item.Data).ToArray())
+                ? Array.AsReadOnly(array.Items.Select(item => item is LlsdXml.Scalar<Guid> id ? id.Data : Guid.Empty).ToArray())
                 : Array.Empty<Guid>();
         }
 

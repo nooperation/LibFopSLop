@@ -79,7 +79,9 @@ namespace LibFopSLop.Protocol
                     return;
                 case LlsdXml.Scalar<DateTimeOffset> date:
                     output.WriteByte((byte)'d');
-                    WriteDouble(output, (date.Data - DateTimeOffset.UnixEpoch).TotalSeconds);
+                    Span<byte> dateBytes = stackalloc byte[8];
+                    BinaryPrimitives.WriteDoubleLittleEndian(dateBytes, (date.Data - DateTimeOffset.UnixEpoch).TotalSeconds);
+                    output.Write(dateBytes);
                     return;
                 case LlsdXml.Scalar<Guid> uuid:
                     output.WriteByte((byte)'u');

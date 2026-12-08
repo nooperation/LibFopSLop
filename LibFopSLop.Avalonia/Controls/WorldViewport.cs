@@ -29,6 +29,9 @@ namespace LibFopSLop.Avalonia.Controls
         private const int MaximumGpuTextureCount = 192;
         private const long MaximumGpuTextureBytes = 160L * 1024 * 1024;
         private const double FlexibleRebuildSeconds = 0.2;
+        // Worn flexible prims (hair, skirts) live in the avatar overlay, which is cheap enough to rebuild at
+        // close to the viewer's per-frame flexible update rate.
+        private const double AvatarFlexibleRebuildSeconds = 0.05;
         private const int ShadowMapSize = 1024;
         private const int SpotShadowMapSize = 512;
         private const int PointShadowFaceSize = SpotShadowMapSize / 2;
@@ -78,6 +81,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _lastParticleTimestamp;
         private float _shaderTimeSeconds;
         private long _lastFlexibleRebuildTimestamp;
+        private long _lastAvatarFlexibleRebuildTimestamp;
+        private readonly WorldFlexibleSimulator _flexibleSimulator = new();
         private readonly long _renderStartTimestamp = Stopwatch.GetTimestamp();
         private uint _program;
         private uint _skyProgram;
@@ -115,6 +120,13 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly bool[] _shadowCascadeCaptured = new bool[2];
         private int _shadowFrameCounter;
         private int _shadowViewProjectionLocation;
+        private int _shadowBaseTextureLocation;
+        private int _shadowTextureTransformLocation;
+        private int _shadowTextureRotationLocation;
+        private int _shadowTextureCoordinateSetLocation;
+        private int _shadowTextureFlagsLocation;
+        private int _shadowAlphaCutoffLocation;
+        private int _shadowMaterialAlphaLocation;
         private int _shadowSamplerLocation;
         private readonly int[] _shadowMatrixLocations = new int[2];
         private int _shadowCascadeCountLocation;
@@ -204,7 +216,11 @@ namespace LibFopSLop.Avalonia.Controls
         private int _textureScaleLocation;
         private int _textureOffsetLocation;
         private int _textureRotationLocation;
+        private int _legacyTextureTransformsLocation;
+        private int _linearColorFactorsLocation;
+        private int _alphaModeLocation;
         private int _flipTextureVLocation;
+        private int _flipTextureInputVLocation;
         private int _textureCoordinateSetLocation;
         private int _normalTextureCoordinateSetLocation;
         private int _pbrTextureCoordinateSetLocation;
@@ -231,6 +247,15 @@ namespace LibFopSLop.Avalonia.Controls
         private int _alphaCutoffLocation;
         private int _renderModeLocation;
         private int _terrainDebugLocation;
+        private int _terrainPbrLocation;
+        private int _terrainMetallicLocation;
+        private int _terrainRoughnessLocation;
+        private int _terrainMinimumAlphaLocation;
+        private int _terrainRotationLocation;
+        private int _terrainCellSizeLocation;
+        private readonly int[] _terrainBaseColorLocations = new int[4];
+        private readonly int[] _terrainEmissiveLocations = new int[4];
+        private readonly int[] _terrainTransformLocations = new int[4];
         private int _terrainHeightStartsLocation;
         private int _terrainHeightRangesLocation;
         private int _lightCountLocation;
@@ -596,6 +621,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindTexture(OpenGlApi.Texture2D, 0);
             api.ClearColor(0.42f, 0.62f, 0.82f, 1f);
+            api.DepthMask(true);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
             var camera = Camera?.CaptureView()
                 ?? (new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f);
@@ -657,37 +683,7 @@ namespace LibFopSLop.Avalonia.Controls
             SetShadowUniforms(api);
             SetSpotShadowUniforms(api);
             SetMirrorUniforms(api);
-            var visibleBatchCount = 0;
-            if (_indexCount > 0 && _activeMesh is not null)
-            {
-                api.BindVertexArray(_vertexArray);
-                foreach (var batch in _activeMesh.Batches)
-                {
-                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false
-                        || (batch.Material.IsWater == true && _waterEnabled == false))
-                    {
-                        continue;
-                    }
-
-                    DrawBatch(api, batch);
-                    visibleBatchCount++;
-                }
-            }
-            if (_avatarIndexCount > 0 && _activeAvatarMesh is not null)
-            {
-                api.BindVertexArray(_avatarVertexArray);
-                foreach (var batch in _activeAvatarMesh.Batches)
-                {
-                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
-                    {
-                        continue;
-                    }
-
-                    DrawBatch(api, batch);
-                    visibleBatchCount++;
-                }
-            }
-            _visibleBatchCount = visibleBatchCount;
+            _visibleBatchCount = DrawSceneBatches(api, renderCameraPosition, renderCameraFocus - renderCameraPosition, frustum);
 
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
@@ -863,7 +859,7 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedCameraPosition.X, _preparedCameraPosition.Y)) >= 16f;
             var now = Stopwatch.GetTimestamp();
-            var flexibleDue = _activeMesh?.HasAnimatedFlexibleObjects == true
+            var flexibleDue = _activeMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
             if (snapshot.Revision == _preparedRevision
                 && snapshot.Generation == _preparedGeneration
@@ -875,9 +871,10 @@ namespace LibFopSLop.Avalonia.Controls
 
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
-            var animationTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
+            var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
+            var flexibleSimulator = _flexibleSimulator;
             _meshBuildRevision = snapshot.Revision;
-            _meshBuild = Task.Run(() => WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance, animationTime, includeAvatars: false), token)
+            _meshBuild = Task.Run(() => WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance, includeAvatars: false, flexibleSimulator, flexibleTime), token)
                 .ContinueWith(task =>
                 {
                     if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
@@ -922,10 +919,14 @@ namespace LibFopSLop.Avalonia.Controls
                 || Vector2.DistanceSquared(
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedAvatarCameraPosition.X, _preparedAvatarCameraPosition.Y)) >= 16f;
+            var now = Stopwatch.GetTimestamp();
+            var flexibleDue = _activeAvatarMesh?.HasAnimatedObjects == true
+                && Stopwatch.GetElapsedTime(_lastAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
             if (geometryVersion == _preparedAvatarGeometryVersion
                 && snapshot.Revision == _preparedAvatarRevision
                 && snapshot.Generation == _preparedAvatarGeneration
-                && cameraMoved == false)
+                && cameraMoved == false
+                && flexibleDue == false)
             {
                 return;
             }
@@ -933,9 +934,12 @@ namespace LibFopSLop.Avalonia.Controls
             var geometries = scene.CaptureAvatarGeometry();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
+            var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
+            var flexibleSimulator = _flexibleSimulator;
+            _lastAvatarFlexibleRebuildTimestamp = now;
             var build = Task.Run(
                 () => new AvatarMeshBuildResult(
-                    WorldAvatarOverlayBuilder.Build(snapshot, geometries, cameraPosition, drawDistance),
+                    WorldAvatarOverlayBuilder.Build(snapshot, geometries, cameraPosition, drawDistance, flexibleSimulator, flexibleTime),
                     geometryVersion,
                     snapshot.Revision,
                     snapshot.Generation),
@@ -1054,6 +1058,8 @@ namespace LibFopSLop.Avalonia.Controls
             _particles.Clear();
             _lastParticleTimestamp = 0;
             _lastFlexibleRebuildTimestamp = 0;
+            _lastAvatarFlexibleRebuildTimestamp = 0;
+            _flexibleSimulator.Clear();
             _textureUploads.Clear();
             _gpuTextures.Clear();
             _gpuTextureBytes = 0;
@@ -1107,7 +1113,11 @@ namespace LibFopSLop.Avalonia.Controls
             _textureScaleLocation = api.GetUniformLocation(_program, "uTextureScale");
             _textureOffsetLocation = api.GetUniformLocation(_program, "uTextureOffset");
             _textureRotationLocation = api.GetUniformLocation(_program, "uTextureRotation");
+            _legacyTextureTransformsLocation = api.GetUniformLocation(_program, "uLegacyTextureTransforms");
+            _linearColorFactorsLocation = api.GetUniformLocation(_program, "uLinearColorFactors");
+            _alphaModeLocation = api.GetUniformLocation(_program, "uAlphaMode");
             _flipTextureVLocation = api.GetUniformLocation(_program, "uFlipTextureV");
+            _flipTextureInputVLocation = api.GetUniformLocation(_program, "uFlipTextureInputV");
             _textureCoordinateSetLocation = api.GetUniformLocation(_program, "uTextureCoordinateSet");
             _normalTextureCoordinateSetLocation = api.GetUniformLocation(_program, "uNormalTextureCoordinateSet");
             _pbrTextureCoordinateSetLocation = api.GetUniformLocation(_program, "uPbrTextureCoordinateSet");
@@ -1134,6 +1144,18 @@ namespace LibFopSLop.Avalonia.Controls
             _alphaCutoffLocation = api.GetUniformLocation(_program, "uAlphaCutoff");
             _renderModeLocation = api.GetUniformLocation(_program, "uRenderMode");
             _terrainDebugLocation = api.GetUniformLocation(_program, "uTerrainDebug");
+            _terrainPbrLocation = api.GetUniformLocation(_program, "uTerrainPbr");
+            _terrainMetallicLocation = api.GetUniformLocation(_program, "uTerrainMetallic");
+            _terrainRoughnessLocation = api.GetUniformLocation(_program, "uTerrainRoughness");
+            _terrainMinimumAlphaLocation = api.GetUniformLocation(_program, "uTerrainMinimumAlpha");
+            _terrainRotationLocation = api.GetUniformLocation(_program, "uTerrainRotation");
+            _terrainCellSizeLocation = api.GetUniformLocation(_program, "uTerrainCellSize");
+            for (var index = 0; index < _terrainBaseColorLocations.Length; index++)
+            {
+                _terrainBaseColorLocations[index] = api.GetUniformLocation(_program, $"uTerrainBaseColor{index}");
+                _terrainEmissiveLocations[index] = api.GetUniformLocation(_program, $"uTerrainEmissive{index}");
+                _terrainTransformLocations[index] = api.GetUniformLocation(_program, $"uTerrainTransform{index}");
+            }
             _terrainHeightStartsLocation = api.GetUniformLocation(_program, "uTerrainHeightStarts");
             _terrainHeightRangesLocation = api.GetUniformLocation(_program, "uTerrainHeightRanges");
             for (var index = 0; index < _terrainTextureLocations.Length; index++)
@@ -1265,7 +1287,11 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec2 uTextureScale;
                 uniform vec2 uTextureOffset;
                 uniform float uTextureRotation;
+                uniform bool uLegacyTextureTransforms;
+                uniform bool uLinearColorFactors;
+                uniform int uAlphaMode;
                 uniform float uFlipTextureV;
+                uniform bool uFlipTextureInputV;
                 uniform int uTextureCoordinateSet;
                 uniform int uNormalTextureCoordinateSet;
                 uniform int uPbrTextureCoordinateSet;
@@ -1366,6 +1392,24 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform int uTerrainDebug;
                 uniform vec4 uTerrainHeightStarts;
                 uniform vec4 uTerrainHeightRanges;
+                uniform int uTerrainPbr;
+                uniform vec4 uTerrainBaseColor0;
+                uniform vec4 uTerrainBaseColor1;
+                uniform vec4 uTerrainBaseColor2;
+                uniform vec4 uTerrainBaseColor3;
+                uniform vec3 uTerrainEmissive0;
+                uniform vec3 uTerrainEmissive1;
+                uniform vec3 uTerrainEmissive2;
+                uniform vec3 uTerrainEmissive3;
+                uniform vec4 uTerrainTransform0;
+                uniform vec4 uTerrainTransform1;
+                uniform vec4 uTerrainTransform2;
+                uniform vec4 uTerrainTransform3;
+                uniform vec4 uTerrainRotation;
+                uniform vec4 uTerrainMetallic;
+                uniform vec4 uTerrainRoughness;
+                uniform vec4 uTerrainMinimumAlpha;
+                uniform float uTerrainCellSize;
                 VARYING vec3 vNormal;
                 VARYING vec3 vPosition;
                 VARYING vec2 vTextureCoordinate;
@@ -1398,12 +1442,18 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 vec2 transformUv(vec2 coordinates, vec4 transformData, float rotation)
                 {
+                    if (uFlipTextureInputV)
+                    {
+                        coordinates.y = 1.0 - coordinates.y;
+                    }
+                    rotation = uLegacyTextureTransforms ? rotation : -rotation;
                     float sineRotation = sin(rotation);
                     float cosineRotation = cos(rotation);
-                    vec2 scaledUv = coordinates * transformData.xy;
-                    return vec2(
-                        scaledUv.x * cosineRotation - scaledUv.y * sineRotation,
-                        scaledUv.x * sineRotation + scaledUv.y * cosineRotation) + transformData.zw;
+                    vec2 sourceUv = uLegacyTextureTransforms ? coordinates : coordinates * transformData.xy;
+                    vec2 rotatedUv = vec2(
+                        sourceUv.x * cosineRotation - sourceUv.y * sineRotation,
+                        sourceUv.x * sineRotation + sourceUv.y * cosineRotation);
+                    return (uLegacyTextureTransforms ? rotatedUv * transformData.xy : rotatedUv) + transformData.zw;
                 }
                 // Decoded texture rows are top-down. glTF UVs use a top-left origin, so they sample
                 // directly; OpenGL/SL UVs use a bottom-left origin and need V flipped here.
@@ -1793,6 +1843,93 @@ namespace LibFopSLop.Avalonia.Controls
                     float d = terrainHash(cell + vec2(1.0, 1.0));
                     return mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y) * 2.0 - 1.0;
                 }
+                // PBR terrain (pbrterrainV/pbrterrainUtilF). Swatch UVs are region metres, origin southwest, run through
+                // terrain_texture_transform: flip V, apply KHR_texture_transform, flip V back.
+                vec2 terrainLayerUv(vec2 position, vec4 transformData, float rotation)
+                {
+                    float cosineRotation = cos(rotation);
+                    float sineRotation = sin(rotation);
+                    vec2 scaled = position * transformData.xy;
+                    return vec2(
+                        cosineRotation * scaled.x - sineRotation * scaled.y + transformData.z,
+                        sineRotation * scaled.x + cosineRotation * scaled.y - transformData.w);
+                }
+                // Swatches live in 2x2 atlas cells. Wrapping happens per cell, and the explicit LOD plus a half-texel
+                // inset keep filtering inside the cell; the cell mip chains were built separately on the CPU.
+                vec4 terrainAtlasSample(sampler2D atlas, vec2 coordinates, vec2 cellOrigin, float lod)
+                {
+                    vec2 local = fract(vec2(coordinates.x, -coordinates.y));
+                    #if __VERSION__ >= 130
+                    float inset = 0.5 * exp2(lod) / uTerrainCellSize;
+                    local = clamp(local, vec2(inset), vec2(1.0 - inset));
+                    return textureLod(atlas, cellOrigin + local * 0.5, lod);
+                    #else
+                    return TEX(atlas, cellOrigin + local * 0.5);
+                    #endif
+                }
+                void terrainPlaneFrame(vec3 normal, vec2 coordinates, out vec3 tangent, out vec3 bitangent, out float footprint)
+                {
+                    #ifdef WORLD_HAS_DERIVATIVES
+                    vec3 positionDx = dFdx(vPosition);
+                    vec3 positionDy = dFdy(vPosition);
+                    vec2 uvDx = dFdx(coordinates);
+                    vec2 uvDy = dFdy(coordinates);
+                    vec3 perpendicularDy = cross(positionDy, normal);
+                    vec3 perpendicularDx = cross(normal, positionDx);
+                    tangent = perpendicularDy * uvDx.x + perpendicularDx * uvDy.x;
+                    bitangent = perpendicularDy * uvDx.y + perpendicularDx * uvDy.y;
+                    footprint = max(length(uvDx), length(uvDy));
+                    #else
+                    tangent = vec3(0.0);
+                    bitangent = vec3(0.0);
+                    footprint = 0.0;
+                    #endif
+                }
+                void terrainPlaneSample(
+                    vec2 coordinates, vec3 tangent, vec3 bitangent, float footprint, vec3 normal, float weight,
+                    vec2 cellOrigin, vec4 transformData, float rotation,
+                    inout vec4 color, inout vec3 orm, inout vec3 mappedNormal, inout vec3 emissive)
+                {
+                    vec2 layerUv = terrainLayerUv(coordinates, transformData, rotation);
+                    float maximumLod = max(log2(uTerrainCellSize) - 2.0, 0.0);
+                    float lod = clamp(log2(max(footprint * max(abs(transformData.x), abs(transformData.y)) * uTerrainCellSize, 1.0e-6)), 0.0, maximumLod);
+                    vec4 colorSample = terrainAtlasSample(uTerrain0, layerUv, cellOrigin, lod);
+                    color += weight * vec4(srgbToLinear(colorSample.rgb), colorSample.a);
+                    orm += weight * terrainAtlasSample(uTerrain2, layerUv, cellOrigin, lod).rgb;
+                    emissive += weight * srgbToLinear(terrainAtlasSample(uTerrain3, layerUv, cellOrigin, lod).rgb);
+                    vec3 tangentNormal = terrainAtlasSample(uTerrain1, layerUv, cellOrigin, lod).xyz * 2.0 - 1.0;
+                    // The swatch transform is affine, so the plane's cotangent vectors transform by its linear part.
+                    float cosineRotation = cos(rotation);
+                    float sineRotation = sin(rotation);
+                    vec3 layerTangent = (cosineRotation * transformData.x) * tangent - (sineRotation * transformData.y) * bitangent;
+                    vec3 layerBitangent = (sineRotation * transformData.x) * tangent + (cosineRotation * transformData.y) * bitangent;
+                    float inverseLength = inversesqrt(max(max(dot(layerTangent, layerTangent), dot(layerBitangent, layerBitangent)), 1.0e-8));
+                    mappedNormal += weight * normalize(mat3(layerTangent * inverseLength, layerBitangent * inverseLength, normal) * tangentNormal);
+                }
+                void terrainLayerSample(
+                    vec2 cellOrigin, vec4 transformData, float rotation, vec3 normal, vec3 planeWeights,
+                    vec2 planeX, vec3 tangentX, vec3 bitangentX, float footprintX,
+                    vec2 planeY, vec3 tangentY, vec3 bitangentY, float footprintY,
+                    vec2 planeZ, vec3 tangentZ, vec3 bitangentZ, float footprintZ,
+                    out vec4 color, out vec3 orm, out vec3 mappedNormal, out vec3 emissive)
+                {
+                    color = vec4(0.0);
+                    orm = vec3(0.0);
+                    mappedNormal = vec3(0.0);
+                    emissive = vec3(0.0);
+                    if (planeWeights.x > 0.0)
+                    {
+                        terrainPlaneSample(planeX, tangentX, bitangentX, footprintX, normal, planeWeights.x, cellOrigin, transformData, rotation, color, orm, mappedNormal, emissive);
+                    }
+                    if (planeWeights.y > 0.0)
+                    {
+                        terrainPlaneSample(planeY, tangentY, bitangentY, footprintY, normal, planeWeights.y, cellOrigin, transformData, rotation, color, orm, mappedNormal, emissive);
+                    }
+                    if (planeWeights.z > 0.0)
+                    {
+                        terrainPlaneSample(planeZ, tangentZ, bitangentZ, footprintZ, normal, planeWeights.z, cellOrigin, transformData, rotation, color, orm, mappedNormal, emissive);
+                    }
+                }
                 void main()
                 {
                     vec2 uv = transformUv(selectTextureCoordinate(uTextureCoordinateSet), vec4(uTextureScale, uTextureOffset), uTextureRotation);
@@ -1801,6 +1938,10 @@ namespace LibFopSLop.Avalonia.Controls
                     vec2 emissiveUv = transformUv(selectTextureCoordinate(uEmissiveTextureCoordinateSet), uEmissiveTextureTransform, uEmissiveTextureRotation);
                     vec2 occlusionUv = transformUv(selectTextureCoordinate(uOcclusionTextureCoordinateSet), uOcclusionTextureTransform, uOcclusionTextureRotation);
                     vec4 sampled;
+                    bool terrainPbrActive = false;
+                    vec3 terrainPbrNormal = vec3(0.0);
+                    vec3 terrainPbrOrm = vec3(1.0);
+                    vec3 terrainPbrEmissive = vec3(0.0);
                     if (uRenderMode == 1)
                     {
                         vec2 regionPosition = clamp(vec2(vPosition.x, -vPosition.z) / 256.0, 0.0, 1.0);
@@ -1824,11 +1965,100 @@ namespace LibFopSLop.Avalonia.Controls
                             OUTPUT = vec4(band / 3.0, fract(band), 0.0, 1.0);
                             return;
                         }
-                        vec2 terrainUv = vec2(uv.x, 1.0 - uv.y);
-                        vec4 first = band < 1.0 ? TEX(uTerrain0, terrainUv) : (band < 2.0 ? TEX(uTerrain1, terrainUv) : TEX(uTerrain2, terrainUv));
-                        vec4 second = band < 1.0 ? TEX(uTerrain1, terrainUv) : (band < 2.0 ? TEX(uTerrain2, terrainUv) : TEX(uTerrain3, terrainUv));
-                        vec4 terrainSample = mix(first, second, fract(band));
-                        sampled = vec4(srgbToLinear(terrainSample.rgb), terrainSample.a);
+                        if (uTerrainPbr != 0)
+                        {
+                            // get_terrain_mix_weights: the ramp weights lose TERRAIN_RAMP_MIX_THRESHOLD and are rebalanced.
+                            vec4 layerWeights = max(vec4(0.0), 1.0 - abs(vec4(band) - vec4(0.0, 1.0, 2.0, 3.0)));
+                            layerWeights = max(layerWeights - 0.1, vec4(0.0));
+                            layerWeights /= max(dot(layerWeights, vec4(1.0)), 0.0001);
+                            vec3 surfaceNormal = normalize(vNormal);
+                            vec3 regionNormal = vec3(surfaceNormal.x, -surfaceNormal.z, surfaceNormal.y);
+                            vec3 regionPoint = vec3(vPosition.x, -vPosition.z, vPosition.y);
+                            // _t_triplanar: sharpened axis weights with TERRAIN_TRIPLANAR_MIX_THRESHOLD removed.
+                            vec3 planeWeights = pow(abs(regionNormal), vec3(8.0));
+                            planeWeights /= max(planeWeights.x + planeWeights.y + planeWeights.z, 0.0001);
+                            planeWeights = max(planeWeights - 0.01, vec3(0.0));
+                            planeWeights /= max(planeWeights.x + planeWeights.y + planeWeights.z, 0.0001);
+                            vec2 planeX = regionNormal.x > 0.0 ? regionPoint.yz : regionPoint.yz * vec2(-1.0, 1.0);
+                            vec2 planeY = regionNormal.y > 0.0 ? regionPoint.xz * vec2(-1.0, 1.0) : regionPoint.xz;
+                            vec2 planeZ = regionNormal.z > 0.0 ? regionPoint.xy : vec2(0.0);
+                            vec3 tangentX;
+                            vec3 bitangentX;
+                            float footprintX;
+                            vec3 tangentY;
+                            vec3 bitangentY;
+                            float footprintY;
+                            vec3 tangentZ;
+                            vec3 bitangentZ;
+                            float footprintZ;
+                            terrainPlaneFrame(surfaceNormal, planeX, tangentX, bitangentX, footprintX);
+                            terrainPlaneFrame(surfaceNormal, planeY, tangentY, bitangentY, footprintY);
+                            terrainPlaneFrame(surfaceNormal, planeZ, tangentZ, bitangentZ, footprintZ);
+                            vec4 terrainColor = vec4(0.0);
+                            vec3 terrainNormalSum = vec3(0.0);
+                            vec3 terrainOrmSum = vec3(0.0);
+                            vec4 layerColor;
+                            vec3 layerOrm;
+                            vec3 layerNormal;
+                            vec3 layerEmissive;
+                            if (layerWeights.x > 0.0)
+                            {
+                                terrainLayerSample(vec2(0.0, 0.0), uTerrainTransform0, uTerrainRotation.x, surfaceNormal, planeWeights,
+                                    planeX, tangentX, bitangentX, footprintX, planeY, tangentY, bitangentY, footprintY, planeZ, tangentZ, bitangentZ, footprintZ,
+                                    layerColor, layerOrm, layerNormal, layerEmissive);
+                                terrainColor += layerWeights.x * vec4(layerColor.rgb * uTerrainBaseColor0.rgb, layerColor.a);
+                                terrainOrmSum += layerWeights.x * layerOrm * vec3(1.0, uTerrainRoughness.x, uTerrainMetallic.x);
+                                terrainNormalSum += layerWeights.x * layerNormal;
+                                terrainPbrEmissive += layerWeights.x * layerEmissive * uTerrainEmissive0;
+                            }
+                            if (layerWeights.y > 0.0)
+                            {
+                                terrainLayerSample(vec2(0.5, 0.0), uTerrainTransform1, uTerrainRotation.y, surfaceNormal, planeWeights,
+                                    planeX, tangentX, bitangentX, footprintX, planeY, tangentY, bitangentY, footprintY, planeZ, tangentZ, bitangentZ, footprintZ,
+                                    layerColor, layerOrm, layerNormal, layerEmissive);
+                                terrainColor += layerWeights.y * vec4(layerColor.rgb * uTerrainBaseColor1.rgb, layerColor.a);
+                                terrainOrmSum += layerWeights.y * layerOrm * vec3(1.0, uTerrainRoughness.y, uTerrainMetallic.y);
+                                terrainNormalSum += layerWeights.y * layerNormal;
+                                terrainPbrEmissive += layerWeights.y * layerEmissive * uTerrainEmissive1;
+                            }
+                            if (layerWeights.z > 0.0)
+                            {
+                                terrainLayerSample(vec2(0.0, 0.5), uTerrainTransform2, uTerrainRotation.z, surfaceNormal, planeWeights,
+                                    planeX, tangentX, bitangentX, footprintX, planeY, tangentY, bitangentY, footprintY, planeZ, tangentZ, bitangentZ, footprintZ,
+                                    layerColor, layerOrm, layerNormal, layerEmissive);
+                                terrainColor += layerWeights.z * vec4(layerColor.rgb * uTerrainBaseColor2.rgb, layerColor.a);
+                                terrainOrmSum += layerWeights.z * layerOrm * vec3(1.0, uTerrainRoughness.z, uTerrainMetallic.z);
+                                terrainNormalSum += layerWeights.z * layerNormal;
+                                terrainPbrEmissive += layerWeights.z * layerEmissive * uTerrainEmissive2;
+                            }
+                            if (layerWeights.w > 0.0)
+                            {
+                                terrainLayerSample(vec2(0.5, 0.5), uTerrainTransform3, uTerrainRotation.w, surfaceNormal, planeWeights,
+                                    planeX, tangentX, bitangentX, footprintX, planeY, tangentY, bitangentY, footprintY, planeZ, tangentZ, bitangentZ, footprintZ,
+                                    layerColor, layerOrm, layerNormal, layerEmissive);
+                                terrainColor += layerWeights.w * vec4(layerColor.rgb * uTerrainBaseColor3.rgb, layerColor.a);
+                                terrainOrmSum += layerWeights.w * layerOrm * vec3(1.0, uTerrainRoughness.w, uTerrainMetallic.w);
+                                terrainNormalSum += layerWeights.w * layerNormal;
+                                terrainPbrEmissive += layerWeights.w * layerEmissive * uTerrainEmissive3;
+                            }
+                            // Minimum alphas are alpha cutoffs pre-divided by the factor alpha, so compare texture alpha.
+                            if (terrainColor.a < dot(layerWeights, uTerrainMinimumAlpha))
+                            {
+                                discard;
+                            }
+                            terrainPbrActive = true;
+                            terrainPbrNormal = dot(terrainNormalSum, terrainNormalSum) > 1.0e-8 ? normalize(terrainNormalSum) : surfaceNormal;
+                            terrainPbrOrm = terrainOrmSum;
+                            sampled = vec4(terrainColor.rgb, 1.0);
+                        }
+                        else
+                        {
+                            vec2 terrainUv = vec2(uv.x, 1.0 - uv.y);
+                            vec4 first = band < 1.0 ? TEX(uTerrain0, terrainUv) : (band < 2.0 ? TEX(uTerrain1, terrainUv) : TEX(uTerrain2, terrainUv));
+                            vec4 second = band < 1.0 ? TEX(uTerrain1, terrainUv) : (band < 2.0 ? TEX(uTerrain2, terrainUv) : TEX(uTerrain3, terrainUv));
+                            vec4 terrainSample = mix(first, second, fract(band));
+                            sampled = vec4(srgbToLinear(terrainSample.rgb), terrainSample.a);
+                        }
                     }
                     else
                     {
@@ -1836,9 +2066,13 @@ namespace LibFopSLop.Avalonia.Controls
                         sampled = vec4(srgbToLinear(sampled.rgb), sampled.a);
                     }
                     vec4 baseColor = vec4(
-                        sampled.rgb * srgbToLinear(uMaterialColor.rgb) * srgbToLinear(vColor.rgb),
+                        sampled.rgb * (uLinearColorFactors ? uMaterialColor.rgb : srgbToLinear(uMaterialColor.rgb)) * srgbToLinear(vColor.rgb),
                         sampled.a * uMaterialColor.a * vColor.a);
                     vec3 normal = normalize(vNormal);
+                    if (!gl_FrontFacing)
+                    {
+                        normal = -normal;
+                    }
                     if (uMaterialFlags.y > 0.5)
                     {
                         vec3 tangentNormal = sampleMaterialTexture(uNormalTexture, normalUv).xyz * 2.0 - 1.0;
@@ -1849,6 +2083,10 @@ namespace LibFopSLop.Avalonia.Controls
                         #else
                         baseColor.rgb *= 0.85 + 0.15 * max(tangentNormal.z, 0.0);
                         #endif
+                    }
+                    if (terrainPbrActive)
+                    {
+                        normal = terrainPbrNormal;
                     }
                     if (uRenderMode == 2)
                     {
@@ -1862,9 +2100,13 @@ namespace LibFopSLop.Avalonia.Controls
                         slope += vec2(3.1, 0.8) * cos(dot(waterPoint, vec2(3.1, 0.8)) + uTime * 3.1) * 0.01;
                         normal = normalize(vec3(slope.x * rippleFade, 1.0, slope.y * rippleFade));
                     }
-                    if (baseColor.a < uAlphaCutoff)
+                    if (uAlphaMode == 1 && baseColor.a < uAlphaCutoff)
                     {
                         discard;
+                    }
+                    if (uAlphaMode != 2)
+                    {
+                        baseColor.a = 1.0;
                     }
                     float fullbright = uMaterialFlags.w;
                     float ambientOcclusion = 1.0;
@@ -1885,6 +2127,12 @@ namespace LibFopSLop.Avalonia.Controls
                     else if (uMaterialFlags.z > 0.5)
                     {
                         specularSample = sampleMaterialTexture(uSpecularTexture, pbrUv).r;
+                    }
+                    if (terrainPbrActive)
+                    {
+                        ambientOcclusion = clamp(terrainPbrOrm.r, 0.0, 1.0);
+                        roughness = clamp(terrainPbrOrm.g, 0.045, 1.0);
+                        metallic = clamp(terrainPbrOrm.b, 0.0, 1.0);
                     }
                     vec3 lightDirection = normalize(vec3(0.4, 0.8, 0.7));
                     vec3 viewDirection = normalize(uCameraPosition - vPosition);
@@ -2026,7 +2274,7 @@ namespace LibFopSLop.Avalonia.Controls
                         : vec3(1.0);
                     vec3 rgb = litColor * (1.0 - mirrorWeight * 0.85)
                         + environmentSpecular * (1.0 - fullbright)
-                        + srgbToLinear(uEmissive) * emissiveTexture + baseColor.rgb * uGlow;
+                        + (uLinearColorFactors ? uEmissive : srgbToLinear(uEmissive)) * emissiveTexture + terrainPbrEmissive + baseColor.rgb * uGlow;
                     float fogDistance = distance(vPosition, uCameraPosition);
                     float fogFactor = 1.0 - exp(-pow(fogDistance * uFogDensity, 2.0));
                     rgb = mix(rgb, srgbToLinear(uFogColor), clamp(fogFactor, 0.0, 1.0));
@@ -2353,30 +2601,70 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var modernVertex = """
                 in vec3 aPosition;
+                in vec2 aTextureCoordinate;
+                in vec2 aTextureCoordinate1;
+                in vec2 aTextureCoordinate2;
+                in vec2 aTextureCoordinate3;
+                in vec4 aColor;
                 uniform mat4 uViewProjection;
+                uniform int uTextureCoordinateSet;
+                out vec2 vUv;
+                out float vAlpha;
                 void main()
                 {
                     gl_Position = uViewProjection * vec4(aPosition, 1.0);
+                    vUv = uTextureCoordinateSet == 1 ? aTextureCoordinate1
+                        : uTextureCoordinateSet == 2 ? aTextureCoordinate2
+                        : uTextureCoordinateSet == 3 ? aTextureCoordinate3 : aTextureCoordinate;
+                    vAlpha = aColor.a;
                 }
                 """;
             var modernFragment = """
+                uniform sampler2D uBaseTexture;
+                uniform vec4 uTextureTransform;
+                uniform float uTextureRotation;
+                uniform vec4 uTextureFlags;
+                uniform float uAlphaCutoff;
+                uniform float uMaterialAlpha;
+                in vec2 vUv;
+                in float vAlpha;
                 void main()
                 {
+                    if (uAlphaCutoff >= 0.0)
+                    {
+                        vec2 coordinates = uTextureFlags.w > 0.5 ? vec2(vUv.x, 1.0 - vUv.y) : vUv;
+                        vec2 sourceUv = uTextureFlags.z > 0.5 ? coordinates : coordinates * uTextureTransform.xy;
+                        float rotation = uTextureFlags.z > 0.5 ? uTextureRotation : -uTextureRotation;
+                        float sine = sin(rotation);
+                        float cosine = cos(rotation);
+                        vec2 uv = vec2(sourceUv.x * cosine - sourceUv.y * sine, sourceUv.x * sine + sourceUv.y * cosine);
+                        uv = (uTextureFlags.z > 0.5 ? uv * uTextureTransform.xy : uv) + uTextureTransform.zw;
+                        if (uTextureFlags.y > 0.5)
+                        {
+                            uv.y = 1.0 - uv.y;
+                        }
+                        float alpha = uTextureFlags.x > 0.5 ? texture(uBaseTexture, uv).a : 1.0;
+                        if (alpha * uMaterialAlpha * vAlpha < uAlphaCutoff)
+                        {
+                            discard;
+                        }
+                    }
                 }
                 """;
-            var compatibilityVertex = modernVertex.Replace("in vec3", "attribute vec3", StringComparison.Ordinal);
+            var compatibilityVertex = modernVertex.Replace("in ", "attribute ", StringComparison.Ordinal).Replace("out ", "varying ", StringComparison.Ordinal);
+            var compatibilityFragment = modernFragment.Replace("in ", "varying ", StringComparison.Ordinal).Replace("texture(", "texture2D(", StringComparison.Ordinal);
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
             {
                 shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
-                shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + modernFragment));
+                shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
                 return shaderSources;
             }
 
             shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
-            shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + modernFragment));
+            shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragment));
-            shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + modernFragment));
+            shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
             return shaderSources;
         }
 
@@ -2784,6 +3072,13 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _shadowViewProjectionLocation = api.GetUniformLocation(_shadowProgram, "uViewProjection");
+            _shadowBaseTextureLocation = api.GetUniformLocation(_shadowProgram, "uBaseTexture");
+            _shadowTextureTransformLocation = api.GetUniformLocation(_shadowProgram, "uTextureTransform");
+            _shadowTextureRotationLocation = api.GetUniformLocation(_shadowProgram, "uTextureRotation");
+            _shadowTextureCoordinateSetLocation = api.GetUniformLocation(_shadowProgram, "uTextureCoordinateSet");
+            _shadowTextureFlagsLocation = api.GetUniformLocation(_shadowProgram, "uTextureFlags");
+            _shadowAlphaCutoffLocation = api.GetUniformLocation(_shadowProgram, "uAlphaCutoff");
+            _shadowMaterialAlphaLocation = api.GetUniformLocation(_shadowProgram, "uMaterialAlpha");
             _shadowSamplerLocation = api.GetUniformLocation(_program, "uShadowMapAtlas");
             for (var index = 0; index < _shadowMatrixLocations.Length; index++)
             {
@@ -2894,6 +3189,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.Enable(OpenGlApi.CullFaceCapability);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
+            api.ClearColor(1, 1, 1, 1);
+            api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
             for (var cascade = 0; cascade < _shadowCascadeCaptured.Length; cascade++)
             {
                 api.Viewport(cascade * ShadowMapSize, 0, ShadowMapSize, ShadowMapSize);
@@ -2903,8 +3200,6 @@ namespace LibFopSLop.Avalonia.Controls
                 var projection = Matrix4x4.CreateOrthographic(extent * 2f, extent * 2f, 0.1f, extent * 4f);
                 var bias = Matrix4x4.CreateScale(0.5f, 0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
                 _shadowMatrices[cascade] = view * projection * bias;
-                api.ClearColor(1, 1, 1, 1);
-                api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
                 api.UniformMatrix4fv(_shadowViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
                 DrawShadowBatches(api);
                 _shadowCascadeCaptured[cascade] = true;
@@ -3112,6 +3407,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, _spotShadowFramebuffer);
             api.Viewport(0, 0, SpotShadowMapSize * 2, SpotShadowMapSize * 2);
+            api.DepthMask(true);
             api.ClearColor(1, 1, 1, 1);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
             api.UseProgram(_shadowProgram);
@@ -3188,11 +3484,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                api.DrawElements(
-                    OpenGlApi.Triangles,
-                    batch.IndexCount,
-                    OpenGlApi.UnsignedInt,
-                    new IntPtr(batch.StartIndex * sizeof(uint)));
+                DrawShadowBatch(api, batch);
             }
 
             if (_avatarIndexCount == 0
@@ -3212,14 +3504,33 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                api.DrawElements(
-                    OpenGlApi.Triangles,
-                    batch.IndexCount,
-                    OpenGlApi.UnsignedInt,
-                    new IntPtr(batch.StartIndex * sizeof(uint)));
+                DrawShadowBatch(api, batch);
             }
 
             api.BindVertexArray(_vertexArray);
+        }
+
+        private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch)
+        {
+            var material = batch.Material;
+            var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
+            var texture = material.AlphaMode == WorldAlphaMode.Mask && BindTexture(api, 0, material.TextureId);
+            api.Uniform1i(_shadowBaseTextureLocation, 0);
+            api.Uniform4f(_shadowTextureTransformLocation, transform.Scale.X, transform.Scale.Y, transform.Offset.X, transform.Offset.Y);
+            api.Uniform1f(_shadowTextureRotationLocation, transform.Rotation);
+            api.Uniform1i(_shadowTextureCoordinateSetLocation, material.TextureCoordinateSet);
+            api.Uniform4f(_shadowTextureFlagsLocation, texture ? 1 : 0, material.FlipTextureV ? 1 : 0, material.UsesCenteredTextureTransform ? 1 : 0, material.FlipTextureInputV ? 1 : 0);
+            api.Uniform1f(_shadowAlphaCutoffLocation, material.AlphaMode == WorldAlphaMode.Mask ? material.AlphaCutoff : -1);
+            api.Uniform1f(_shadowMaterialAlphaLocation, material.Color.W);
+            if (material.DoubleSided)
+            {
+                api.Disable(OpenGlApi.CullFaceCapability);
+            }
+            else
+            {
+                api.Enable(OpenGlApi.CullFaceCapability);
+            }
+            api.DrawElements(OpenGlApi.Triangles, batch.IndexCount, OpenGlApi.UnsignedInt, new IntPtr(batch.StartIndex * sizeof(uint)));
         }
 
         private void SetSpotShadowUniforms(OpenGlApi api)
@@ -3298,8 +3609,8 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 Trace.TraceWarning($"Reflection-probe cubemap unavailable: framebuffer status 0x{status:x}.");
                 DeleteProbeCaptureResources(api);
-            DeleteShadowResources(api);
-            DeleteSpotShadowResources(api);
+                DeleteShadowResources(api);
+                DeleteSpotShadowResources(api);
             }
         }
 
@@ -3325,28 +3636,6 @@ namespace LibFopSLop.Avalonia.Controls
             _probeFramebuffer = 0;
             _probeDepthTexture = 0;
             _capturedProbeCount = 0;
-            _shadowFramebuffer = 0;
-            _shadowDepthTexture = 0;
-            _shadowColorTexture = 0;
-            _shadowProgram = 0;
-            _shadowReady = false;
-            Array.Clear(_shadowCascadeCaptured);
-            _shadowFrameCounter = 0;
-            _shadowSplit = 0;
-            _mirrorFramebuffer = 0;
-            _mirrorColorTexture = 0;
-            _mirrorDepthTexture = 0;
-            _mirrorReady = false;
-            _mirrorCaptured = false;
-            _mirrorFrameCounter = 0;
-            _mirrorProbe = null;
-            _mirrorViewProjection = Matrix4x4.Identity;
-            _spotShadowFramebuffer = 0;
-            _spotShadowColorTexture = 0;
-            _spotShadowDepthTexture = 0;
-            Array.Clear(_spotShadowCaptured);
-            _pointShadowCaptured = false;
-            Array.Clear(_pointShadowMatrices);
         }
 
         private void TryCaptureProbes(
@@ -3371,26 +3660,6 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 Array.Clear(_capturedProbeKeys);
                 _capturedProbeCount = 0;
-            _shadowFramebuffer = 0;
-            _shadowDepthTexture = 0;
-            _shadowColorTexture = 0;
-            _shadowProgram = 0;
-            _shadowReady = false;
-            Array.Clear(_shadowCascadeCaptured);
-            _shadowFrameCounter = 0;
-            _shadowSplit = 0;
-            _mirrorFramebuffer = 0;
-            _mirrorColorTexture = 0;
-            _mirrorDepthTexture = 0;
-            _mirrorReady = false;
-            _mirrorCaptured = false;
-            _mirrorFrameCounter = 0;
-            _mirrorProbe = null;
-            _mirrorViewProjection = Matrix4x4.Identity;
-            _spotShadowFramebuffer = 0;
-            _spotShadowColorTexture = 0;
-            _spotShadowDepthTexture = 0;
-            Array.Clear(_spotShadowCaptured);
                 return;
             }
 
@@ -3422,12 +3691,12 @@ namespace LibFopSLop.Avalonia.Controls
             const int size = 128;
             var faceDirections = new[]
             {
-                (Direction: Vector3.UnitX, Up: Vector3.UnitY),
-                (Direction: -Vector3.UnitX, Up: Vector3.UnitY),
+                (Direction: Vector3.UnitX, Up: -Vector3.UnitY),
+                (Direction: -Vector3.UnitX, Up: -Vector3.UnitY),
                 (Direction: Vector3.UnitY, Up: Vector3.UnitZ),
-                (Direction: -Vector3.UnitY, Up: Vector3.UnitZ),
-                (Direction: Vector3.UnitZ, Up: Vector3.UnitY),
-                (Direction: -Vector3.UnitZ, Up: Vector3.UnitY),
+                (Direction: -Vector3.UnitY, Up: -Vector3.UnitZ),
+                (Direction: Vector3.UnitZ, Up: -Vector3.UnitY),
+                (Direction: -Vector3.UnitZ, Up: -Vector3.UnitY),
             };
             api.BindFramebuffer(OpenGlApi.Framebuffer, _probeFramebuffer);
             api.Viewport(0, 0, size, size);
@@ -3440,6 +3709,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(_environmentMapCountLocation, 0);
             api.Uniform1i(_shadowCascadeCountLocation, 0);
             api.Uniform1i(_mirrorEnabledLocation, 0);
+            api.Uniform1i(_pointShadowEnabledLocation, 0);
             api.ActiveTexture(OpenGlApi.Texture0 + 12);
             api.BindTexture(OpenGlApi.Texture2D, 0);
             for (var shadowIndex = 0; shadowIndex < _spotShadowEnabledLocations.Length; shadowIndex++)
@@ -3496,28 +3766,13 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 api.ClearColor(0.58f, 0.72f, 0.86f, 1);
+                api.DepthMask(true);
                 api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
                 var (direction, up) = faceDirections[face];
                 var view = Matrix4x4.CreateLookAt(probe.Position, probe.Position + direction, up);
                 var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1, 0.1f, drawDistance + 64f);
                 api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
-                foreach (var batch in _activeMesh!.Batches)
-                {
-                    DrawBatch(api, batch);
-                }
-
-                if (_avatarIndexCount > 0
-                    && _activeAvatarMesh is not null
-                    && _activeAvatarMesh.Generation == _preparedAvatarGeneration)
-                {
-                    api.BindVertexArray(_avatarVertexArray);
-                    foreach (var batch in _activeAvatarMesh.Batches)
-                    {
-                        DrawBatch(api, batch);
-                    }
-
-                    api.BindVertexArray(_vertexArray);
-                }
+                DrawSceneBatches(api, probe.Position, direction);
             }
 
             return true;
@@ -3595,6 +3850,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindFramebuffer(OpenGlApi.Framebuffer, _mirrorFramebuffer);
             api.Viewport(0, 0, MirrorMapSize, MirrorMapSize);
             api.ClearColor(0.42f, 0.62f, 0.82f, 1f);
+            api.DepthMask(true);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
             DrawSky(
                 api,
@@ -3621,31 +3877,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Disable(OpenGlApi.CullFaceCapability);
             api.Disable(OpenGlApi.Blend);
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
-            foreach (var batch in _activeMesh.Batches)
-            {
-                if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false
-                    || IsInsideMirrorVolume(batch.SortCenter, mirrorProbe) == true)
-                {
-                    continue;
-                }
-
-                DrawBatch(api, batch);
-            }
-
-            if (_avatarIndexCount > 0 && _activeAvatarMesh is not null && _activeAvatarMesh.Generation == _preparedAvatarGeneration)
-            {
-                api.BindVertexArray(_avatarVertexArray);
-                foreach (var batch in _activeAvatarMesh.Batches)
-                {
-                    if (frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false
-                        || IsInsideMirrorVolume(batch.SortCenter, mirrorProbe) == true)
-                    {
-                        continue;
-                    }
-
-                    DrawBatch(api, batch);
-                }
-            }
+            DrawSceneBatches(api, reflectedEye, viewDirection, frustum, mirrorProbe);
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
@@ -3923,7 +4155,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.EnableVertexAttribArray(6);
             api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
             _activeMesh = mesh;
-            _lastFlexibleRebuildTimestamp = mesh.HasAnimatedFlexibleObjects ? Stopwatch.GetTimestamp() : 0;
+            _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
             _particles.SyncEmitters(mesh.ParticleEmitters, mesh.Generation);
             if (_selectedObjectId != Guid.Empty && mesh.Vertices.Any(vertex => vertex.ObjectId == _selectedObjectId) == false)
             {
@@ -4027,9 +4259,13 @@ namespace LibFopSLop.Avalonia.Controls
                 var pixels = System.Runtime.InteropServices.GCHandle.Alloc(texture.Rgba, System.Runtime.InteropServices.GCHandleType.Pinned);
                 try
                 {
-                    var mipmapped = api.GenerateMipmap is not null
+                    var explicitMips = texture.MipLevels is { Count: > 0 }
                         && IsPowerOfTwo(texture.Width)
                         && IsPowerOfTwo(texture.Height);
+                    var mipmapped = explicitMips
+                        || (api.GenerateMipmap is not null
+                            && IsPowerOfTwo(texture.Width)
+                            && IsPowerOfTwo(texture.Height));
                     api.GenTextures(1, out var handle);
                     api.BindTexture(OpenGlApi.Texture2D, handle);
                     api.TexParameteri(
@@ -4038,7 +4274,11 @@ namespace LibFopSLop.Avalonia.Controls
                         mipmapped == true ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
                     api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
                     api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, texture.Width, texture.Height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, pixels.AddrOfPinnedObject());
-                    if (mipmapped == true)
+                    if (explicitMips == true)
+                    {
+                        UploadMipLevels(api, texture);
+                    }
+                    else if (mipmapped == true)
                     {
                         api.GenerateMipmap!(OpenGlApi.Texture2D);
                     }
@@ -4053,6 +4293,106 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             TrimGpuTextures(api);
+        }
+
+        private void SetTerrainPbrUniforms(OpenGlApi api, WorldTerrainPbrLayers? terrain)
+        {
+            api.Uniform1i(_terrainPbrLocation, terrain is null ? 0 : 1);
+            if (terrain is null)
+            {
+                return;
+            }
+
+            var metallic = Vector4.Zero;
+            var roughness = Vector4.Zero;
+            var minimumAlpha = Vector4.Zero;
+            var rotation = Vector4.Zero;
+            for (var index = 0; index < 4; index++)
+            {
+                var layer = terrain.Layers[index];
+                api.Uniform4f(_terrainBaseColorLocations[index], layer.BaseColor.X, layer.BaseColor.Y, layer.BaseColor.Z, layer.BaseColor.W);
+                api.Uniform3f(_terrainEmissiveLocations[index], layer.Emissive.X, layer.Emissive.Y, layer.Emissive.Z);
+                api.Uniform4f(_terrainTransformLocations[index], layer.Transform.Scale.X, layer.Transform.Scale.Y, layer.Transform.Offset.X, layer.Transform.Offset.Y);
+                metallic[index] = layer.Metallic;
+                roughness[index] = layer.Roughness;
+                minimumAlpha[index] = layer.MinimumAlpha;
+                rotation[index] = layer.Transform.Rotation;
+            }
+
+            api.Uniform4f(_terrainMetallicLocation, metallic.X, metallic.Y, metallic.Z, metallic.W);
+            api.Uniform4f(_terrainRoughnessLocation, roughness.X, roughness.Y, roughness.Z, roughness.W);
+            api.Uniform4f(_terrainMinimumAlphaLocation, minimumAlpha.X, minimumAlpha.Y, minimumAlpha.Z, minimumAlpha.W);
+            api.Uniform4f(_terrainRotationLocation, rotation.X, rotation.Y, rotation.Z, rotation.W);
+            api.Uniform1f(_terrainCellSizeLocation, terrain.CellSize);
+        }
+
+        private static void UploadMipLevels(OpenGlApi api, WorldTextureAsset texture)
+        {
+            var width = texture.Width;
+            var height = texture.Height;
+            for (var level = 0; level < texture.MipLevels!.Count; level++)
+            {
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
+                var levelPixels = System.Runtime.InteropServices.GCHandle.Alloc(texture.MipLevels[level], System.Runtime.InteropServices.GCHandleType.Pinned);
+                try
+                {
+                    api.TexImage2D(OpenGlApi.Texture2D, level + 1, OpenGlApi.Rgba, width, height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, levelPixels.AddrOfPinnedObject());
+                }
+                finally
+                {
+                    levelPixels.Free();
+                }
+            }
+        }
+
+        private int DrawSceneBatches(OpenGlApi api, Vector3 eye, Vector3 forward, WorldFrustum? frustum = null, WorldReflectionProbe? excludedMirror = null)
+        {
+            var transparent = new List<(WorldDrawBatch Batch, uint VertexArray, float Depth)>();
+            var count = 0;
+            DrawOpaque(_activeMesh, _vertexArray);
+            if (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation)
+            {
+                DrawOpaque(_activeAvatarMesh, _avatarVertexArray);
+            }
+
+            transparent.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+            foreach (var entry in transparent)
+            {
+                api.BindVertexArray(entry.VertexArray);
+                DrawBatch(api, entry.Batch);
+            }
+
+            return count;
+
+            void DrawOpaque(WorldMesh? mesh, uint vertexArray)
+            {
+                if (mesh is null)
+                {
+                    return;
+                }
+
+                api.BindVertexArray(vertexArray);
+                foreach (var batch in mesh.Batches)
+                {
+                    if ((frustum is not null && frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
+                        || (batch.Material.IsWater && _waterEnabled == false)
+                        || (excludedMirror is { } mirror && IsInsideMirrorVolume(batch.SortCenter, mirror)))
+                    {
+                        continue;
+                    }
+
+                    count++;
+                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
+                    {
+                        transparent.Add((batch, vertexArray, Vector3.Dot(batch.SortCenter - eye, forward)));
+                    }
+                    else
+                    {
+                        DrawBatch(api, batch);
+                    }
+                }
+            }
         }
 
         private void DrawBatch(OpenGlApi api, WorldDrawBatch batch)
@@ -4085,7 +4425,11 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform2f(_textureScaleLocation, baseTransform.Scale.X, baseTransform.Scale.Y);
             api.Uniform2f(_textureOffsetLocation, baseTransform.Offset.X, baseTransform.Offset.Y);
             api.Uniform1f(_textureRotationLocation, baseTransform.Rotation);
+            api.Uniform1i(_legacyTextureTransformsLocation, material.UsesCenteredTextureTransform ? 1 : 0);
+            api.Uniform1i(_linearColorFactorsLocation, material.ColorFactorsAreLinear ? 1 : 0);
+            api.Uniform1i(_alphaModeLocation, (int)material.AlphaMode);
             api.Uniform1f(_flipTextureVLocation, material.FlipTextureV ? 1 : 0);
+            api.Uniform1i(_flipTextureInputVLocation, material.FlipTextureInputV ? 1 : 0);
             api.Uniform1i(_textureCoordinateSetLocation, material.TextureCoordinateSet);
             api.Uniform1i(_normalTextureCoordinateSetLocation, material.NormalTextureCoordinateSet);
             api.Uniform1i(_pbrTextureCoordinateSetLocation, material.PbrMetallicRoughnessTextureCoordinateSet);
@@ -4128,6 +4472,7 @@ namespace LibFopSLop.Avalonia.Controls
             var ranges = TerrainValues(batch.TerrainHeightRanges, 1);
             api.Uniform4f(_terrainHeightStartsLocation, starts.X, starts.Y, starts.Z, starts.W);
             api.Uniform4f(_terrainHeightRangesLocation, ranges.X, ranges.Y, ranges.Z, ranges.W);
+            SetTerrainPbrUniforms(api, batch.IsTerrain == true ? batch.TerrainPbr : null);
 
             if (material.DoubleSided == true)
             {
@@ -4360,6 +4705,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_alphaCutoffLocation, 0);
             api.Uniform1i(_renderModeLocation, 0);
             api.Uniform1i(_terrainDebugLocation, 0);
+            api.Uniform1i(_terrainPbrLocation, 0);
         }
 
         /// <summary>Maps LLPartData blend functions to OpenGL; unsupported destination-alpha modes use source alpha.</summary>

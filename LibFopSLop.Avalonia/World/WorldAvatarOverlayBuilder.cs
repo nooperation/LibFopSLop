@@ -14,7 +14,9 @@ namespace LibFopSLop.Avalonia.World
             WorldSceneSnapshot scene,
             IReadOnlyDictionary<Guid, WorldAvatarGeometry> geometries,
             Vector3 cameraPosition,
-            float drawDistance)
+            float drawDistance,
+            WorldFlexibleSimulator? flexibleSimulator = null,
+            float timeSeconds = 0)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -23,6 +25,10 @@ namespace LibFopSLop.Avalonia.World
             var groups = new List<AvatarBatchGroup>();
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             var maximumDistanceSquared = drawDistance * drawDistance;
+            var flexibleFrame = flexibleSimulator is null
+                ? null
+                : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds);
+            var hasAnimatedObjects = false;
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
@@ -105,7 +111,7 @@ namespace LibFopSLop.Avalonia.World
                 foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
                 {
                     groups.Add(new AvatarBatchGroup(
-                        ResolveAlpha(faceMaterials[pair.Key], scene.Textures),
+                        faceMaterials[pair.Key].ResolveTextureAlpha(scene.Textures),
                         pair.Value,
                         renderCenter,
                         boundingRadius,
@@ -120,7 +126,8 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                var transform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform) == true
+                var hasPosedTransform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform);
+                var transform = hasPosedTransform
                     ? posedTransform
                     : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
                 var ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(attachment, objectsByLocalId, out var owner)
@@ -131,12 +138,16 @@ namespace LibFopSLop.Avalonia.World
                     groups,
                     attachment,
                     transform,
+                    hasPosedTransform,
                     scene.Textures,
                     cameraPosition,
                     maximumDistanceSquared,
                     scene.AvatarAttachmentSkins,
                     objectsByLocalId,
-                    ownerAvatar);
+                    ownerAvatar,
+                    flexibleFrame,
+                    timeSeconds);
+                hasAnimatedObjects |= WorldVolumeMeshBuilder.IsFlexible(attachment) || attachment.Geometry?.GltfAnimation is not null;
             }
 
             var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
@@ -171,21 +182,10 @@ namespace LibFopSLop.Avalonia.World
                 indexes.ToArray(),
                 batches,
                 scene.Textures,
-                scene.Generation);
-        }
-
-        private static WorldSurfaceMaterial ResolveAlpha(
-            WorldSurfaceMaterial material,
-            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
-        {
-            if (material.AlphaMode == WorldAlphaMode.Opaque
-                && textures.TryGetValue(material.TextureId, out var texture) == true
-                && texture.HasAlpha == true)
+                scene.Generation)
             {
-                return material with { AlphaMode = WorldAlphaMode.Blend };
-            }
-
-            return material;
+                HasAnimatedObjects = hasAnimatedObjects,
+            };
         }
 
         private static void AddAttachment(
@@ -193,12 +193,15 @@ namespace LibFopSLop.Avalonia.World
             List<AvatarBatchGroup> groups,
             WorldSceneObject worldObject,
             Matrix4x4 transform,
+            bool transformIsRigid,
             IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
             Vector3 cameraPosition,
             float maximumDistanceSquared,
             IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins,
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
-            WorldSceneObject? ownerAvatar)
+            WorldSceneObject? ownerAvatar,
+            WorldFlexibleFrame? flexibleFrame,
+            float timeSeconds)
         {
             IReadOnlyList<Matrix4x4>? skinPalette = null;
             if (worldObject.Geometry?.Skin is not null
@@ -210,7 +213,7 @@ namespace LibFopSLop.Avalonia.World
                 skinPalette = palette;
                 transform = SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId);
             }
-            else
+            else if (transformIsRigid)
             {
                 // Attachment transforms are rigid; SL does not inherit linkset root scale.
                 transform = Matrix4x4.CreateScale(worldObject.Scale) * transform;
@@ -238,7 +241,7 @@ namespace LibFopSLop.Avalonia.World
             }
             else if (worldObject.Geometry is not null)
             {
-                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count, skinPalette);
+                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count, skinPalette, timeSeconds);
             }
             else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
             {
@@ -246,7 +249,7 @@ namespace LibFopSLop.Avalonia.World
             }
             else
             {
-                WorldVolumeMeshBuilder.Add(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count);
+                WorldVolumeMeshBuilder.Add(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count, flexibleFrame);
             }
 
             if (tempVertices.Count == 0 || tempIndices.Count < 3)
@@ -254,6 +257,7 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            WorldMeshBuilder.ApplyPlanarMapping(tempVertices, 0, worldObject, transform, faceMaterials, 0);
             var firstVertex = checked((uint)vertices.Count);
             var center = Vector3.Zero;
             var maximumDistanceFromCenter = 0f;
@@ -298,7 +302,7 @@ namespace LibFopSLop.Avalonia.World
             foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
             {
                 groups.Add(new AvatarBatchGroup(
-                    ResolveAlpha(faceMaterials[pair.Key], textures),
+                    faceMaterials[pair.Key].ResolveTextureAlpha(textures),
                     pair.Value,
                     center,
                     boundingRadius,

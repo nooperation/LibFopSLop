@@ -7,50 +7,52 @@ namespace LibFopSLop.Avalonia.Tests;
 public sealed class WorldMeshSkinPaletteTests
 {
     [Fact]
-    public void AlternateBindTranslationsRestoreTheBindPosePalette()
+    public void AlternateBindTranslationsOverrideTheShapeDistortedJoint()
     {
-        var skeleton = SecondLifeSkeleton.LoadDefault();
+        var definition = SecondLifeAvatarGeometryBuilder.Definition;
+        var skeleton = definition.Skeleton;
         var pelvis = skeleton.IndexOf("mPelvis");
         var restPose = skeleton.CreatePose();
         var inverseBind = Invert(restPose.WorldMatrices[pelvis]);
 
-        // Move the pelvis away from its rest position, as an animation position key can do.
-        var displacedPositions = (Vector3[])restPose.LocalPositions.Clone();
-        displacedPositions[pelvis] = Vector3.Zero;
-        var displaced = skeleton.CreatePose(
-            positionOverrides: displacedPositions,
-            rotationOverrides: restPose.LocalRotations);
+        // Move the pelvis away from its rest position, as a shape slider's skeletal distortion can do.
+        var offsets = new Vector3[skeleton.Bones.Count];
+        offsets[pelvis] = new Vector3(0, 0, -0.5f);
         var baseSkin = new WorldMeshSkin(["mPelvis"], [inverseBind], Matrix4x4.Identity);
         var alternateSkin = baseSkin with
         {
             AltInverseBindMatrices =
             [
-                Matrix4x4.CreateTranslation(skeleton.Bones[pelvis].Position),
+                Matrix4x4.CreateTranslation(skeleton.Bones[pelvis].Position + new Vector3(0, 0, 0.01f)),
             ],
         };
 
-        var withAlternate = WorldMeshSkinPalette.Build(skeleton, alternateSkin, displaced);
-        var withoutAlternate = WorldMeshSkinPalette.Build(skeleton, baseSkin, displaced);
+        var overrides = SecondLifeJointOverrides.Build(definition, [(Guid.NewGuid(), alternateSkin)]);
+        var withOverrides = WorldMeshSkinPalette.Build(skeleton, baseSkin, skeleton.CreatePose(offsets, jointOverrides: overrides));
+        var withoutOverrides = WorldMeshSkinPalette.Build(skeleton, baseSkin, skeleton.CreatePose(offsets));
 
-        AssertMatrixNear(Matrix4x4.Identity, withAlternate[0], 0.0001f);
+        AssertMatrixNear(Matrix4x4.CreateTranslation(0, 0, 0.01f), withOverrides[0], 0.0001f);
         Assert.True(
-            MatrixDistance(withoutAlternate[0], Matrix4x4.Identity) > 0.01f,
-            "The displaced pose should not produce a bind-pose palette without alternate matrices.");
+            MatrixDistance(withoutOverrides[0], Matrix4x4.Identity) > 0.01f,
+            "The distorted pose should not produce a bind-pose palette without joint overrides.");
     }
 
     [Fact]
     public void PelvisOffsetTranslatesTheSkinnedResult()
     {
-        var skeleton = SecondLifeSkeleton.LoadDefault();
+        var definition = SecondLifeAvatarGeometryBuilder.Definition;
+        var skeleton = definition.Skeleton;
         var pelvis = skeleton.IndexOf("mPelvis");
         var restPose = skeleton.CreatePose();
         var inverseBind = Invert(restPose.WorldMatrices[pelvis]);
         var skin = new WorldMeshSkin(["mPelvis"], [inverseBind], Matrix4x4.Identity)
         {
+            AltInverseBindMatrices = [Matrix4x4.CreateTranslation(skeleton.Bones[pelvis].Position)],
             PelvisOffset = 0.25f,
         };
 
-        var palette = WorldMeshSkinPalette.Build(skeleton, skin, restPose);
+        var overrides = SecondLifeJointOverrides.Build(definition, [(Guid.NewGuid(), skin)]);
+        var palette = WorldMeshSkinPalette.Build(skeleton, skin, skeleton.CreatePose(jointOverrides: overrides));
 
         var translated = Vector3.Transform(Vector3.Zero, palette[0]);
         Assert.InRange(translated.Z, 0.2499f, 0.2501f);

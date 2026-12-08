@@ -95,7 +95,7 @@ namespace LibFopSLop.Protocol.Http
                     LlsdXml.Scalar<string> text when Uri.TryCreate(text.Data, UriKind.Absolute, out var parsed) => parsed,
                     _ => null,
                 };
-                if (url is not null && IsHttpsCapability(url))
+                if (url is not null && (IsHttpsCapability(url) || (entry.Key == "ViewerAsset" && IsAssetUri(url))))
                 {
                     grants.Add(entry.Key, url);
                 }

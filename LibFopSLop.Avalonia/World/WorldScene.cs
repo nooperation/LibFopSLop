@@ -39,6 +39,9 @@ namespace LibFopSLop.Avalonia.World
         public WorldMeshSkinWeights? SkinWeights { get; init; }
 
         public IReadOnlyList<WorldSurfaceMaterial> Materials { get; init; } = Array.Empty<WorldSurfaceMaterial>();
+
+        /// <summary>The GLTF asset's node animation; null for static assets and classic meshes.</summary>
+        public WorldGltfAnimation? GltfAnimation { get; init; }
     }
 
     /// <summary>The joint list, inverse bind matrices and bind-shape matrix from a mesh asset's skin block.</summary>
@@ -159,6 +162,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The region's water plane height, or null when the region reported no water.</summary>
         public float? WaterHeight { get; init; }
 
+        /// <summary>The agent region's wind lattice, sampled by flexible-object simulation.</summary>
+        public WorldWindField Wind { get; init; } = WorldWindField.Default;
+
         /// <summary>Bone-following transforms for attachment objects, keyed by object id and expressed in region coordinates.</summary>
         public IReadOnlyDictionary<Guid, Matrix4x4> AvatarAttachmentTransforms { get; init; } = new Dictionary<Guid, Matrix4x4>();
 
@@ -182,6 +188,7 @@ namespace LibFopSLop.Avalonia.World
         private long _avatarGeometryVersion;
         private WorldTerrainMaterial _terrainMaterial = WorldTerrainMaterial.Default;
         private float? _waterHeight;
+        private WorldWindField _wind = WorldWindField.Default;
         private long _textureBytes;
         private long _textureAccessSequence;
         private long _revision;
@@ -198,13 +205,28 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        public void AddOrUpdate(WorldSceneObject worldObject)
+        public void AddOrUpdate(WorldSceneObject worldObject, bool preserveGeometry = false)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
 
             lock (_gate)
             {
-                if (_objects.TryGetValue(worldObject.Id, out var existing) == true && existing == worldObject)
+                if (_objects.TryGetValue(worldObject.Id, out var existing)
+                    && worldObject.Geometry is null
+                    && existing.Geometry is { } geometry
+                    && worldObject.GeometryAssetId == existing.GeometryAssetId
+                    && worldObject.GeometryType == existing.GeometryType
+                    && (preserveGeometry || worldObject.GeometryLod == existing.GeometryLod))
+                {
+                    worldObject = worldObject with
+                    {
+                        Geometry = geometry,
+                        GeometryLod = existing.GeometryLod,
+                        FaceMaterials = geometry.Materials.Count > 0 ? geometry.Materials : worldObject.FaceMaterials,
+                    };
+                }
+
+                if (existing == worldObject)
                 {
                     return;
                 }
@@ -382,6 +404,10 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var materials = geometry.Materials.Count > 0 ? geometry.Materials : current.FaceMaterials;
+                if (ReferenceEquals(current.Geometry, geometry) && ReferenceEquals(current.FaceMaterials, materials))
+                {
+                    return false;
+                }
                 _objects[objectId] = current with { Geometry = geometry, FaceMaterials = materials };
                 _revision++;
                 return true;
@@ -416,6 +442,18 @@ namespace LibFopSLop.Avalonia.World
 
                 _terrainMaterial = material;
                 _revision++;
+            }
+        }
+
+        /// <summary>
+        /// Replaces the wind lattice. Wind only drives per-frame simulation, so it does not invalidate built geometry.
+        /// </summary>
+        public void SetWind(WorldWindField wind)
+        {
+            ArgumentNullException.ThrowIfNull(wind);
+            lock (_gate)
+            {
+                _wind = wind;
             }
         }
 
@@ -466,6 +504,15 @@ namespace LibFopSLop.Avalonia.World
 
                 if (_textures.TryGetValue(texture.Id, out var previous) == true)
                 {
+                    if (ReferenceEquals(previous, texture))
+                    {
+                        _textureAccess[texture.Id] = ++_textureAccessSequence;
+                        return false;
+                    }
+                    if (previous.Retain && !texture.Retain)
+                    {
+                        texture = texture with { Retain = true };
+                    }
                     _textureBytes -= previous.ByteCount;
                 }
 
@@ -614,6 +661,7 @@ namespace LibFopSLop.Avalonia.World
                 _textureBytes = 0;
                 _terrainMaterial = WorldTerrainMaterial.Default;
                 _waterHeight = null;
+                _wind = WorldWindField.Default;
                 _generation++;
                 _revision++;
             }
@@ -632,6 +680,7 @@ namespace LibFopSLop.Avalonia.World
                     _terrainMaterial)
                 {
                     WaterHeight = _waterHeight,
+                    Wind = _wind,
                     AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
                     AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
                 };

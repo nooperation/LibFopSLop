@@ -652,21 +652,28 @@ public sealed class WorldSceneTests
     [Fact]
     public void FlexibleVolumeBendsTowardGravityAndUserForce()
     {
-        var rigid = BuildObjectMesh(new WorldPrimitiveParameters());
+        // A thin strand keeps cross-section rotation from dominating the extents, so the tip position is measured.
         var scene = new WorldScene();
         scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
         {
-            Flexible = new WorldFlexibleParameters(0.5f, 0.5f, 10f, 4f, new Vector3(0.5f, 0, 0), 4),
+            Scale = new Vector3(0.05f, 0.05f, 1f),
+            Parameters = new WorldPrimitiveParameters { PathCurve = 0x80 },
+            Flexible = new WorldFlexibleParameters(0.5f, 0.5f, 10f, 4f, new Vector3(0.5f, 0, 0), 3),
         });
-        var flexible = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
+        var simulator = new WorldFlexibleSimulator();
+        var initial = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10, flexibleSimulator: simulator, timeSeconds: 0);
+        var flexible = initial;
+        for (var step = 1; step <= 20; step++)
+        {
+            flexible = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10, flexibleSimulator: simulator, timeSeconds: step * 0.2f);
+        }
 
-        Assert.NotEqual(MeshSignature(rigid), MeshSignature(flexible));
-        Assert.True(flexible.HasAnimatedFlexibleObjects);
-        Assert.Contains(flexible.Vertices, vertex => vertex.Position.X > rigid.Vertices.Max(rigidVertex => rigidVertex.Position.X) + 0.001f);
-        Assert.True(flexible.Vertices.Max(vertex => vertex.Position.Y) < rigid.Vertices.Max(vertex => vertex.Position.Y) - 0.001f);
-
-        var later = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10, animationTime: 1.3f);
-        Assert.NotEqual(MeshSignature(flexible), MeshSignature(later));
+        Assert.True(initial.HasAnimatedObjects);
+        Assert.InRange(initial.Vertices.Max(vertex => vertex.Position.Y), 0.49f, 0.51f);
+        Assert.NotEqual(MeshSignature(initial), MeshSignature(flexible));
+        Assert.True(flexible.Vertices.Max(vertex => vertex.Position.X) > 0.1f);
+        Assert.True(flexible.Vertices.Max(vertex => vertex.Position.Y) < 0.4f);
+        Assert.All(flexible.Vertices, vertex => Assert.True(IsFinite(vertex.Position)));
     }
 
     [Fact]
@@ -1156,7 +1163,7 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void TerrainBatchAdvertisesLegacyBlendTexturesAndPbrPlaceholder()
+    public void TerrainBatchAdvertisesLegacyBlendTexturesWithoutPbrMaterials()
     {
         var textureIds = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
         var scene = new WorldScene();
@@ -1173,7 +1180,7 @@ public sealed class WorldSceneTests
 
         Assert.True(terrain.IsTerrain);
         Assert.Equal(textureIds, terrain.TerrainTextureIds);
-        Assert.True(snapshot.TerrainMaterial.UsesUnsupportedPbrPlaceholder);
+        Assert.Null(terrain.TerrainPbr);
         Assert.Contains(mesh.Vertices, vertex => vertex.TextureCoordinate != new Vector2(-1, -1));
     }
 

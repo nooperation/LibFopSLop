@@ -59,7 +59,9 @@ namespace LibFopSLop.Protocol
             LlsdXml.Value value;
             try
             {
-                value = LlsdBinary.Read(payload.Span);
+                // Material assets may include the viewer's terminating NUL after the LLSD map.
+                var bytes = payload.Span;
+                value = LlsdBinary.Read(bytes.Length > 0 && bytes[^1] == 0 ? bytes[..^1] : bytes);
             }
             catch (LlsdBinary.ParseException)
             {

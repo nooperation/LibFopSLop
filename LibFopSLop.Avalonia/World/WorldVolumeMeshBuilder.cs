@@ -21,11 +21,13 @@ namespace LibFopSLop.Avalonia.World
             Matrix4x4 objectTransform,
             int firstMaterialSlot,
             int materialCount,
-            float animationTime = 0)
+            WorldFlexibleFrame? flexibleFrame = null)
         {
             var parameters = EffectiveParameters(worldObject);
             var profile = BuildProfile(parameters);
-            var path = BuildPath(parameters);
+            var path = IsFlexiblePath(parameters) && flexibleFrame is not null
+                ? BuildFlexiblePath(worldObject, parameters, objectTransform, flexibleFrame) ?? BuildPath(parameters)
+                : BuildPath(parameters);
             if (profile.Count < 2 || path.Count < 2)
             {
                 return;
@@ -54,9 +56,6 @@ namespace LibFopSLop.Avalonia.World
             var flatProfile = profileType is 0x01 or 0x02 or 0x03 or 0x04;
             var pathOpen = path.IsClosed == false;
             var outerFaceBase = pathOpen ? 1 : 0;
-            FlexibleContext? flexible = worldObject.Flexible is { } flexibleParameters
-                ? new FlexibleContext(flexibleParameters, animationTime)
-                : null;
             var outer = new Vector3[path.Count, profile.Count];
             var inner = hollow > 0.001f ? new Vector3[path.Count, profile.Count] : null;
             var innerFace = outerFaceBase + faceCount;
@@ -81,10 +80,10 @@ namespace LibFopSLop.Avalonia.World
             // LLVolumeFace::createSide shares vertices inside each face and accumulates the
             // adjacent quads' triangle normals, so curved sides shade smoothly instead of
             // showing one flat normal per quad. Flat profiles keep a separate face per side.
-            var outerSideNormals = BuildSideNormalGrids(outer, path.IsClosed, profile.IsClosed, flatProfile, flexible, inward: false);
+            var outerSideNormals = BuildSideNormalGrids(outer, path.IsClosed, profile.IsClosed, flatProfile, inward: false);
             var innerSideNormals = inner is null
                 ? null
-                : BuildSideNormalGrids(inner, path.IsClosed, profile.IsClosed, flatProfile, flexible, inward: true);
+                : BuildSideNormalGrids(inner, path.IsClosed, profile.IsClosed, flatProfile, inward: true);
             var normalTransform = Matrix4x4.Invert(objectTransform, out var inverseTransform)
                 ? Matrix4x4.Transpose(inverseTransform)
                 : Matrix4x4.Identity;
@@ -133,7 +132,6 @@ namespace LibFopSLop.Avalonia.World
                         objectTransform,
                         Vector4.One,
                         MaterialSlot(firstMaterialSlot, materialCount, outerFaceBase + outerFace),
-                        flexible,
                         inward: false);
                     if (inner is not null)
                     {
@@ -156,7 +154,6 @@ namespace LibFopSLop.Avalonia.World
                             objectTransform,
                             Vector4.One,
                             MaterialSlot(firstMaterialSlot, materialCount, innerFace),
-                            flexible,
                             inward: true);
                     }
                 }
@@ -164,15 +161,15 @@ namespace LibFopSLop.Avalonia.World
 
             if (pathOpen == true)
             {
-                AddPathCap(vertices, indices, outer, inner, profile, parameters, holeScale, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0), flexible);
-                AddPathCap(vertices, indices, outer, inner, profile, parameters, holeScale, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace), flexible);
+                AddPathCap(vertices, indices, outer, inner, profile, parameters, holeScale, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
+                AddPathCap(vertices, indices, outer, inner, profile, parameters, holeScale, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
             }
             if (profile.IsClosed == false)
             {
                 var firstCutSlot = MaterialSlot(firstMaterialSlot, materialCount, beginCutFace);
                 var lastCutSlot = MaterialSlot(firstMaterialSlot, materialCount, endCutFace);
-                AddProfileCut(vertices, indices, outer, inner, path, profileIndex: 0, objectTransform, Vector4.One, firstCutSlot, flexible);
-                AddProfileCut(vertices, indices, outer, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot, flexible);
+                AddProfileCut(vertices, indices, outer, inner, path, profileIndex: 0, objectTransform, Vector4.One, firstCutSlot);
+                AddProfileCut(vertices, indices, outer, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot);
             }
         }
 
@@ -275,14 +272,14 @@ namespace LibFopSLop.Avalonia.World
             var endCapFace = outerFaceBase + faceCount;
             if (pathOpen == true)
             {
-                AddPathCap(vertices, indices, outer, null, profile, parameters, 1f, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0), null);
-                AddPathCap(vertices, indices, outer, null, profile, parameters, 1f, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace), null);
+                AddPathCap(vertices, indices, outer, null, profile, parameters, 1f, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
+                AddPathCap(vertices, indices, outer, null, profile, parameters, 1f, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
             }
             if (profile.IsClosed == false)
             {
                 var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
-                AddProfileCut(vertices, indices, outer, null, path, profileIndex: 0, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace), null);
-                AddProfileCut(vertices, indices, outer, null, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace + 1), null);
+                AddProfileCut(vertices, indices, outer, null, path, profileIndex: 0, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace));
+                AddProfileCut(vertices, indices, outer, null, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace + 1));
             }
         }
 
@@ -570,6 +567,73 @@ namespace LibFopSLop.Avalonia.World
             return Vector2.Lerp(first, second, amount);
         }
 
+        /// <summary>
+        /// LLVOVolume treats a prim as flexible when its path curve is LL_PCODE_PATH_FLEXIBLE, using default
+        /// flexible attributes if the object carries none. Sculpts and meshes ignore path points, so only
+        /// generated volumes bend.
+        /// </summary>
+        public static bool IsFlexible(WorldSceneObject worldObject)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            return worldObject.Geometry is null
+                && worldObject.Shape is not (WorldPrimitiveShape.Avatar or WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+                && IsFlexiblePath(EffectiveParameters(worldObject));
+        }
+
+        private static bool IsFlexiblePath(WorldPrimitiveParameters parameters)
+        {
+            return (parameters.PathCurve & PathMask) == PathFlexible;
+        }
+
+        /// <summary>
+        /// Replaces the authored line with the simulated section chain. Simulated points are in unscaled
+        /// prim-local meters, so they are divided by the object scale that objectTransform reapplies.
+        /// </summary>
+        private static PathPoints? BuildFlexiblePath(
+            WorldSceneObject worldObject,
+            WorldPrimitiveParameters parameters,
+            Matrix4x4 objectTransform,
+            WorldFlexibleFrame frame)
+        {
+            if (Matrix4x4.Decompose(objectTransform, out var scale, out var rotation, out var position) == false
+                || float.IsFinite(scale.X + scale.Y + scale.Z) == false)
+            {
+                return null;
+            }
+
+            var scaleX = Math.Clamp((200 - parameters.PathScaleX) * 0.01f, 0, 2);
+            var scaleY = Math.Clamp((200 - parameters.PathScaleY) * 0.01f, 0, 2);
+            var shape = new WorldFlexibleShape(
+                new Vector2(scaleX > 1 ? 2 - scaleX : 1, scaleY > 1 ? 2 - scaleY : 1),
+                new Vector2(scaleX < 1 ? scaleX : 1, scaleY < 1 ? scaleY : 1),
+                parameters.PathTwistBegin * 0.01f * MathF.PI,
+                parameters.PathTwist * 0.01f * MathF.PI);
+            var points = frame.Simulator.Simulate(
+                worldObject.Id,
+                worldObject.Flexible ?? WorldFlexibleParameters.Default,
+                shape,
+                position,
+                rotation,
+                scale,
+                Vector3.Distance(frame.CameraPosition, position),
+                frame.Wind,
+                frame.TimeSeconds);
+            var safeScale = Vector3.Max(Vector3.Abs(scale), new Vector3(0.001f));
+            var path = new PathPoints(points.Length, isClosed: false);
+            foreach (var point in points)
+            {
+                path.Add(new PathPoint(
+                    point.Position / safeScale,
+                    Vector3.Transform(Vector3.UnitX, point.Rotation) * point.Scale.X / safeScale,
+                    Vector3.Transform(Vector3.UnitY, point.Rotation) * point.Scale.Y / safeScale,
+                    1,
+                    1,
+                    point.TextureT));
+            }
+
+            return path;
+        }
+
         private static PathPoints BuildPath(WorldPrimitiveParameters parameters)
         {
             return BuildPath(parameters, requestedCount: null);
@@ -742,8 +806,7 @@ namespace LibFopSLop.Avalonia.World
             bool start,
             Matrix4x4 transform,
             Vector4 color,
-            int materialSlot,
-            FlexibleContext? flexible)
+            int materialSlot)
         {
             var pathIndex = start == true ? 0 : path.Count - 1;
             // LLVolumeFace::createCap maps cap UVs from the profile point: the top cap uses
@@ -778,8 +841,7 @@ namespace LibFopSLop.Avalonia.World
                             outerUvs[profileIndex],
                             transform,
                             color,
-                            materialSlot,
-                            flexible);
+                            materialSlot);
                     }
                     else
                     {
@@ -794,8 +856,7 @@ namespace LibFopSLop.Avalonia.World
                             outerUvs[profileIndex + 1],
                             transform,
                             color,
-                            materialSlot,
-                            flexible);
+                            materialSlot);
                     }
                 }
 
@@ -826,8 +887,7 @@ namespace LibFopSLop.Avalonia.World
                         innerUvs[profileIndex + 1],
                         transform,
                         color,
-                        materialSlot,
-                        flexible);
+                        materialSlot);
                 }
                 else
                 {
@@ -844,8 +904,7 @@ namespace LibFopSLop.Avalonia.World
                         innerUvs[profileIndex],
                         transform,
                         color,
-                        materialSlot,
-                        flexible);
+                        materialSlot);
                 }
             }
         }
@@ -868,8 +927,7 @@ namespace LibFopSLop.Avalonia.World
             int profileIndex,
             Matrix4x4 transform,
             Vector4 color,
-            int materialSlot,
-            FlexibleContext? flexible)
+            int materialSlot)
         {
             for (var pathIndex = 0; pathIndex < path.Count - 1; pathIndex++)
             {
@@ -893,8 +951,7 @@ namespace LibFopSLop.Avalonia.World
                     new Vector2(0, secondV),
                     transform,
                     color,
-                    materialSlot,
-                    flexible);
+                    materialSlot);
             }
         }
 
@@ -907,8 +964,7 @@ namespace LibFopSLop.Avalonia.World
             Vector3 d,
             Matrix4x4 transform,
             Vector4 color,
-            int materialSlot,
-            FlexibleContext? flexible)
+            int materialSlot)
         {
             AddQuad(
                 vertices,
@@ -923,8 +979,7 @@ namespace LibFopSLop.Avalonia.World
                 new Vector2(0, 1),
                 transform,
                 color,
-                materialSlot,
-                flexible);
+                materialSlot);
         }
 
         private static void AddQuad(
@@ -940,13 +995,12 @@ namespace LibFopSLop.Avalonia.World
             Vector2 uvD,
             Matrix4x4 transform,
             Vector4 color,
-            int materialSlot,
-            FlexibleContext? flexible)
+            int materialSlot)
         {
-            var transformedA = Vector3.Transform(FlexiblePoint(a, flexible), transform);
-            var transformedB = Vector3.Transform(FlexiblePoint(b, flexible), transform);
-            var transformedC = Vector3.Transform(FlexiblePoint(c, flexible), transform);
-            var transformedD = Vector3.Transform(FlexiblePoint(d, flexible), transform);
+            var transformedA = Vector3.Transform(a, transform);
+            var transformedB = Vector3.Transform(b, transform);
+            var transformedC = Vector3.Transform(c, transform);
+            var transformedD = Vector3.Transform(d, transform);
             var cross = Vector3.Cross(transformedB - transformedA, transformedC - transformedA);
             if (cross.LengthSquared() < 0.000001f)
             {
@@ -996,13 +1050,12 @@ namespace LibFopSLop.Avalonia.World
             Matrix4x4 transform,
             Vector4 color,
             int materialSlot,
-            FlexibleContext? flexible,
             bool inward)
         {
-            var transformedA = Vector3.Transform(FlexiblePoint(bottomLeft, flexible), transform);
-            var transformedB = Vector3.Transform(FlexiblePoint(bottomRight, flexible), transform);
-            var transformedC = Vector3.Transform(FlexiblePoint(topRight, flexible), transform);
-            var transformedD = Vector3.Transform(FlexiblePoint(topLeft, flexible), transform);
+            var transformedA = Vector3.Transform(bottomLeft, transform);
+            var transformedB = Vector3.Transform(bottomRight, transform);
+            var transformedC = Vector3.Transform(topRight, transform);
+            var transformedD = Vector3.Transform(topLeft, transform);
             var first = checked((uint)vertices.Count);
             AddVertex(vertices, transformedA, normalBottomLeft, uvBottomLeft, color, materialSlot);
             AddVertex(vertices, transformedB, normalBottomRight, uvBottomRight, color, materialSlot);
@@ -1037,7 +1090,6 @@ namespace LibFopSLop.Avalonia.World
             bool pathClosed,
             bool profileClosed,
             bool flatProfile,
-            FlexibleContext? flexible,
             bool inward)
         {
             var profileCount = positions.GetLength(1);
@@ -1052,14 +1104,13 @@ namespace LibFopSLop.Avalonia.World
                         2,
                         pathClosed,
                         profileClosed: false,
-                        inward,
-                        flexible);
+                        inward);
                 }
 
                 return grids;
             }
 
-            return [ComputeSideNormals(positions, 0, profileCount, pathClosed, profileClosed, inward, flexible)];
+            return [ComputeSideNormals(positions, 0, profileCount, pathClosed, profileClosed, inward)];
         }
 
         private static Vector3[,] ComputeSideNormals(
@@ -1068,8 +1119,7 @@ namespace LibFopSLop.Avalonia.World
             int columns,
             bool pathClosed,
             bool profileClosed,
-            bool inward,
-            FlexibleContext? flexible)
+            bool inward)
         {
             var pathCount = positions.GetLength(0);
             var local = new Vector3[pathCount, columns];
@@ -1077,7 +1127,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 for (var column = 0; column < columns; column++)
                 {
-                    local[pathIndex, column] = FlexiblePoint(positions[pathIndex, profileStart + column], flexible);
+                    local[pathIndex, column] = positions[pathIndex, profileStart + column];
                 }
             }
 
@@ -1195,12 +1245,11 @@ namespace LibFopSLop.Avalonia.World
             Vector2 uvC,
             Matrix4x4 transform,
             Vector4 color,
-            int materialSlot,
-            FlexibleContext? flexible)
+            int materialSlot)
         {
-            var transformedA = Vector3.Transform(FlexiblePoint(a, flexible), transform);
-            var transformedB = Vector3.Transform(FlexiblePoint(b, flexible), transform);
-            var transformedC = Vector3.Transform(FlexiblePoint(c, flexible), transform);
+            var transformedA = Vector3.Transform(a, transform);
+            var transformedB = Vector3.Transform(b, transform);
+            var transformedC = Vector3.Transform(c, transform);
             var normal = SafeNormal(transformedA, transformedB, transformedC);
             var first = checked((uint)vertices.Count);
             AddVertex(vertices, transformedA, normal, uvA, color, materialSlot);
@@ -1209,27 +1258,6 @@ namespace LibFopSLop.Avalonia.World
             indices.Add(first);
             indices.Add(first + 1);
             indices.Add(first + 2);
-        }
-
-        private static Vector3 FlexiblePoint(Vector3 point, FlexibleContext? flexible)
-        {
-            if (flexible is null)
-            {
-                return point;
-            }
-
-            var context = flexible.Value;
-            var parameters = context.Parameters;
-            var height = Math.Clamp(point.Z + 0.5f, 0, 1);
-            var curve = height * height;
-            var gravity = Math.Clamp(parameters.Gravity, -10, 10);
-            var wind = Math.Clamp(parameters.WindSensitivity, 0, 10);
-            var sway = MathF.Sin((point.X + point.Y) * 1.7f + context.AnimationTime * (1.2f + wind * 0.35f)) * wind * 0.02f;
-            var userForce = parameters.UserForce * 0.02f;
-            return new Vector3(
-                point.X + (userForce.X + sway) * curve,
-                point.Y + userForce.Y * curve,
-                point.Z - gravity * 0.01f * curve + userForce.Z * curve);
         }
 
         private static Vector3 SafeNormal(Vector3 a, Vector3 b, Vector3 c)
@@ -1255,8 +1283,6 @@ namespace LibFopSLop.Avalonia.World
                 MaterialSlot = materialSlot,
             });
         }
-
-        private readonly record struct FlexibleContext(WorldFlexibleParameters Parameters, float AnimationTime);
 
         private sealed class ProfilePoints(
             int capacity,

@@ -1093,6 +1093,12 @@ namespace LibFopSLop.Client
 
         private void PublishTerrainPatches(ReadOnlySpan<byte> body, ulong regionHandle)
         {
+            if (SimMessages.TryReadWindLayer(body, out var velocityX, out var velocityY) == true)
+            {
+                _events.TryWrite(new RegionWindReceivedEvent(regionHandle, velocityX, velocityY));
+                return;
+            }
+
             if (SimMessages.TryReadTerrainPatches(body, out var patches) == false)
             {
                 return;

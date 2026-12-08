@@ -10,7 +10,9 @@ namespace LibFopSLop.Protocol.Wire
         Light = 0x20,
         Sculpt = 0x30,
         LightImage = 0x40,
+        Mesh = 0x60,
         ExtendedMesh = 0x70,
+        RenderMaterial = 0x80,
         ReflectionProbe = 0x90,
     }
 
@@ -23,6 +25,10 @@ namespace LibFopSLop.Protocol.Wire
     public sealed record SimSculptParams(Guid TextureId, byte SculptType);
 
     public sealed record SimLightImageParams(Guid TextureId, Vector3 Direction);
+
+    public sealed record SimRenderMaterialEntry(byte Face, Guid MaterialId);
+
+    public sealed record SimRenderMaterialParams(IReadOnlyList<SimRenderMaterialEntry> Entries);
 
     /// <summary>ExtendedMesh flags (LLExtendedMeshParams::ANIMATED_MESH_ENABLED_FLAG).</summary>
     public sealed record SimExtendedMeshParams(uint Flags)
@@ -47,9 +53,10 @@ namespace LibFopSLop.Protocol.Wire
         public SimLightImageParams? LightImage { get; init; }
         public SimExtendedMeshParams? ExtendedMesh { get; init; }
         public SimReflectionProbeParams? ReflectionProbe { get; init; }
+        public SimRenderMaterialParams? RenderMaterial { get; init; }
 
         public bool IsEmpty => Light is null && Flexible is null && Sculpt is null && LightImage is null
-            && ExtendedMesh is null && ReflectionProbe is null;
+            && ExtendedMesh is null && ReflectionProbe is null && RenderMaterial is null;
 
         public override string ToString()
         {
@@ -174,6 +181,7 @@ namespace LibFopSLop.Protocol.Wire
             SimLightImageParams? lightImage = null;
             SimExtendedMeshParams? extendedMesh = null;
             SimReflectionProbeParams? reflectionProbe = null;
+            SimRenderMaterialParams? renderMaterial = null;
             for (var index = 0; index < count; index++)
             {
                 if (tail.Length < ExtraParamRowHeaderSize)
@@ -200,6 +208,7 @@ namespace LibFopSLop.Protocol.Wire
                         flexible = ReadFlexible(payload);
                         break;
                     case SimExtraParamType.Sculpt when length == SculptSize:
+                    case SimExtraParamType.Mesh when length == SculptSize:
                         sculpt = new SimSculptParams(new Guid(payload[..16], bigEndian: true), payload[16]);
                         break;
                     case SimExtraParamType.LightImage when length == LightImageSize:
@@ -214,6 +223,19 @@ namespace LibFopSLop.Protocol.Wire
                     case SimExtraParamType.ReflectionProbe when length == ReflectionProbeSize:
                         reflectionProbe = new SimReflectionProbeParams(BinaryPrimitives.ReadSingleLittleEndian(payload), BinaryPrimitives.ReadSingleLittleEndian(payload[4..]), payload[8]);
                         break;
+                    case SimExtraParamType.RenderMaterial:
+                        if (length < 1 || length != 1 + payload[0] * 17)
+                        {
+                            return false;
+                        }
+                        var entries = new SimRenderMaterialEntry[payload[0]];
+                        for (var entry = 0; entry < entries.Length; entry++)
+                        {
+                            var offset = 1 + entry * 17;
+                            entries[entry] = new SimRenderMaterialEntry(payload[offset], new Guid(payload.Slice(offset + 1, 16), bigEndian: true));
+                        }
+                        renderMaterial = new SimRenderMaterialParams(Array.AsReadOnly(entries));
+                        break;
                 }
             }
 
@@ -225,6 +247,7 @@ namespace LibFopSLop.Protocol.Wire
                 LightImage = lightImage,
                 ExtendedMesh = extendedMesh,
                 ReflectionProbe = reflectionProbe,
+                RenderMaterial = renderMaterial,
             };
             return true;
         }

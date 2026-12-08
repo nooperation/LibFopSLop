@@ -7,6 +7,7 @@ using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -16,6 +17,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly WorldGeometryAssetService _worldGeometryAssets = new();
         private readonly WorldTextureAssetService _worldTextureAssets = new();
         private readonly WorldMaterialAssetService _worldMaterialAssets = new();
+        private readonly WorldPbrMaterialAssetService _worldPbrMaterialAssets = new();
         private readonly WorldAnimationAssetService _worldAnimations = new();
         private readonly SecondLifeSelfWearableService _selfWearables = new(new WorldTextureAssetService());
         private readonly Dictionary<Guid, IReadOnlyList<WorldSurfaceMaterial>> _avatarAppearanceMaterials = new();
@@ -40,6 +42,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private readonly Dictionary<Guid, IReadOnlyDictionary<int, float>> _avatarWearableWeights = new();
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarAppearanceGeometry = new();
+
+        /// <summary>The worn-mesh joint overrides the current skinned body in <see cref="_avatarAppearanceGeometry"/> was posed with.</summary>
+        private readonly Dictionary<Guid, SecondLifeJointOverrides> _avatarBodyJointOverrides = new();
         private readonly Dictionary<Guid, SecondLifeAvatarGeometryOptions> _avatarAppearanceOptions = new();
         private readonly Dictionary<Guid, AvatarAnimationPlayback> _avatarAnimationPlaybacks = new();
         private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationSignals = new();
@@ -363,6 +368,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // An empty result is meaningful: every body face was alpha-masked or used a sentinel
                     // texture, so the avatar should render nothing rather than fall back to the proxy.
                     _avatarAppearanceGeometry[avatarId] = geometry;
+                    _avatarBodyJointOverrides.Remove(avatarId);
                     RenderScene.SetAvatarGeometry(avatarId, geometry);
                 }
                 else
@@ -527,6 +533,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (geometry is not null)
                 {
                     _avatarAppearanceGeometry[avatarId] = geometry;
+                    _avatarBodyJointOverrides.Remove(avatarId);
                     RenderScene.SetAvatarGeometry(avatarId, geometry);
                 }
                 else
@@ -939,14 +946,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
+                var jointOverrides = CollectAvatarJointOverrides(scene, objectsByLocalId, avatar);
                 SecondLifeSkeletonPose? pose = null;
                 try
                 {
                     pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(
                         parameters,
                         blended,
-                        baseWeightOverrides: wearableWeights);
-                    CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, attachmentTransforms);
+                        baseWeightOverrides: wearableWeights,
+                        jointOverrides: jointOverrides);
+                    CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, jointOverrides, attachmentTransforms);
                     CollectAttachmentSkinPalettes(scene, objectsByLocalId, avatar, pose, attachmentSkins);
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
@@ -983,9 +992,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
+                var bodyOverridesChanged = _avatarBodyJointOverrides.TryGetValue(avatar.Id, out var bodyOverrides)
+                    ? bodyOverrides.Equals(jointOverrides) == false
+                    : jointOverrides.IsEmpty == false;
                 if (avatar.AvatarGeometry is not { VertexCount: > 0 }
                     || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false
-                    || (blended is null && physicsChanged == false))
+                    || (blended is null && physicsChanged == false && bodyOverridesChanged == false))
                 {
                     continue;
                 }
@@ -1001,13 +1013,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                         options,
                         blended,
                         physicsOverrides,
-                        wearableWeights);
+                        wearableWeights,
+                        jointOverrides);
                     if (geometry.VertexCount == 0)
                     {
                         continue;
                     }
 
                     _avatarAppearanceGeometry[avatar.Id] = geometry;
+                    _avatarBodyJointOverrides[avatar.Id] = jointOverrides;
                     RenderScene.SetAvatarGeometry(avatar.Id, geometry);
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
@@ -1117,6 +1131,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
             WorldSceneObject avatar,
             SecondLifeSkeletonPose pose,
+            SecondLifeJointOverrides jointOverrides,
             Dictionary<Guid, Matrix4x4> transforms)
         {
             var avatarTransform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
@@ -1133,8 +1148,34 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                transforms[worldObject.Id] = WorldAttachmentTransforms.Compose(worldObject, attachmentPoint, pose, avatarTransform);
+                transforms[worldObject.Id] = WorldAttachmentTransforms.Compose(worldObject, attachmentPoint, pose, avatarTransform, jointOverrides);
             }
+        }
+
+        /// <summary>
+        /// Gathers the joint overrides of every loaded rigged mesh in the avatar's worn linksets, like
+        /// LLVOAvatar::rebuildAttachmentOverrides. Meshes still loading contribute nothing until their skin arrives.
+        /// </summary>
+        private static SecondLifeJointOverrides CollectAvatarJointOverrides(
+            WorldSceneSnapshot scene,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldSceneObject avatar)
+        {
+            var meshes = new List<(Guid MeshId, WorldMeshSkin Skin)>();
+            foreach (var worldObject in scene.Objects)
+            {
+                if (worldObject.Geometry?.Skin is not { } skin
+                    || worldObject.GeometryAssetId == Guid.Empty
+                    || WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false
+                    || owner.Id != avatar.Id)
+                {
+                    continue;
+                }
+
+                meshes.Add((worldObject.GeometryAssetId, skin));
+            }
+
+            return SecondLifeJointOverrides.Build(SecondLifeAvatarGeometryBuilder.Definition, meshes);
         }
 
         private static void CollectAttachmentSkinPalettes(
@@ -1238,7 +1279,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            RenderScene.AddOrUpdate(renderObject);
+            RenderScene.AddOrUpdate(renderObject, preserveGeometry: true);
             if (_session.Client is { } client)
             {
                 QueueRenderAssets(client, renderObject);
@@ -1268,7 +1309,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            RenderScene.AddOrUpdate(renderObject);
+            RenderScene.AddOrUpdate(renderObject, preserveGeometry: true);
             QueueRenderAssets(client, renderObject);
         }
 
@@ -1281,7 +1322,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else
             {
-                QueueRenderTextures(client, worldObject.FaceMaterials);
+                var scene = RenderScene.Capture();
+                var objectsByLocalId = scene.Objects.ToDictionary(item => item.LocalId);
+                var prioritize = worldObject.ParentLocalId == client.Avatar.LocalId
+                    || (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner)
+                        && owner.Id == _session.SelfId);
+                QueueRenderTextures(client, worldObject.FaceMaterials, prioritize);
             }
             if (worldObject.Particles is { TextureId: var particleTextureId } && particleTextureId != Guid.Empty)
             {
@@ -1292,6 +1338,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 QueueRenderTexture(client, lightImageTextureId);
             }
 
+            foreach (var materialId in worldObject.FaceMaterials.Select(material => material.PbrMaterialId).Where(id => id != Guid.Empty).Distinct())
+            {
+                _ = LoadRenderPbrMaterialAsync(client, worldObject.Id, materialId, _sessionLifetime.Token);
+            }
             foreach (var material in worldObject.FaceMaterials)
             {
                 if (material.LegacyMaterialId != Guid.Empty)
@@ -1372,7 +1422,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void QueueRenderTextures(SecondLifeClient client, IReadOnlyList<WorldSurfaceMaterial> materials)
+        private void QueueRenderTextures(SecondLifeClient client, IReadOnlyList<WorldSurfaceMaterial> materials, bool prioritize = false)
         {
             var textureIds = materials
                 .SelectMany(material => new[]
@@ -1391,7 +1441,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .Distinct();
             foreach (var textureId in textureIds)
             {
-                QueueRenderTexture(client, textureId);
+                QueueRenderTexture(client, textureId, prioritize);
             }
         }
 
@@ -1402,9 +1452,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var loaded = RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == worldObject.Id);
+            if (loaded?.Geometry is not null
+                && loaded.GeometryAssetId == worldObject.GeometryAssetId
+                && loaded.GeometryType == worldObject.GeometryType
+                && ((worldObject.GeometryType & 0x3F) != 5
+                    || loaded.GeometryLod == SelectRenderMeshLod(loaded, RenderCamera.Capture().Position)))
+            {
+                return;
+            }
+
             if ((worldObject.GeometryType & 0x3F) == 5)
             {
-                var desiredLod = WorldMeshBuilder.SelectMeshLod(worldObject, RenderCamera.Capture().Position);
+                var desiredLod = SelectRenderMeshLod(worldObject, RenderCamera.Capture().Position);
                 if (desiredLod != worldObject.GeometryLod)
                 {
                     var current = RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == worldObject.Id);
@@ -1431,14 +1491,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var cameraPosition = RenderCamera.Capture().Position;
-            foreach (var worldObject in RenderScene.Capture().Objects)
+            var scene = RenderScene.Capture();
+            var objectsByLocalId = scene.Objects.ToDictionary(item => item.LocalId);
+            foreach (var worldObject in scene.Objects)
             {
                 if ((worldObject.GeometryType & 0x3F) == 5
-                    && WorldMeshBuilder.SelectMeshLod(worldObject, cameraPosition) != worldObject.GeometryLod)
+                    && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId) != worldObject.GeometryLod)
                 {
                     QueueRenderGeometry(client, worldObject);
                 }
             }
+        }
+
+        private int SelectRenderMeshLod(
+            WorldSceneObject worldObject,
+            Vector3 cameraPosition,
+            WorldSceneSnapshot? scene = null,
+            IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null)
+        {
+            scene ??= RenderScene.Capture();
+            objectsByLocalId ??= scene.Objects.ToDictionary(item => item.LocalId);
+            var position = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
+                ? Vector3.Transform(Vector3.Zero, posedTransform)
+                : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+            return WorldMeshBuilder.SelectMeshLod(worldObject with { Position = position }, cameraPosition);
         }
 
         private async Task LoadRenderGeometryAsync(
@@ -1476,7 +1552,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void QueueRenderTexture(SecondLifeClient client, Guid textureId)
+        private void QueueRenderTexture(SecondLifeClient client, Guid textureId, bool prioritize = false)
         {
             if (textureId == Guid.Empty
                 || textureId == SecondLifeAvatarTextureIds.Invisible
@@ -1485,15 +1561,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token);
+            _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token, prioritize);
         }
 
         private async Task LoadRenderTextureAsync(
             SecondLifeClient client,
             Guid textureId,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool prioritize = false)
         {
-            var texture = await _worldTextureAssets.GetAsync(client, textureId, cancellationToken).ConfigureAwait(false);
+            var texture = await _worldTextureAssets.GetAsync(client, textureId, cancellationToken, prioritize).ConfigureAwait(false);
             if (texture is not null && cancellationToken.IsCancellationRequested == false)
             {
                 // Textures are content-addressed and remain valid across a scene generation change.
@@ -1537,6 +1614,44 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private async Task LoadRenderPbrMaterialAsync(SecondLifeClient client, Guid objectId, Guid materialId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var pbr = await _worldPbrMaterialAssets.GetAsync(client, materialId, cancellationToken).ConfigureAwait(false);
+                if (pbr is null || cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var current = RenderScene.Capture().Objects.FirstOrDefault(worldObject => worldObject.Id == objectId);
+                var location = client.Avatar.Location;
+                if (current is null || location is null)
+                {
+                    return;
+                }
+
+                var overrides = client.Objects.GetMaterialOverride(location.RegionHandle, current.LocalId);
+                var materials = current.FaceMaterials.Select((material, face) =>
+                {
+                    if (material.PbrMaterialId != materialId)
+                    {
+                        return material;
+                    }
+
+                    var faceOverride = overrides?.Faces.FirstOrDefault(entry => entry.Face == face);
+                    return faceOverride is null ? pbr : ApplyPbrOverride(pbr, faceOverride);
+                }).ToArray();
+                if (RenderScene.ApplyFaceMaterials(objectId, current.FaceMaterials, materials))
+                {
+                    QueueRenderTextures(client, materials);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
         private void RefreshTerrainMaterial(SecondLifeClient client)
         {
             var handshake = client.Regions.Handshake;
@@ -1546,17 +1661,73 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var features = client.Features.Current;
+            var detailIds = handshake.TerrainTextureIds.Skip(4).Take(4).ToArray();
+            var previous = RenderScene.Capture().TerrainMaterial;
             var material = new WorldTerrainMaterial(
-                handshake.TerrainTextureIds.Skip(4).Take(4).ToArray(),
+                detailIds,
                 handshake.TerrainHeightStarts,
                 handshake.TerrainHeightRanges)
             {
                 PbrAdvertised = features?.PbrTerrainEnabled == true,
                 PbrTransformsAdvertised = features?.PbrTerrainTransformsEnabled == true,
+                PbrMaterials = previous.LegacyTextureIds.SequenceEqual(detailIds) ? previous.PbrMaterials : Array.Empty<WorldSurfaceMaterial?>(),
             };
             RenderScene.SetTerrainMaterial(material);
             RenderScene.SetWaterHeight(handshake.WaterHeight > 0.01f ? handshake.WaterHeight : null);
             RefreshTerrainTextures(client);
+            _ = LoadTerrainPbrMaterialsAsync(client, detailIds, _sessionLifetime.Token);
+        }
+
+        /// <summary>
+        /// LLTerrainMaterials fetches every detail asset as both a texture and a GLTF material, then applies the
+        /// region's ModifyRegion overrides to the materials (LLPBRTerrainFeatures::queryRegionCoro).
+        /// </summary>
+        private async Task LoadTerrainPbrMaterialsAsync(SecondLifeClient client, IReadOnlyList<Guid> detailIds, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var materials = await Task.WhenAll(detailIds.Select(id => id == Guid.Empty
+                    ? Task.FromResult<WorldSurfaceMaterial?>(null)
+                    : _worldPbrMaterialAssets.GetAsync(client, id, cancellationToken))).ConfigureAwait(false);
+                if (materials.All(material => material is null) || cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                IReadOnlyList<ObjectMaterialFaceOverride> overrides = Array.Empty<ObjectMaterialFaceOverride>();
+                try
+                {
+                    overrides = await client.Objects.GetTerrainMaterialOverridesAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (GridException exception)
+                {
+                    DiagnosticsHub.Record("terrain", "Terrain material overrides could not be loaded.", new
+                    {
+                        code = exception.Code.ToString(),
+                        status = exception.HttpStatus,
+                        message = exception.Message,
+                    });
+                }
+
+                var resolved = materials
+                    .Select((material, index) =>
+                    {
+                        var swatchOverride = overrides.FirstOrDefault(entry => entry.Face == index);
+                        return material is null || swatchOverride is null ? material : ApplyPbrOverride(material, swatchOverride);
+                    })
+                    .ToArray();
+                var current = RenderScene.Capture().TerrainMaterial;
+                if (current.LegacyTextureIds.SequenceEqual(detailIds) == false || cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                RenderScene.SetTerrainMaterial(current with { PbrMaterials = resolved });
+                QueueRenderTextures(client, resolved.OfType<WorldSurfaceMaterial>().ToArray(), prioritize: true);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
         }
 
         /// <summary>
@@ -1571,9 +1742,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (textureId != Guid.Empty && snapshot.Textures.ContainsKey(textureId) == false)
                 {
-                    QueueRenderTexture(client, textureId);
+                    QueueRenderTexture(client, textureId, prioritize: true);
                 }
             }
+        }
+
+        private void HandleRegionWind(RegionWindReceivedEvent wind)
+        {
+            // Flexible objects sample gAgent.getRegion()->mWind, so only the agent region's lattice is kept.
+            if (_session.Client?.Avatar.Location is not { } location || location.RegionHandle != wind.RegionHandle)
+            {
+                return;
+            }
+
+            RenderScene.SetWind(new WorldWindField(wind.VelocityX, wind.VelocityY));
         }
 
         private void HandleTerrainPatch(TerrainPatchReceivedEvent patch)
@@ -1600,7 +1782,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 patch.Heights));
         }
 
-        private static WorldSceneObject? ToRenderObject(WorldObjectSnapshot worldObject, ObjectMaterialOverrideEvent? materialOverride)
+        private WorldSceneObject? ToRenderObject(WorldObjectSnapshot worldObject, ObjectMaterialOverrideEvent? materialOverride)
         {
             if (worldObject.Pcode is not (9 or 47 or 95 or 111 or 255)
                 || worldObject.Position is not { } position
@@ -1723,7 +1905,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Math.Clamp(light.Falloff, 0, 2));
         }
 
-        private static IReadOnlyList<WorldSurfaceMaterial> DecodeFaceMaterials(
+        private IReadOnlyList<WorldSurfaceMaterial> DecodeFaceMaterials(
             WorldObjectSnapshot worldObject,
             Vector4 fallbackColor,
             ObjectMaterialOverrideEvent? materialOverride)
@@ -1756,6 +1938,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     materials = [new WorldSurfaceMaterial { Color = fallbackColor }];
                 }
+            }
+
+            if (worldObject.ExtraParams?.RenderMaterial is { } renderMaterial)
+            {
+                var assigned = materials.ToArray();
+                foreach (var entry in renderMaterial.Entries)
+                {
+                    if (entry.Face >= assigned.Length || entry.MaterialId == Guid.Empty)
+                    {
+                        continue;
+                    }
+
+                    assigned[entry.Face] = _worldPbrMaterialAssets.GetCached(entry.MaterialId)
+                        ?? new WorldSurfaceMaterial { PbrMaterialId = entry.MaterialId, AutoDetectAlpha = false, ColorFactorsAreLinear = true, UsesCenteredTextureTransform = false, FlipTextureV = false, FlipTextureInputV = true, Metallic = 1 };
+                }
+                materials = assigned;
             }
 
             if (materialOverride is not null)
@@ -1824,6 +2022,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Shiny = face.Shiny,
                 Bump = face.Bumpmap,
                 LegacyMaterialId = face.MaterialId,
+                PlanarMapping = face.TexGen == 1,
                 AlphaMode = alphaMode,
             };
         }
@@ -1834,12 +2033,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 1 => WorldAlphaMode.Blend,
                 2 => WorldAlphaMode.Mask,
-                _ => material.AlphaMode,
+                _ => WorldAlphaMode.Opaque,
             };
+            if (material.Color.W < 1)
+            {
+                alphaMode = WorldAlphaMode.Blend;
+            }
             return material with
             {
+                AutoDetectAlpha = false,
                 NormalTextureId = legacy.NormalMap,
+                NormalTextureTransform = WorldSurfaceMaterial.CenterLegacyTextureTransform(new Vector2(legacy.NormalRepeatX, legacy.NormalRepeatY), new Vector2(legacy.NormalOffsetX, legacy.NormalOffsetY), legacy.NormalRotation),
                 SpecularTextureId = legacy.SpecularMap,
+                PbrMetallicRoughnessTextureTransform = WorldSurfaceMaterial.CenterLegacyTextureTransform(new Vector2(legacy.SpecularRepeatX, legacy.SpecularRepeatY), new Vector2(legacy.SpecularOffsetX, legacy.SpecularOffsetY), legacy.SpecularRotation),
                 SpecularColor = new Vector3(legacy.SpecularRed, legacy.SpecularGreen, legacy.SpecularBlue) / byte.MaxValue,
                 SpecularStrength = Math.Clamp(legacy.SpecularExponent / 255f + legacy.EnvironmentIntensity / 255f, 0, 1),
                 AlphaMode = alphaMode,
@@ -1856,7 +2062,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 1 => WorldAlphaMode.Mask,
                 2 => WorldAlphaMode.Blend,
-                _ => material.AlphaMode,
+                _ => faceOverride.AlphaMode.HasValue ? WorldAlphaMode.Opaque : material.AlphaMode,
             };
             var baseTransform = faceOverride.TextureTransforms.Count > 0
                 ? faceOverride.TextureTransforms[0]
@@ -1869,21 +2075,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : material.TextureOffset;
             return material with
             {
-                TextureId = textures.Count > 0 && textures[0] != Guid.Empty ? textures[0] : material.TextureId,
-                NormalTextureId = textures.Count > 1 ? textures[1] : material.NormalTextureId,
-                PbrMetallicRoughnessTextureId = textures.Count > 2 ? textures[2] : material.PbrMetallicRoughnessTextureId,
-                PbrEmissiveTextureId = textures.Count > 3 ? textures[3] : material.PbrEmissiveTextureId,
+                AutoDetectAlpha = faceOverride.AlphaMode is null && material.AutoDetectAlpha,
+                ColorFactorsAreLinear = true,
+                TextureId = OverrideTexture(0, material.TextureId),
+                NormalTextureId = OverrideTexture(1, material.NormalTextureId),
+                PbrMetallicRoughnessTextureId = OverrideTexture(2, material.PbrMetallicRoughnessTextureId),
+                PbrEmissiveTextureId = OverrideTexture(3, material.PbrEmissiveTextureId),
+                NormalTextureTransform = OverrideTransform(1, material.NormalTextureTransform ?? WorldTextureTransform.Identity),
+                PbrMetallicRoughnessTextureTransform = OverrideTransform(2, material.PbrMetallicRoughnessTextureTransform ?? WorldTextureTransform.Identity),
+                PbrEmissiveTextureTransform = OverrideTransform(3, material.PbrEmissiveTextureTransform ?? WorldTextureTransform.Identity),
                 TextureScale = textureScale,
                 TextureOffset = textureOffset,
                 TextureRotation = (float)(baseTransform?.Rotation ?? material.TextureRotation),
-                // KHR_texture_transform pivots on the UV origin; legacy texture entries pivot on
-                // the texture centre and rotate the other way.
-                UsesCenteredTextureTransform = baseTransform is null && material.UsesCenteredTextureTransform,
-                // A glTF base texture uses the top-left UV origin; if the override keeps the legacy
-                // face texture, that texture still needs OpenGL's bottom-left flip.
-                FlipTextureV = textures.Count > 0 && textures[0] != Guid.Empty
-                    ? false
-                    : material.FlipTextureV,
+                UsesCenteredTextureTransform = false,
+                FlipTextureV = false,
+                FlipTextureInputV = true,
                 Color = baseColor.Count >= 4
                     ? new Vector4((float)baseColor[0], (float)baseColor[1], (float)baseColor[2], (float)baseColor[3])
                     : material.Color,
@@ -1896,6 +2102,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AlphaCutoff = (float)Math.Clamp(faceOverride.AlphaCutoff ?? material.AlphaCutoff, 0, 1),
                 DoubleSided = faceOverride.DoubleSided ?? material.DoubleSided,
             };
+
+            Guid OverrideTexture(int slot, Guid original)
+            {
+                var id = slot < textures.Count ? textures[slot] : Guid.Empty;
+                return id == new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff") ? Guid.Empty : id == Guid.Empty ? original : id;
+            }
+
+            WorldTextureTransform OverrideTransform(int slot, WorldTextureTransform original)
+            {
+                if (slot >= faceOverride.TextureTransforms.Count)
+                {
+                    return original;
+                }
+                var delta = faceOverride.TextureTransforms[slot];
+                return new WorldTextureTransform(
+                    delta.Scale.Count >= 2 ? new Vector2((float)delta.Scale[0], (float)delta.Scale[1]) : original.Scale,
+                    delta.Offset.Count >= 2 ? new Vector2((float)delta.Offset[0], (float)delta.Offset[1]) : original.Offset,
+                    (float)(delta.Rotation ?? original.Rotation));
+            }
         }
 
         private static WorldPrimitiveParameters ToRenderParameters(ObjectShapeParameters? shape)

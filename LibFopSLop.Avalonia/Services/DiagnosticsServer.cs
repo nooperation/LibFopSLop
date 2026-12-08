@@ -385,42 +385,45 @@ namespace LibFopSLop.Avalonia.Services
                         : worldObject.Position;
                     return new
                     {
-                    worldObject.Id,
-                    worldObject.LocalId,
-                    worldObject.ParentLocalId,
-                    shape = worldObject.Shape.ToString(),
-                    worldObject.GeometryAssetId,
-                    worldObject.GeometryType,
-                    geometryLod = worldObject.GeometryLod,
-                    hasGeometry = worldObject.Geometry is not null,
-                    hasSkin = worldObject.Geometry?.Skin is not null,
-                    skinJointCount = worldObject.Geometry?.Skin?.JointNames.Length ?? 0,
-                    hasSkinWeights = worldObject.Geometry?.SkinWeights is not null,
-                    attachmentPoint = worldObject.AttachmentPoint,
-                    hasParticles = worldObject.Particles is not null,
-                    hasLight = worldObject.Light is not null,
-                    hasFlexible = worldObject.Flexible is not null,
-                    sculptType = worldObject.SculptType,
-                    prim = new
-                    {
-                        pathCurve = worldObject.Parameters.PathCurve,
-                        profileCurve = worldObject.Parameters.ProfileCurve,
-                        pathBegin = worldObject.Parameters.PathBegin,
-                        pathEnd = worldObject.Parameters.PathEnd,
-                        pathScaleX = worldObject.Parameters.PathScaleX,
-                        pathScaleY = worldObject.Parameters.PathScaleY,
-                        profileBegin = worldObject.Parameters.ProfileBegin,
-                        profileEnd = worldObject.Parameters.ProfileEnd,
-                        profileHollow = worldObject.Parameters.ProfileHollow,
-                    },
-                    position = new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
-                    displayPosition = new[] { displayPosition.X, displayPosition.Y, displayPosition.Z },
-                    scale = new[] { worldObject.Scale.X, worldObject.Scale.Y, worldObject.Scale.Z },
-                    distance = Vector3.Distance(displayPosition, camera),
-                    faceMaterials = Enumerable.Range(0, worldObject.FaceMaterials.Count)
+                        worldObject.Id,
+                        worldObject.LocalId,
+                        worldObject.ParentLocalId,
+                        shape = worldObject.Shape.ToString(),
+                        worldObject.GeometryAssetId,
+                        worldObject.GeometryType,
+                        geometryLod = worldObject.GeometryLod,
+                        hasGeometry = worldObject.Geometry is not null,
+                        hasSkin = worldObject.Geometry?.Skin is not null,
+                        skinJointCount = worldObject.Geometry?.Skin?.JointNames.Length ?? 0,
+                        hasSkinWeights = worldObject.Geometry?.SkinWeights is not null,
+                        attachmentPoint = worldObject.AttachmentPoint,
+                        hasParticles = worldObject.Particles is not null,
+                        hasLight = worldObject.Light is not null,
+                        hasFlexible = worldObject.Flexible is not null,
+                        sculptType = worldObject.SculptType,
+                        prim = new
+                        {
+                            pathCurve = worldObject.Parameters.PathCurve,
+                            profileCurve = worldObject.Parameters.ProfileCurve,
+                            pathBegin = worldObject.Parameters.PathBegin,
+                            pathEnd = worldObject.Parameters.PathEnd,
+                            pathScaleX = worldObject.Parameters.PathScaleX,
+                            pathScaleY = worldObject.Parameters.PathScaleY,
+                            profileBegin = worldObject.Parameters.ProfileBegin,
+                            profileEnd = worldObject.Parameters.ProfileEnd,
+                            profileHollow = worldObject.Parameters.ProfileHollow,
+                        },
+                        position = new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
+                        displayPosition = new[] { displayPosition.X, displayPosition.Y, displayPosition.Z },
+                        scale = new[] { worldObject.Scale.X, worldObject.Scale.Y, worldObject.Scale.Z },
+                        distance = Vector3.Distance(displayPosition, camera),
+                        faceMaterials = Enumerable.Range(0, worldObject.FaceMaterials.Count)
                         .Select(face => new
                         {
                             face,
+                            pbrMaterialId = worldObject.FaceMaterials[face].PbrMaterialId,
+                            alphaMode = worldObject.FaceMaterials[face].AlphaMode.ToString(),
+                            planarMapping = worldObject.FaceMaterials[face].PlanarMapping,
                             textureId = worldObject.FaceMaterials[face].TextureId,
                             textureLoaded = worldObject.FaceMaterials[face].TextureId != Guid.Empty
                                 && scene.Textures.ContainsKey(worldObject.FaceMaterials[face].TextureId),
@@ -444,7 +447,7 @@ namespace LibFopSLop.Avalonia.Services
                                 }
                                 : null,
                         })
-                        .Where(face => face.textureId != Guid.Empty || face.color[0] != 1f || face.color[1] != 1f || face.color[2] != 1f)
+                        .Where(face => face.textureId != Guid.Empty || face.pbrMaterialId != Guid.Empty || face.color[0] != 1f || face.color[1] != 1f || face.color[2] != 1f)
                         .ToArray(),
                     };
                 })
@@ -546,6 +549,16 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     scene.TerrainMaterial.PbrAdvertised,
                     scene.TerrainMaterial.PbrTransformsAdvertised,
+                    pbrMaterials = scene.TerrainMaterial.PbrMaterials
+                        .Select(material => material is null ? null : new
+                        {
+                            material.PbrMaterialId,
+                            baseColorTextureId = material.TextureId,
+                            material.NormalTextureId,
+                            material.PbrMetallicRoughnessTextureId,
+                            material.PbrEmissiveTextureId,
+                        })
+                        .ToArray(),
                     textureIds = scene.TerrainMaterial.LegacyTextureIds
                         .Select(textureId => new
                         {

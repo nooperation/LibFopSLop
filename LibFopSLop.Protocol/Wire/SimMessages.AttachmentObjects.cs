@@ -757,7 +757,6 @@ namespace LibFopSLop.Protocol.Wire
 
         private static bool HasSculptParameters(ReadOnlySpan<byte> parameters)
         {
-            const ushort SculptParameterType = 0x30;
             if (parameters.IsEmpty == true)
             {
                 return false;
@@ -775,7 +774,7 @@ namespace LibFopSLop.Protocol.Wire
                     || reader.TryUInt32(out var size) == false
                     || size > int.MaxValue
                     || reader.TrySkip((int)size) == false
-                    || type == SculptParameterType)
+                    || type is (ushort)SimExtraParamType.Sculpt or (ushort)SimExtraParamType.Mesh)
                 {
                     return true;
                 }

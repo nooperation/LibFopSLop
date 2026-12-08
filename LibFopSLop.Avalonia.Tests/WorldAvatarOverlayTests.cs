@@ -46,7 +46,7 @@ namespace LibFopSLop.Avalonia.Tests
             var emptyMesh = WorldMeshBuilder.Build(emptySnapshot, Vector3.Zero, 64, includeAvatars: false);
             Assert.All(emptyMesh.Vertices, vertex => Assert.NotEqual(avatarId, vertex.ObjectId));
 
-            var staticMesh = WorldMeshBuilder.Build(snapshot, Vector3.Zero, 64, 0, false);
+            var staticMesh = WorldMeshBuilder.Build(snapshot, Vector3.Zero, 64, includeAvatars: false);
             var overlay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), Vector3.Zero, 64);
 
             Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == avatarId);
@@ -90,7 +90,7 @@ namespace LibFopSLop.Avalonia.Tests
             scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4> { [attachmentId] = transform });
             var snapshot = scene.Capture();
 
-            var staticMesh = WorldMeshBuilder.Build(snapshot, new Vector3(10, 10, 25), 64, 0, false);
+            var staticMesh = WorldMeshBuilder.Build(snapshot, new Vector3(10, 10, 25), 64, includeAvatars: false);
             var overlay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), new Vector3(10, 10, 25), 64);
 
             Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == attachmentId);
@@ -183,7 +183,7 @@ namespace LibFopSLop.Avalonia.Tests
             });
             var snapshot = scene.Capture();
 
-            var staticMesh = WorldMeshBuilder.Build(snapshot, new Vector3(10, 10, 25), 64, 0, false);
+            var staticMesh = WorldMeshBuilder.Build(snapshot, new Vector3(10, 10, 25), 64, includeAvatars: false);
             var overlay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), new Vector3(10, 10, 25), 64);
 
             Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == rootId || vertex.ObjectId == childId);

@@ -276,8 +276,8 @@ counts received and filtered avatar-animation broadcasts. When a token is config
 ## Deliberate limits
 
 - The optional desktop OpenGL World tab renders nearby terrain, water, sky, prims, flexible prims,
-  scripted particle systems, skinned avatar meshes, classic mesh and sculpt geometry, and static GLTF
-  mesh primitives with node transforms. Terrain is assembled from decoded LayerData patches for the
+  scripted particle systems, skinned avatar meshes, classic mesh and sculpt geometry, and GLTF
+  mesh primitives with node transforms and animation. Terrain is assembled from decoded LayerData patches for the
   current and adjacent announced regions, using the viewer's 8+2-bit patch-ID field order, the single
   `2/patchSize` IDCT normalization, LLBitPack's low-byte-first ordering for DCT coefficient magnitudes
   wider than a byte, a neutral surface colour, the default 12 m detail-texture scale,
@@ -369,12 +369,16 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   still renders in its authored bind pose. `LightImage`
   objects render as textured
   spot cones using their fov/focus/ambiance parameters and projector matrix. Box-shaped probes use
-  oriented box volumes. PBR terrain material overrides are not rendered; neighbouring-region terrain
-  uses the current region's legacy detail layers. Multiple simultaneous mirror probes, continuous
-  ribbon strips, complete transparency/material parity, and the viewer's per-section
-  `LLFlexibleObject` simulation remain unsupported; flexible prims use the authored line shape plus
-  a bounded gravity/wind vertex bend, so they drape at rest but do not swing or curl. Click
-  selection is available.
+  oriented box volumes. PBR terrain renders when the region's detail assets are GLTF materials:
+  the `ModifyRegion` overrides are applied, the four swatches are blended with the viewer's ramp
+  threshold, triplanar mapping and `RenderTerrainPBRScale`, and each channel is packed into a 2x2
+  atlas with per-cell mips to stay within the sampler budget. The paint-map terrain mode is not
+  implemented, and neighbouring-region terrain uses the current region's detail layers. Flexible
+  prims run the viewer's per-section `LLFlexibleObject` simulation driven by the region wind
+  layer, GLTF assets play their first animation, and rigged attachments' joint overrides are
+  arbitrated avatar-wide as `LLJoint::findActiveOverride` does. Multiple simultaneous mirror
+  probes, continuous ribbon strips, and complete transparency/material parity remain unsupported.
+  Click selection is available.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed

@@ -83,7 +83,7 @@ namespace LibFopSLop.Avalonia.Services
                             var textures = new Dictionary<int, WorldTextureAsset>();
                             foreach (var pair in wearable.Textures)
                             {
-                                var texture = await _textures.GetAsync(client, pair.Value, cancellationToken).ConfigureAwait(false);
+                                var texture = await _textures.GetAsync(client, pair.Value, cancellationToken, prioritize: true).ConfigureAwait(false);
                                 if (texture is not null)
                                 {
                                     textures[pair.Key] = texture;
@@ -115,6 +115,15 @@ namespace LibFopSLop.Avalonia.Services
                     }
                     catch (Exception exception) when (exception is GridException or InvalidDataException or IOException or InvalidOperationException)
                     {
+                        DiagnosticsHub.Record("avatar-wearable", "Worn wearable could not be loaded.", new
+                        {
+                            itemId = link.TargetId,
+                            type,
+                            error = exception.GetType().Name,
+                            code = (exception as GridException)?.Code.ToString(),
+                            status = (exception as GridException)?.HttpStatus,
+                            message = exception.Message,
+                        });
                         Debug.WriteLine($"Self wearable {link.TargetId} could not be composed: {exception}");
                     }
                 }
@@ -123,6 +132,15 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     return null;
                 }
+
+                DiagnosticsHub.Record("avatar-wearable", "Loaded self wearable layers.", new
+                {
+                    layers = wearables.Select(wearable => new
+                    {
+                        wearable.Type,
+                        textures = wearable.Textures.Select(pair => new { slot = pair.Key, id = pair.Value.Id }).ToArray(),
+                    }).ToArray(),
+                });
 
                 return new SecondLifeSelfWearableComposition(
                     SecondLifeWearableCompositor.Compose(definition, wearables, weights, sex),

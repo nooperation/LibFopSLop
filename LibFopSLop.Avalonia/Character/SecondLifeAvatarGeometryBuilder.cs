@@ -119,7 +119,8 @@ namespace LibFopSLop.Avalonia.Character
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAnimationSample? animationSample,
             IReadOnlyDictionary<int, float>? weightOverrides = null,
-            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null,
+            SecondLifeJointOverrides? jointOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
             var weights = DecodeVisualParameterWeights(definition, visualParameters, baseWeightOverrides);
@@ -127,7 +128,7 @@ namespace LibFopSLop.Avalonia.Character
             ApplyDrivers(definition, weights);
             ApplyWeightOverrides(definition, weights, weightOverrides);
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
-            return definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample);
+            return definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
         }
 
         /// <summary>
@@ -173,10 +174,11 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeAvatarGeometryOptions? options,
             SecondLifeAnimationSample? animationSample,
             IReadOnlyDictionary<int, float>? weightOverrides = null,
-            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null,
+            SecondLifeJointOverrides? jointOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
-            return BuildCore(definition, visualParameters, options, animationSample, weightOverrides, baseWeightOverrides);
+            return BuildCore(definition, visualParameters, options, animationSample, weightOverrides, baseWeightOverrides, jointOverrides);
         }
 
         public static WorldAvatarGeometry Build(
@@ -204,7 +206,8 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeAvatarGeometryOptions? options,
             SecondLifeAnimationSample? animationSample,
             IReadOnlyDictionary<int, float>? weightOverrides = null,
-            IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null,
+            SecondLifeJointOverrides? jointOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             options ??= SecondLifeAvatarGeometryOptions.Default;
@@ -215,7 +218,7 @@ namespace LibFopSLop.Avalonia.Character
             ApplyWeightOverrides(definition, weights, weightOverrides);
 
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
-            var pose = definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample);
+            var pose = definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
 
             var positions = new List<Vector3>();
             var normals = new List<Vector3>();

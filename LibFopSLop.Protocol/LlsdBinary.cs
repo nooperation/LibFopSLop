@@ -6,7 +6,7 @@ namespace LibFopSLop.Protocol
     /// <summary>
     /// Reads the LLSD binary serialization the viewer's zip_llsd produces: an optional `&lt;? LLSD/Binary ?&gt;` header
     /// followed by type-tagged values (llsdserialize.cpp:1688-1813). Booleans are '1'/'0'; integers and lengths are
-    /// big-endian u32; reals and dates are big-endian f64.
+    /// big-endian u32; reals are big-endian f64, but viewer dates are native little-endian f64.
     /// </summary>
     public static partial class LlsdBinary
     {
@@ -94,13 +94,26 @@ namespace LibFopSLop.Protocol
                 (byte)'0' => new LlsdXml.Scalar<bool>(false),
                 (byte)'i' => new LlsdXml.Scalar<int>(unchecked((int)BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4)))),
                 (byte)'r' => new LlsdXml.Scalar<double>(BinaryPrimitives.ReadDoubleBigEndian(Take(payload, ref offset, 8))),
-                (byte)'d' => new LlsdXml.Scalar<DateTimeOffset>(DateTimeOffset.UnixEpoch.AddSeconds(BinaryPrimitives.ReadDoubleBigEndian(Take(payload, ref offset, 8)))),
+                (byte)'d' => ReadDate(payload, ref offset),
                 (byte)'u' => new LlsdXml.Scalar<Guid>(new Guid(Take(payload, ref offset, 16), bigEndian: true)),
                 (byte)'s' => new LlsdXml.Scalar<string>(ReadString(payload, ref offset)),
                 (byte)'l' => new LlsdXml.Scalar<Uri>(new Uri(ReadString(payload, ref offset), UriKind.RelativeOrAbsolute)),
                 (byte)'b' => new LlsdXml.Scalar<ReadOnlyMemory<byte>>(Take(payload, ref offset, (int)BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4))).ToArray()),
                 _ => throw new ParseException("UnknownTag"),
             };
+        }
+
+        private static LlsdXml.Scalar<DateTimeOffset> ReadDate(ReadOnlySpan<byte> payload, ref int offset)
+        {
+            var seconds = BinaryPrimitives.ReadDoubleLittleEndian(Take(payload, ref offset, 8));
+            if (!double.IsFinite(seconds)
+                || seconds < (DateTimeOffset.MinValue - DateTimeOffset.UnixEpoch).TotalSeconds
+                || seconds >= (DateTimeOffset.MaxValue - DateTimeOffset.UnixEpoch).TotalSeconds)
+            {
+                throw new ParseException("InvalidDate");
+            }
+
+            return new LlsdXml.Scalar<DateTimeOffset>(DateTimeOffset.UnixEpoch.AddSeconds(seconds));
         }
 
         private static LlsdXml.Map ReadMap(ReadOnlySpan<byte> payload, ref int offset, int depth)

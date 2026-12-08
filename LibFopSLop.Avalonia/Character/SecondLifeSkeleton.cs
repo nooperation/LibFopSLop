@@ -124,6 +124,20 @@ namespace LibFopSLop.Avalonia.Character
                 throw new InvalidDataException($"The avatar skeleton declares {expectedBones} bones but contains {bones.Count}.");
             }
 
+            // Fitted meshes also weight collision volumes. Append them to preserve the existing
+            // skeletal joint indices used by animation and classic avatar meshes.
+            var parentIndexes = bones.ToDictionary(bone => bone.Name, bone => bone.Index, StringComparer.Ordinal);
+            foreach (var volume in root.Descendants("collision_volume"))
+            {
+                var parentName = (string?)volume.Parent?.Attribute("name");
+                if (parentName is null || !parentIndexes.TryGetValue(parentName, out var parentIndex))
+                {
+                    throw new InvalidDataException("An avatar collision volume has no skeletal parent.");
+                }
+
+                ParseBone(volume, parentIndex, bones);
+            }
+
             return new SecondLifeSkeleton(bones.AsReadOnly(), topLevelIndexes.AsReadOnly());
         }
 
@@ -156,7 +170,8 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeAnimationSample? animation = null,
             IReadOnlyList<Vector3>? positionOverrides = null,
             IReadOnlyList<Vector3>? scaleOverrides = null,
-            IReadOnlyList<Matrix4x4>? rotationOverrides = null)
+            IReadOnlyList<Matrix4x4>? rotationOverrides = null,
+            SecondLifeJointOverrides? jointOverrides = null)
         {
             if (positionOffsets is not null && positionOffsets.Count != Bones.Count)
             {
@@ -187,16 +202,21 @@ namespace LibFopSLop.Avalonia.Character
                 var animatedRotation = animation?.RotationFor(index);
                 // .anm position keys are absolute parent-relative joint positions (LLJointState),
                 // so a key replaces the skeleton rest position and visual-parameter position deltas.
-                // Joints without a position curve keep the rest pose. Mesh rig bind-pose overrides
-                // replace the position entirely, like the viewer's attachment override.
+                // Joints without a position curve keep the rest pose. Worn mesh joint overrides replace
+                // the shape-distorted position (LLJoint::setPosition with attachment overrides), but
+                // LLPose::apply sets animated positions without them, so position keys still win.
                 var position = positionOverrides is not null
                     ? positionOverrides[index]
                     : animatedPosition is { } keyedPosition
                         ? keyedPosition
-                        : bone.Position + (positionOffsets is null ? Vector3.Zero : positionOffsets[index]);
+                        : jointOverrides?.PositionFor(index) is { } overriddenPosition
+                            ? overriddenPosition
+                            : bone.Position + (positionOffsets is null ? Vector3.Zero : positionOffsets[index]);
                 var scale = scaleOverrides is not null
                     ? scaleOverrides[index]
-                    : bone.Scale + (scaleOffsets is null ? Vector3.Zero : scaleOffsets[index]);
+                    : jointOverrides?.IsScaleLocked(index) == true
+                        ? bone.Scale
+                        : bone.Scale + (scaleOffsets is null ? Vector3.Zero : scaleOffsets[index]);
                 pose.LocalPositions[index] = position;
                 pose.LocalScales[index] = scale;
                 pose.LocalRotations[index] = rotationOverrides is not null
@@ -207,7 +227,8 @@ namespace LibFopSLop.Avalonia.Character
 
                 if (bone.ParentIndex < 0)
                 {
-                    pose.WorldPositions[index] = position;
+                    // The active pelvis fixup raises the avatar's render position, carrying every joint.
+                    pose.WorldPositions[index] = position + new Vector3(0, 0, jointOverrides?.PelvisFixup ?? 0);
                     pose.WorldRotations[index] = pose.LocalRotations[index];
                 }
                 else

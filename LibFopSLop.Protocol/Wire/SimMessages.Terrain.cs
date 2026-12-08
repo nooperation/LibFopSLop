@@ -6,6 +6,9 @@ namespace LibFopSLop.Protocol.Wire
 
     public static partial class SimMessages
     {
+        private const uint EndOfPatches = 97;
+        private const byte WindLayer = 0x37;
+
         private static readonly (int X, int Y)[] s_terrainZigzag16 = BuildZigzag(16);
         private static readonly (int X, int Y)[] s_terrainZigzag32 = BuildZigzag(32);
         private static readonly float[,] s_terrainCosine16 = BuildCosineTable(16);
@@ -43,67 +46,123 @@ namespace LibFopSLop.Protocol.Wire
             var decoded = new List<SimTerrainPatch>();
             while (reader.TryReadBits(8, out var quantValue) == true)
             {
-                if (quantValue == 97)
+                if (quantValue == EndOfPatches)
                 {
                     patches = decoded.ToArray();
                     return true;
                 }
 
-                if (reader.TryReadSingleLittleEndian(out var dcOffset) == false
-                    || reader.TryReadUInt16LittleEndian(out var rangeValue) == false
-                    // LLBitPack writes a 10-bit field as two little-endian byte chunks: 8 bits into
-                    // the low byte and the remaining 2 bits into the high bits. A contiguous 10-bit
-                    // big-endian read reorders 10-bit patch IDs and corrupts every patch coordinate.
-                    || reader.TryReadBits(8, out var patchIdLow) == false
-                    || reader.TryReadBits(2, out var patchIdHigh) == false)
+                if (TryReadPatchBody(ref reader, layerType, patchSize, (byte)quantValue, out var patch) == false)
                 {
                     return false;
                 }
 
-                var patchIdValue = patchIdLow | (patchIdHigh << 8);
-
-                var coefficients = new int[patchSize * patchSize];
-                var magnitudeBits = checked((int)(quantValue & 0x0F) + 2);
-                for (var index = 0; index < coefficients.Length; index++)
-                {
-                    if (reader.TryReadBits(1, out var present) == false)
-                    {
-                        return false;
-                    }
-                    if (present == 0)
-                    {
-                        continue;
-                    }
-
-                    if (reader.TryReadBits(1, out var hasValue) == false)
-                    {
-                        return false;
-                    }
-                    if (hasValue == 0)
-                    {
-                        break;
-                    }
-
-                    if (reader.TryReadBits(1, out var negative) == false
-                        || reader.TryReadPackedLittleEndian(magnitudeBits, out var magnitude) == false)
-                    {
-                        return false;
-                    }
-
-                    coefficients[index] = negative == 0 ? checked((int)magnitude) : -checked((int)magnitude);
-                }
-
-                var patchId = checked((int)patchIdValue);
-                var heights = DecompressTerrainPatch(coefficients, patchSize, (byte)quantValue, dcOffset, rangeValue);
-                decoded.Add(new SimTerrainPatch(
-                    layerType,
-                    patchId >> 5,
-                    patchId & 0x1F,
-                    patchSize,
-                    heights));
+                decoded.Add(patch);
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Decodes a LayerData wind layer ('7') the way LLWind::decompress does: the group header is followed by
+        /// exactly two 16x16 patches, the X velocity component and then the Y component, each in m/s before the
+        /// viewer's WIND_SCALE_HACK factor.
+        /// </summary>
+        public static bool TryReadWindLayer(ReadOnlySpan<byte> body, out float[] velocityX, out float[] velocityY)
+        {
+            velocityX = [];
+            velocityY = [];
+            if (body.Length < 3 || body[0] != WindLayer)
+            {
+                return false;
+            }
+
+            var dataLength = BinaryPrimitives.ReadUInt16LittleEndian(body[1..]);
+            if (dataLength != body.Length - 3)
+            {
+                return false;
+            }
+
+            var reader = new TerrainBitReader(body[3..]);
+            if (reader.TryReadUInt16LittleEndian(out _) == false
+                || reader.TryReadBits(8, out var patchSizeValue) == false
+                || reader.TryReadBits(8, out _) == false
+                || patchSizeValue != 16)
+            {
+                return false;
+            }
+
+            if (reader.TryReadBits(8, out var quantX) == false
+                || quantX == EndOfPatches
+                || TryReadPatchBody(ref reader, WindLayer, 16, (byte)quantX, out var patchX) == false
+                || reader.TryReadBits(8, out var quantY) == false
+                || quantY == EndOfPatches
+                || TryReadPatchBody(ref reader, WindLayer, 16, (byte)quantY, out var patchY) == false)
+            {
+                return false;
+            }
+
+            velocityX = patchX.Heights;
+            velocityY = patchY.Heights;
+            return true;
+        }
+
+        private static bool TryReadPatchBody(ref TerrainBitReader reader, byte layerType, int patchSize, byte quantValue, out SimTerrainPatch patch)
+        {
+            patch = null!;
+            if (reader.TryReadSingleLittleEndian(out var dcOffset) == false
+                || reader.TryReadUInt16LittleEndian(out var rangeValue) == false
+                // LLBitPack writes a 10-bit field as two little-endian byte chunks: 8 bits into
+                // the low byte and the remaining 2 bits into the high bits. A contiguous 10-bit
+                // big-endian read reorders 10-bit patch IDs and corrupts every patch coordinate.
+                || reader.TryReadBits(8, out var patchIdLow) == false
+                || reader.TryReadBits(2, out var patchIdHigh) == false)
+            {
+                return false;
+            }
+
+            var patchIdValue = patchIdLow | (patchIdHigh << 8);
+
+            var coefficients = new int[patchSize * patchSize];
+            var magnitudeBits = checked((int)(quantValue & 0x0F) + 2);
+            for (var index = 0; index < coefficients.Length; index++)
+            {
+                if (reader.TryReadBits(1, out var present) == false)
+                {
+                    return false;
+                }
+                if (present == 0)
+                {
+                    continue;
+                }
+
+                if (reader.TryReadBits(1, out var hasValue) == false)
+                {
+                    return false;
+                }
+                if (hasValue == 0)
+                {
+                    break;
+                }
+
+                if (reader.TryReadBits(1, out var negative) == false
+                    || reader.TryReadPackedLittleEndian(magnitudeBits, out var magnitude) == false)
+                {
+                    return false;
+                }
+
+                coefficients[index] = negative == 0 ? checked((int)magnitude) : -checked((int)magnitude);
+            }
+
+            var patchId = checked((int)patchIdValue);
+            var heights = DecompressTerrainPatch(coefficients, patchSize, (byte)quantValue, dcOffset, rangeValue);
+            patch = new SimTerrainPatch(
+                layerType,
+                patchId >> 5,
+                patchId & 0x1F,
+                patchSize,
+                heights);
+            return true;
         }
 
         private static float[] DecompressTerrainPatch(int[] coefficients, int size, byte quantWordBits, float dcOffset, ushort range)

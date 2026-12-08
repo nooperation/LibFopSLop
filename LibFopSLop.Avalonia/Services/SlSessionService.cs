@@ -203,6 +203,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<ObjectChangedEvent>(client, token, capacity: 16384);
             Subscribe<ObjectMaterialOverrideEvent>(client, token);
             Subscribe<TerrainPatchReceivedEvent>(client, token, capacity: 4096);
+            Subscribe<RegionWindReceivedEvent>(client, token);
             Subscribe<SimulatorFeaturesReceivedEvent>(client, token);
             Subscribe<CoarseLocationsUpdatedEvent>(client, token);
             Subscribe<SceneClearedEvent>(client, token);

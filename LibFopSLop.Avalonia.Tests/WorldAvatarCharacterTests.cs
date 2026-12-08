@@ -14,7 +14,7 @@ namespace LibFopSLop.Avalonia.Tests
         {
             var skeleton = s_skeleton.Value;
 
-            Assert.Equal(133, skeleton.Bones.Count);
+            Assert.Equal(159, skeleton.Bones.Count);
             Assert.True(skeleton.TryGetBone("mPelvis", out var pelvis));
             Assert.True(pelvis.IsBaseSupport);
             Assert.Contains("hip", pelvis.Aliases);

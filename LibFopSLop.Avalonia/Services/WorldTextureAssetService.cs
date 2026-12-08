@@ -15,11 +15,12 @@ namespace LibFopSLop.Avalonia.Services
 
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, CacheEntry> _cache = [];
-        private readonly SemaphoreSlim _decoderSlots = new(2, 2);
+        private readonly PriorityQueue<CacheEntry, (int Priority, long Sequence)> _downloads = new();
+        private int _activeDownloads;
         private long _accessSequence;
         private long _completedBytes;
 
-        public Task<WorldTextureAsset?> GetAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken)
+        public Task<WorldTextureAsset?> GetAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken, bool prioritize = false)
         {
             ArgumentNullException.ThrowIfNull(client);
             if (assetId == Guid.Empty)
@@ -34,7 +35,8 @@ namespace LibFopSLop.Avalonia.Services
                     token => client.Inventory.GetTextureAsync(assetId, token),
                     maximumDimension: MaximumDimension,
                     retain: false),
-                cancellationToken);
+                cancellationToken,
+                prioritize);
         }
 
         /// <summary>
@@ -61,13 +63,15 @@ namespace LibFopSLop.Avalonia.Services
                     token => client.Inventory.GetAvatarBakedTextureAsync(avatarId, textureName, assetId, token),
                     maximumDimension: MaximumAvatarBakedDimension,
                     retain: true),
-                cancellationToken);
+                cancellationToken,
+                prioritize: true);
         }
 
         private async Task<WorldTextureAsset?> GetOrCreateAsync(
             Guid assetId,
             Func<Task<WorldTextureAsset?>> create,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool prioritize)
         {
             Task<WorldTextureAsset?> task;
             lock (_gate)
@@ -76,12 +80,18 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     existing.LastAccess = ++_accessSequence;
                     task = existing.Task;
+                    if (prioritize && !existing.Prioritize && !existing.Started)
+                    {
+                        existing.Prioritize = true;
+                        _downloads.Enqueue(existing, (0, existing.LastAccess));
+                    }
                 }
                 else
                 {
-                    task = create();
-                    var entry = new CacheEntry(task, ++_accessSequence);
+                    var entry = new CacheEntry(create, ++_accessSequence, prioritize);
+                    task = entry.Task;
                     _cache[assetId] = entry;
+                    _downloads.Enqueue(entry, (prioritize ? 0 : 1, entry.LastAccess));
                     _ = task.ContinueWith(
                         completed => RecordCompletion(assetId, entry, completed),
                         CancellationToken.None,
@@ -89,9 +99,48 @@ namespace LibFopSLop.Avalonia.Services
                         TaskScheduler.Default);
                     TrimCompletedEntries();
                 }
+                StartQueuedDownloads();
             }
 
-            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var texture = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return prioritize && texture is not null && !texture.Retain
+                ? texture with { Retain = true }
+                : texture;
+        }
+
+        private void StartQueuedDownloads()
+        {
+            while (_activeDownloads < 4 && _downloads.TryDequeue(out var entry, out _))
+            {
+                if (entry.Started)
+                {
+                    continue;
+                }
+
+                entry.Started = true;
+                _activeDownloads++;
+                _ = CompleteDownloadAsync(entry);
+            }
+        }
+
+        private async Task CompleteDownloadAsync(CacheEntry entry)
+        {
+            try
+            {
+                entry.Completion.SetResult(await entry.Download().ConfigureAwait(false));
+            }
+            catch (Exception exception)
+            {
+                entry.Completion.SetException(exception);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _activeDownloads--;
+                    StartQueuedDownloads();
+                }
+            }
         }
 
         private async Task<WorldTextureAsset?> DownloadAndDecodeAsync(
@@ -100,7 +149,6 @@ namespace LibFopSLop.Avalonia.Services
             int maximumDimension,
             bool retain)
         {
-            await _decoderSlots.WaitAsync().ConfigureAwait(false);
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -154,10 +202,6 @@ namespace LibFopSLop.Avalonia.Services
                 });
                 Debug.WriteLine($"World texture {assetId} could not be loaded: {exception}");
                 return null;
-            }
-            finally
-            {
-                _decoderSlots.Release();
             }
         }
 
@@ -252,9 +296,17 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private sealed class CacheEntry(Task<WorldTextureAsset?> task, long lastAccess)
+        private sealed class CacheEntry(Func<Task<WorldTextureAsset?>> download, long lastAccess, bool prioritize)
         {
-            public Task<WorldTextureAsset?> Task { get; } = task;
+            public Func<Task<WorldTextureAsset?>> Download { get; } = download;
+
+            public TaskCompletionSource<WorldTextureAsset?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Task<WorldTextureAsset?> Task => Completion.Task;
+
+            public bool Started { get; set; }
+
+            public bool Prioritize { get; set; } = prioritize;
 
             public long LastAccess { get; set; } = lastAccess;
 

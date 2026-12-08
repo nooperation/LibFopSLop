@@ -149,7 +149,7 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// True for a legacy texture-entry transform, which the viewer pivots on the texture centre
-        /// and rotates clockwise. glTF texture transforms are origin-pivoted and counter-clockwise.
+        /// and rotates before scaling. glTF uses origin-pivoted KHR_texture_transform semantics.
         /// </summary>
         public bool UsesCenteredTextureTransform { get; init; } = true;
 
@@ -158,6 +158,15 @@ namespace LibFopSLop.Avalonia.World
         /// the shader flips V for them. glTF textures use a top-left origin and must not be flipped.
         /// </summary>
         public bool FlipTextureV { get; init; } = true;
+
+        /// <summary>Convert the renderer's SL UVs to glTF's top-left origin before applying KHR transforms.</summary>
+        public bool FlipTextureInputV { get; init; }
+
+        public bool AutoDetectAlpha { get; init; } = true;
+
+        public bool ColorFactorsAreLinear { get; init; }
+
+        public bool PlanarMapping { get; init; }
 
         /// <summary>The prim's TextureAnim block, applied only to legacy texture-entry transforms.</summary>
         public WorldTextureAnimation? TextureAnimation { get; init; }
@@ -173,6 +182,8 @@ namespace LibFopSLop.Avalonia.World
         public byte Bump { get; init; }
 
         public Guid LegacyMaterialId { get; init; }
+
+        public Guid PbrMaterialId { get; init; }
 
         public Guid NormalTextureId { get; init; }
 
@@ -260,7 +271,7 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// Converts LLTextureEntry's centred, clockwise transform into the shader's origin-pivoted
-        /// form: uv' = R(-rotation) * (uv * scale) + offset'.
+        /// form: uv' = (R(-rotation) * uv) * scale + offset'.
         /// </summary>
         public static WorldTextureTransform CenterLegacyTextureTransform(
             Vector2 scale,
@@ -270,14 +281,18 @@ namespace LibFopSLop.Avalonia.World
             var shaderRotation = -rotation;
             var cosine = MathF.Cos(shaderRotation);
             var sine = MathF.Sin(shaderRotation);
-            var pivot = scale * 0.5f;
-            var rotatedPivot = new Vector2(
-                pivot.X * cosine - pivot.Y * sine,
-                pivot.X * sine + pivot.Y * cosine);
+            var rotatedPivot = new Vector2(cosine - sine, sine + cosine) * 0.5f * scale;
             return new WorldTextureTransform(
                 scale,
                 offset + new Vector2(0.5f) - rotatedPivot,
                 shaderRotation);
+        }
+
+        public WorldSurfaceMaterial ResolveTextureAlpha(IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && textures.TryGetValue(TextureId, out var texture) && texture.HasAlpha
+                ? this with { AlphaMode = WorldAlphaMode.Blend }
+                : this;
         }
     }
 
@@ -327,11 +342,21 @@ namespace LibFopSLop.Avalonia.World
         float Gravity,
         float WindSensitivity,
         Vector3 UserForce,
-        int SimulateLod);
+        int SimulateLod)
+    {
+        /// <summary>LLFlexibleObjectData's defaults, used for flexible-path prims that carry no parameters.</summary>
+        public static WorldFlexibleParameters Default { get; } = new(1f, 2f, 0.3f, 0f, Vector3.Zero, 2);
+    }
 
     public sealed record WorldTextureAsset(Guid Id, int Width, int Height, byte[] Rgba, bool HasAlpha)
     {
-        public long ByteCount => Rgba.LongLength;
+        public long ByteCount => Rgba.LongLength + (MipLevels?.Sum(level => (long)level.Length) ?? 0);
+
+        /// <summary>
+        /// Optional precomputed mip levels 1..n, each half the size of the previous level down to 1x1. When present
+        /// the renderer uploads them instead of generating mips, which keeps atlas cells from bleeding into each other.
+        /// </summary>
+        public IReadOnlyList<byte[]>? MipLevels { get; init; }
 
         /// <summary>
         /// Reserved for assets that are expensive to re-fetch and are referenced by always-visible geometry,
@@ -349,7 +374,11 @@ namespace LibFopSLop.Avalonia.World
 
         public bool PbrTransformsAdvertised { get; init; }
 
-        public bool UsesUnsupportedPbrPlaceholder => PbrAdvertised;
+        /// <summary>
+        /// The four terrain swatches resolved as GLTF materials, with the region's ModifyRegion overrides applied.
+        /// An entry is null when the detail asset is not a material or has not loaded yet.
+        /// </summary>
+        public IReadOnlyList<WorldSurfaceMaterial?> PbrMaterials { get; init; } = Array.Empty<WorldSurfaceMaterial?>();
 
         public static WorldTerrainMaterial Default { get; } = new(Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
     }
@@ -365,5 +394,29 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyList<float> TerrainHeightRanges)
     {
         public float BoundingRadius { get; init; }
+
+        /// <summary>Set when the terrain batch renders PBR swatches; TerrainTextureIds then hold the channel atlases.</summary>
+        public WorldTerrainPbrLayers? TerrainPbr { get; init; }
     }
+
+    /// <summary>Per-swatch GLTF factors for PBR terrain, matching the uniforms LLDrawPoolTerrain::renderFullShaderPBR sets.</summary>
+    public sealed record WorldTerrainPbrLayer(
+        Vector4 BaseColor,
+        float Metallic,
+        float Roughness,
+        Vector3 Emissive,
+        float MinimumAlpha,
+        WorldTextureTransform Transform);
+
+    /// <summary>
+    /// PBR terrain state for one draw batch. Each channel atlas packs the four swatch textures into a 2x2 grid of
+    /// CellSize texels per cell so the terrain fits the sampler budget; swatch i occupies cell (i % 2, i / 2).
+    /// </summary>
+    public sealed record WorldTerrainPbrLayers(
+        Guid BaseColorAtlasId,
+        Guid NormalAtlasId,
+        Guid MetallicRoughnessAtlasId,
+        Guid EmissiveAtlasId,
+        int CellSize,
+        IReadOnlyList<WorldTerrainPbrLayer> Layers);
 }

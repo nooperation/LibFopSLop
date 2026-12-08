@@ -109,7 +109,8 @@ namespace LibFopSLop.Avalonia.World
                 WorldPrimitiveShape.Box,
                 new Vector4(0.25f, 0.75f, 0.45f, 1))
             {
-                Flexible = new WorldFlexibleParameters(1.5f, 0.5f, 3f, 8f, new Vector3(0.4f, 0, 0.6f), 4),
+                Parameters = new WorldPrimitiveParameters { PathCurve = 0x80 },
+                Flexible = new WorldFlexibleParameters(1.5f, 0.5f, 3f, 8f, new Vector3(0.4f, 0, 0.6f), 3),
                 Light = new WorldLocalLight(new Vector3(0.3f, 0.5f, 1f) * 0.7f, 9, 0, 0.5f),
                 LightImage = new WorldLightImageParameters(Guid.Empty, new Vector3(MathF.PI / 3f, 0, 0.1f)),
             });

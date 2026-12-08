@@ -13,8 +13,21 @@ namespace LibFopSLop.Avalonia.World
         private const int MaximumVertices = 250_000;
         private const int MaximumSkinCount = 128;
         private const int MaximumSkinJoints = 256;
+        private const int MaximumAnimationChannels = 1024;
 
         private static readonly Matrix4x4 s_gltfToSecondLife = Matrix4x4.CreateRotationX(MathF.PI / 2);
+
+        public static WorldSurfaceMaterial DecodeMaterial(ReadOnlySpan<byte> asset)
+        {
+            if (asset.Length > MaximumAssetBytes)
+            {
+                throw new FormatException("GltfAssetLimitExceeded");
+            }
+
+            using var document = JsonDocument.Parse(asset.ToArray());
+            var materials = ReadMaterials(document.RootElement);
+            return materials.Count > 0 ? materials[0] : throw new FormatException("GltfMaterialMissing");
+        }
 
         public static IReadOnlyList<Guid> ReadBufferAssetIds(ReadOnlySpan<byte> asset)
         {
@@ -126,6 +139,7 @@ namespace LibFopSLop.Avalonia.World
             var globalNodeTransforms = nodes.ValueKind == JsonValueKind.Array
                 ? ComputeGlobalNodeTransforms(nodes)
                 : Array.Empty<Matrix4x4>();
+            var bindings = nodes.ValueKind == JsonValueKind.Array && HasAnimations(root) ? new VertexBindingCollector() : null;
 
             if (roots.Count == 0 && nodes.ValueKind != JsonValueKind.Array && hasSceneDefinition == false)
             {
@@ -161,7 +175,18 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         var skin = ReadNodeSkin(node, skins);
-                        AddMesh(meshes[meshIndex], transform, root, bufferList, vertices, indices, materialSlots, skin, globalNodeTransforms);
+                        var skinIndex = skin is null ? -1 : node.GetProperty("skin").GetInt32();
+                        AddMesh(
+                            meshes[meshIndex],
+                            transform,
+                            root,
+                            bufferList,
+                            vertices,
+                            indices,
+                            materialSlots,
+                            skin,
+                            globalNodeTransforms,
+                            new VertexBinding(bindings, pending.Index, skinIndex));
                     }
 
                     if (node.TryGetProperty("children", out var children) == true)
@@ -191,8 +216,10 @@ namespace LibFopSLop.Avalonia.World
             var textureCoordinates2 = vertices.Select(vertex => vertex.TextureCoordinate2).ToArray();
             var textureCoordinates3 = vertices.Select(vertex => vertex.TextureCoordinate3).ToArray();
             SecondLifeAssetMeshDecoder.FillMissingNormals(positions, normals, indices);
+            var animation = bindings is null ? null : ReadAnimation(root, nodes, bufferList, skins, bindings, indices);
             return new WorldObjectMesh(positions, normals, textureCoordinates, indices.ToArray())
             {
+                GltfAnimation = animation,
                 TextureCoordinates1 = textureCoordinates1,
                 TextureCoordinates2 = textureCoordinates2,
                 TextureCoordinates3 = textureCoordinates3,
@@ -270,8 +297,11 @@ namespace LibFopSLop.Avalonia.World
             {
                 TextureId = baseColorTexture,
                 Color = baseColor,
-                // glTF UVs have a top-left origin, matching the decoder's top-down rows.
+                AutoDetectAlpha = false,
+                ColorFactorsAreLinear = true,
+                // Geometry stores SL-style UVs; convert before the glTF transform, then sample top-down rows.
                 FlipTextureV = false,
+                FlipTextureInputV = true,
                 UsesCenteredTextureTransform = false,
                 TextureScale = baseColorTransform.Scale,
                 TextureOffset = baseColorTransform.Offset,
@@ -326,7 +356,7 @@ namespace LibFopSLop.Avalonia.World
         {
             return material.TryGetProperty(propertyName, out var textureInfo) == true
                 ? ReadTextureTransform(textureInfo)
-                : null;
+                : WorldTextureTransform.Identity;
         }
 
         private static int ReadOptionalTextureCoordinateSet(JsonElement material, string propertyName)
@@ -690,7 +720,8 @@ namespace LibFopSLop.Avalonia.World
             List<uint> indices,
             List<int> materialSlots,
             GltfSkin? skin = null,
-            IReadOnlyList<Matrix4x4>? globalNodeTransforms = null)
+            IReadOnlyList<Matrix4x4>? globalNodeTransforms = null,
+            VertexBinding binding = default)
         {
             if (mesh.TryGetProperty("primitives", out var primitives) == false || primitives.ValueKind != JsonValueKind.Array)
             {
@@ -801,6 +832,13 @@ namespace LibFopSLop.Avalonia.World
                         ? Vector2.Zero
                         : new Vector2(sourceTextureCoordinates3[index].X, 1 - sourceTextureCoordinates3[index].Y);
                     vertices.Add(new WorldVertexData(position, normal, textureCoordinate, textureCoordinate1, textureCoordinate2, textureCoordinate3));
+                    binding.Collector?.Add(
+                        sourcePositions[index],
+                        sourceNormals.Length == 0 ? Vector3.Zero : sourceNormals[index],
+                        binding.Node,
+                        sourceJoints.Length > 0 ? binding.Skin : -1,
+                        sourceJoints.Length > 0 ? sourceJoints[index] : Vector4.Zero,
+                        sourceWeights.Length > 0 ? sourceWeights[index] : Vector4.Zero);
                     materialSlots.Add(materialSlot);
                     if (vertices.Count > MaximumVertices)
                     {
@@ -818,6 +856,192 @@ namespace LibFopSLop.Avalonia.World
                     indices.Add(firstVertex + index);
                 }
             }
+        }
+
+        private static bool HasAnimations(JsonElement root)
+        {
+            return root.TryGetProperty("animations", out var animations) == true
+                && animations.ValueKind == JsonValueKind.Array
+                && animations.GetArrayLength() > 0;
+        }
+
+        /// <summary>
+        /// Reads the first animation, which is the one the viewer plays (GLTFAnimationIndex defaults to 0).
+        /// An invalid animation leaves the asset static rather than discarding its geometry.
+        /// </summary>
+        private static WorldGltfAnimation? ReadAnimation(
+            JsonElement root,
+            JsonElement nodes,
+            IReadOnlyList<byte[]> buffers,
+            IReadOnlyList<GltfSkin?> skins,
+            VertexBindingCollector bindings,
+            IReadOnlyList<uint> indices)
+        {
+            try
+            {
+                var animation = root.GetProperty("animations")[0];
+                var samplerElements = GetArray(animation, "samplers");
+                var channelElements = GetArray(animation, "channels");
+                if (channelElements.GetArrayLength() > MaximumAnimationChannels || samplerElements.GetArrayLength() > MaximumAnimationChannels)
+                {
+                    return null;
+                }
+
+                var nodeCount = nodes.GetArrayLength();
+                var samplers = new List<WorldGltfSampler>();
+                foreach (var samplerElement in samplerElements.EnumerateArray())
+                {
+                    samplers.Add(ReadSampler(root, buffers, samplerElement));
+                }
+
+                var channels = new List<WorldGltfChannel>();
+                foreach (var channelElement in channelElements.EnumerateArray())
+                {
+                    var samplerIndex = GetInt32(channelElement, "sampler");
+                    if (samplerIndex < 0 || samplerIndex >= samplers.Count
+                        || channelElement.TryGetProperty("target", out var target) == false
+                        || target.TryGetProperty("node", out var nodeElement) == false)
+                    {
+                        continue;
+                    }
+
+                    var path = GetString(target, "path") switch
+                    {
+                        "translation" => WorldGltfAnimationPath.Translation,
+                        "rotation" => WorldGltfAnimationPath.Rotation,
+                        "scale" => WorldGltfAnimationPath.Scale,
+                        _ => (WorldGltfAnimationPath?)null,
+                    };
+                    var node = nodeElement.GetInt32();
+                    var expectedComponents = path == WorldGltfAnimationPath.Rotation ? 4 : 3;
+                    if (path is null || node < 0 || node >= nodeCount || samplers[samplerIndex].Components != expectedComponents)
+                    {
+                        continue;
+                    }
+
+                    channels.Add(new WorldGltfChannel(node, path.Value, samplerIndex));
+                }
+
+                if (channels.Count == 0)
+                {
+                    return null;
+                }
+
+                var skinBindings = new List<WorldGltfSkinBinding>();
+                foreach (var skin in skins)
+                {
+                    if (skin is null || skin.Joints.Any(joint => joint < 0 || joint >= nodeCount))
+                    {
+                        return null;
+                    }
+
+                    skinBindings.Add(new WorldGltfSkinBinding(skin.Joints, skin.InverseBindMatrices));
+                }
+
+                return new WorldGltfAnimation(
+                    ReadAnimationNodes(nodes),
+                    samplers,
+                    channels,
+                    skinBindings,
+                    bindings.ToBindings(),
+                    indices,
+                    s_gltfToSecondLife);
+            }
+            catch (Exception exception) when (exception is FormatException or InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException)
+            {
+                return null;
+            }
+        }
+
+        private static WorldGltfSampler ReadSampler(JsonElement root, IReadOnlyList<byte[]> buffers, JsonElement sampler)
+        {
+            var times = ReadFloatAccessor(root, buffers, GetInt32(sampler, "input"), out var timeComponents);
+            var values = ReadFloatAccessor(root, buffers, GetInt32(sampler, "output"), out var components);
+            var interpolation = sampler.TryGetProperty("interpolation", out var interpolationElement) == false
+                ? WorldGltfInterpolation.Linear
+                : interpolationElement.GetString() switch
+                {
+                    "STEP" => WorldGltfInterpolation.Step,
+                    "CUBICSPLINE" => WorldGltfInterpolation.CubicSpline,
+                    _ => WorldGltfInterpolation.Linear,
+                };
+            var keysPerTime = interpolation == WorldGltfInterpolation.CubicSpline ? 3 : 1;
+            if (timeComponents != 1 || times.Length == 0 || values.Length != times.Length * components * keysPerTime)
+            {
+                throw new FormatException("GltfAnimationSamplerInvalid");
+            }
+
+            for (var index = 1; index < times.Length; index++)
+            {
+                if (times[index] < times[index - 1])
+                {
+                    throw new FormatException("GltfAnimationTimesInvalid");
+                }
+            }
+
+            return new WorldGltfSampler(times, values, components, interpolation);
+        }
+
+        private static float[] ReadFloatAccessor(JsonElement root, IReadOnlyList<byte[]> buffers, int accessorIndex, out int components)
+        {
+            var accessor = GetAccessor(root, buffers, accessorIndex);
+            components = accessor.Type switch
+            {
+                "SCALAR" => 1,
+                "VEC3" => 3,
+                "VEC4" => 4,
+                _ => throw new FormatException("GltfAnimationAccessorInvalid"),
+            };
+            if (accessor.ComponentType != 5126 && accessor.Normalized == false)
+            {
+                throw new FormatException("GltfAnimationAccessorInvalid");
+            }
+
+            var componentSize = ComponentSize(accessor.ComponentType);
+            var values = new float[accessor.Count * components];
+            for (var index = 0; index < accessor.Count; index++)
+            {
+                var offset = accessor.Offset + index * accessor.Stride;
+                for (var component = 0; component < components; component++)
+                {
+                    values[index * components + component] = ReadComponent(accessor, offset + component * componentSize);
+                }
+            }
+
+            return values;
+        }
+
+        private static WorldGltfNode[] ReadAnimationNodes(JsonElement nodes)
+        {
+            var count = nodes.GetArrayLength();
+            var parents = Enumerable.Repeat(-1, count).ToArray();
+            for (var index = 0; index < count; index++)
+            {
+                if (nodes[index].TryGetProperty("children", out var children) == true)
+                {
+                    foreach (var child in children.EnumerateArray())
+                    {
+                        parents[child.GetInt32()] = index;
+                    }
+                }
+            }
+
+            var result = new WorldGltfNode[count];
+            for (var index = 0; index < count; index++)
+            {
+                var node = nodes[index];
+                var rest = ReadNodeTransform(node);
+                if (Matrix4x4.Decompose(rest, out var scale, out var rotation, out var translation) == false)
+                {
+                    scale = Vector3.One;
+                    rotation = Quaternion.Identity;
+                    translation = rest.Translation;
+                }
+
+                result[index] = new WorldGltfNode(parents[index], rest, translation, rotation, scale);
+            }
+
+            return result;
         }
 
         private static Matrix4x4 ReadNodeTransform(JsonElement node)
@@ -1206,6 +1430,40 @@ namespace LibFopSLop.Avalonia.World
         }
 
         private sealed record GltfSkin(int[] Joints, Matrix4x4[] InverseBindMatrices);
+
+        private readonly record struct VertexBinding(VertexBindingCollector? Collector, int Node, int Skin);
+
+        /// <summary>Source-space vertex inputs gathered in output vertex order for re-posing animated assets.</summary>
+        private sealed class VertexBindingCollector
+        {
+            private readonly List<Vector3> _positions = [];
+            private readonly List<Vector3> _normals = [];
+            private readonly List<int> _nodes = [];
+            private readonly List<int> _skins = [];
+            private readonly List<Vector4> _joints = [];
+            private readonly List<Vector4> _weights = [];
+
+            public void Add(Vector3 position, Vector3 normal, int node, int skin, Vector4 joints, Vector4 weights)
+            {
+                _positions.Add(position);
+                _normals.Add(normal);
+                _nodes.Add(node);
+                _skins.Add(skin);
+                _joints.Add(joints);
+                _weights.Add(weights);
+            }
+
+            public WorldGltfVertexBindings ToBindings()
+            {
+                return new WorldGltfVertexBindings(
+                    _positions.ToArray(),
+                    _normals.ToArray(),
+                    _nodes.ToArray(),
+                    _skins.ToArray(),
+                    _joints.ToArray(),
+                    _weights.ToArray());
+            }
+        }
 
         private readonly record struct AccessorData(
             byte[] Buffer,

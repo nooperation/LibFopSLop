@@ -64,6 +64,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case TerrainPatchReceivedEvent terrainPatch:
                     HandleTerrainPatch(terrainPatch);
                     break;
+                case RegionWindReceivedEvent wind:
+                    HandleRegionWind(wind);
+                    break;
                 case SimulatorFeaturesReceivedEvent:
                     if (_session.Client is { } featureClient)
                     {

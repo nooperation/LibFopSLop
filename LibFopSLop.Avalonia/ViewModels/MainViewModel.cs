@@ -689,6 +689,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarAppearanceProportions.Clear();
             _avatarAppearanceParameters.Clear();
             _avatarAppearanceGeometry.Clear();
+            _avatarBodyJointOverrides.Clear();
             _avatarAppearanceOptions.Clear();
             _avatarAnimationPlaybacks.Clear();
             _avatarAnimationSignals.Clear();

@@ -22,6 +22,13 @@ namespace LibFopSLop.Protocol.Http
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             ct.ThrowIfCancellationRequested();
             var endpoint = grants.Find(name) ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
+            // Production regions advertise the public asset CDN over HTTP. Only bodyless asset reads
+            // may use it; authenticated capabilities and mutations remain HTTPS-only.
+            var assetRead = name == "ViewerAsset" && method == HttpMethod.Get && body is null;
+            if (!IsHttpsCapability(endpoint) && !(assetRead && IsAssetUri(endpoint)))
+            {
+                throw new GridException(GridErrorCode.CapabilityNotGranted);
+            }
             if (!string.IsNullOrEmpty(resource))
             {
                 // A child resource or query must never replace the granted origin.
@@ -41,7 +48,8 @@ namespace LibFopSLop.Protocol.Http
                 }
 
                 var target = new Uri(root.Uri, relative);
-                if (!IsHttpsCapability(target)
+                if ((!IsHttpsCapability(target) && !(assetRead && IsAssetUri(target)))
+                    || target.Scheme != endpoint.Scheme
                     || target.Authority != endpoint.Authority
                     || (!resource.StartsWith('?') && !target.AbsolutePath.StartsWith(root.Uri.AbsolutePath, StringComparison.Ordinal)))
                 {

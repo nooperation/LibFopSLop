@@ -19,7 +19,8 @@ namespace LibFopSLop.Avalonia.World
             WorldSceneObject attachment,
             SecondLifeAttachmentPointDefinition attachmentPoint,
             SecondLifeSkeletonPose pose,
-            Matrix4x4 avatarTransform)
+            Matrix4x4 avatarTransform,
+            SecondLifeJointOverrides? jointOverrides = null)
         {
             ArgumentNullException.ThrowIfNull(attachment);
             ArgumentNullException.ThrowIfNull(attachmentPoint);
@@ -27,8 +28,11 @@ namespace LibFopSLop.Avalonia.World
 
             var local = Matrix4x4.CreateFromQuaternion(attachment.Rotation)
                 * Matrix4x4.CreateTranslation(attachment.Position);
+            var pointPosition = jointOverrides is not null && jointOverrides.TryGetAttachmentPointPosition(attachmentPoint.Name, out var overriddenPosition)
+                ? overriddenPosition
+                : attachmentPoint.Position;
             var point = SecondLifeSkeleton.CreateRotation(attachmentPoint.RotationDegrees)
-                * Matrix4x4.CreateTranslation(attachmentPoint.Position);
+                * Matrix4x4.CreateTranslation(pointPosition);
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
             var boneIndex = skeleton.IndexOf(attachmentPoint.Joint);
             var bone = boneIndex >= 0

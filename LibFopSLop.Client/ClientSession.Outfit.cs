@@ -102,9 +102,9 @@ namespace LibFopSLop.Client
 
                 try
                 {
-                    // The viewer passes a null attachment target; the simulator then reuses the object's
-                    // saved attachment point (llappearancemgr.cpp:1574-1577).
-                    await AttachInventoryObjectAsync(link.TargetId, 0, token).ConfigureAwait(false);
+                    // Restore at the saved point without replacing another COF attachment at that point.
+                    // Mesh bodies commonly share avatar center with clothing and other body parts.
+                    await AttachInventoryObjectAsync(link.TargetId, AttachmentAddFlag, token).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is GridException or ObjectException or InvalidOperationException)
                 {
