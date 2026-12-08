@@ -57,6 +57,10 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<int> QualityLevelProperty =
             AvaloniaProperty.Register<WorldViewport, int>(nameof(QualityLevel), 1, coerce: (_, value) => Math.Clamp(value, 0, 2));
 
+        /// <summary>True while a region is settling after entry; the renderer keeps uploading but skips the world draw.</summary>
+        public static readonly StyledProperty<bool> IsSettlingProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(IsSettling));
+
         public static readonly DirectProperty<WorldViewport, string?> InitializationErrorProperty =
             AvaloniaProperty.RegisterDirect<WorldViewport, string?>(nameof(InitializationError), control => control.InitializationError);
 
@@ -436,6 +440,12 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(QualityLevelProperty);
             set => SetValue(QualityLevelProperty, value);
+        }
+
+        public bool IsSettling
+        {
+            get => GetValue(IsSettlingProperty);
+            set => SetValue(IsSettlingProperty, value);
         }
 
         public string? InitializationError
@@ -840,6 +850,19 @@ namespace LibFopSLop.Avalonia.Controls
             if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0 && _remoteAvatarIndexCount == 0)
             {
                 _visibleBatchCount = 0;
+                Interlocked.Increment(ref _renderedFrames);
+                CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+                RecordFrameTiming(frameDelta, frameTimestamp);
+                return;
+            }
+
+            if (IsSettling == true)
+            {
+                // The settling cover hides the world anyway. Keep mesh builds, texture uploads and
+                // animation running, but skip the several-hundred-millisecond draw/shadow passes so
+                // loading gets the whole CPU and GPU.
+                _visibleBatchCount = 0;
+                Interlocked.Increment(ref _renderedFrames);
                 CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
                 RecordFrameTiming(frameDelta, frameTimestamp);
                 return;

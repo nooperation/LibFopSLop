@@ -447,6 +447,7 @@
                                       Scene="{Binding RenderScene}"
                                       Camera="{Binding RenderCamera}"
                                       QualityLevel="{Binding WorldQualityLevel, Mode=TwoWay}"
+                                      IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
                                       ToolTip.Tip="W/S moves, A/D turns, and E jumps. Alt-drag focuses and zooms; Ctrl+Alt-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Ctrl-drag also orbits. Right-drag orbits, middle-drag pans, the wheel zooms, and Escape follows your avatar."
@@ -505,6 +506,26 @@
                            Foreground="#DDE7F0"
                            FontSize="11"
                            AutomationProperties.Name="3D renderer status" />
+              </Border>
+              <Border IsVisible="{Binding IsWorldSettling}"
+                      Background="#F21F2933"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch"
+                      AutomationProperties.LiveSetting="Polite"
+                      AutomationProperties.Name="Region loading cover">
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="8">
+                  <TextBlock Text="{Binding WorldSettlingText}"
+                             Foreground="White"
+                             FontSize="18"
+                             FontWeight="SemiBold"
+                             HorizontalAlignment="Center" />
+                  <TextBlock Text="Streaming region content…"
+                             Foreground="#B8C7D6"
+                             FontSize="12"
+                             HorizontalAlignment="Center" />
+                </StackPanel>
               </Border>
             </Grid>
           </TabItem>

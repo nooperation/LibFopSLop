@@ -291,6 +291,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleRemoteTeleportAccepted(acceptedTeleport);
                     break;
                 case RemoteTeleportCancelledEvent cancelledTeleport:
+                    _nextRegionEntryIsTeleport = false;
                     StatusDetail = $"Teleport cancelled ({cancelledTeleport.Code}).";
                     Announcer.Announce("The teleport was cancelled.", AnnouncementPriority.Polite);
                     break;
@@ -301,6 +302,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     StatusDetail = $"Local teleport not confirmed ({unconfirmed.Code}).";
                     break;
                 case RegionTransitionStartedEvent transition:
+                    // Crossings are seamless and must not raise the teleport cover; a simulator
+                    // teleport re-streams the whole scene and does.
+                    _nextRegionEntryIsTeleport = transition.Kind.Contains("Teleport", StringComparison.OrdinalIgnoreCase);
                     StatusDetail = $"Entering a new region ({transition.Kind}).";
                     break;
 
@@ -423,6 +427,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             var previous = RegionName;
             RegionName = entered.Name;
             RenderScene.Clear();
+            if (_nextRegionEntryIsTeleport == true)
+            {
+                _nextRegionEntryIsTeleport = false;
+                BeginWorldSettling();
+            }
             // Avatar appearance is keyed by the global avatar UUID and stays valid across region
             // crossings. Keeping it lets re-observed avatars rebuild immediately instead of
             // rendering as untextured proxies until the simulator resends their appearance.

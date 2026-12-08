@@ -36,6 +36,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _lastClientEventMilliseconds;
         private long _clientEventMilliseconds;
         private long _clientEventCount;
+        private bool _isWorldSettling;
+        private bool _nextRegionEntryIsTeleport;
+        private string _worldSettlingText = "Loading region…";
+        private long _worldSettlingStartedTimestamp;
+        private long _worldSettlingStableTimestamp;
+        private int _worldSettlingObjectCount = -1;
         private bool _keepChatOpenAfterDisconnect;
         private Protocol.Wire.SimParcelProperties? _currentParcel;
 #if DEBUG
@@ -120,6 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 try
                 {
                     UpdateWorldState();
+                    UpdateWorldSettling();
                     RefreshRenderObjectLods();
                     if (_session.Client is { } worldClient)
                     {
@@ -183,6 +190,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             lastEventMs = Interlocked.Read(ref _lastClientEventMilliseconds),
             eventMs = Interlocked.Read(ref _clientEventMilliseconds),
             eventCount = Interlocked.Read(ref _clientEventCount),
+            isWorldSettling = IsWorldSettling,
         };
 
         public LoginViewModel Login { get; }
@@ -373,6 +381,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string RegionSummary => IsConnected ? RegionName : "No region";
 
+        /// <summary>True while a newly entered region is still streaming in; the world view shows a settling cover.</summary>
+        public bool IsWorldSettling
+        {
+            get => _isWorldSettling;
+            private set => SetProperty(ref _isWorldSettling, value);
+        }
+
+        public string WorldSettlingText
+        {
+            get => _worldSettlingText;
+            private set => SetProperty(ref _worldSettlingText, value);
+        }
+
         public string PositionText
         {
             get => _positionText;
@@ -562,6 +583,52 @@ namespace LibFopSLop.Avalonia.ViewModels
             IsWindowActive = active;
         }
 
+        /// <summary>
+        /// Shows the settling cover for a region entry. The renderer keeps building meshes and
+        /// uploading textures behind it but stops drawing the world, so loading is not competing
+        /// with a full scene draw on the same thread and GPU.
+        /// </summary>
+        private void BeginWorldSettling()
+        {
+            _worldSettlingStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            _worldSettlingStableTimestamp = _worldSettlingStartedTimestamp;
+            _worldSettlingObjectCount = -1;
+            WorldSettlingText = $"Entering {RegionName}…";
+            IsWorldSettling = true;
+        }
+
+        private void UpdateWorldSettling()
+        {
+            if (_isWorldSettling == false)
+            {
+                return;
+            }
+
+            if (IsConnected == false)
+            {
+                IsWorldSettling = false;
+                return;
+            }
+
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var objects = RenderScene.ObjectCount;
+            if (objects != _worldSettlingObjectCount)
+            {
+                _worldSettlingObjectCount = objects;
+                _worldSettlingStableTimestamp = now;
+            }
+
+            WorldSettlingText = $"Entering {RegionName}… {objects:N0} objects";
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStartedTimestamp, now).TotalSeconds;
+            var stable = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStableTimestamp, now).TotalSeconds;
+            // Reveal once the object stream has paused, but do not hold the cover indefinitely
+            // when a region keeps sending updates.
+            if (elapsed >= 25.0 || (elapsed >= 1.5 && stable >= 1.5))
+            {
+                IsWorldSettling = false;
+            }
+        }
+
         private async Task HandleConnectAsync(LoginRequest request)
         {
             if (State != SessionState.Disconnected)
@@ -634,6 +701,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _worldTimer.Start();
                 _avatarAnimationTimer.Start();
                 _radarTimer.Start();
+                if (IsWorldSettling == false)
+                {
+                    BeginWorldSettling();
+                }
                 UpdateWorldState();
                 RefreshRenderCamera();
                 RefreshRenderObjects();

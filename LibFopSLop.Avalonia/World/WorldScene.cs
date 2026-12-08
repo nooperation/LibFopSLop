@@ -283,6 +283,18 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>The number of objects currently in the region scene; used to decide when world loading has settled.</summary>
+        public int ObjectCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _objects.Count;
+                }
+            }
+        }
+
         public bool TryGetObject(Guid id, out WorldSceneObject? worldObject)
         {
             lock (_gate)
