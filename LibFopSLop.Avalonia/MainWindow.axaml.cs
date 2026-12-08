@@ -64,6 +64,7 @@ public partial class MainWindow : Window
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
         CenterTabs.SelectionChanged += OnCenterTabsSelectionChanged;
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
+        WorldViewport.FrameUpdating += (_, _) => _viewModel?.RefreshRenderCamera();
     }
 
     /// <summary>The World tab viewport, exposed for the optional diagnostics endpoint.</summary>

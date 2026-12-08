@@ -32,7 +32,13 @@ namespace LibFopSLop.Avalonia.World
         public IReadOnlyList<WorldReflectionProbe> ReflectionProbes { get; init; } = Array.Empty<WorldReflectionProbe>();
 
         public IReadOnlyList<WorldSpotLight> SpotLights { get; init; } = Array.Empty<WorldSpotLight>();
+
+        /// <summary>The local avatar root pose that batches flagged <see cref="WorldDrawBatch.FollowsSelf"/> were baked at.</summary>
+        public WorldRigidPose? SelfAnchor { get; init; }
     }
+
+    /// <summary>A Second Life region-space position and rotation without scale.</summary>
+    public readonly record struct WorldRigidPose(Vector3 Position, Quaternion Rotation);
 
     public static class SecondLifeCoordinates
     {
@@ -45,6 +51,22 @@ namespace LibFopSLop.Avalonia.World
         public static Vector3 ToRenderPosition(Vector3 position)
         {
             return Vector3.Transform(position, s_toRender);
+        }
+
+        /// <summary>
+        /// The render-space matrix that carries geometry baked at <paramref name="from"/> rigidly to <paramref name="to"/>:
+        /// back to Second Life space, out of the old root, into the new root, and back to render space.
+        /// </summary>
+        public static Matrix4x4 CreateRenderSpaceRigidDelta(WorldRigidPose from, WorldRigidPose to)
+        {
+            var fromRoot = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(from.Rotation)) * Matrix4x4.CreateTranslation(from.Position);
+            var toRoot = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(to.Rotation)) * Matrix4x4.CreateTranslation(to.Position);
+            if (Matrix4x4.Invert(fromRoot, out var inverseFrom) == false || Matrix4x4.Invert(s_toRender, out var toSecondLife) == false)
+            {
+                return Matrix4x4.Identity;
+            }
+
+            return toSecondLife * inverseFrom * toRoot * s_toRender;
         }
 
         public static Vector3 ToRenderDirection(Vector3 direction)
@@ -411,12 +433,14 @@ namespace LibFopSLop.Avalonia.World
             var textureCoordinates1 = mesh.TextureCoordinates1;
             var textureCoordinates2 = mesh.TextureCoordinates2;
             var textureCoordinates3 = mesh.TextureCoordinates3;
+            var vertexColors = mesh.VertexColors;
             if (mesh.Positions.Length == 0
                 || mesh.Normals.Length != mesh.Positions.Length
                 || mesh.TextureCoordinates.Length != mesh.Positions.Length
                 || (textureCoordinates1 is not null && textureCoordinates1.Length != mesh.Positions.Length)
                 || (textureCoordinates2 is not null && textureCoordinates2.Length != mesh.Positions.Length)
-                || (textureCoordinates3 is not null && textureCoordinates3.Length != mesh.Positions.Length))
+                || (textureCoordinates3 is not null && textureCoordinates3.Length != mesh.Positions.Length)
+                || (vertexColors is not null && vertexColors.Length != mesh.Positions.Length))
             {
                 return;
             }
@@ -511,7 +535,7 @@ namespace LibFopSLop.Avalonia.World
                     SecondLifeCoordinates.ToRenderPosition(position),
                     Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
                     mesh.TextureCoordinates[index],
-                    Vector4.One)
+                    vertexColors is not null ? vertexColors[index] : Vector4.One)
                 {
                     TextureCoordinate1 = textureCoordinates1 is not null ? textureCoordinates1[index] : Vector2.Zero,
                     TextureCoordinate2 = textureCoordinates2 is not null ? textureCoordinates2[index] : Vector2.Zero,

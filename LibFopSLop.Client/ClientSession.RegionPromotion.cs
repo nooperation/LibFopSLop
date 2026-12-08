@@ -129,6 +129,7 @@ namespace LibFopSLop.Client
                 _avatarSequence = null;
                 _avatarLocalId = 0;
                 _avatarPosition = position;
+                Volatile.Write(ref _avatarMotion, null);
 
                 _ = ReceiveAsync(transport, _stopToken);
                 stale?.Dispose();

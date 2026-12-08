@@ -49,6 +49,23 @@ namespace LibFopSLop.Client
 
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
+        /// <summary>The effective disk-cache configuration, or null when persistent caching is disabled.</summary>
+        public AssetCacheOptions? AssetCache => _services.AssetCache?.Options;
+
+        /// <summary>Removes persisted asset bytes. In-flight downloads can populate the cache again.</summary>
+        public Task ClearAssetCacheAsync(CancellationToken cancellationToken = default)
+        {
+            ThrowIfDisposed();
+            cancellationToken.ThrowIfCancellationRequested();
+            return _services.AssetCache?.ClearAsync(cancellationToken) ?? Task.CompletedTask;
+        }
+
+        internal Task<byte[]> GetCachedAssetAsync(ViewerAssetType type, Guid assetId, Func<CancellationToken, Task<byte[]>> download, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return _services.AssetCache?.GetOrDownloadAsync(type, assetId, download, token) ?? download(token);
+        }
+
         /// <summary>True when the login response advertised the server-baked avatar texture service.</summary>
         public bool HasAppearanceService => GetConnectedSession().CurrentLogin?.AppearanceService is not null;
 
@@ -111,8 +128,8 @@ namespace LibFopSLop.Client
         }
 
         public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
-            IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null) : this(
-                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore),
+            IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null, AssetCacheOptions? assetCacheOptions = null) : this(
+                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions),
                 receiveNearbyChat, ownsHttp: true)
         {
         }
@@ -145,7 +162,9 @@ namespace LibFopSLop.Client
 
         private SecondLifeClient(SessionServices services, bool receiveNearbyChat, bool ownsHttp)
         {
-            _services = services;
+            _services = services.AssetCacheOptions is { Enabled: true } options
+                ? services with { AssetCache = new AssetDiskCache(options, diagnostic => _events.TryWrite(diagnostic)) }
+                : services;
             _http = ownsHttp ? services.CapabilitiesHttp : null;
             _receiveNearbyChat = receiveNearbyChat;
             _maximumNeighborRegions = Math.Clamp(services.MaximumNeighborRegions, 0, 32);
@@ -180,8 +199,13 @@ namespace LibFopSLop.Client
             Marketplace = new MarketplaceClient(this);
         }
 
-        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore)
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions)
         {
+            var cacheOptions = assetCacheOptions ?? new AssetCacheOptions();
+            if (cacheOptions.Enabled)
+            {
+                cacheOptions = cacheOptions.Normalize();
+            }
             var requested = additionalCapabilities?.ToArray();
             var http = new GridHttp();
             // One unconnected socket for every simulator so neighbour and teleport destinations can reach the agent.
@@ -200,7 +224,8 @@ namespace LibFopSLop.Client
                 hub,
                 Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
                 AutoFetchConferenceHistory: true,
-                AgentPreferencesStore: agentPreferencesStore);
+                AgentPreferencesStore: agentPreferencesStore,
+                AssetCacheOptions: cacheOptions);
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -318,5 +343,7 @@ namespace LibFopSLop.Client
         bool AutoAcceptConferenceInvitations = false,
         bool AutoFetchConferenceHistory = false,
         int MaximumNeighborRegions = 8,
-        IAgentPreferencesStore? AgentPreferencesStore = null);
+        IAgentPreferencesStore? AgentPreferencesStore = null,
+        AssetCacheOptions? AssetCacheOptions = null,
+        AssetDiskCache? AssetCache = null);
 }

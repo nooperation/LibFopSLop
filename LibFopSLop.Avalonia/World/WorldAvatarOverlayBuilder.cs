@@ -16,7 +16,8 @@ namespace LibFopSLop.Avalonia.World
             Vector3 cameraPosition,
             float drawDistance,
             WorldFlexibleSimulator? flexibleSimulator = null,
-            float timeSeconds = 0)
+            float timeSeconds = 0,
+            Guid selfAvatarId = default)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -29,8 +30,14 @@ namespace LibFopSLop.Avalonia.World
                 ? null
                 : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds);
             var hasAnimatedObjects = false;
+            WorldRigidPose? selfAnchor = null;
             foreach (var avatar in scene.Objects)
             {
+                if (avatar.Shape == WorldPrimitiveShape.Avatar && avatar.Id == selfAvatarId && selfAvatarId != Guid.Empty && avatar.ParentLocalId == 0)
+                {
+                    selfAnchor = new WorldRigidPose(avatar.Position, avatar.Rotation);
+                }
+
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
                     || geometries.TryGetValue(avatar.Id, out var geometry) == false
                     || geometry.VertexCount == 0
@@ -115,7 +122,8 @@ namespace LibFopSLop.Avalonia.World
                         pair.Value,
                         renderCenter,
                         boundingRadius,
-                        avatar.Id));
+                        avatar.Id,
+                        selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId));
                 }
             }
 
@@ -146,7 +154,8 @@ namespace LibFopSLop.Avalonia.World
                     objectsByLocalId,
                     ownerAvatar,
                     flexibleFrame,
-                    timeSeconds);
+                    timeSeconds,
+                    selfAvatarId != Guid.Empty && ownerAvatar?.Id == selfAvatarId);
                 hasAnimatedObjects |= WorldVolumeMeshBuilder.IsFlexible(attachment) || attachment.Geometry?.GltfAnimation is not null;
             }
 
@@ -174,6 +183,7 @@ namespace LibFopSLop.Avalonia.World
                     Array.Empty<float>())
                 {
                     BoundingRadius = group.BoundingRadius,
+                    FollowsSelf = group.FollowsSelf,
                 });
             }
 
@@ -185,6 +195,7 @@ namespace LibFopSLop.Avalonia.World
                 scene.Generation)
             {
                 HasAnimatedObjects = hasAnimatedObjects,
+                SelfAnchor = selfAnchor,
             };
         }
 
@@ -201,7 +212,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
             WorldSceneObject? ownerAvatar,
             WorldFlexibleFrame? flexibleFrame,
-            float timeSeconds)
+            float timeSeconds,
+            bool followsSelf)
         {
             IReadOnlyList<Matrix4x4>? skinPalette = null;
             if (worldObject.Geometry?.Skin is not null
@@ -306,7 +318,8 @@ namespace LibFopSLop.Avalonia.World
                     pair.Value,
                     center,
                     boundingRadius,
-                    worldObject.Id));
+                    worldObject.Id,
+                    followsSelf));
             }
         }
 
@@ -350,13 +363,15 @@ namespace LibFopSLop.Avalonia.World
 
         private static List<AvatarBatchGroup> MergeGroups(List<AvatarBatchGroup> groups)
         {
-            var byKey = new Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity), int>();
+            var byKey = new Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity, bool FollowsSelf), int>();
             var merged = new List<AvatarBatchGroup>(groups.Count);
             foreach (var group in groups)
             {
+                // Self batches move by a per-frame model matrix, so they never merge with other avatars' geometry.
                 var key = (
                     group.Material,
-                    group.Material.AlphaMode == WorldAlphaMode.Blend ? group.ObjectId : Guid.Empty);
+                    group.Material.AlphaMode == WorldAlphaMode.Blend ? group.ObjectId : Guid.Empty,
+                    group.FollowsSelf);
                 if (byKey.TryGetValue(key, out var index) == false)
                 {
                     byKey[key] = merged.Count;
@@ -390,7 +405,8 @@ namespace LibFopSLop.Avalonia.World
             List<uint> Indexes,
             Vector3 Center,
             float BoundingRadius,
-            Guid ObjectId);
+            Guid ObjectId,
+            bool FollowsSelf);
 
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
         {

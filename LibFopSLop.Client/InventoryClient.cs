@@ -651,48 +651,20 @@ namespace LibFopSLop.Client
         /// Reads a texture through ViewerAsset and falls back to the public Second Life asset CDN by
         /// UUID when the region does not grant ViewerAsset. The CDN path is read-only public asset data.
         /// </summary>
-        public async Task<byte[]> GetTextureAsync(Guid textureId, CancellationToken cancellationToken = default)
+        public Task<byte[]> GetTextureAsync(Guid textureId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(textureId, Guid.Empty);
-            try
-            {
-                return await GetAssetAsync(textureId, ViewerAssetType.Texture, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(45));
-                var url = $"{TextureCdnBaseUrl}?texture_id={textureId:D}";
-                return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
-            }
+            return GetAssetWithCdnFallbackAsync(textureId, ViewerAssetType.Texture, "texture_id", cancellationToken);
         }
 
         /// <summary>
         /// Reads a sound through ViewerAsset and falls back to the public Second Life asset CDN by
         /// UUID when the region does not grant ViewerAsset. The CDN path is read-only public asset data.
         /// </summary>
-        public async Task<byte[]> GetSoundAsync(Guid soundId, CancellationToken cancellationToken = default)
+        public Task<byte[]> GetSoundAsync(Guid soundId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(soundId, Guid.Empty);
-            try
-            {
-                return await GetAssetAsync(soundId, ViewerAssetType.Sound, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(45));
-                var url = $"{TextureCdnBaseUrl}?sound_id={soundId:D}";
-                return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
-            }
+            return GetAssetWithCdnFallbackAsync(soundId, ViewerAssetType.Sound, "sound_id", cancellationToken);
         }
 
         /// <summary>
@@ -700,24 +672,28 @@ namespace LibFopSLop.Client
         /// The default stand/walk animations are served from this CDN when the region asset capability does not
         /// return them; requested media is read-only public asset data.
         /// </summary>
-        public async Task<byte[]> GetAnimationAsync(Guid animationId, CancellationToken cancellationToken = default)
+        public Task<byte[]> GetAnimationAsync(Guid animationId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(animationId, Guid.Empty);
-            try
+            return GetAssetWithCdnFallbackAsync(animationId, ViewerAssetType.Animation, "animatn_id", cancellationToken);
+        }
+
+        private Task<byte[]> GetAssetWithCdnFallbackAsync(Guid assetId, ViewerAssetType type, string queryName, CancellationToken cancellationToken)
+        {
+            return _client.GetCachedAssetAsync(type, assetId, async token =>
             {
-                return await GetAssetAsync(animationId, ViewerAssetType.Animation, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(45));
-                var url = $"{TextureCdnBaseUrl}?animatn_id={animationId:D}";
-                return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
-            }
+                try
+                {
+                    return await GetConnectedSession().DownloadViewerAssetAsync(type, assetId, token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is GridException or HttpRequestException or InvalidOperationException)
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                    var url = $"{TextureCdnBaseUrl}?{queryName}={assetId:D}";
+                    return await s_textureCdn.GetByteArrayAsync(url, timeout.Token).ConfigureAwait(false);
+                }
+            }, cancellationToken);
         }
 
         private static HttpClient CreateTextureCdnClient()

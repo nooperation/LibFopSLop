@@ -3,7 +3,21 @@ using System.Numerics;
 
 namespace LibFopSLop.Protocol.Wire
 {
-    public readonly record struct AvatarTransform(uint LocalId, uint ParentId, Vector3 Position);
+    /// <summary>
+    /// The agent's own object transform with the motion terms the viewer dead-reckons between updates
+    /// (LLViewerObject::processUpdateMessage / interpolateLinearMotion). TimeDilation is the region's RegionData value.
+    /// </summary>
+    public readonly record struct AvatarTransform(uint LocalId, uint ParentId, Vector3 Position)
+    {
+        /// <summary>The ObjectData Scale (the avatar's body size); zero on terse updates, which do not carry it.</summary>
+        public Vector3 Scale { get; init; }
+
+        public Vector3 Velocity { get; init; }
+
+        public Vector3 Acceleration { get; init; }
+
+        public float TimeDilation { get; init; } = 1f;
+    }
 
     public static partial class SimMessages
     {
@@ -80,6 +94,7 @@ namespace LibFopSLop.Protocol.Wire
         public static bool TryReadSelfTransform(ReadOnlySpan<byte> body, ulong region, Guid agent, out AvatarTransform avatar)
         {
             avatar = default;
+            var timeDilation = ReadTimeDilation(body);
             if (!ReadObjectHeader(ref body, region, out var count))
             {
                 return false;
@@ -93,9 +108,16 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
+                // The 76- and 140-byte avatar layouts share CollisionPlane(16) then full-precision position, velocity and acceleration.
                 if (header[25] == 47 && ReadGuid(header[5..]) == agent && transform.Length is 76 or 140)
                 {
-                    avatar = new AvatarTransform(BinaryPrimitives.ReadUInt32LittleEndian(header), BinaryPrimitives.ReadUInt32LittleEndian(body), ReadVector(transform[16..]));
+                    avatar = new AvatarTransform(BinaryPrimitives.ReadUInt32LittleEndian(header), BinaryPrimitives.ReadUInt32LittleEndian(body), ReadVector(transform[16..]))
+                    {
+                        Scale = FiniteOrZero(ReadVector(header[28..])),
+                        Velocity = FiniteOrZero(ReadVector(transform[28..])),
+                        Acceleration = FiniteOrZero(ReadVector(transform[40..])),
+                        TimeDilation = timeDilation,
+                    };
                 }
 
                 // Skip the remaining ObjectData fields before inspecting any next block.
@@ -110,7 +132,19 @@ namespace LibFopSLop.Protocol.Wire
 
         public static bool TryReadSelfTersePosition(ReadOnlySpan<byte> body, ulong region, uint localId, out Vector3 position)
         {
-            position = default;
+            var read = TryReadSelfTerseTransform(body, region, localId, out var avatar);
+            position = avatar.Position;
+            return read;
+        }
+
+        /// <summary>
+        /// Reads this avatar's ImprovedTerseObjectUpdate row: LocalID(4) State(1) IsAvatar(1) CollisionPlane(16), a float
+        /// position, then 16-bit quantized velocity (±128 m/s) and acceleration (±64 m/s²) as the viewer unpacks them.
+        /// </summary>
+        public static bool TryReadSelfTerseTransform(ReadOnlySpan<byte> body, ulong region, uint localId, out AvatarTransform avatar)
+        {
+            avatar = default;
+            var timeDilation = ReadTimeDilation(body);
             if (localId == 0 || !ReadObjectHeader(ref body, region, out var count))
             {
                 return false;
@@ -126,12 +160,43 @@ namespace LibFopSLop.Protocol.Wire
 
                 if (transform.Length >= 60 && transform[5] == 1 && BinaryPrimitives.ReadUInt32LittleEndian(transform) == localId)
                 {
-                    position = ReadVector(transform[22..]);
+                    avatar = new AvatarTransform(localId, 0, ReadVector(transform[22..]))
+                    {
+                        Velocity = ReadQuantizedVector(transform[34..], 128f),
+                        Acceleration = ReadQuantizedVector(transform[40..], 64f),
+                        TimeDilation = timeDilation,
+                    };
                     matched = true;
                 }
             }
 
-            return body.IsEmpty && matched && IsFinitePosition(position);
+            return body.IsEmpty && matched && IsFinitePosition(avatar.Position);
+        }
+
+        private static float ReadTimeDilation(ReadOnlySpan<byte> body)
+        {
+            return body.Length >= 10 ? BinaryPrimitives.ReadUInt16LittleEndian(body[8..]) / 65535f : 1f;
+        }
+
+        private static Vector3 ReadQuantizedVector(ReadOnlySpan<byte> data, float limit)
+        {
+            return new Vector3(
+                QuantizedToFloat(BinaryPrimitives.ReadUInt16LittleEndian(data), limit),
+                QuantizedToFloat(BinaryPrimitives.ReadUInt16LittleEndian(data[2..]), limit),
+                QuantizedToFloat(BinaryPrimitives.ReadUInt16LittleEndian(data[4..]), limit));
+        }
+
+        /// <summary>LLQuantize U16_to_F32 over [-limit, limit], snapping values within one step to exactly zero.</summary>
+        private static float QuantizedToFloat(ushort value, float limit)
+        {
+            var range = 2f * limit;
+            var result = value / 65535f * range - limit;
+            return MathF.Abs(result) < range / 65535f ? 0f : result;
+        }
+
+        private static Vector3 FiniteOrZero(Vector3 value)
+        {
+            return IsFinitePosition(value) ? value : Vector3.Zero;
         }
 
         private static bool ReadObjectHeader(ref ReadOnlySpan<byte> body, ulong region, out int count)

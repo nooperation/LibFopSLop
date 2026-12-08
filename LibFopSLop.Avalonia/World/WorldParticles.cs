@@ -117,7 +117,10 @@ namespace LibFopSLop.Avalonia.World
         Guid TextureId,
         byte BlendSource,
         byte BlendDest,
-        WorldParticleVertex[] Vertices);
+        WorldParticleVertex[] Vertices)
+    {
+        public bool Fullbright { get; init; }
+    }
 
     /// <summary>
     /// A bounded CPU simulation of LLViewerPartSourceScript and LLViewerPartSim. Positions are kept in region
@@ -187,6 +190,18 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Advances one render frame. Wind is in region coordinates.</summary>
         public void Update(float deltaSeconds, Vector3 wind)
         {
+            Update(deltaSeconds, wind, null);
+        }
+
+        /// <summary>Advances one frame, sampling the region wind at each particle's position.</summary>
+        public void Update(float deltaSeconds, WorldWindField wind)
+        {
+            ArgumentNullException.ThrowIfNull(wind);
+            Update(deltaSeconds, Vector3.Zero, wind);
+        }
+
+        private void Update(float deltaSeconds, Vector3 constantWind, WorldWindField? windField)
+        {
             if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0)
             {
                 return;
@@ -212,15 +227,36 @@ namespace LibFopSLop.Avalonia.World
             for (var index = _particles.Count - 1; index >= 0; index--)
             {
                 var particle = _particles[index];
-                if (AdvanceParticle(particle, delta, wind) == false)
+                if (AdvanceParticle(particle, delta, constantWind, windField) == false)
                 {
+                    UnlinkRibbonParticle(particle);
                     _particles[index] = _particles[^1];
                     _particles.RemoveAt(_particles.Count - 1);
                 }
             }
         }
 
-        /// <summary>Builds camera-facing billboards grouped by texture and blend function, farthest first.</summary>
+        private void UnlinkRibbonParticle(Particle particle)
+        {
+            var parent = particle.RibbonParent;
+            var child = particle.RibbonChild;
+            if (parent is not null && ReferenceEquals(parent.RibbonChild, particle))
+            {
+                parent.RibbonChild = child;
+            }
+            if (child is not null && ReferenceEquals(child.RibbonParent, particle))
+            {
+                child.RibbonParent = parent;
+            }
+            if (_emitters.TryGetValue(particle.EmitterId, out var emitter) && ReferenceEquals(emitter.LastParticle, particle))
+            {
+                emitter.LastParticle = null;
+            }
+            particle.RibbonParent = null;
+            particle.RibbonChild = null;
+        }
+
+        /// <summary>Builds billboard, beam and ribbon geometry grouped by texture/blend, farthest first.</summary>
         public IReadOnlyList<WorldParticleBatch> CaptureBatches(Vector3 cameraPositionRender, float maximumDistance)
         {
             if (_particles.Count == 0)
@@ -239,7 +275,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                var key = new ParticleBatchKey(particle.TextureId, particle.BlendSource, particle.BlendDest);
+                var key = new ParticleBatchKey(particle.TextureId, particle.BlendSource, particle.BlendDest, (particle.Flags & 0x100) != 0);
                 if (groups.TryGetValue(key, out var group) == false)
                 {
                     group = [];
@@ -255,7 +291,19 @@ namespace LibFopSLop.Avalonia.World
                     particle.Flags,
                     particle.Velocity,
                     particle.SourcePosition,
-                    particle.TargetPosition));
+                    particle.TargetPosition,
+                    particle.RibbonParent is { } parent
+                        ? SecondLifeCoordinates.ToRenderPosition(parent.Position)
+                        : SecondLifeCoordinates.ToRenderPosition(particle.SourcePosition),
+                    SecondLifeCoordinates.ToRenderDirection(particle.RibbonAxis),
+                    particle.RibbonParent is { } linkedParent
+                        ? SecondLifeCoordinates.ToRenderDirection(linkedParent.RibbonAxis)
+                        : _emitters.TryGetValue(particle.EmitterId, out var emitter)
+                            ? SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitZ, emitter.ObjectRotation))
+                            : SecondLifeCoordinates.ToRenderDirection(particle.RibbonAxis),
+                    particle.RibbonParent?.Scale.X ?? particle.StartScale.X,
+                    particle.RibbonParent?.Color ?? particle.StartColor,
+                    particle.RibbonParent?.Glow ?? particle.StartGlow));
             }
 
             if (groups.Count == 0)
@@ -276,7 +324,7 @@ namespace LibFopSLop.Avalonia.World
                     AddBillboard(vertices.AsSpan(index * 6, 6), draws[index], cameraPositionRender);
                 }
 
-                batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices));
+                batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices) { Fullbright = key.Fullbright });
             }
 
             return batches;
@@ -293,11 +341,17 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            if ((draw.Flags & RibbonFlag) != 0)
+            {
+                AddRibbon(vertices, draw, color, cameraPosition);
+                return;
+            }
+
             var toCamera = cameraPosition - draw.Position;
             var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
             var right = Vector3.Cross(s_renderUp, forward);
             var up = Vector3.Cross(forward, right);
-            if ((draw.Flags & (FollowVelocityFlag | RibbonFlag)) != 0
+            if ((draw.Flags & FollowVelocityFlag) != 0
                 && TryGetScreenDirection(SecondLifeCoordinates.ToRenderDirection(draw.Velocity), forward, out var velocityUp) == true)
             {
                 up = velocityUp;
@@ -315,6 +369,53 @@ namespace LibFopSLop.Avalonia.World
                 up = Vector3.Normalize(up);
             }
 
+            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color);
+        }
+
+        private static void AddRibbon(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition)
+        {
+            var parentPosition = draw.RibbonParentPosition;
+            var particleAxis = draw.RibbonAxis;
+            var parentAxis = draw.RibbonParentAxis;
+            if (particleAxis.LengthSquared() < 0.000001f || parentAxis.LengthSquared() < 0.000001f)
+            {
+                AddBillboardFallback(vertices, draw, color, cameraPosition);
+                return;
+            }
+
+            particleAxis = Vector3.Normalize(particleAxis) * draw.Scale.X;
+            parentAxis = Vector3.Normalize(parentAxis) * draw.RibbonParentScale;
+            var parentColor = draw.RibbonParentColor;
+            var parentRgb = parentColor with { W = 1 } * (1 + Math.Clamp(draw.RibbonParentGlow, 0, 1) * 2);
+            parentColor = new Vector4(parentRgb.X, parentRgb.Y, parentRgb.Z, parentColor.W);
+            var currentPlus = draw.Position + particleAxis * 0.5f;
+            var currentMinus = draw.Position - particleAxis * 0.5f;
+            var parentPlus = parentPosition + parentAxis * 0.5f;
+            var parentMinus = parentPosition - parentAxis * 0.5f;
+            vertices[0] = new WorldParticleVertex(parentPlus, new Vector2(0, 0), parentColor);
+            vertices[1] = new WorldParticleVertex(parentMinus, new Vector2(1, 0), parentColor);
+            vertices[2] = new WorldParticleVertex(currentPlus, new Vector2(0, 1), color);
+            vertices[3] = new WorldParticleVertex(parentPlus, new Vector2(0, 0), parentColor);
+            vertices[4] = new WorldParticleVertex(currentPlus, new Vector2(0, 1), color);
+            vertices[5] = new WorldParticleVertex(currentMinus, new Vector2(1, 1), color);
+        }
+
+        private static void AddBillboardFallback(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition)
+        {
+            var toCamera = cameraPosition - draw.Position;
+            var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
+            var right = Vector3.Cross(s_renderUp, forward);
+            var up = Vector3.Cross(forward, right);
+            if (right.LengthSquared() < 0.000001f || up.LengthSquared() < 0.000001f)
+            {
+                right = Vector3.UnitX;
+                up = Vector3.UnitY;
+            }
+            else
+            {
+                right = Vector3.Normalize(right);
+                up = Vector3.Normalize(up);
+            }
             WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color);
         }
 
@@ -423,7 +524,17 @@ namespace LibFopSLop.Avalonia.World
                         return;
                     }
 
-                    _particles.Add(CreateParticle(state, acceleration));
+                    var particle = CreateParticle(state, acceleration);
+                    if ((particle.Flags & RibbonFlag) != 0)
+                    {
+                        if (state.LastParticle is { } previous)
+                        {
+                            previous.RibbonParent = particle;
+                            particle.RibbonChild = previous;
+                        }
+                        state.LastParticle = particle;
+                    }
+                    _particles.Add(particle);
                 }
             }
         }
@@ -496,10 +607,11 @@ namespace LibFopSLop.Avalonia.World
                 Color = data.StartColor,
                 Scale = data.StartScale,
                 Glow = data.StartGlow,
+                RibbonAxis = Vector3.Transform(Vector3.UnitZ, state.ObjectRotation),
             };
         }
 
-        private bool AdvanceParticle(Particle particle, float delta, Vector3 wind)
+        private bool AdvanceParticle(Particle particle, float delta, Vector3 constantWind, WorldWindField? windField)
         {
             particle.Age += delta;
             if (particle.Age > particle.MaxAge)
@@ -520,6 +632,7 @@ namespace LibFopSLop.Avalonia.World
 
             if ((particle.Flags & 0x08) != 0)
             {
+                var wind = windField is not null ? windField.VelocityAt(particle.Position) : constantWind;
                 particle.Velocity *= 1 - 0.1f * delta;
                 particle.Velocity += 0.1f * delta * wind;
             }
@@ -630,6 +743,8 @@ namespace LibFopSLop.Avalonia.World
             public int TotalBursts { get; set; }
 
             public ParticleRandom Random { get; set; }
+
+            public Particle? LastParticle { get; set; }
         }
 
         private sealed class Particle
@@ -677,6 +792,12 @@ namespace LibFopSLop.Avalonia.World
             public Vector2 Scale { get; set; }
 
             public float Glow { get; set; }
+
+            public Vector3 RibbonAxis { get; init; }
+
+            public Particle? RibbonParent { get; set; }
+
+            public Particle? RibbonChild { get; set; }
         }
 
         private readonly record struct ParticleDraw(
@@ -688,9 +809,15 @@ namespace LibFopSLop.Avalonia.World
             uint Flags,
             Vector3 Velocity,
             Vector3 SourcePosition,
-            Vector3 TargetPosition);
+            Vector3 TargetPosition,
+            Vector3 RibbonParentPosition,
+            Vector3 RibbonAxis,
+            Vector3 RibbonParentAxis,
+            float RibbonParentScale,
+            Vector4 RibbonParentColor,
+            float RibbonParentGlow);
 
-        private readonly record struct ParticleBatchKey(Guid TextureId, byte BlendSource, byte BlendDest);
+        private readonly record struct ParticleBatchKey(Guid TextureId, byte BlendSource, byte BlendDest, bool Fullbright);
 
         /// <summary>A small deterministic xorshift generator, so recorded particle tests do not depend on Random.</summary>
         private struct ParticleRandom(ulong seed)

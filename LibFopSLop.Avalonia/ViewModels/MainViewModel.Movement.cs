@@ -561,6 +561,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void StopResidentPursuitForManualMovement()
         {
+            RenderCamera.FollowAvatar();
             if (_residentPursuit is not { } pursuit)
             {
                 return;

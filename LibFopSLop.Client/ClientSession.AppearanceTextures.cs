@@ -21,6 +21,11 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("The avatar texture part name contains unsupported characters.", nameof(textureName));
             }
 
+            return await GetCachedAssetAsync(Protocol.Http.ViewerAssetType.Texture, textureId, request => DownloadAvatarBakedTextureAsync(avatarId, textureName, textureId, request), token).ConfigureAwait(false);
+        }
+
+        private async Task<byte[]> DownloadAvatarBakedTextureAsync(Guid avatarId, string textureName, Guid textureId, CancellationToken token)
+        {
             var login = _login ?? throw new InvalidOperationException("The session is not connected.");
             var appearanceService = login.AppearanceService
                 ?? throw new InvalidOperationException("The login response did not provide an agent appearance service.");

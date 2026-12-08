@@ -190,6 +190,7 @@ namespace LibFopSLop.Avalonia.Services
             // Lifecycle and world state.
             Subscribe<ConnectionEvent>(client, token);
             Subscribe<ConnectionFailureEvent>(client, token);
+            Subscribe<AssetCacheDiagnosticEvent>(client, token);
             Subscribe<RegionEnteredEvent>(client, token);
             Subscribe<NeighborRegionAnnouncedEvent>(client, token);
             Subscribe<NeighborRegionReadyEvent>(client, token);

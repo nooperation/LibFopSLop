@@ -67,7 +67,7 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly DispatcherTimer _renderTimer;
         private CancellationTokenSource _meshLifetime = new();
         private Task? _meshBuild;
-        private WorldMesh? _pendingMesh;
+        private PreparedMesh? _pendingMesh;
         private OpenGlApi? _api;
         private uint _vertexArray;
         private uint _vertexBuffer;
@@ -120,6 +120,10 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly bool[] _shadowCascadeCaptured = new bool[2];
         private int _shadowFrameCounter;
         private int _shadowViewProjectionLocation;
+        private int _shadowModelLocation;
+        private int _modelLocation;
+        private static readonly float[] s_identityColumns = MatrixToOpenGlColumnMajor(Matrix4x4.Identity);
+        private float[] _selfModelColumns = MatrixToOpenGlColumnMajor(Matrix4x4.Identity);
         private int _shadowBaseTextureLocation;
         private int _shadowTextureTransformLocation;
         private int _shadowTextureRotationLocation;
@@ -193,12 +197,13 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
         private WorldMesh? _activeMesh;
         private WorldMesh? _activeAvatarMesh;
-        private WorldMesh? _pendingAvatarMesh;
+        private PreparedMesh? _pendingAvatarMesh;
         private Task? _avatarMeshBuild;
         private long _preparedAvatarGeometryVersion = -1;
         private long _preparedAvatarRevision = -1;
         private long _preparedAvatarGeneration = -1;
         private Vector3 _preparedAvatarCameraPosition = new(float.NaN);
+        private Guid _preparedSelfAvatarId;
         private int _avatarIndexCount;
         private int _avatarTriangleCount;
         private long _textureAccessSequence;
@@ -241,6 +246,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _emissiveTextureEnabledLocation;
         private int _materialColorLocation;
         private int _materialFlagsLocation;
+        private int _unlitLocation;
         private int _glowLocation;
         private int _specularLocation;
         private int _emissiveLocation;
@@ -284,10 +290,17 @@ namespace LibFopSLop.Avalonia.Controls
         private long _preparedRevision = -1;
         private long _preparedGeneration = -1;
         private Vector3 _preparedCameraPosition = new(float.NaN);
-        private bool _isOrbiting;
+        private CameraDragMode _cameraDragMode;
+        private bool _cameraDragUsesModifiers;
         private Point _lastPointerPosition;
+        private bool _animationFramePending;
+        private long _animationFrameGeneration;
+        private long _lastFrameTimestamp;
+        private bool _isAttached;
+        private Matrix4x4? _renderedViewProjection;
         private long _renderedFrames;
         private long _meshUploads;
+        private readonly WorldFrameTimer _frameTimer = new();
         private long _lastReportedFrames;
         private long _lastReportedUploads;
         private DateTimeOffset _lastStatusUpdate = DateTimeOffset.UtcNow;
@@ -308,8 +321,18 @@ namespace LibFopSLop.Avalonia.Controls
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
+        private sealed record PreparedMesh(WorldMesh Mesh, float[] VertexData);
+
+        private enum CameraDragMode
+        {
+            None,
+            Orbit,
+            Pan,
+            Zoom,
+        }
+
         private sealed record AvatarMeshBuildResult(
-            WorldMesh Mesh,
+            PreparedMesh Mesh,
             long GeometryVersion,
             long Revision,
             long Generation);
@@ -320,9 +343,10 @@ namespace LibFopSLop.Avalonia.Controls
             Focusable = true;
             _renderTimer = new DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(1000d / 30d),
+                Interval = TimeSpan.FromMilliseconds(250),
             };
             _renderTimer.Tick += OnRenderTick;
+            EffectiveViewportChanged += (_, _) => UpdateFrameScheduling();
         }
 
         public WorldScene? Scene
@@ -336,6 +360,8 @@ namespace LibFopSLop.Avalonia.Controls
             get => GetValue(CameraProperty);
             set => SetValue(CameraProperty, value);
         }
+
+        public event EventHandler? FrameUpdating;
 
         public int QualityLevel
         {
@@ -379,41 +405,38 @@ namespace LibFopSLop.Avalonia.Controls
 
         public Guid? SelectedObjectId => _selectedObjectId == Guid.Empty ? null : _selectedObjectId;
 
+        internal long RenderedFrameCount => Interlocked.Read(ref _renderedFrames);
+
+        internal long MeshUploadCount => Interlocked.Read(ref _meshUploads);
+
+        internal WorldFrameTiming FrameTiming => _frameTimer.Capture();
+
+        internal void ResetFrameTiming()
+        {
+            _frameTimer.Reset();
+        }
+
         /// <summary>
         /// Delivers a pointer press without an OS input event. The diagnostics server uses this to exercise
         /// selection and orbit paths that synthetic Windows input cannot reach.
         /// </summary>
-        public void InjectPointerPressed(double x, double y, string button = "left")
+        public void InjectPointerPressed(double x, double y, string button = "left", KeyModifiers modifiers = KeyModifiers.None)
         {
             EnsureUiThread();
-            var position = new Point(x, y);
-            if (string.Equals(button, "left", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                SelectObjectAt(position);
-            }
-            else if (string.Equals(button, "right", StringComparison.OrdinalIgnoreCase) == true
-                || string.Equals(button, "middle", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                BeginOrbit(position);
-            }
-            else
-            {
-                throw new ArgumentOutOfRangeException(nameof(button), "Use 'left', 'right', or 'middle'.");
-            }
-
+            BeginPointerInteraction(new Point(x, y), button, modifiers);
             RequestNextFrameRendering();
         }
 
-        public void InjectPointerMoved(double x, double y)
+        public void InjectPointerMoved(double x, double y, KeyModifiers modifiers = KeyModifiers.None)
         {
             EnsureUiThread();
-            OrbitTo(new Point(x, y));
+            DragCameraTo(new Point(x, y), modifiers);
         }
 
         public void InjectPointerReleased()
         {
             EnsureUiThread();
-            EndOrbit();
+            EndCameraDrag();
         }
 
         public void InjectWheel(double deltaY)
@@ -455,17 +478,15 @@ namespace LibFopSLop.Avalonia.Controls
         {
             EnsureUiThread();
             avatarId = Guid.Empty;
-            var camera = Camera?.CaptureView();
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
-            if (camera is null
-                || _activeAvatarMesh is null
+            if (_activeAvatarMesh is null
                 || viewportSize.X <= 0
-                || viewportSize.Y <= 0)
+                || viewportSize.Y <= 0
+                || _renderedViewProjection is not { } viewProjection)
             {
                 return false;
             }
 
-            var viewProjection = CreateViewProjection(camera.Value, viewportSize.X / viewportSize.Y, GetDrawDistance() + 64f);
             if (WorldMeshPicker.TryCreateRay(new Vector2((float)x, (float)y), viewportSize, viewProjection, out var ray) == false)
             {
                 return false;
@@ -517,12 +538,20 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnAttachedToVisualTree(e);
+            _isAttached = true;
+            _animationFrameGeneration++;
+            _animationFramePending = false;
             _renderTimer.Start();
+            Dispatcher.UIThread.Post(UpdateFrameScheduling, DispatcherPriority.Loaded);
         }
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             _renderTimer.Stop();
+            _isAttached = false;
+            _animationFrameGeneration++;
+            _animationFramePending = false;
+            EndCameraDrag();
             CancelMeshBuild();
             base.OnDetachedFromVisualTree(e);
         }
@@ -532,46 +561,67 @@ namespace LibFopSLop.Avalonia.Controls
             base.OnPointerPressed(e);
             Focus();
             var point = e.GetCurrentPoint(this);
-            if (point.Properties.IsLeftButtonPressed == true)
+            var button = point.Properties.PointerUpdateKind switch
             {
-                SelectObjectAt(point.Position);
-                e.Handled = true;
+                PointerUpdateKind.LeftButtonPressed => "left",
+                PointerUpdateKind.RightButtonPressed => "right",
+                PointerUpdateKind.MiddleButtonPressed => "middle",
+                _ => null,
+            };
+            if (button is null)
+            {
                 return;
             }
 
-            if (point.Properties.IsRightButtonPressed == false && point.Properties.IsMiddleButtonPressed == false)
+            BeginPointerInteraction(point.Position, button, e.KeyModifiers);
+            if (_cameraDragMode != CameraDragMode.None)
             {
-                return;
+                e.Pointer.Capture(this);
             }
-
-            BeginOrbit(point.Position);
-            e.Pointer.Capture(this);
             e.Handled = true;
         }
 
         protected override void OnPointerMoved(PointerEventArgs e)
         {
             base.OnPointerMoved(e);
-            if (_isOrbiting == false)
+            if (_cameraDragMode == CameraDragMode.None)
             {
                 return;
             }
 
-            OrbitTo(e.GetPosition(this));
+            DragCameraTo(e.GetPosition(this), e.KeyModifiers);
             e.Handled = true;
         }
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             base.OnPointerReleased(e);
-            if (_isOrbiting == false)
+            if (_cameraDragMode == CameraDragMode.None)
             {
                 return;
             }
 
-            EndOrbit();
+            EndCameraDrag();
             e.Pointer.Capture(null);
             e.Handled = true;
+        }
+
+        protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+        {
+            base.OnPointerCaptureLost(e);
+            EndCameraDrag();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.Key == Key.Escape)
+            {
+                EndCameraDrag();
+                Camera?.ResetView();
+                RequestNextFrameRendering();
+                e.Handled = true;
+            }
         }
 
         protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -608,6 +658,10 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            var frameTimestamp = Stopwatch.GetTimestamp();
+            var frameDelta = _lastFrameTimestamp == 0 ? 0 : (float)Stopwatch.GetElapsedTime(_lastFrameTimestamp, frameTimestamp).TotalSeconds;
+            _lastFrameTimestamp = frameTimestamp;
+            Camera?.Advance(frameDelta);
             QueueMeshBuild();
             QueueAvatarMeshBuild();
             _shaderTimeSeconds = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds;
@@ -623,9 +677,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.ClearColor(0.42f, 0.62f, 0.82f, 1f);
             api.DepthMask(true);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
-            var camera = Camera?.CaptureView()
-                ?? (new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f);
-            var cameraPose = WorldCamera.CalculateViewPose(camera);
+            var cameraPose = Camera?.CapturePose()
+                ?? WorldCamera.CalculateViewPose((new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f));
             var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
             var renderCameraFocus = SecondLifeCoordinates.ToRenderPosition(cameraPose.Focus);
             DrawSky(
@@ -646,15 +699,18 @@ namespace LibFopSLop.Avalonia.Controls
                 UploadAvatarMesh(api, avatarMesh);
             }
             UploadPendingTextures(api);
+            UpdateSelfModelMatrix();
             if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0)
             {
                 _visibleBatchCount = 0;
                 CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+                RecordFrameTiming(frameDelta, frameTimestamp);
                 return;
             }
 
             var drawDistance = GetDrawDistance();
-            var viewProjection = CreateViewProjection(camera, pixelWidth / (float)pixelHeight, drawDistance + 64f);
+            var viewProjection = CreateViewProjection(cameraPose, pixelWidth / (float)pixelHeight, drawDistance + 64f);
+            _renderedViewProjection = viewProjection;
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
             if (_activeMesh is not null)
             {
@@ -693,10 +749,25 @@ namespace LibFopSLop.Avalonia.Controls
                 ? 0
                 : (float)Stopwatch.GetElapsedTime(_lastParticleTimestamp, now).TotalSeconds;
             _lastParticleTimestamp = now;
-            _particles.Update(particleDelta, Vector3.Zero);
-            DrawParticles(api, renderCameraPosition, drawDistance + 32f);
+            _particles.Update(particleDelta, Scene?.GetWind() ?? WorldWindField.Default);
+            DrawParticles(api, renderCameraPosition, renderCameraFocus, drawDistance + 32f);
             Interlocked.Increment(ref _renderedFrames);
             CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+            RecordFrameTiming(frameDelta, frameTimestamp);
+        }
+
+        private void RecordFrameTiming(float frameDelta, long frameTimestamp)
+        {
+            _frameTimer.Record(frameDelta * 1000.0, Stopwatch.GetElapsedTime(frameTimestamp).TotalMilliseconds);
+        }
+
+        private void UpdateSelfModelMatrix()
+        {
+            var presentation = Scene?.CaptureSelfAvatarPresentation() ?? default;
+            var delta = _activeAvatarMesh?.SelfAnchor is { } anchor && presentation.Pose is { } pose
+                ? SecondLifeCoordinates.CreateRenderSpaceRigidDelta(anchor, pose)
+                : Matrix4x4.Identity;
+            _selfModelColumns = MatrixToOpenGlColumnMajor(delta);
         }
 
         private void CompleteFrame(
@@ -811,29 +882,75 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void OnRenderTick(object? sender, EventArgs e)
         {
+            UpdateFrameScheduling();
             if (IsEffectivelyVisible == false || InitializationError is not null)
             {
                 return;
             }
 
             UpdateStatusText();
-            QueueMeshBuild();
-            QueueAvatarMeshBuild();
-            RequestNextFrameRendering();
+        }
+
+        private void UpdateFrameScheduling()
+        {
+            if (_isAttached == false || IsEffectivelyVisible == false || InitializationError is not null)
+            {
+                _animationFrameGeneration++;
+                _animationFramePending = false;
+                _lastFrameTimestamp = 0;
+                return;
+            }
+
+            ScheduleAnimationFrame();
+        }
+
+        private void ScheduleAnimationFrame()
+        {
+            if (_isAttached == false || IsEffectivelyVisible == false || InitializationError is not null || _animationFramePending)
+            {
+                return;
+            }
+
+            var topLevel = global::Avalonia.Controls.TopLevel.GetTopLevel(this);
+            if (topLevel is null)
+            {
+                return;
+            }
+
+            _animationFramePending = true;
+            var generation = _animationFrameGeneration;
+            topLevel.RequestAnimationFrame(_ =>
+            {
+                if (generation != _animationFrameGeneration)
+                {
+                    return;
+                }
+
+                _animationFramePending = false;
+                if (_isAttached == false || IsEffectivelyVisible == false || InitializationError is not null)
+                {
+                    _lastFrameTimestamp = 0;
+                    return;
+                }
+
+                FrameUpdating?.Invoke(this, EventArgs.Empty);
+                RequestNextFrameRendering();
+                ScheduleAnimationFrame();
+            });
         }
 
         private void QueueMeshBuild()
         {
             var scene = Scene;
             var camera = Camera;
-            if (scene is null || camera is null || _meshBuild is { IsCompleted: false })
+            if (scene is null || camera is null || _meshBuild is { IsCompleted: false } || Volatile.Read(ref _pendingMesh) is not null)
             {
                 return;
             }
 
-            var snapshot = scene.Capture();
+            var version = scene.CaptureVersion();
             var failedRevision = Interlocked.Read(ref _meshFailureRevision);
-            if (failedRevision == snapshot.Revision)
+            if (failedRevision == version.Revision)
             {
                 return;
             }
@@ -842,18 +959,18 @@ namespace LibFopSLop.Avalonia.Controls
                 Interlocked.Exchange(ref _meshFailureRevision, -1);
                 Volatile.Write(ref _meshPreparationError, null);
             }
-            if (_meshBuild is { IsFaulted: true } failedBuild && _meshBuildRevision == snapshot.Revision)
+            if (_meshBuild is { IsFaulted: true } failedBuild && _meshBuildRevision == version.Revision)
             {
                 var exception = failedBuild.Exception?.GetBaseException();
                 if (exception is not null)
                 {
-                    RecordMeshBuildFailure(snapshot.Revision, exception);
+                    RecordMeshBuildFailure(version.Revision, exception);
                 }
 
                 return;
             }
 
-            var cameraPosition = camera.Capture().Position;
+            var cameraPosition = camera.CapturePose().Eye;
             var cameraMoved = float.IsFinite(_preparedCameraPosition.X) == false
                 || Vector2.DistanceSquared(
                     new Vector2(cameraPosition.X, cameraPosition.Y),
@@ -861,20 +978,21 @@ namespace LibFopSLop.Avalonia.Controls
             var now = Stopwatch.GetTimestamp();
             var flexibleDue = _activeMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
-            if (snapshot.Revision == _preparedRevision
-                && snapshot.Generation == _preparedGeneration
+            if (version.Revision == _preparedRevision
+                && version.Generation == _preparedGeneration
                 && cameraMoved == false
                 && flexibleDue == false)
             {
                 return;
             }
 
+            var snapshot = scene.Capture();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
             var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
             var flexibleSimulator = _flexibleSimulator;
             _meshBuildRevision = snapshot.Revision;
-            _meshBuild = Task.Run(() => WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance, includeAvatars: false, flexibleSimulator, flexibleTime), token)
+            _meshBuild = Task.Run(() => PrepareMesh(WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance, includeAvatars: false, flexibleSimulator, flexibleTime)), token)
                 .ContinueWith(task =>
                 {
                     if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
@@ -907,14 +1025,15 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var scene = Scene;
             var camera = Camera;
-            if (scene is null || camera is null || _avatarMeshBuild is { IsCompleted: false })
+            if (scene is null || camera is null || _avatarMeshBuild is { IsCompleted: false } || Volatile.Read(ref _pendingAvatarMesh) is not null)
             {
                 return;
             }
 
-            var snapshot = scene.Capture();
-            var geometryVersion = scene.AvatarGeometryVersion;
-            var cameraPosition = camera.Capture().Position;
+            var version = scene.CaptureVersion();
+            var geometryVersion = version.AvatarGeometryVersion;
+            var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            var cameraPosition = camera.CapturePose().Eye;
             var cameraMoved = float.IsFinite(_preparedAvatarCameraPosition.X) == false
                 || Vector2.DistanceSquared(
                     new Vector2(cameraPosition.X, cameraPosition.Y),
@@ -923,14 +1042,16 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleDue = _activeAvatarMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
             if (geometryVersion == _preparedAvatarGeometryVersion
-                && snapshot.Revision == _preparedAvatarRevision
-                && snapshot.Generation == _preparedAvatarGeneration
+                && version.Revision == _preparedAvatarRevision
+                && version.Generation == _preparedAvatarGeneration
+                && selfAvatarId == _preparedSelfAvatarId
                 && cameraMoved == false
                 && flexibleDue == false)
             {
                 return;
             }
 
+            var snapshot = scene.Capture();
             var geometries = scene.CaptureAvatarGeometry();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
@@ -939,7 +1060,7 @@ namespace LibFopSLop.Avalonia.Controls
             _lastAvatarFlexibleRebuildTimestamp = now;
             var build = Task.Run(
                 () => new AvatarMeshBuildResult(
-                    WorldAvatarOverlayBuilder.Build(snapshot, geometries, cameraPosition, drawDistance, flexibleSimulator, flexibleTime),
+                    PrepareMesh(WorldAvatarOverlayBuilder.Build(snapshot, geometries, cameraPosition, drawDistance, flexibleSimulator, flexibleTime, selfAvatarId)),
                     geometryVersion,
                     snapshot.Revision,
                     snapshot.Generation),
@@ -964,6 +1085,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedAvatarRevision = result.Revision;
                     _preparedAvatarGeneration = result.Generation;
                     _preparedAvatarCameraPosition = cameraPosition;
+                    _preparedSelfAvatarId = selfAvatarId;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
                 },
                 CancellationToken.None,
@@ -997,6 +1119,8 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedAvatarRevision = -1;
             _preparedAvatarGeneration = -1;
             _preparedAvatarCameraPosition = new Vector3(float.NaN);
+            _renderedViewProjection = null;
+            _lastFrameTimestamp = 0;
         }
 
         private void ResetOpenGlHandles()
@@ -1101,6 +1225,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _viewProjectionLocation = api.GetUniformLocation(_program, "uViewProjection");
+            _modelLocation = api.GetUniformLocation(_program, "uModel");
+            api.UseProgram(_program);
+            api.UniformMatrix4fv(_modelLocation, 1, false, MatrixToOpenGlColumnMajor(Matrix4x4.Identity));
             _cameraPositionLocation = api.GetUniformLocation(_program, "uCameraPosition");
             _timeLocation = api.GetUniformLocation(_program, "uTime");
             _fogColorLocation = api.GetUniformLocation(_program, "uFogColor");
@@ -1138,6 +1265,7 @@ namespace LibFopSLop.Avalonia.Controls
             _emissiveTextureEnabledLocation = api.GetUniformLocation(_program, "uEmissiveTextureEnabled");
             _materialColorLocation = api.GetUniformLocation(_program, "uMaterialColor");
             _materialFlagsLocation = api.GetUniformLocation(_program, "uMaterialFlags");
+            _unlitLocation = api.GetUniformLocation(_program, "uUnlit");
             _glowLocation = api.GetUniformLocation(_program, "uGlow");
             _specularLocation = api.GetUniformLocation(_program, "uSpecular");
             _emissiveLocation = api.GetUniformLocation(_program, "uEmissive");
@@ -1231,6 +1359,7 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aTextureCoordinate3;
                 in vec4 aColor;
                 uniform mat4 uViewProjection;
+                uniform mat4 uModel;
                 out vec3 vNormal;
                 out vec3 vPosition;
                 out vec2 vTextureCoordinate;
@@ -1241,15 +1370,16 @@ namespace LibFopSLop.Avalonia.Controls
                 out float vHeight;
                 void main()
                 {
-                    gl_Position = uViewProjection * vec4(aPosition, 1.0);
-                    vNormal = aNormal;
-                    vPosition = aPosition;
+                    vec4 worldPosition = uModel * vec4(aPosition, 1.0);
+                    gl_Position = uViewProjection * worldPosition;
+                    vNormal = (uModel * vec4(aNormal, 0.0)).xyz;
+                    vPosition = worldPosition.xyz;
                     vTextureCoordinate = aTextureCoordinate;
                     vTextureCoordinate1 = aTextureCoordinate1;
                     vTextureCoordinate2 = aTextureCoordinate2;
                     vTextureCoordinate3 = aTextureCoordinate3;
                     vColor = aColor;
-                    vHeight = aPosition.y;
+                    vHeight = worldPosition.y;
                 }
                 """;
             var fragmentBody = """
@@ -1312,6 +1442,7 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform float uEmissiveTextureEnabled;
                 uniform vec4 uMaterialColor;
                 uniform vec4 uMaterialFlags;
+                uniform bool uUnlit;
                 uniform float uGlow;
                 uniform vec4 uSpecular;
                 uniform vec3 uEmissive;
@@ -1854,14 +1985,14 @@ namespace LibFopSLop.Avalonia.Controls
                         cosineRotation * scaled.x - sineRotation * scaled.y + transformData.z,
                         sineRotation * scaled.x + cosineRotation * scaled.y - transformData.w);
                 }
-                // Swatches live in 2x2 atlas cells. Wrapping happens per cell, and the explicit LOD plus a half-texel
-                // inset keep filtering inside the cell; the cell mip chains were built separately on the CPU.
+                // Swatches live in 2x2 atlas cells. Wrapping happens per cell; the mip-scaled inset keeps
+                // filtering inside each cell, whose mip chain was built separately on the CPU.
                 vec4 terrainAtlasSample(sampler2D atlas, vec2 coordinates, vec2 cellOrigin, float lod)
                 {
                     vec2 local = fract(vec2(coordinates.x, -coordinates.y));
-                    #if __VERSION__ >= 130
                     float inset = 0.5 * exp2(lod) / uTerrainCellSize;
                     local = clamp(local, vec2(inset), vec2(1.0 - inset));
+                    #if __VERSION__ >= 130
                     return textureLod(atlas, cellOrigin + local * 0.5, lod);
                     #else
                     return TEX(atlas, cellOrigin + local * 0.5);
@@ -2066,7 +2197,8 @@ namespace LibFopSLop.Avalonia.Controls
                         sampled = vec4(srgbToLinear(sampled.rgb), sampled.a);
                     }
                     vec4 baseColor = vec4(
-                        sampled.rgb * (uLinearColorFactors ? uMaterialColor.rgb : srgbToLinear(uMaterialColor.rgb)) * srgbToLinear(vColor.rgb),
+                        sampled.rgb * (uLinearColorFactors ? uMaterialColor.rgb : srgbToLinear(uMaterialColor.rgb))
+                            * (uLinearColorFactors ? vColor.rgb : srgbToLinear(vColor.rgb)),
                         sampled.a * uMaterialColor.a * vColor.a);
                     vec3 normal = normalize(vNormal);
                     if (!gl_FrontFacing)
@@ -2272,12 +2404,17 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 emissiveTexture = uEmissiveTextureEnabled > 0.5
                         ? srgbToLinear(sampleMaterialTexture(uEmissiveTexture, emissiveUv).rgb)
                         : vec3(1.0);
-                    vec3 rgb = litColor * (1.0 - mirrorWeight * 0.85)
-                        + environmentSpecular * (1.0 - fullbright)
-                        + (uLinearColorFactors ? uEmissive : srgbToLinear(uEmissive)) * emissiveTexture + terrainPbrEmissive + baseColor.rgb * uGlow;
-                    float fogDistance = distance(vPosition, uCameraPosition);
-                    float fogFactor = 1.0 - exp(-pow(fogDistance * uFogDensity, 2.0));
-                    rgb = mix(rgb, srgbToLinear(uFogColor), clamp(fogFactor, 0.0, 1.0));
+                    vec3 emissive = (uLinearColorFactors ? uEmissive : srgbToLinear(uEmissive)) * emissiveTexture;
+                    vec3 rgb = uUnlit
+                        ? baseColor.rgb + emissive
+                        : litColor * (1.0 - mirrorWeight * 0.85)
+                            + environmentSpecular * (1.0 - fullbright) + emissive + terrainPbrEmissive + baseColor.rgb * uGlow;
+                    if (!uUnlit)
+                    {
+                        float fogDistance = distance(vPosition, uCameraPosition);
+                        float fogFactor = 1.0 - exp(-pow(fogDistance * uFogDensity, 2.0));
+                        rgb = mix(rgb, srgbToLinear(uFogColor), clamp(fogFactor, 0.0, 1.0));
+                    }
                     OUTPUT = vec4(linearToSrgb(rgb), baseColor.a);
                 }
                 """;
@@ -2607,12 +2744,13 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aTextureCoordinate3;
                 in vec4 aColor;
                 uniform mat4 uViewProjection;
+                uniform mat4 uModel;
                 uniform int uTextureCoordinateSet;
                 out vec2 vUv;
                 out float vAlpha;
                 void main()
                 {
-                    gl_Position = uViewProjection * vec4(aPosition, 1.0);
+                    gl_Position = uViewProjection * (uModel * vec4(aPosition, 1.0));
                     vUv = uTextureCoordinateSet == 1 ? aTextureCoordinate1
                         : uTextureCoordinateSet == 2 ? aTextureCoordinate2
                         : uTextureCoordinateSet == 3 ? aTextureCoordinate3 : aTextureCoordinate;
@@ -3072,6 +3210,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _shadowViewProjectionLocation = api.GetUniformLocation(_shadowProgram, "uViewProjection");
+            _shadowModelLocation = api.GetUniformLocation(_shadowProgram, "uModel");
+            api.UseProgram(_shadowProgram);
+            api.UniformMatrix4fv(_shadowModelLocation, 1, false, MatrixToOpenGlColumnMajor(Matrix4x4.Identity));
             _shadowBaseTextureLocation = api.GetUniformLocation(_shadowProgram, "uBaseTexture");
             _shadowTextureTransformLocation = api.GetUniformLocation(_shadowProgram, "uTextureTransform");
             _shadowTextureRotationLocation = api.GetUniformLocation(_shadowProgram, "uTextureRotation");
@@ -3512,6 +3653,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch)
         {
+            api.UniformMatrix4fv(_shadowModelLocation, 1, false, batch.FollowsSelf == true ? _selfModelColumns : s_identityColumns);
             var material = batch.Material;
             var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
             var texture = material.AlphaMode == WorldAlphaMode.Mask && BindTexture(api, 0, material.TextureId);
@@ -4105,7 +4247,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void UploadMesh(OpenGlApi api, WorldMesh mesh)
+        private static PreparedMesh PrepareMesh(WorldMesh mesh)
         {
             const int floatsPerVertex = 18;
             var vertexData = new float[mesh.Vertices.Length * floatsPerVertex];
@@ -4133,9 +4275,16 @@ namespace LibFopSLop.Avalonia.Controls
                 vertexData[offset + 17] = vertex.Color.W;
             }
 
+            return new PreparedMesh(mesh, vertexData);
+        }
+
+        private void UploadMesh(OpenGlApi api, PreparedMesh prepared)
+        {
+            const int floatsPerVertex = 18;
+            var mesh = prepared.Mesh;
             api.BindVertexArray(_vertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _vertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, vertexData);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData);
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _indexBuffer);
             UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices);
 
@@ -4176,39 +4325,15 @@ namespace LibFopSLop.Avalonia.Controls
             Interlocked.Increment(ref _meshUploads);
         }
 
-        private void UploadAvatarMesh(OpenGlApi api, WorldMesh mesh)
+        private void UploadAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
             const int floatsPerVertex = 18;
-            var vertexData = new float[mesh.Vertices.Length * floatsPerVertex];
-            for (var index = 0; index < mesh.Vertices.Length; index++)
-            {
-                var vertex = mesh.Vertices[index];
-                var offset = index * floatsPerVertex;
-                vertexData[offset] = vertex.Position.X;
-                vertexData[offset + 1] = vertex.Position.Y;
-                vertexData[offset + 2] = vertex.Position.Z;
-                vertexData[offset + 3] = vertex.Normal.X;
-                vertexData[offset + 4] = vertex.Normal.Y;
-                vertexData[offset + 5] = vertex.Normal.Z;
-                vertexData[offset + 6] = vertex.TextureCoordinate.X;
-                vertexData[offset + 7] = vertex.TextureCoordinate.Y;
-                vertexData[offset + 8] = vertex.TextureCoordinate1.X;
-                vertexData[offset + 9] = vertex.TextureCoordinate1.Y;
-                vertexData[offset + 10] = vertex.TextureCoordinate2.X;
-                vertexData[offset + 11] = vertex.TextureCoordinate2.Y;
-                vertexData[offset + 12] = vertex.TextureCoordinate3.X;
-                vertexData[offset + 13] = vertex.TextureCoordinate3.Y;
-                vertexData[offset + 14] = vertex.Color.X;
-                vertexData[offset + 15] = vertex.Color.Y;
-                vertexData[offset + 16] = vertex.Color.Z;
-                vertexData[offset + 17] = vertex.Color.W;
-            }
-
+            var mesh = prepared.Mesh;
             api.BindVertexArray(_avatarVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _avatarVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, vertexData);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, OpenGlApi.DynamicDraw);
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _avatarIndexBuffer);
-            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
 
             var stride = floatsPerVertex * sizeof(float);
             api.EnableVertexAttribArray(0);
@@ -4397,6 +4522,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DrawBatch(OpenGlApi api, WorldDrawBatch batch)
         {
+            api.UniformMatrix4fv(_modelLocation, 1, false, batch.FollowsSelf == true ? _selfModelColumns : s_identityColumns);
             var material = batch.Material;
             var baseTexture = BindTexture(api, 0, material.TextureId);
             var normalTexture = BindTexture(api, 1, material.NormalTextureId);
@@ -4458,6 +4584,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_emissiveTextureEnabledLocation, emissiveTexture ? 1 : 0);
             api.Uniform4f(_materialColorLocation, material.Color.X, material.Color.Y, material.Color.Z, material.Color.W);
             api.Uniform4f(_materialFlagsLocation, baseTexture ? 1 : 0, normalTexture ? 1 : 0, specularTexture ? 1 : 0, material.Fullbright ? 1 : 0);
+            api.Uniform1i(_unlitLocation, material.IsUnlit ? 1 : 0);
             api.Uniform1f(_glowLocation, material.Glow);
             var pbrSpecular = material.Metallic * (1 - material.Roughness * 0.75f);
             var placeholderSpecular = Math.Max(Math.Max(material.SpecularStrength, pbrSpecular), material.Shiny / 3f * 0.35f);
@@ -4598,7 +4725,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void DrawParticles(OpenGlApi api, Vector3 cameraPositionRender, float maximumDistance)
+        private void DrawParticles(OpenGlApi api, Vector3 cameraPositionRender, Vector3 cameraFocusRender, float maximumDistance)
         {
             var batches = _particles.CaptureBatches(cameraPositionRender, maximumDistance);
             if (batches.Count == 0)
@@ -4614,6 +4741,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var vertexData = new float[totalVertices * floatsPerVertex];
+            var cameraDirection = cameraPositionRender - cameraFocusRender;
+            var particleNormal = cameraDirection.LengthSquared() > 0.000001f ? Vector3.Normalize(cameraDirection) : Vector3.UnitY;
             var vertexOffset = 0;
             foreach (var batch in batches)
             {
@@ -4623,9 +4752,9 @@ namespace LibFopSLop.Avalonia.Controls
                     vertexData[offset] = vertex.Position.X;
                     vertexData[offset + 1] = vertex.Position.Y;
                     vertexData[offset + 2] = vertex.Position.Z;
-                    vertexData[offset + 3] = 0;
-                    vertexData[offset + 4] = 1;
-                    vertexData[offset + 5] = 0;
+                    vertexData[offset + 3] = particleNormal.X;
+                    vertexData[offset + 4] = particleNormal.Y;
+                    vertexData[offset + 5] = particleNormal.Z;
                     vertexData[offset + 6] = vertex.TextureCoordinate.X;
                     vertexData[offset + 7] = vertex.TextureCoordinate.Y;
                     vertexData[offset + 14] = vertex.Color.X;
@@ -4657,6 +4786,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 BindTexture(api, 0, batch.TextureId);
                 api.Uniform1i(_textureLocation, 0);
+                api.Uniform4f(_materialFlagsLocation, 1, 0, 0, batch.Fullbright ? 1 : 0);
                 api.BlendFunc(ToOpenGlBlend(batch.BlendSource, destination: false), ToOpenGlBlend(batch.BlendDest, destination: true));
                 api.DrawArrays(OpenGlApi.Triangles, firstVertex, batch.Vertices.Length);
                 firstVertex += batch.Vertices.Length;
@@ -4669,8 +4799,6 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void SetParticleMaterialUniforms(OpenGlApi api)
         {
-            api.Uniform1i(_spotCountLocation, 0);
-            api.Uniform1i(_shadowCascadeCountLocation, 0);
             api.Uniform1i(_textureLocation, 0);
             api.Uniform1i(_normalTextureLocation, 1);
             api.Uniform1i(_specularTextureLocation, 2);
@@ -4679,6 +4807,11 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform2f(_textureScaleLocation, 1, 1);
             api.Uniform2f(_textureOffsetLocation, 0, 0);
             api.Uniform1f(_textureRotationLocation, 0);
+            api.Uniform1i(_legacyTextureTransformsLocation, 1);
+            api.Uniform1i(_linearColorFactorsLocation, 0);
+            api.Uniform1i(_alphaModeLocation, (int)WorldAlphaMode.Blend);
+            api.Uniform1f(_flipTextureVLocation, 1);
+            api.Uniform1i(_flipTextureInputVLocation, 0);
             api.Uniform1i(_textureCoordinateSetLocation, 0);
             api.Uniform1i(_normalTextureCoordinateSetLocation, 0);
             api.Uniform1i(_pbrTextureCoordinateSetLocation, 0);
@@ -4698,7 +4831,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform3f(_pbrFactorsLocation, 0, 1, 0);
             api.Uniform1f(_emissiveTextureEnabledLocation, 0);
             api.Uniform4f(_materialColorLocation, 1, 1, 1, 1);
-            api.Uniform4f(_materialFlagsLocation, 1, 0, 0, 1);
+            api.Uniform1i(_unlitLocation, 0);
+            api.Uniform1i(_mirrorEnabledLocation, 0);
             api.Uniform1f(_glowLocation, 0);
             api.Uniform4f(_specularLocation, 0, 0, 0, 0);
             api.Uniform3f(_emissiveLocation, 0, 0, 0);
@@ -4980,28 +5114,88 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void BeginOrbit(Point position)
+        private void BeginPointerInteraction(Point position, string button, KeyModifiers modifiers)
         {
-            _isOrbiting = true;
+            var modified = (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0;
+            if (string.Equals(button, "left", StringComparison.OrdinalIgnoreCase))
+            {
+                if (modified == false)
+                {
+                    SelectObjectAt(position);
+                    return;
+                }
+
+                if (TryPickAt(position, includeTerrain: true, out _, out var hit) == false)
+                {
+                    return;
+                }
+
+                Camera?.FocusAt(new Vector3(hit.X, -hit.Z, hit.Y));
+                _cameraDragMode = GetCameraDragMode(modifiers);
+                _cameraDragUsesModifiers = true;
+            }
+            else if (string.Equals(button, "right", StringComparison.OrdinalIgnoreCase))
+            {
+                _cameraDragMode = (modifiers & KeyModifiers.Shift) != 0 ? CameraDragMode.Pan : CameraDragMode.Orbit;
+                _cameraDragUsesModifiers = false;
+            }
+            else if (string.Equals(button, "middle", StringComparison.OrdinalIgnoreCase))
+            {
+                _cameraDragMode = CameraDragMode.Pan;
+                _cameraDragUsesModifiers = false;
+            }
+            else
+            {
+                throw new ArgumentOutOfRangeException(nameof(button), "Use 'left', 'right', or 'middle'.");
+            }
+
             _lastPointerPosition = position;
         }
 
-        private void OrbitTo(Point position)
+        private static CameraDragMode GetCameraDragMode(KeyModifiers modifiers)
         {
-            if (_isOrbiting == false)
+            if ((modifiers & KeyModifiers.Control) != 0)
+            {
+                return (modifiers & KeyModifiers.Shift) != 0 ? CameraDragMode.Pan : CameraDragMode.Orbit;
+            }
+
+            return CameraDragMode.Zoom;
+        }
+
+        private void DragCameraTo(Point position, KeyModifiers modifiers)
+        {
+            var camera = Camera;
+            if (_cameraDragMode == CameraDragMode.None || camera is null)
             {
                 return;
             }
 
             var delta = position - _lastPointerPosition;
             _lastPointerPosition = position;
-            Camera?.Orbit((float)-delta.X * 0.008f, (float)delta.Y * 0.006f);
+            var mode = _cameraDragUsesModifiers && (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0
+                ? GetCameraDragMode(modifiers)
+                : _cameraDragMode;
+            var radiansPerPixel = MathF.Tau / MathF.Max(1, (float)Bounds.Width);
+            if (mode == CameraDragMode.Pan)
+            {
+                var pose = camera.CapturePose();
+                var metersPerPixel = 3 * Vector3.Distance(pose.Eye, pose.Focus) / MathF.Max(1, (float)Bounds.Width);
+                camera.Pan((float)-delta.X * metersPerPixel, (float)delta.Y * metersPerPixel);
+            }
+            else
+            {
+                camera.Orbit((float)-delta.X * radiansPerPixel, mode == CameraDragMode.Orbit ? (float)delta.Y * radiansPerPixel : 0);
+                if (mode == CameraDragMode.Zoom)
+                {
+                    camera.Dolly((float)delta.Y * 0.01f);
+                }
+            }
             RequestNextFrameRendering();
         }
 
-        private void EndOrbit()
+        private void EndCameraDrag()
         {
-            _isOrbiting = false;
+            _cameraDragMode = CameraDragMode.None;
         }
 
         private static void EnsureUiThread()
@@ -5052,27 +5246,37 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void SelectObjectAt(Point pointerPosition)
         {
-            var camera = Camera?.CaptureView();
-            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
-            if (camera is null || viewportSize.X <= 0 || viewportSize.Y <= 0)
+            if (TryPickAt(pointerPosition, includeTerrain: false, out var objectId, out _) == false)
             {
                 SetSelectedObject(null);
                 return;
             }
 
-            var viewProjection = CreateViewProjection(camera.Value, viewportSize.X / viewportSize.Y, GetDrawDistance() + 64f);
+            WorldSceneObject? worldObject = null;
+            Scene?.TryGetObject(objectId, out worldObject);
+            SetSelectedObject(worldObject);
+        }
+
+        private bool TryPickAt(Point pointerPosition, bool includeTerrain, out Guid objectId, out Vector3 hit)
+        {
+            objectId = Guid.Empty;
+            hit = default;
+            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            if (_renderedViewProjection is not { } viewProjection || viewportSize.X <= 0 || viewportSize.Y <= 0)
+            {
+                return false;
+            }
+
             var pointer = new Vector2((float)pointerPosition.X, (float)pointerPosition.Y);
             if (WorldMeshPicker.TryCreateRay(pointer, viewportSize, viewProjection, out var ray) == false)
             {
-                SetSelectedObject(null);
-                return;
+                return false;
             }
 
-            var objectId = Guid.Empty;
             var nearestDistance = float.PositiveInfinity;
             var picked = false;
             if (_activeMesh is not null
-                && WorldMeshPicker.TryPick(_activeMesh, ray, out var staticObjectId, out var staticDistance) == true
+                && WorldMeshPicker.TryPick(_activeMesh, ray, out var staticObjectId, out var staticDistance, includeTerrain) == true
                 && staticDistance < nearestDistance)
             {
                 nearestDistance = staticDistance;
@@ -5084,18 +5288,16 @@ namespace LibFopSLop.Avalonia.Controls
                 && WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out var avatarObjectId, out var avatarDistance) == true
                 && avatarDistance < nearestDistance)
             {
+                nearestDistance = avatarDistance;
                 objectId = avatarObjectId;
                 picked = true;
             }
 
-            if (picked == false)
+            if (picked)
             {
-                SetSelectedObject(null);
-                return;
+                hit = ray.Origin + ray.Direction * nearestDistance;
             }
-
-            var worldObject = Scene?.Capture().Objects.FirstOrDefault(item => item.Id == objectId);
-            SetSelectedObject(worldObject);
+            return picked;
         }
 
         private void SetSelectedObject(WorldSceneObject? worldObject)
@@ -5109,11 +5311,10 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private static Matrix4x4 CreateViewProjection(
-            (Vector3 Position, Vector3 Heading, float OrbitYaw, float OrbitPitch, float Distance) camera,
+            WorldCameraPose cameraPose,
             float aspectRatio,
             float farPlane)
         {
-            var cameraPose = WorldCamera.CalculateViewPose(camera);
             var eye = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
             var target = SecondLifeCoordinates.ToRenderPosition(cameraPose.Focus);
             var view = Matrix4x4.CreateLookAt(eye, target, Vector3.UnitY);

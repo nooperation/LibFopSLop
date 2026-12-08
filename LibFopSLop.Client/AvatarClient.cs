@@ -12,6 +12,23 @@ namespace LibFopSLop.Client
         public double GlobalZ => Position.Z;
     }
 
+    /// <summary>
+    /// The simulator's latest motion sample for this avatar. Velocity and acceleration are what the simulator expects the
+    /// viewer to extrapolate with until the next update; SinceUpdate and SincePacket measure the session clock at read time.
+    /// Scale is the body size from the last full update (zero until one arrives). Version increments with every accepted
+    /// sample so callers can tell a new update from a re-read.
+    /// </summary>
+    public sealed record AvatarMotion(
+        ulong RegionHandle,
+        System.Numerics.Vector3 Position,
+        System.Numerics.Vector3 Velocity,
+        System.Numerics.Vector3 Acceleration,
+        float TimeDilation,
+        System.Numerics.Vector3 Scale,
+        TimeSpan SinceUpdate,
+        TimeSpan SincePacket,
+        long Version);
+
     public sealed class AvatarClient
     {
         public const int MaximumProfileDescriptionBytes = 65000;
@@ -32,6 +49,9 @@ namespace LibFopSLop.Client
 
         /// <summary>Last observed region-local position, or null before the simulator sends this avatar.</summary>
         public AvatarLocation? Location => GetConnectedSession().CurrentLocation;
+
+        /// <summary>The latest simulator position, velocity and acceleration for dead reckoning, or null while seated or unknown.</summary>
+        public AvatarMotion? Motion => GetConnectedSession().CurrentMotion;
 
         /// <summary>The current heading maintained by the existing movement controller.</summary>
         public System.Numerics.Vector3 Heading => GetConnectedSession().CurrentHeading;

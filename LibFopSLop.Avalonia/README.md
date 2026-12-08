@@ -254,6 +254,9 @@ texture), `/config`, `/health`, and `POST /input`. Synthetic input actions are `
 `bloom`, `attachmentBones`, `physicsTest`, and `water`; the toggle actions take
 `{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
 weights.
+`press` and `move` accept a `modifiers` string, for example `"Alt, Control"`, to exercise picked-point
+camera controls. Camera status includes the rendered `eye`, `focus`, `focusDistance`, and
+`followingAvatar` state; `distance` retains the avatar-follow zoom setting.
 `pickAvatar` tests
 the animated avatar layer alone, which is useful when an attachment or transparent object intercepts
 a normal click. Screenshots are raw framebuffer captures at the viewport's device resolution.
@@ -272,6 +275,10 @@ and missing-texture checks can be done without comparing pixels. The
 counters, which help separate local input state from simulator movement. Its `animations` block
 counts received and filtered avatar-animation broadcasts. When a token is configured, append
 `?token=...` to every request. The diagnostics log never contains account credentials.
+
+## Asset caching
+
+Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. Decoded CPU/GPU data still uses the existing in-memory budgets. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`.
 
 ## Deliberate limits
 
@@ -338,8 +345,11 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   server-baked body textures blend like static materials instead of rendering as opaque faces.
   Static GLTF materials load UUID-based base-color, normal, metallic-roughness, emissive, and occlusion
   textures, including texture transforms, occlusion strength, alpha mode, double-sided state, and
-  independent UV0–UV3 selection per texture channel. Derivative-based tangent-space normal mapping is
+  independent UV0–UV3 selection per texture channel. GLTF `COLOR_0` values are decoded as linear
+  vertex colors, including normalized integer encodings. Derivative-based tangent-space normal mapping is
   enabled where standard derivatives are available, with a visual fallback on older GLES profiles.
+  GLTF triangle strips and fans render as triangle lists; meshes without normals use flat face normals,
+  and primitives without a material use the GLTF default. Point and line primitives are not rendered.
   Direct lighting uses a lightweight Cook–Torrance/GGX approximation with a directional light, a
   procedural sky/ground environment term, and up to eight scripted local point lights with the viewer's
   legacy distance attenuation. Lighting is evaluated in linear space: base, emissive, and environment
@@ -349,7 +359,10 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   glint. Particle sources emulate drops, explosions, angle/cone emission, bursts,
   wind, gravity, source-following, target interpolation, bounce, colour/scale/glow interpolation and the
   common blend functions; ordinary particles are camera-facing billboards, beams stretch from source to
-  target, and follow-velocity/ribbon particles orient along their motion. Scripted reflection probes
+  target, and follow-velocity/ribbon particles orient along their motion. Particles sample the region
+  wind at their own positions; only emissive particles are fullbright, while ordinary particles use
+  camera-facing lighting normals. Particle alpha and UV state are independent of previously drawn
+  materials. Wind for neighbouring-region particles still uses the agent region's lattice. Scripted reflection probes
   contribute their ambiance with clip-distance falloff for the four nearest probes; the two nearest
   probes' captured 128×128 cubemaps are blended by influence, and dynamic probes recapture periodically.
   Directional sunlight uses two 1024² shadow cascades packed into one 2048×1024 depth atlas with a
@@ -372,13 +385,34 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   oriented box volumes. PBR terrain renders when the region's detail assets are GLTF materials:
   the `ModifyRegion` overrides are applied, the four swatches are blended with the viewer's ramp
   threshold, triplanar mapping and `RenderTerrainPBRScale`, and each channel is packed into a 2x2
-  atlas with per-cell mips to stay within the sampler budget. The paint-map terrain mode is not
-  implemented, and neighbouring-region terrain uses the current region's detail layers. Flexible
+  atlas with per-cell mips to stay within the sampler budget. Atlas coordinates are inset on legacy
+  GLSL paths too, reducing swatch bleed; those paths still rely on implicit mip selection. The
+  viewer's paint map is a local height/noise bake and isn't transmitted by the region, so custom
+  per-viewer painted weights aren't available to this renderer. Neighbouring-region terrain uses
+  the current region's detail layers. Flexible
   prims run the viewer's per-section `LLFlexibleObject` simulation driven by the region wind
   layer, GLTF assets play their first animation, and rigged attachments' joint overrides are
-  arbitrated avatar-wide as `LLJoint::findActiveOverride` does. Multiple simultaneous mirror
-  probes, continuous ribbon strips, and complete transparency/material parity remain unsupported.
-  Click selection is available.
+  arbitrated avatar-wide as `LLJoint::findActiveOverride` does. Multiple simultaneous mirror probes
+  are not captured concurrently, matching the viewer's single nearest-hero path; complete
+  transparency/material parity remains unsupported. GLTF `KHR_materials_unlit` materials bypass
+  lighting and fog while preserving their base color and emissive contribution.
+  The camera follows the avatar with frame-rate-independent offset smoothing and presentation-paced
+  updates, rather than a 30 Hz render timer. Alt+left-drag focuses the clicked surface and combines
+  horizontal orbit with vertical zoom; Ctrl+Alt+left-drag orbits that point, and
+  Ctrl+Alt+Shift+left-drag pans. Ctrl+left-drag also orbits, Ctrl+Shift+left-drag pans, right-drag
+  orbits the current focus, middle-drag pans, and the wheel zooms. Escape or resuming movement returns
+  to avatar following. Plain left-click still selects objects. Scene-version checks avoid unchanged
+  snapshot copies, mesh upload packing runs on workers, and animated body skinning is bounded to one
+  background batch instead of blocking camera input on the UI thread.
+  The local avatar is dead-reckoned between simulator updates the way `LLViewerObject::interpolateLinearMotion`
+  does: full and terse self updates now carry velocity, acceleration and time dilation, the position is
+  integrated every rendered frame (phased out between 2 s and 3 s only while the circuit is silent, and
+  clamped above the ground), and then eased with the viewer's 0.06 s drawable damping. The camera follows
+  that presented position, and the self body and its attachments are moved on the GPU each frame by a
+  rigid model transform, so they track the camera without re-skinning.
+  `/status` reports `renderer.frameTiming` (frame-interval p50/p95/p99/max and hitches over the last 600
+  frames). Setting `LIBFOPSLOP_WORLD_FIXTURE_DENSITY=N` with the fixture fills all 256 terrain patches and
+  adds an N×N grid of textured linked prim pairs for frame-pacing measurements.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed

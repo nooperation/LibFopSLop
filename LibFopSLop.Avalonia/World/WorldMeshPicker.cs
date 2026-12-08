@@ -56,7 +56,7 @@ namespace LibFopSLop.Avalonia.World
         /// Picks the nearest object and reports the ray distance so callers can compare hits from separate
         /// meshes, such as the static scene and the animated avatar overlay.
         /// </summary>
-        public static bool TryPick(WorldMesh mesh, WorldRay ray, out Guid objectId, out float distance)
+        public static bool TryPick(WorldMesh mesh, WorldRay ray, out Guid objectId, out float distance, bool includeTerrain = false)
         {
             ArgumentNullException.ThrowIfNull(mesh);
             objectId = Guid.Empty;
@@ -69,6 +69,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var nearestDistance = float.PositiveInfinity;
+            var found = false;
             for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
             {
                 var firstIndex = mesh.Indices[index];
@@ -82,7 +83,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var first = mesh.Vertices[firstIndex];
-                if (first.ObjectId == Guid.Empty
+                if ((first.ObjectId == Guid.Empty && includeTerrain == false)
                     || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
                     || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
                 {
@@ -97,9 +98,10 @@ namespace LibFopSLop.Avalonia.World
 
                 nearestDistance = hitDistance;
                 objectId = first.ObjectId;
+                found = true;
             }
 
-            if (objectId == Guid.Empty)
+            if (found == false)
             {
                 return false;
             }

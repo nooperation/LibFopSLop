@@ -32,6 +32,8 @@ namespace LibFopSLop.Avalonia.World
 
         public Vector2[]? TextureCoordinates3 { get; init; }
 
+        public Vector4[]? VertexColors { get; init; }
+
         /// <summary>Classic mesh skin bindings; null for unrigged meshes and GLTF assets.</summary>
         public WorldMeshSkin? Skin { get; init; }
 
@@ -162,7 +164,7 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The region's water plane height, or null when the region reported no water.</summary>
         public float? WaterHeight { get; init; }
 
-        /// <summary>The agent region's wind lattice, sampled by flexible-object simulation.</summary>
+        /// <summary>The agent region's wind lattice, sampled by flexible objects and particles.</summary>
         public WorldWindField Wind { get; init; } = WorldWindField.Default;
 
         /// <summary>Bone-following transforms for attachment objects, keyed by object id and expressed in region coordinates.</summary>
@@ -186,6 +188,8 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
+        private Guid _selfAvatarId;
+        private WorldRigidPose? _selfAvatarPose;
         private WorldTerrainMaterial _terrainMaterial = WorldTerrainMaterial.Default;
         private float? _waterHeight;
         private WorldWindField _wind = WorldWindField.Default;
@@ -202,6 +206,22 @@ namespace LibFopSLop.Avalonia.World
                 {
                     return _revision;
                 }
+            }
+        }
+
+        public (long Revision, long Generation, long AvatarGeometryVersion) CaptureVersion()
+        {
+            lock (_gate)
+            {
+                return (_revision, _generation, _avatarGeometryVersion);
+            }
+        }
+
+        public bool TryGetObject(Guid id, out WorldSceneObject? worldObject)
+        {
+            lock (_gate)
+            {
+                return _objects.TryGetValue(id, out worldObject);
             }
         }
 
@@ -311,6 +331,71 @@ namespace LibFopSLop.Avalonia.World
                 {
                     return _avatarGeometryVersion;
                 }
+            }
+        }
+
+        /// <summary>
+        /// Names the local avatar and the dead-reckoned pose it is presented at this frame. The scene object keeps the
+        /// simulator transform so the overlay rebuilds only on real updates; the renderer moves the self batches rigidly
+        /// from that baked pose to this one. A null pose presents the avatar exactly where the scene object is.
+        /// </summary>
+        public void SetSelfAvatarPresentation(Guid avatarId, WorldRigidPose? pose)
+        {
+            lock (_gate)
+            {
+                _selfAvatarId = avatarId;
+                _selfAvatarPose = pose;
+            }
+        }
+
+        public (Guid AvatarId, WorldRigidPose? Pose) CaptureSelfAvatarPresentation()
+        {
+            lock (_gate)
+            {
+                return (_selfAvatarId, _selfAvatarPose);
+            }
+        }
+
+        /// <summary>Bilinear land height at a region position, as LLSurface::resolveHeightRegion; false when the patch is unknown.</summary>
+        public bool TryGetLandHeight(float x, float y, out float height)
+        {
+            height = 0;
+            if (float.IsFinite(x) == false || float.IsFinite(y) == false)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                if (TrySampleHeight((int)MathF.Floor(x), (int)MathF.Floor(y), out var h00) == false)
+                {
+                    return false;
+                }
+
+                var fx = x - MathF.Floor(x);
+                var fy = y - MathF.Floor(y);
+                var h10 = TrySampleHeight((int)MathF.Floor(x) + 1, (int)MathF.Floor(y), out var right) ? right : h00;
+                var h01 = TrySampleHeight((int)MathF.Floor(x), (int)MathF.Floor(y) + 1, out var up) ? up : h00;
+                var h11 = TrySampleHeight((int)MathF.Floor(x) + 1, (int)MathF.Floor(y) + 1, out var diagonal) ? diagonal : h00;
+                height = float.Lerp(float.Lerp(h00, h10, fx), float.Lerp(h01, h11, fx), fy);
+                return true;
+            }
+
+            bool TrySampleHeight(int sampleX, int sampleY, out float sample)
+            {
+                sample = 0;
+                foreach (var patch in _terrain.Values)
+                {
+                    var localX = sampleX - patch.PatchX * patch.Size;
+                    var localY = sampleY - patch.PatchY * patch.Size;
+                    if (localX >= 0 && localY >= 0 && localX < patch.Size && localY < patch.Size)
+                    {
+                        sample = patch.HeightAt(localX, localY);
+                        return true;
+                    }
+                }
+
+                return false;
             }
         }
 
@@ -454,6 +539,14 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _wind = wind;
+            }
+        }
+
+        public WorldWindField GetWind()
+        {
+            lock (_gate)
+            {
+                return _wind;
             }
         }
 
@@ -716,14 +809,33 @@ namespace LibFopSLop.Avalonia.World
         private const float RearViewVerticalOffset = 0.75f;
         private const float RearViewMinimumDistance = 1f;
         private const float RearViewMaximumDistance = 40f;
+        private const float MaximumFocusDistance = 512f;
+        private const float SmoothingHalfLife = 0.04f;
+        private static readonly float s_defaultPitch = MathF.Atan2(RearViewVerticalOffset, RearViewHorizontalOffset);
+        private static readonly float s_defaultDistance = MathF.Sqrt(RearViewHorizontalOffset * RearViewHorizontalOffset + RearViewVerticalOffset * RearViewVerticalOffset);
+        private static readonly Vector3 s_defaultOffset = new(-RearViewHorizontalOffset - 1, 0, RearViewVerticalOffset - 1);
 
         private readonly Lock _gate = new();
         private Vector3 _position = new(128, 128, 25);
         private Vector3 _heading = Vector3.UnitX;
         private float _orbitYaw;
-        private float _orbitPitch = MathF.Atan2(RearViewVerticalOffset, RearViewHorizontalOffset);
-        private float _distance = MathF.Sqrt(
-            RearViewHorizontalOffset * RearViewHorizontalOffset + RearViewVerticalOffset * RearViewVerticalOffset);
+        private float _orbitPitch = s_defaultPitch;
+        private float _distance = s_defaultDistance;
+        private Vector3? _focus;
+        private Vector3 _focusOffset;
+        private Vector3 _smoothedOffset;
+        private bool _hasSmoothedOffset;
+
+        public bool IsFollowingAvatar
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _focus is null;
+                }
+            }
+        }
 
         public void Update(Vector3 position, Vector3 heading)
         {
@@ -734,6 +846,11 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (Vector3.DistanceSquared(position, _position) > 50f * 50f)
+                {
+                    _focus = null;
+                    _hasSmoothedOffset = false;
+                }
                 _position = position;
                 _heading = Vector3.Normalize(heading);
             }
@@ -770,11 +887,119 @@ namespace LibFopSLop.Avalonia.World
 
             var orbitRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, camera.OrbitYaw);
             var viewHeading = Vector3.Transform(heading, orbitRotation);
-            var horizontalDistance = MathF.Cos(camera.OrbitPitch) * camera.Distance;
-            var verticalDistance = MathF.Sin(camera.OrbitPitch) * camera.Distance;
             var focus = camera.Position + heading + Vector3.UnitZ;
-            var eye = camera.Position - viewHeading * horizontalDistance + Vector3.UnitZ * verticalDistance;
+            var elevation = MathF.Atan2(s_defaultOffset.Z, -s_defaultOffset.X) + camera.OrbitPitch - s_defaultPitch;
+            var radius = s_defaultOffset.Length() * camera.Distance / s_defaultDistance;
+            var offset = -viewHeading * (MathF.Cos(elevation) * radius) + Vector3.UnitZ * (MathF.Sin(elevation) * radius);
+            var eye = focus + offset;
             return new WorldCameraPose(eye, focus);
+        }
+
+        public WorldCameraPose CapturePose()
+        {
+            lock (_gate)
+            {
+                return CapturePoseCore();
+            }
+        }
+
+        /// <summary>Smooths the camera offset, not avatar translation, so movement never leaves the camera behind.</summary>
+        public void Advance(float deltaSeconds)
+        {
+            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                var target = CaptureTargetPose();
+                var offset = target.Eye - target.Focus;
+                var amount = 1 - MathF.Pow(0.5f, deltaSeconds / SmoothingHalfLife);
+                if (_hasSmoothedOffset)
+                {
+                    var currentRadius = _smoothedOffset.Length();
+                    var targetRadius = offset.Length();
+                    var currentYaw = MathF.Atan2(_smoothedOffset.Y, _smoothedOffset.X);
+                    var targetYaw = MathF.Atan2(offset.Y, offset.X);
+                    var yaw = currentYaw + MathF.IEEERemainder(targetYaw - currentYaw, MathF.Tau) * amount;
+                    var currentPitch = MathF.Asin(Math.Clamp(_smoothedOffset.Z / currentRadius, -1, 1));
+                    var targetPitch = MathF.Asin(Math.Clamp(offset.Z / targetRadius, -1, 1));
+                    var pitch = currentPitch + (targetPitch - currentPitch) * amount;
+                    var radius = currentRadius + (targetRadius - currentRadius) * amount;
+                    _smoothedOffset = new Vector3(MathF.Cos(yaw) * MathF.Cos(pitch), MathF.Sin(yaw) * MathF.Cos(pitch), MathF.Sin(pitch)) * radius;
+                }
+                else
+                {
+                    _smoothedOffset = offset;
+                }
+                _hasSmoothedOffset = true;
+            }
+        }
+
+        public void FocusAt(Vector3 position)
+        {
+            if (IsFinite(position) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                var pose = CapturePoseCore();
+                var offset = pose.Eye - position;
+                if (offset.LengthSquared() < 0.04f)
+                {
+                    return;
+                }
+
+                _focus = position;
+                _focusOffset = offset;
+                _smoothedOffset = offset;
+                _hasSmoothedOffset = true;
+            }
+        }
+
+        public void Pan(float horizontal, float vertical)
+        {
+            if (float.IsFinite(horizontal) == false || float.IsFinite(vertical) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                var pose = CapturePoseCore();
+                var forward = Vector3.Normalize(pose.Focus - pose.Eye);
+                var right = Vector3.Cross(forward, Vector3.UnitZ);
+                right = right.LengthSquared() > 0.000001f ? Vector3.Normalize(right) : Vector3.UnitY;
+                var up = Vector3.Cross(right, forward);
+                _focus = pose.Focus + right * horizontal + up * vertical;
+                _focusOffset = pose.Eye - pose.Focus;
+                _smoothedOffset = _focusOffset;
+                _hasSmoothedOffset = true;
+            }
+        }
+
+        public void Dolly(float logarithmicDistance)
+        {
+            if (float.IsFinite(logarithmicDistance))
+            {
+                Zoom(logarithmicDistance / MathF.Log(0.88f));
+            }
+        }
+
+        private WorldCameraPose CaptureTargetPose()
+        {
+            return _focus is { } focus
+                ? new WorldCameraPose(focus + _focusOffset, focus)
+                : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance));
+        }
+
+        private WorldCameraPose CapturePoseCore()
+        {
+            var target = CaptureTargetPose();
+            return _hasSmoothedOffset ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus) : target;
         }
 
         public void Orbit(float yawDelta, float pitchDelta)
@@ -786,6 +1011,15 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_focus is not null)
+                {
+                    var radius = _focusOffset.Length();
+                    var yaw = MathF.Atan2(_focusOffset.Y, _focusOffset.X) + yawDelta;
+                    var pitch = Math.Clamp(MathF.Asin(Math.Clamp(_focusOffset.Z / radius, -1, 1)) + pitchDelta, -1.5f, 1.5f);
+                    _focusOffset = new Vector3(MathF.Cos(yaw) * MathF.Cos(pitch), MathF.Sin(yaw) * MathF.Cos(pitch), MathF.Sin(pitch)) * radius;
+                    return;
+                }
+
                 _orbitYaw = MathF.IEEERemainder(_orbitYaw + yawDelta, MathF.Tau);
                 _orbitPitch = Math.Clamp(_orbitPitch + pitchDelta, -0.15f, 1.2f);
             }
@@ -800,7 +1034,24 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_focus is not null)
+                {
+                    var radius = _focusOffset.Length();
+                    _focusOffset *= Math.Clamp(radius * MathF.Pow(0.88f, amount), 0.2f, MaximumFocusDistance) / radius;
+                    return;
+                }
+
                 _distance = Math.Clamp(_distance * MathF.Pow(0.88f, amount), RearViewMinimumDistance, RearViewMaximumDistance);
+            }
+        }
+
+        public void FollowAvatar()
+        {
+            lock (_gate)
+            {
+                _focus = null;
+                _orbitYaw = 0;
+                _orbitPitch = s_defaultPitch;
             }
         }
 
@@ -808,10 +1059,10 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
+                _focus = null;
                 _orbitYaw = 0;
-                _orbitPitch = MathF.Atan2(RearViewVerticalOffset, RearViewHorizontalOffset);
-                _distance = MathF.Sqrt(
-                    RearViewHorizontalOffset * RearViewHorizontalOffset + RearViewVerticalOffset * RearViewVerticalOffset);
+                _orbitPitch = s_defaultPitch;
+                _distance = s_defaultDistance;
             }
         }
 

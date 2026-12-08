@@ -128,7 +128,8 @@ namespace LibFopSLop.Avalonia.World
             var vertices = new List<WorldVertexData>();
             var indices = new List<uint>();
             var materialSlots = new List<int>();
-            var materials = ReadMaterials(root);
+            var materials = ReadMaterials(root).ToList();
+            var declaredMaterialCount = materials.Count;
             var meshes = GetArray(root, "meshes");
             var nodes = root.TryGetProperty("nodes", out var nodeArray) == true && nodeArray.ValueKind == JsonValueKind.Array
                 ? nodeArray
@@ -145,7 +146,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 for (var meshIndex = 0; meshIndex < meshes.GetArrayLength(); meshIndex++)
                 {
-                    AddMesh(meshes[meshIndex], Matrix4x4.Identity, root, bufferList, vertices, indices, materialSlots);
+                    AddMesh(meshes[meshIndex], Matrix4x4.Identity, root, bufferList, vertices, indices, materialSlots, materials, declaredMaterialCount);
                 }
             }
             else
@@ -184,6 +185,8 @@ namespace LibFopSLop.Avalonia.World
                             vertices,
                             indices,
                             materialSlots,
+                            materials,
+                            declaredMaterialCount,
                             skin,
                             globalNodeTransforms,
                             new VertexBinding(bindings, pending.Index, skinIndex));
@@ -215,6 +218,7 @@ namespace LibFopSLop.Avalonia.World
             var textureCoordinates1 = vertices.Select(vertex => vertex.TextureCoordinate1).ToArray();
             var textureCoordinates2 = vertices.Select(vertex => vertex.TextureCoordinate2).ToArray();
             var textureCoordinates3 = vertices.Select(vertex => vertex.TextureCoordinate3).ToArray();
+            var vertexColors = vertices.Select(vertex => vertex.Color).ToArray();
             SecondLifeAssetMeshDecoder.FillMissingNormals(positions, normals, indices);
             var animation = bindings is null ? null : ReadAnimation(root, nodes, bufferList, skins, bindings, indices);
             return new WorldObjectMesh(positions, normals, textureCoordinates, indices.ToArray())
@@ -223,15 +227,16 @@ namespace LibFopSLop.Avalonia.World
                 TextureCoordinates1 = textureCoordinates1,
                 TextureCoordinates2 = textureCoordinates2,
                 TextureCoordinates3 = textureCoordinates3,
+                VertexColors = vertexColors,
                 MaterialSlots = materialSlots.ToArray(),
-                Materials = materials,
+                Materials = materials.AsReadOnly(),
             };
         }
 
         private static IReadOnlyList<WorldSurfaceMaterial> ReadMaterials(JsonElement root)
         {
             var materialArray = GetOptionalArray(root, "materials");
-            if (materialArray.ValueKind != JsonValueKind.Array)
+            if (materialArray.ValueKind != JsonValueKind.Array || materialArray.GetArrayLength() == 0)
             {
                 return Array.Empty<WorldSurfaceMaterial>();
             }
@@ -342,6 +347,9 @@ namespace LibFopSLop.Avalonia.World
                 AlphaCutoff = ReadOptionalFloat(material, "alphaCutoff", 0.5f),
                 DoubleSided = material.TryGetProperty("doubleSided", out var doubleSided) == true
                     && doubleSided.ValueKind == JsonValueKind.True,
+                IsUnlit = material.TryGetProperty("extensions", out var extensions) == true
+                    && extensions.ValueKind == JsonValueKind.Object
+                    && extensions.TryGetProperty("KHR_materials_unlit", out _),
             };
         }
 
@@ -719,6 +727,8 @@ namespace LibFopSLop.Avalonia.World
             List<WorldVertexData> vertices,
             List<uint> indices,
             List<int> materialSlots,
+            List<WorldSurfaceMaterial> materials,
+            int declaredMaterialCount,
             GltfSkin? skin = null,
             IReadOnlyList<Matrix4x4>? globalNodeTransforms = null,
             VertexBinding binding = default)
@@ -735,7 +745,7 @@ namespace LibFopSLop.Avalonia.World
             foreach (var primitive in primitives.EnumerateArray())
             {
                 var mode = primitive.TryGetProperty("mode", out var modeElement) == true ? modeElement.GetInt32() : 4;
-                if (mode != 4)
+                if (mode is not (4 or 5 or 6))
                 {
                     continue;
                 }
@@ -767,6 +777,9 @@ namespace LibFopSLop.Avalonia.World
                 var sourceTextureCoordinates3 = attributes.TryGetProperty("TEXCOORD_3", out var textureAccessor3Element) == true
                     ? ReadVector2Accessor(root, buffers, textureAccessor3Element.GetInt32())
                     : Array.Empty<Vector2>();
+                var sourceColors = attributes.TryGetProperty("COLOR_0", out var colorAccessorElement) == true
+                    ? ReadColorAccessor(root, buffers, colorAccessorElement.GetInt32())
+                    : Array.Empty<Vector4>();
                 var sourceJoints = skin is not null && attributes.TryGetProperty("JOINTS_0", out var jointsAccessorElement) == true
                     ? ReadVector4Accessor(root, buffers, jointsAccessorElement.GetInt32(), joints: true)
                     : Array.Empty<Vector4>();
@@ -780,7 +793,8 @@ namespace LibFopSLop.Avalonia.World
                     || (sourceTextureCoordinates.Length > 0 && sourceTextureCoordinates.Length != sourcePositions.Length)
                     || (sourceTextureCoordinates1.Length > 0 && sourceTextureCoordinates1.Length != sourcePositions.Length)
                     || (sourceTextureCoordinates2.Length > 0 && sourceTextureCoordinates2.Length != sourcePositions.Length)
-                    || (sourceTextureCoordinates3.Length > 0 && sourceTextureCoordinates3.Length != sourcePositions.Length))
+                    || (sourceTextureCoordinates3.Length > 0 && sourceTextureCoordinates3.Length != sourcePositions.Length)
+                    || (sourceColors.Length > 0 && sourceColors.Length != sourcePositions.Length))
                 {
                     throw new FormatException("GltfAttributeCountMismatch");
                 }
@@ -788,22 +802,69 @@ namespace LibFopSLop.Avalonia.World
                 var primitiveIndices = primitive.TryGetProperty("indices", out var indexAccessorElement) == true
                     ? ReadIndexAccessor(root, buffers, indexAccessorElement.GetInt32())
                     : Enumerable.Range(0, sourcePositions.Length).Select(index => checked((uint)index)).ToArray();
-                if (primitiveIndices.Length < 3 || primitiveIndices.Length % 3 != 0)
+                if (primitiveIndices.Length < 3 || (mode == 4 && primitiveIndices.Length % 3 != 0))
                 {
                     throw new FormatException("GltfTriangleIndexCountInvalid");
                 }
 
-                var firstVertex = checked((uint)vertices.Count);
-                var materialSlot = primitive.TryGetProperty("material", out var materialElement) == true
-                    ? materialElement.GetInt32()
-                    : 0;
-                if (materialSlot < 0)
+                foreach (var index in primitiveIndices)
                 {
-                    throw new FormatException("GltfMaterialIndexInvalid");
+                    if (index >= sourcePositions.Length)
+                    {
+                        throw new FormatException("GltfIndexOutOfRange");
+                    }
                 }
 
-                for (var index = 0; index < sourcePositions.Length; index++)
+                primitiveIndices = ExpandTriangleIndices(primitiveIndices, mode);
+                var firstVertex = checked((uint)vertices.Count);
+                int materialSlot;
+                if (primitive.TryGetProperty("material", out var materialElement) == true)
                 {
+                    if (materialElement.TryGetInt32(out materialSlot) == false || materialSlot < 0 || materialSlot >= declaredMaterialCount)
+                    {
+                        throw new FormatException("GltfMaterialIndexInvalid");
+                    }
+                }
+                else
+                {
+                    materialSlot = declaredMaterialCount;
+                    if (materials.Count == declaredMaterialCount)
+                    {
+                        materials.Add(new WorldSurfaceMaterial
+                        {
+                            AutoDetectAlpha = false,
+                            ColorFactorsAreLinear = true,
+                            UsesCenteredTextureTransform = false,
+                            FlipTextureV = false,
+                            FlipTextureInputV = true,
+                            Metallic = 1,
+                        });
+                    }
+                }
+
+                // Vertices without authored normals must not be shared across faces.
+                var vertexCount = sourceNormals.Length == 0 ? primitiveIndices.Length : sourcePositions.Length;
+                if ((long)vertices.Count + vertexCount > MaximumVertices)
+                {
+                    throw new FormatException("GltfVertexLimitExceeded");
+                }
+
+                var faceNormal = Vector3.Zero;
+                for (var outputIndex = 0; outputIndex < vertexCount; outputIndex++)
+                {
+                    var index = sourceNormals.Length == 0 ? checked((int)primitiveIndices[outputIndex]) : outputIndex;
+                    if (sourceNormals.Length == 0 && outputIndex % 3 == 0)
+                    {
+                        var a = sourcePositions[checked((int)primitiveIndices[outputIndex])];
+                        var b = sourcePositions[checked((int)primitiveIndices[outputIndex + 1])];
+                        var c = sourcePositions[checked((int)primitiveIndices[outputIndex + 2])];
+                        faceNormal = Vector3.Cross(b - a, c - a);
+                        if (faceNormal.LengthSquared() > 0)
+                        {
+                            faceNormal = Vector3.Normalize(faceNormal);
+                        }
+                    }
+
                     var vertexTransform = transform;
                     var vertexNormalTransform = normalTransform;
                     if (sourceJoints.Length > 0)
@@ -816,9 +877,8 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     var position = Vector3.Transform(sourcePositions[index], vertexTransform);
-                    var normal = sourceNormals.Length == 0
-                        ? Vector3.Zero
-                        : Vector3.TransformNormal(sourceNormals[index], vertexNormalTransform);
+                    var sourceNormal = sourceNormals.Length == 0 ? faceNormal : sourceNormals[index];
+                    var normal = Vector3.TransformNormal(sourceNormal, vertexNormalTransform);
                     var textureCoordinate = sourceTextureCoordinates.Length == 0
                         ? Vector2.Zero
                         : new Vector2(sourceTextureCoordinates[index].X, 1 - sourceTextureCoordinates[index].Y);
@@ -831,31 +891,52 @@ namespace LibFopSLop.Avalonia.World
                     var textureCoordinate3 = sourceTextureCoordinates3.Length == 0
                         ? Vector2.Zero
                         : new Vector2(sourceTextureCoordinates3[index].X, 1 - sourceTextureCoordinates3[index].Y);
-                    vertices.Add(new WorldVertexData(position, normal, textureCoordinate, textureCoordinate1, textureCoordinate2, textureCoordinate3));
+                    vertices.Add(new WorldVertexData(
+                        position,
+                        normal,
+                        textureCoordinate,
+                        textureCoordinate1,
+                        textureCoordinate2,
+                        textureCoordinate3,
+                        sourceColors.Length > 0 ? sourceColors[index] : Vector4.One));
                     binding.Collector?.Add(
                         sourcePositions[index],
-                        sourceNormals.Length == 0 ? Vector3.Zero : sourceNormals[index],
+                        sourceNormal,
                         binding.Node,
                         sourceJoints.Length > 0 ? binding.Skin : -1,
                         sourceJoints.Length > 0 ? sourceJoints[index] : Vector4.Zero,
                         sourceWeights.Length > 0 ? sourceWeights[index] : Vector4.Zero);
                     materialSlots.Add(materialSlot);
-                    if (vertices.Count > MaximumVertices)
-                    {
-                        throw new FormatException("GltfVertexLimitExceeded");
-                    }
                 }
 
-                foreach (var index in primitiveIndices)
+                for (var index = 0; index < primitiveIndices.Length; index++)
                 {
-                    if (index >= sourcePositions.Length)
-                    {
-                        throw new FormatException("GltfIndexOutOfRange");
-                    }
-
-                    indices.Add(firstVertex + index);
+                    indices.Add(firstVertex + (sourceNormals.Length == 0 ? (uint)index : primitiveIndices[index]));
                 }
             }
+        }
+
+        private static uint[] ExpandTriangleIndices(uint[] indices, int mode)
+        {
+            if (mode == 4)
+            {
+                return indices;
+            }
+
+            var triangles = new uint[checked((indices.Length - 2) * 3)];
+            for (var triangle = 0; triangle < indices.Length - 2; triangle++)
+            {
+                var offset = triangle * 3;
+                triangles[offset] = mode == 6 ? indices[0] : indices[triangle];
+                triangles[offset + 1] = indices[triangle + 1];
+                triangles[offset + 2] = indices[triangle + 2];
+                if (mode == 5 && triangle % 2 != 0)
+                {
+                    (triangles[offset + 1], triangles[offset + 2]) = (triangles[offset + 2], triangles[offset + 1]);
+                }
+            }
+
+            return triangles;
         }
 
         private static bool HasAnimations(JsonElement root)
@@ -1120,6 +1201,31 @@ namespace LibFopSLop.Avalonia.World
             {
                 var offset = accessor.Offset + index * accessor.Stride;
                 values[index] = new Vector2(ReadComponent(accessor, offset), ReadComponent(accessor, offset + ComponentSize(accessor.ComponentType)));
+            }
+
+            return values;
+        }
+
+        private static Vector4[] ReadColorAccessor(JsonElement root, IReadOnlyList<byte[]> buffers, int accessorIndex)
+        {
+            var accessor = GetAccessor(root, buffers, accessorIndex);
+            var validComponentType = accessor.ComponentType == 5126
+                || (accessor.ComponentType is 5121 or 5123 && accessor.Normalized);
+            if (accessor.Type is not ("VEC3" or "VEC4") || validComponentType == false)
+            {
+                throw new FormatException("GltfColorAccessorInvalid");
+            }
+
+            var values = new Vector4[accessor.Count];
+            var componentSize = ComponentSize(accessor.ComponentType);
+            for (var index = 0; index < values.Length; index++)
+            {
+                var offset = accessor.Offset + index * accessor.Stride;
+                values[index] = new Vector4(
+                    ReadComponent(accessor, offset),
+                    ReadComponent(accessor, offset + componentSize),
+                    ReadComponent(accessor, offset + componentSize * 2),
+                    accessor.Type == "VEC4" ? ReadComponent(accessor, offset + componentSize * 3) : 1f);
             }
 
             return values;
@@ -1480,6 +1586,7 @@ namespace LibFopSLop.Avalonia.World
             Vector2 TextureCoordinate,
             Vector2 TextureCoordinate1,
             Vector2 TextureCoordinate2,
-            Vector2 TextureCoordinate3);
+            Vector2 TextureCoordinate3,
+            Vector4 Color);
     }
 }

@@ -14,6 +14,7 @@ namespace LibFopSLop.Client
         private uint _avatarParentId;
         private uint? _avatarSequence;
         private Vector3? _avatarPosition;
+        private AvatarMotionSnapshot? _avatarMotion;
         private float _hoverHeight;
 
         internal float HoverHeight => _hoverHeight;
@@ -64,16 +65,75 @@ namespace LibFopSLop.Client
                 if (avatar.ParentId == 0)
                 {
                     UpdateAvatarPosition(login.RegionHandle, avatar.Position);
+                    UpdateAvatarMotion(login.RegionHandle, avatar);
+                }
+                else
+                {
+                    Volatile.Write(ref _avatarMotion, null);
                 }
             }
             else if (packet.Message == MessageId.ImprovedTerseObjectUpdate
                 && _avatarParentId == 0
-                && SimMessages.TryReadSelfTersePosition(packet.Body, login.RegionHandle, _avatarLocalId, out var position) == true)
+                && SimMessages.TryReadSelfTerseTransform(packet.Body, login.RegionHandle, _avatarLocalId, out var terse) == true)
             {
                 _avatarSequence = packet.Sequence;
-                UpdateAvatarPosition(login.RegionHandle, position);
+                UpdateAvatarPosition(login.RegionHandle, terse.Position);
+                UpdateAvatarMotion(login.RegionHandle, terse);
             }
         }
+
+        private void UpdateAvatarMotion(ulong region, AvatarTransform avatar)
+        {
+            var previous = Volatile.Read(ref _avatarMotion);
+            var scale = avatar.Scale != Vector3.Zero ? avatar.Scale : previous?.Scale ?? Vector3.Zero;
+            var motion = new AvatarMotionSnapshot(
+                region,
+                avatar.Position,
+                avatar.Velocity,
+                avatar.Acceleration,
+                Math.Clamp(avatar.TimeDilation, 0f, 1f),
+                scale,
+                Now,
+                (previous?.Version ?? 0) + 1);
+            Volatile.Write(ref _avatarMotion, motion);
+        }
+
+        /// <summary>
+        /// The last simulator motion sample for this avatar, with the time since it and since the circuit last heard
+        /// anything, so a renderer can dead-reckon between sparse updates as LLViewerObject::interpolateLinearMotion does.
+        /// </summary>
+        internal AvatarMotion? CurrentMotion
+        {
+            get
+            {
+                if (Volatile.Read(ref _avatarMotion) is not { } motion || _avatarParentId != 0)
+                {
+                    return null;
+                }
+
+                var now = Now;
+                return new AvatarMotion(
+                    motion.RegionHandle,
+                    motion.Position,
+                    motion.Velocity,
+                    motion.Acceleration,
+                    motion.TimeDilation,
+                    motion.Scale,
+                    now - motion.ReceivedAt,
+                    now - _lastPingReply,
+                    motion.Version);
+            }
+        }
+
+        private sealed record AvatarMotionSnapshot(
+            ulong RegionHandle,
+            Vector3 Position,
+            Vector3 Velocity,
+            Vector3 Acceleration,
+            float TimeDilation,
+            Vector3 Scale,
+            TimeSpan ReceivedAt,
+            long Version);
 
         private void UpdateAvatarPosition(ulong region, Vector3 position)
         {

@@ -54,12 +54,28 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
+        private readonly WorldSelfAvatarMotion _selfAvatarMotion = new();
+        private long _selfAvatarMotionTimestamp;
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4> s_emptyAttachmentTransforms = new Dictionary<Guid, Matrix4x4>();
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> s_emptyAttachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
         private static readonly IReadOnlyDictionary<int, float> s_emptyPhysicsWeights = new Dictionary<int, float>();
         private bool _attachmentBonesEnabled = true;
         private bool _physicsTestEnabled;
+        private bool _avatarGeometryBuildInFlight;
+        private bool _avatarGeometryRefreshPending;
+
+        private sealed record AvatarGeometryRequest(
+            Guid AvatarId,
+            byte[] Parameters,
+            SecondLifeAvatarGeometryOptions Options,
+            SecondLifeAnimationSample? Animation,
+            IReadOnlyDictionary<int, float>? PhysicsWeights,
+            IReadOnlyDictionary<int, float>? WearableWeights,
+            SecondLifeJointOverrides JointOverrides,
+            WorldAvatarGeometry PreviousGeometry);
+
+        private sealed record AvatarGeometryResult(AvatarGeometryRequest Request, WorldAvatarGeometry? Geometry, Exception? Error);
 
         private enum AvatarLocomotion
         {
@@ -140,7 +156,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             KeepChatOpenAfterDisconnect = true;
         }
 
-        private void RefreshRenderCamera()
+        internal void RefreshRenderCamera()
         {
             var client = _session.Client;
             if (client is null)
@@ -153,25 +169,68 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var location = client.Avatar.Location;
                 if (location is null)
                 {
+                    _selfAvatarMotion.Reset();
+                    RenderScene.SetSelfAvatarPresentation(_selfId, null);
                     return;
                 }
 
-                RenderCamera.Update(location.Position, client.Avatar.Heading);
-                SyncSelfAvatarRenderTransform(client, location);
+                var presented = PresentSelfAvatar(client, location);
+                RenderCamera.Update(presented ?? location.Position, client.Avatar.Heading);
+                SyncSelfAvatarRenderTransform(client, location, presented);
+                if (presented is null)
+                {
+                    RenderScene.SetSelfAvatarPresentation(_selfId, null);
+                }
             }
             catch (InvalidOperationException)
             {
-                // Position events can race the session teardown/connect handshake; the camera timer
+                // Position events can race the session teardown/connect handshake; the next frame
                 // retries as soon as the session is usable again.
             }
         }
 
         /// <summary>
-        /// Keeps the self avatar model on the same server-simulated transform the camera reads. The
-        /// avatar scene entity can arrive later than the position event, which made a jump move the
-        /// camera first and the body a moment afterwards.
+        /// Dead-reckons and damps the local avatar between simulator updates, returning the position the body and
+        /// camera are drawn at this frame. Seated or unknown motion presents the simulator position unchanged.
         /// </summary>
-        private void SyncSelfAvatarRenderTransform(SecondLifeClient client, AvatarLocation location)
+        private Vector3? PresentSelfAvatar(SecondLifeClient client, AvatarLocation location)
+        {
+            var now = Stopwatch.GetTimestamp();
+            var frameSeconds = _selfAvatarMotionTimestamp == 0 ? 0 : Stopwatch.GetElapsedTime(_selfAvatarMotionTimestamp, now).TotalSeconds;
+            _selfAvatarMotionTimestamp = now;
+            var motion = client.Avatar.Motion;
+            if (motion is null || motion.RegionHandle != location.RegionHandle)
+            {
+                _selfAvatarMotion.Reset();
+                return null;
+            }
+
+            var sample = new WorldMotionSample(
+                motion.RegionHandle,
+                motion.Position,
+                motion.Velocity,
+                motion.Acceleration,
+                motion.TimeDilation,
+                motion.SinceUpdate.TotalSeconds,
+                motion.SincePacket.TotalSeconds,
+                motion.Version);
+            var halfHeight = 0.5f * motion.Scale.Z;
+            var cameraDistance = _selfAvatarMotion.HasPosition == true
+                ? Vector3.Distance(RenderCamera.CapturePose().Eye, _selfAvatarMotion.PresentedPosition)
+                : 0f;
+            return _selfAvatarMotion.Advance(
+                sample,
+                frameSeconds,
+                cameraDistance,
+                (x, y) => RenderScene.TryGetLandHeight(x, y, out var land) == true ? land + halfHeight : null);
+        }
+
+        /// <summary>
+        /// Keeps the self avatar model on the same server-simulated transform the camera reads, and tells the
+        /// renderer the dead-reckoned pose to present it at. The avatar scene entity can arrive later than the
+        /// position event, which made a jump move the camera first and the body a moment afterwards.
+        /// </summary>
+        private void SyncSelfAvatarRenderTransform(SecondLifeClient client, AvatarLocation location, Vector3? presented = null)
         {
             if (_selfId == Guid.Empty)
             {
@@ -181,11 +240,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             var heading = client.Avatar.Heading;
             if (heading.LengthSquared() < 0.0001f)
             {
+                if (presented is not null)
+                {
+                    RenderScene.SetSelfAvatarPresentation(_selfId, null);
+                }
+
                 return;
             }
 
             var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
             RenderScene.SetAvatarTransform(_selfId, location.Position, rotation);
+            if (presented is { } presentedPosition)
+            {
+                RenderScene.SetSelfAvatarPresentation(_selfId, new WorldRigidPose(presentedPosition, rotation));
+            }
         }
 
         private void UpsertRenderAvatar(SceneEntity entity, bool isSelf)
@@ -891,6 +959,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             var attachmentTransforms = new Dictionary<Guid, Matrix4x4>();
             var attachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
+            var geometryRequests = new List<AvatarGeometryRequest>();
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
@@ -995,39 +1064,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var bodyOverridesChanged = _avatarBodyJointOverrides.TryGetValue(avatar.Id, out var bodyOverrides)
                     ? bodyOverrides.Equals(jointOverrides) == false
                     : jointOverrides.IsEmpty == false;
+                _avatarGeometryRefreshPending |= physicsChanged || bodyOverridesChanged;
                 if (avatar.AvatarGeometry is not { VertexCount: > 0 }
-                    || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false
-                    || (blended is null && physicsChanged == false && bodyOverridesChanged == false))
+                    || _avatarAppearanceGeometry.TryGetValue(avatar.Id, out var previousGeometry) == false
+                    || _avatarGeometryBuildInFlight
+                    || (blended is null && _avatarGeometryRefreshPending == false))
                 {
                     continue;
                 }
 
-                try
-                {
-                    var physicsOverrides = _avatarPhysics.TryGetValue(avatar.Id, out var activePhysics) == true
-                        && activePhysics.HasDrivenWeights
-                        ? activePhysics.DrivenWeights
-                        : null;
-                    var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(
-                        parameters,
-                        options,
-                        blended,
-                        physicsOverrides,
-                        wearableWeights,
-                        jointOverrides);
-                    if (geometry.VertexCount == 0)
-                    {
-                        continue;
-                    }
-
-                    _avatarAppearanceGeometry[avatar.Id] = geometry;
-                    _avatarBodyJointOverrides[avatar.Id] = jointOverrides;
-                    RenderScene.SetAvatarGeometry(avatar.Id, geometry);
-                }
-                catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
-                {
-                    Debug.WriteLine($"Could not animate avatar {avatar.Id}: {exception.Message}");
-                }
+                var physicsOverrides = _avatarPhysics.TryGetValue(avatar.Id, out var activePhysics) == true && activePhysics.HasDrivenWeights
+                    ? activePhysics.DrivenWeights.ToDictionary(pair => pair.Key, pair => pair.Value)
+                    : null;
+                geometryRequests.Add(new AvatarGeometryRequest(
+                    avatar.Id,
+                    parameters,
+                    options,
+                    blended,
+                    physicsOverrides,
+                    wearableWeights?.ToDictionary(pair => pair.Key, pair => pair.Value),
+                    jointOverrides,
+                    previousGeometry));
             }
 
             if (_avatarPhysics.Count > 0)
@@ -1053,6 +1110,71 @@ namespace LibFopSLop.Avalonia.ViewModels
             ResolveAttachmentChildren(scene.Objects, objectsByLocalId, attachmentTransforms);
             RenderScene.SetAvatarAttachmentTransforms(_attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms);
             RenderScene.SetAvatarAttachmentSkins(_attachmentBonesEnabled == true ? attachmentSkins : s_emptyAttachmentSkins);
+            if (geometryRequests.Count > 0)
+            {
+                _avatarGeometryRefreshPending = false;
+                _avatarGeometryBuildInFlight = true;
+                _ = RebuildAvatarGeometryAsync(geometryRequests, scene.Generation);
+            }
+        }
+
+        private async Task RebuildAvatarGeometryAsync(IReadOnlyList<AvatarGeometryRequest> requests, long generation)
+        {
+            try
+            {
+                var results = await Task.Run(() =>
+                {
+                    var completed = new List<AvatarGeometryResult>(requests.Count);
+                    foreach (var request in requests)
+                    {
+                        try
+                        {
+                            var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(request.Parameters, request.Options, request.Animation, request.PhysicsWeights, request.WearableWeights, request.JointOverrides);
+                            completed.Add(new AvatarGeometryResult(request, geometry, null));
+                        }
+                        catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+                        {
+                            completed.Add(new AvatarGeometryResult(request, null, exception));
+                        }
+                    }
+                    return completed;
+                }).ConfigureAwait(true);
+
+                if (RenderScene.IsCurrentGeneration(generation) == false)
+                {
+                    return;
+                }
+
+                foreach (var result in results)
+                {
+                    var request = result.Request;
+                    if (result.Error is { } error)
+                    {
+                        DiagnosticsHub.Record("renderer", "Avatar animation geometry failed.", new { avatarId = request.AvatarId, message = error.Message });
+                        Trace.TraceError($"Could not animate avatar {request.AvatarId}: {error}");
+                        continue;
+                    }
+                    if (result.Geometry is not { VertexCount: > 0 } geometry
+                        || RenderScene.TryGetObject(request.AvatarId, out _) == false
+                        || _avatarAppearanceGeometry.TryGetValue(request.AvatarId, out var current) == false
+                        || ReferenceEquals(current, request.PreviousGeometry) == false
+                        || _avatarAppearanceParameters.TryGetValue(request.AvatarId, out var parameters) == false
+                        || ReferenceEquals(parameters, request.Parameters) == false
+                        || _avatarAppearanceOptions.TryGetValue(request.AvatarId, out var options) == false
+                        || options != request.Options)
+                    {
+                        continue;
+                    }
+
+                    _avatarAppearanceGeometry[request.AvatarId] = geometry;
+                    _avatarBodyJointOverrides[request.AvatarId] = request.JointOverrides;
+                    RenderScene.SetAvatarGeometry(request.AvatarId, geometry);
+                }
+            }
+            finally
+            {
+                _avatarGeometryBuildInFlight = false;
+            }
         }
 
         /// <summary>Enables or disables pose-following for worn attachments; used by diagnostics A/B captures.</summary>
@@ -1457,14 +1579,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 && loaded.GeometryAssetId == worldObject.GeometryAssetId
                 && loaded.GeometryType == worldObject.GeometryType
                 && ((worldObject.GeometryType & 0x3F) != 5
-                    || loaded.GeometryLod == SelectRenderMeshLod(loaded, RenderCamera.Capture().Position)))
+                    || loaded.GeometryLod == SelectRenderMeshLod(loaded, RenderCamera.CapturePose().Eye)))
             {
                 return;
             }
 
             if ((worldObject.GeometryType & 0x3F) == 5)
             {
-                var desiredLod = SelectRenderMeshLod(worldObject, RenderCamera.Capture().Position);
+                var desiredLod = SelectRenderMeshLod(worldObject, RenderCamera.CapturePose().Eye);
                 if (desiredLod != worldObject.GeometryLod)
                 {
                     var current = RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == worldObject.Id);
@@ -1490,7 +1612,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var cameraPosition = RenderCamera.Capture().Position;
+            var cameraPosition = RenderCamera.CapturePose().Eye;
             var scene = RenderScene.Capture();
             var objectsByLocalId = scene.Objects.ToDictionary(item => item.LocalId);
             foreach (var worldObject in scene.Objects)

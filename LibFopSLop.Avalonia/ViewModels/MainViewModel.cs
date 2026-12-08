@@ -23,7 +23,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly ViewerSettings _settings;
         private readonly SlSessionService _session = new();
         private readonly DispatcherTimer _worldTimer;
-        private readonly DispatcherTimer _worldCameraTimer;
         private readonly DispatcherTimer _avatarAnimationTimer;
         private readonly ConversationViewModel _nearbyConversation;
 
@@ -115,11 +114,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             };
 
-            _worldCameraTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
-            _worldCameraTimer.Tick += (_, _) => RefreshRenderCamera();
-
-            // Match the renderer's 30 FPS so the avatar pose and self position advance on the same
-            // cadence as the camera; 20 Hz sampling read as choppy during jumps and turns.
+            // Body posing runs independently; camera tracking is sampled on presentation frames.
             _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _avatarAnimationTimer.Tick += (_, _) => AdvanceAvatarAnimations();
 
@@ -592,7 +587,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
                 _worldTimer.Start();
-                _worldCameraTimer.Start();
                 _avatarAnimationTimer.Start();
                 _radarTimer.Start();
                 UpdateWorldState();
@@ -681,7 +675,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void EndSessionState(string detail, bool preserveChat = false)
         {
             _worldTimer.Stop();
-            _worldCameraTimer.Stop();
             _avatarAnimationTimer.Stop();
             _radarTimer.Stop();
             RenderScene.Clear();
@@ -1232,7 +1225,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _disposed = true;
             _worldTimer.Stop();
-            _worldCameraTimer.Stop();
             _avatarAnimationTimer.Stop();
             _radarTimer.Stop();
             _groupRosterSyncTimer.Stop();

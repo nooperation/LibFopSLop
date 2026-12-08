@@ -53,7 +53,12 @@ namespace LibFopSLop.Client
                     8 * 1024 * 1024,
                     "AbortInventoryAssetDownload",
                     token).ConfigureAwait(false);
-                return asset.Data.ToArray();
+                var bytes = asset.Data.ToArray();
+                if (_services.AssetCache is { } cache)
+                {
+                    await cache.StoreAsync(type, assetId, bytes, token).ConfigureAwait(false);
+                }
+                return bytes;
             }
         }
     }

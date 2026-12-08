@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using Avalonia.Input;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.ViewModels;
@@ -242,7 +243,6 @@ namespace LibFopSLop.Avalonia.Services
         private async Task<object> BuildStatusAsync()
         {
             var scene = _viewModel.RenderScene.Capture();
-            var camera = _viewModel.RenderCamera.CaptureView();
             var renderer = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var viewport = _viewportAccessor();
@@ -254,6 +254,9 @@ namespace LibFopSLop.Avalonia.Services
                     selectedObjectText = viewport?.SelectedObjectText,
                     selectedObjectId = viewport?.SelectedObjectId,
                     hasSelection = viewport?.HasSelectedObject,
+                    frameCount = viewport?.RenderedFrameCount,
+                    meshUploads = viewport?.MeshUploadCount,
+                    frameTiming = viewport?.FrameTiming,
                     bounds = viewport is null
                         ? null
                         : new[] { viewport.Bounds.Width, viewport.Bounds.Height },
@@ -288,14 +291,7 @@ namespace LibFopSLop.Avalonia.Services
                         .Select(attachment => new { objectId = attachment.ObjectId, point = attachment.AttachmentPoint })
                         .ToArray() ?? Array.Empty<object>(),
                 },
-                camera = new
-                {
-                    position = new[] { camera.Position.X, camera.Position.Y, camera.Position.Z },
-                    heading = new[] { camera.Heading.X, camera.Heading.Y, camera.Heading.Z },
-                    orbitYaw = camera.OrbitYaw,
-                    orbitPitch = camera.OrbitPitch,
-                    distance = camera.Distance,
-                },
+                camera = CaptureCameraStatus(_viewModel.RenderCamera),
                 renderer,
                 scene = new
                 {
@@ -830,10 +826,11 @@ namespace LibFopSLop.Avalonia.Services
                         RequireViewport().InjectPointerPressed(
                             ReadNumber(root, "x"),
                             ReadNumber(root, "y"),
-                            ReadString(root, "button", "left"));
+                            ReadString(root, "button", "left"),
+                            ReadCameraModifiers(root));
                         break;
                     case "move":
-                        RequireViewport().InjectPointerMoved(ReadNumber(root, "x"), ReadNumber(root, "y"));
+                        RequireViewport().InjectPointerMoved(ReadNumber(root, "x"), ReadNumber(root, "y"), ReadCameraModifiers(root));
                         break;
                     case "release":
                         RequireViewport().InjectPointerReleased();
@@ -892,7 +889,6 @@ namespace LibFopSLop.Avalonia.Services
                         throw new ArgumentException($"Unknown input action '{action}'.");
                 }
 
-                var camera = viewport?.Camera?.CaptureView();
                 return new
                 {
                     ok = true,
@@ -902,16 +898,7 @@ namespace LibFopSLop.Avalonia.Services
                     hasSelection = viewport?.HasSelectedObject,
                     avatarObjectId = avatarPickId,
                     status = viewport?.StatusText,
-                    camera = camera is { } view
-                        ? new
-                        {
-                            position = new[] { view.Position.X, view.Position.Y, view.Position.Z },
-                            heading = new[] { view.Heading.X, view.Heading.Y, view.Heading.Z },
-                            orbitYaw = view.OrbitYaw,
-                            orbitPitch = view.OrbitPitch,
-                            distance = view.Distance,
-                        }
-                        : null,
+                    camera = viewport?.Camera is { } camera ? CaptureCameraStatus(camera) : null,
                 };
             });
 
@@ -962,6 +949,7 @@ namespace LibFopSLop.Avalonia.Services
                     lookAt = new[] { result.LookAt.X, result.LookAt.Y, result.LookAt.Z },
                 });
             }
+
             catch (OperationCanceledException) when (teleportTimeout.IsCancellationRequested == true && token.IsCancellationRequested == false)
             {
                 DiagnosticsHub.Record("input", "Teleport timed out.", new
@@ -979,6 +967,35 @@ namespace LibFopSLop.Avalonia.Services
                 });
                 return JsonResponse(409, new { error = exception.Message });
             }
+        }
+
+        private static KeyModifiers ReadCameraModifiers(JsonElement root)
+        {
+            var value = ReadString(root, "modifiers", "None");
+            if (Enum.TryParse<KeyModifiers>(value, ignoreCase: true, out var modifiers) == false
+                || (modifiers & ~(KeyModifiers.Alt | KeyModifiers.Control | KeyModifiers.Shift | KeyModifiers.Meta)) != 0)
+            {
+                throw new ArgumentException("Camera modifiers must be comma-separated Alt, Control, Shift, or Meta names.");
+            }
+            return modifiers;
+        }
+
+        private static object CaptureCameraStatus(WorldCamera camera)
+        {
+            var view = camera.CaptureView();
+            var pose = camera.CapturePose();
+            return new
+            {
+                position = new[] { view.Position.X, view.Position.Y, view.Position.Z },
+                heading = new[] { view.Heading.X, view.Heading.Y, view.Heading.Z },
+                orbitYaw = view.OrbitYaw,
+                orbitPitch = view.OrbitPitch,
+                distance = view.Distance,
+                focusDistance = Vector3.Distance(pose.Eye, pose.Focus),
+                eye = new[] { pose.Eye.X, pose.Eye.Y, pose.Eye.Z },
+                focus = new[] { pose.Focus.X, pose.Focus.Y, pose.Focus.Z },
+                followingAvatar = camera.IsFollowingAvatar,
+            };
         }
 
         private static bool TryReadNumber(JsonElement element, string name, out double value)

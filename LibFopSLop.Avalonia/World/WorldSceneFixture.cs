@@ -4,17 +4,23 @@ namespace LibFopSLop.Avalonia.World
 {
     public static class WorldSceneFixture
     {
+        public const string DensityEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_DENSITY";
+
         public static WorldScene Create()
         {
             var scene = new WorldScene();
-            for (var patchY = 7; patchY <= 8; patchY++)
+            var density = ReadDensity();
+            var patchMinimum = density > 0 ? 0 : 7;
+            var patchMaximum = density > 0 ? 15 : 8;
+            for (var patchY = patchMinimum; patchY <= patchMaximum; patchY++)
             {
-                for (var patchX = 7; patchX <= 8; patchX++)
+                for (var patchX = patchMinimum; patchX <= patchMaximum; patchX++)
                 {
                     scene.AddOrUpdate(new WorldTerrainPatch(patchX, patchY, 16, CreateHeights(patchX, patchY)));
                 }
             }
 
+            AddDensityGrid(scene, density);
             scene.AddOrUpdate(new WorldSceneObject(
                 new Guid("11111111-1111-1111-1111-111111111111"),
                 100,
@@ -181,6 +187,73 @@ namespace LibFopSLop.Avalonia.World
         private static readonly Guid s_pbrMetallicRoughnessTexture = new("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
         private static readonly Guid s_pbrEmissiveTexture = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
         private static readonly Guid s_pbrOcclusionTexture = new("12121212-1212-1212-1212-121212121212");
+
+        private static int ReadDensity()
+        {
+            var value = Environment.GetEnvironmentVariable(DensityEnvironmentVariable);
+            return int.TryParse(value, out var density) == true ? Math.Clamp(density, 0, 64) : 0;
+        }
+
+        /// <summary>
+        /// Adds a density×density grid of textured prims spread across the region so the offline fixture can stand in for a
+        /// busy sim when measuring frame pacing. Each cell holds a linked pair, so the scene exercises parent transforms too.
+        /// </summary>
+        private static void AddDensityGrid(WorldScene scene, int density)
+        {
+            if (density <= 0)
+            {
+                return;
+            }
+
+            var shapes = new[] { WorldPrimitiveShape.Box, WorldPrimitiveShape.Cylinder, WorldPrimitiveShape.Sphere };
+            var spacing = 240f / density;
+            var localId = 1000u;
+            for (var row = 0; row < density; row++)
+            {
+                for (var column = 0; column < density; column++)
+                {
+                    var x = 8f + (column + 0.5f) * spacing;
+                    var y = 8f + (row + 0.5f) * spacing;
+                    var height = 20f + MathF.Sin(x * 0.08f) * 0.8f + MathF.Cos(y * 0.07f) * 0.6f;
+                    var index = row * density + column;
+                    var rootId = localId++;
+                    var tint = new Vector4(0.3f + 0.6f * ((index * 37) % 11) / 10f, 0.3f + 0.6f * ((index * 53) % 7) / 6f, 0.4f, 1);
+                    scene.AddOrUpdate(new WorldSceneObject(
+                        CreateFixtureId(rootId),
+                        rootId,
+                        0,
+                        new Vector3(x, y, height + 1.5f),
+                        Quaternion.CreateFromAxisAngle(Vector3.UnitZ, index * 0.37f),
+                        new Vector3(2.5f, 1.5f, 3f),
+                        shapes[index % shapes.Length],
+                        tint)
+                    {
+                        FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_pbrBaseTexture, Color = tint }],
+                    });
+                    var childId = localId++;
+                    scene.AddOrUpdate(new WorldSceneObject(
+                        CreateFixtureId(childId),
+                        childId,
+                        rootId,
+                        new Vector3(0, 0, 2.2f),
+                        Quaternion.CreateFromAxisAngle(Vector3.UnitX, index * 0.21f),
+                        new Vector3(1.2f),
+                        shapes[(index + 1) % shapes.Length],
+                        Vector4.One)
+                    {
+                        FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_pbrBaseTexture, NormalTextureId = s_pbrNormalTexture }],
+                    });
+                }
+            }
+        }
+
+        private static Guid CreateFixtureId(uint localId)
+        {
+            Span<byte> bytes = stackalloc byte[16];
+            bytes.Fill(0x5A);
+            BitConverter.TryWriteBytes(bytes, localId);
+            return new Guid(bytes);
+        }
 
         private static IEnumerable<WorldTextureAsset> CreatePbrTextures()
         {

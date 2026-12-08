@@ -231,6 +231,8 @@ namespace LibFopSLop.Avalonia.World
 
         public bool DoubleSided { get; init; }
 
+        public bool IsUnlit { get; init; }
+
         /// <summary>Marks the region water plane so the shared shader can apply ripple normals and Fresnel reflections.</summary>
         public bool IsWater { get; init; }
 
@@ -394,6 +396,12 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyList<float> TerrainHeightRanges)
     {
         public float BoundingRadius { get; init; }
+
+        /// <summary>
+        /// Set for the local avatar's body and worn attachments. Their vertices are baked at the simulator transform
+        /// recorded in <see cref="WorldMesh.SelfAnchor"/>; the renderer moves them rigidly to the dead-reckoned pose each frame.
+        /// </summary>
+        public bool FollowsSelf { get; init; }
 
         /// <summary>Set when the terrain batch renders PBR swatches; TerrainTextureIds then hold the channel atlases.</summary>
         public WorldTerrainPbrLayers? TerrainPbr { get; init; }

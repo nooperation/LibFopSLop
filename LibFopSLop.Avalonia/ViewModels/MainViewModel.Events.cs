@@ -18,6 +18,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case ConnectionFailureEvent failure:
                     StatusDetail = $"Connection failed during {failure.Stage} ({failure.Code}).";
                     break;
+                case AssetCacheDiagnosticEvent cache:
+                    DiagnosticsHub.Record("asset-cache", "Persistent asset cache operation failed; downloads remain available.", new { cache.Operation, cache.Message });
+                    break;
                 case RegionEnteredEvent entered:
                     HandleRegionEntered(entered);
                     break;

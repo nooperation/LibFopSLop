@@ -733,6 +733,7 @@ namespace LibFopSLop.Client
                     {
                         _movement = movement;
                         _avatarPosition = movement.Position;
+                        Volatile.Write(ref _avatarMotion, null);
                         Publish(ConnectionStage.MovementConfirmed);
                     }
 

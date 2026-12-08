@@ -13,7 +13,19 @@ namespace LibFopSLop.Client
         /// region or capabilities change and gives up after LL_ASSET_STORAGE_TIMEOUT with the viewer's
         /// LL_ERR_NO_CAP outcome (llviewerassetstorage.cpp:439-577; llassetstorage.h:51).
         /// </summary>
-        public async Task<byte[]> GetViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
+        public Task<byte[]> GetViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
+        {
+            return GetCachedAssetAsync(type, assetId, request => DownloadViewerAssetAsync(type, assetId, request), token);
+        }
+
+        private async Task<byte[]> GetCachedAssetAsync(ViewerAssetType type, Guid assetId, Func<CancellationToken, Task<byte[]>> download, CancellationToken token)
+        {
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken);
+            request.Token.ThrowIfCancellationRequested();
+            return await (_services.AssetCache?.GetOrDownloadAsync(type, assetId, download, request.Token) ?? download(request.Token)).ConfigureAwait(false);
+        }
+
+        internal async Task<byte[]> DownloadViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
         {
             using var timeout = new CancellationTokenSource(s_viewerAssetWait, _services.Time);
             using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken);
