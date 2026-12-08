@@ -142,6 +142,179 @@ namespace LibFopSLop.Avalonia.World
             return 0;
         }
 
+        /// <summary>
+        /// Picks the sculpt map grid density the same way the viewer keys sculpt LOD off the
+        /// projected size of the instance. Regions can contain thousands of small sculpted
+        /// prims; regenerating a full 32x32 grid for every one of them dominates the static
+        /// scene build, while the distant ones cover only a few pixels.
+        /// </summary>
+        public static float SelectSculptDetail(WorldSceneObject worldObject, Vector3 cameraPosition)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            return SelectMeshLod(worldObject, cameraPosition) switch
+            {
+                3 => 4f,
+                2 => 3f,
+                1 => 2f,
+                _ => 1f,
+            };
+        }
+
+        /// <summary>
+        /// Identifies static prims whose geometry and world transform are exactly interchangeable.
+        /// Regions occasionally contain thousands of coincident copies of one prim (object spam);
+        /// drawing each copy multiplies the vertex count and fill cost without adding any detail.
+        /// </summary>
+        private sealed class DuplicatePrimKey : IEquatable<DuplicatePrimKey>
+        {
+            public Guid GeometryAssetId { get; init; }
+            public WorldObjectMesh? Geometry { get; init; }
+            public byte SculptType { get; init; }
+            public int GeometryLod { get; init; }
+            public Vector3 Position { get; init; }
+            public Quaternion Rotation { get; init; }
+            public Vector3 Scale { get; init; }
+            public WorldPrimitiveParameters Parameters { get; init; } = new();
+            public WorldPrimitiveShape Shape { get; init; }
+            public byte Variant { get; init; }
+            public Vector4 Color { get; init; }
+            public WorldFlexibleParameters? Flexible { get; init; }
+            public IReadOnlyList<WorldSurfaceMaterial> Materials { get; init; } = Array.Empty<WorldSurfaceMaterial>();
+
+            public bool Equals(DuplicatePrimKey? other)
+            {
+                return other is not null
+                    && GeometryAssetId == other.GeometryAssetId
+                    && ReferenceEquals(Geometry, other.Geometry)
+                    && SculptType == other.SculptType
+                    && GeometryLod == other.GeometryLod
+                    && Position == other.Position
+                    && Rotation == other.Rotation
+                    && Scale == other.Scale
+                    && Parameters == other.Parameters
+                    && Shape == other.Shape
+                    && Variant == other.Variant
+                    && Color == other.Color
+                    && Flexible == other.Flexible
+                    && Materials.SequenceEqual(other.Materials);
+            }
+
+            public override bool Equals(object? obj)
+            {
+                return Equals(obj as DuplicatePrimKey);
+            }
+
+            public override int GetHashCode()
+            {
+                var hash = new HashCode();
+                hash.Add(GeometryAssetId);
+                hash.Add(SculptType);
+                hash.Add(GeometryLod);
+                hash.Add(Position);
+                hash.Add(Rotation);
+                hash.Add(Scale);
+                hash.Add(Parameters);
+                hash.Add(Shape);
+                hash.Add(Variant);
+                hash.Add(Color);
+                hash.Add(Flexible);
+                hash.Add(Materials.Count);
+                foreach (var material in Materials)
+                {
+                    hash.Add(material);
+                }
+
+                return hash.ToHashCode();
+            }
+        }
+
+        private static bool CanDeduplicate(WorldSceneObject worldObject)
+        {
+            return worldObject.ParentLocalId == 0
+                && worldObject.Shape != WorldPrimitiveShape.Avatar
+                && worldObject.AttachmentPoint == 0
+                && worldObject.Particles is null
+                && worldObject.Light is null
+                && worldObject.LightImage is null
+                && worldObject.ReflectionProbe is null;
+        }
+
+        private static DuplicatePrimKey? CreateDuplicateKey(WorldSceneObject worldObject)
+        {
+            if (CanDeduplicate(worldObject) == false)
+            {
+                return null;
+            }
+
+            return new DuplicatePrimKey
+            {
+                GeometryAssetId = worldObject.GeometryAssetId,
+                Geometry = worldObject.Geometry,
+                SculptType = worldObject.SculptType,
+                GeometryLod = worldObject.GeometryLod,
+                Position = worldObject.Position,
+                Rotation = worldObject.Rotation,
+                Scale = worldObject.Scale,
+                Parameters = worldObject.Parameters,
+                Shape = worldObject.Shape,
+                Variant = worldObject.Variant,
+                Color = worldObject.Color,
+                Flexible = worldObject.Flexible,
+                Materials = worldObject.FaceMaterials,
+            };
+        }
+
+        private static Dictionary<DuplicatePrimKey, int> CountDuplicatePrimitives(WorldSceneSnapshot scene)
+        {
+            var counts = new Dictionary<DuplicatePrimKey, int>();
+            foreach (var worldObject in scene.Objects)
+            {
+                var key = CreateDuplicateKey(worldObject);
+                if (key is null)
+                {
+                    continue;
+                }
+
+                counts[key] = counts.TryGetValue(key, out var count) ? count + 1 : 1;
+            }
+
+            return counts;
+        }
+
+        /// <summary>
+        /// Replaces N coincident alpha-blended copies with one copy whose alpha accumulates the same
+        /// coverage: repeated source-over blending of alpha a yields 1 - (1 - a)^N.
+        /// </summary>
+        private static IReadOnlyList<WorldSurfaceMaterial> CompensateDuplicateAlpha(
+            IReadOnlyList<WorldSurfaceMaterial> materials,
+            int duplicateCount)
+        {
+            if (duplicateCount <= 1)
+            {
+                return materials;
+            }
+
+            WorldSurfaceMaterial[]? adjusted = null;
+            for (var index = 0; index < materials.Count; index++)
+            {
+                var material = materials[index];
+                if (material.AlphaMode != WorldAlphaMode.Blend)
+                {
+                    continue;
+                }
+
+                adjusted ??= materials.ToArray();
+                var alpha = Math.Clamp(material.Color.W, 0f, 1f);
+                var stacked = 1f - MathF.Pow(1f - alpha, duplicateCount);
+                adjusted[index] = material with
+                {
+                    Color = new Vector4(material.Color.X, material.Color.Y, material.Color.Z, stacked),
+                };
+            }
+
+            return adjusted ?? materials;
+        }
+
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
             Vector3 cameraPosition,
@@ -227,6 +400,9 @@ namespace LibFopSLop.Avalonia.World
                 AddWaterPlane(vertices, indices, cameraPosition, drawDistance, waterHeight, waterSlot);
             }
 
+            var duplicateCounts = CountDuplicatePrimitives(scene);
+            HashSet<DuplicatePrimKey>? builtDuplicates = duplicateCounts.Count > 0 ? [] : null;
+
             foreach (var worldObject in scene.Objects)
             {
                 if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
@@ -243,6 +419,18 @@ namespace LibFopSLop.Avalonia.World
                 var faceMaterials = worldObject.FaceMaterials.Count == 0
                     ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
                     : worldObject.FaceMaterials;
+                if (builtDuplicates is not null
+                    && CanDeduplicate(worldObject)
+                    && CreateDuplicateKey(worldObject) is { } duplicateKey
+                    && duplicateCounts.TryGetValue(duplicateKey, out var duplicateCount))
+                {
+                    if (builtDuplicates.Add(duplicateKey) == false)
+                    {
+                        continue;
+                    }
+
+                    faceMaterials = CompensateDuplicateAlpha(faceMaterials, duplicateCount);
+                }
                 var firstMaterialSlot = slots.Count;
                 foreach (var material in faceMaterials)
                 {
@@ -346,7 +534,8 @@ namespace LibFopSLop.Avalonia.World
                         sculptMap,
                         transform,
                         firstMaterialSlot,
-                        faceMaterials.Count);
+                        faceMaterials.Count,
+                        SelectSculptDetail(worldObject, cameraPosition));
                 }
                 else if (worldObject.Geometry is not null)
                 {

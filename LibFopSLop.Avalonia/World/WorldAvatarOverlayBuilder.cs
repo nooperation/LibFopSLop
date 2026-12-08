@@ -24,6 +24,7 @@ namespace LibFopSLop.Avalonia.World
 
             var vertices = new List<WorldVertex>();
             var groups = new List<AvatarBatchGroup>();
+            var emitters = new List<WorldParticleEmitter>();
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             var maximumDistanceSquared = drawDistance * drawDistance;
             var flexibleFrame = flexibleSimulator is null
@@ -138,6 +139,21 @@ namespace LibFopSLop.Avalonia.World
                 var transform = hasPosedTransform
                     ? posedTransform
                     : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
+                if (attachment.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
+                {
+                    // Worn particle sources follow the posed attachment transform; the viewport merges
+                    // these into the particle simulator so they do not require a static mesh rebuild.
+                    var attachmentPosition = Vector3.Transform(Vector3.Zero, transform);
+                    var attachmentRotation = Matrix4x4.Decompose(transform, out _, out var attachmentQuaternion, out _) == true
+                        ? attachmentQuaternion
+                        : Quaternion.Identity;
+                    emitters.Add(new WorldParticleEmitter(
+                        attachment.Id,
+                        attachmentPosition,
+                        attachmentRotation,
+                        particles,
+                        attachmentPosition));
+                }
                 var ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(attachment, objectsByLocalId, out var owner)
                     ? owner
                     : null;
@@ -196,6 +212,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 HasAnimatedObjects = hasAnimatedObjects,
                 SelfAnchor = selfAnchor,
+                ParticleEmitters = emitters,
             };
         }
 

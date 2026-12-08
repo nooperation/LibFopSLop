@@ -180,7 +180,8 @@ namespace LibFopSLop.Avalonia.World
             WorldSculptMap sculptMap,
             Matrix4x4 objectTransform,
             int firstMaterialSlot,
-            int materialCount)
+            int materialCount,
+            float detail = 4f)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             ArgumentNullException.ThrowIfNull(sculptMap);
@@ -191,7 +192,7 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            SculptResolution(sculptMap.Width, sculptMap.Height, 4f, out var requestedPath, out var requestedProfile);
+            SculptResolution(sculptMap.Width, sculptMap.Height, detail, out var requestedPath, out var requestedProfile);
             var profile = BuildProfile(parameters, requestedProfile);
             var path = BuildPath(parameters, requestedPath);
             if (profile.Count < 2 || path.Count < 2)

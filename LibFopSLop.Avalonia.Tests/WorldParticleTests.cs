@@ -54,6 +54,27 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
+    public void StartAgeTicksPreserveLiveEmitterState()
+    {
+        var system = CreateSystem();
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+
+        // Worn emitters resync regularly; their source age advances with the object clock.
+        var ticked = emitter with
+        {
+            Position = new Vector3(1, 0, 0),
+            System = system with { StartAge = system.StartAge + 0.5f },
+        };
+        simulator.SyncEmitters([ticked], generation: 1);
+
+        Assert.Equal(1, simulator.EmitterCount);
+        Assert.Equal(5, simulator.ParticleCount);
+    }
+
+    [Fact]
     public void ParticleSimulationIsDeterministicForTheSameEmitterAndStepSequence()
     {
         var first = SimulateExplosion();

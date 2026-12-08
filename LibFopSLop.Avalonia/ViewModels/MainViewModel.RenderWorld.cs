@@ -1015,7 +1015,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
-                var jointOverrides = CollectAvatarJointOverrides(scene, objectsByLocalId, avatar);
+                SecondLifeJointOverrides jointOverrides;
+                try
+                {
+                    jointOverrides = CollectAvatarJointOverrides(scene, objectsByLocalId, avatar);
+                }
+                catch (Exception exception)
+                {
+                    DiagnosticsHub.Record("avatar-animation", "Avatar joint overrides could not be built.", new
+                    {
+                        avatarId = avatar.Id,
+                        type = exception.GetType().Name,
+                        message = exception.Message,
+                    });
+                    continue;
+                }
                 SecondLifeSkeletonPose? pose = null;
                 try
                 {
@@ -1027,8 +1041,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, jointOverrides, attachmentTransforms);
                     CollectAttachmentSkinPalettes(scene, objectsByLocalId, avatar, pose, attachmentSkins);
                 }
-                catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+                catch (Exception exception)
                 {
+                    DiagnosticsHub.Record("avatar-animation", "Avatar pose or attachment skinning could not be built.", new
+                    {
+                        avatarId = avatar.Id,
+                        type = exception.GetType().Name,
+                        message = exception.Message,
+                    });
                     Debug.WriteLine($"Could not pose avatar {avatar.Id}: {exception.Message}");
                 }
 

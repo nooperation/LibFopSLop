@@ -256,6 +256,8 @@ namespace LibFopSLop.Avalonia.Services
                     hasSelection = viewport?.HasSelectedObject,
                     frameCount = viewport?.RenderedFrameCount,
                     meshUploads = viewport?.MeshUploadCount,
+                    meshBuilds = viewport?.MeshBuildDiagnostics,
+                    textureCache = viewport?.TextureCacheDiagnostics,
                     frameTiming = viewport?.FrameTiming,
                     bounds = viewport is null
                         ? null
@@ -303,6 +305,7 @@ namespace LibFopSLop.Avalonia.Services
                     terrainPatches = scene.Terrain.Count,
                     textures = scene.Textures.Count,
                     waterHeight = scene.WaterHeight,
+                    updates = _viewModel.RenderScene.CaptureUpdateDiagnostics(),
                 },
                 movement = new
                 {
@@ -352,10 +355,28 @@ namespace LibFopSLop.Avalonia.Services
                 .Where(worldObject => worldObject.Shape == WorldPrimitiveShape.Avatar)
                 .Select(worldObject => BuildAvatarSnapshot(worldObject, avatarGeometry))
                 .ToArray();
+            var geometryAssetCounts = scene.Objects
+                .Where(worldObject => worldObject.GeometryAssetId != Guid.Empty)
+                .GroupBy(worldObject => worldObject.GeometryAssetId)
+                .Select(group => new
+                {
+                    assetId = group.Key,
+                    instances = group.Count(),
+                    geometryType = group.First().GeometryType,
+                    loaded = group.Any(worldObject => worldObject.Geometry is not null),
+                    inView = group.Count(worldObject =>
+                        Vector2.Distance(
+                            new Vector2(worldObject.Position.X, worldObject.Position.Y),
+                            new Vector2(camera.X, camera.Y)) <= 256f),
+                })
+                .OrderByDescending(entry => entry.instances)
+                .Take(64)
+                .ToArray();
             var meshObjects = scene.Objects.Count(worldObject => worldObject.Geometry is not null || worldObject.GeometryAssetId != Guid.Empty);
             var skinnedAttachments = scene.Objects.Count(worldObject =>
                 worldObject.AttachmentPoint != 0 && worldObject.Geometry?.Skin is not null);
             var attachmentSkinPalettes = scene.AvatarAttachmentSkins.Count;
+            var attachmentSkinPaletteIds = scene.AvatarAttachmentSkins.Keys.Take(128).ToArray();
             var geometryObjects = scene.Objects
                 .Where(worldObject => worldObject.GeometryAssetId != Guid.Empty)
                 .Select(worldObject => new
@@ -489,8 +510,10 @@ namespace LibFopSLop.Avalonia.Services
                 avatarGeometryVersion = _viewModel.RenderScene.AvatarGeometryVersion,
                 shapeCounts,
                 meshObjects,
+                geometryAssetCounts,
                 skinnedAttachments,
                 attachmentSkinPalettes,
+                attachmentSkinPaletteIds,
                 terrainPatches = scene.Terrain.Count,
                 terrainMinHeight,
                 terrainMaxHeight,

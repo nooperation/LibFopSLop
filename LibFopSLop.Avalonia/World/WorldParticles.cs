@@ -170,8 +170,12 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (_emitters.TryGetValue(emitter.ObjectId, out var state) == true && state.System == emitter.System)
+                if (_emitters.TryGetValue(emitter.ObjectId, out var state) == true
+                    && (state.System == emitter.System || SystemsEqualIgnoringStartAge(state.System, emitter.System)))
                 {
+                    // StartAge advances with the source object's age; keep the live particle state
+                    // instead of restarting the emitter every time it ticks.
+                    state.System = emitter.System;
                     state.Position = emitter.Position;
                     state.ObjectRotation = emitter.Rotation;
                     state.TargetPosition = emitter.TargetPosition;
@@ -185,6 +189,11 @@ namespace LibFopSLop.Avalonia.World
             {
                 _emitters.Remove(objectId);
             }
+        }
+
+        private static bool SystemsEqualIgnoringStartAge(WorldParticleSystem left, WorldParticleSystem right)
+        {
+            return (left with { StartAge = 0 }) == (right with { StartAge = 0 });
         }
 
         /// <summary>Advances one render frame. Wind is in region coordinates.</summary>
@@ -726,7 +735,7 @@ namespace LibFopSLop.Avalonia.World
 
             public Guid ObjectId { get; }
 
-            public WorldParticleSystem System { get; }
+            public WorldParticleSystem System { get; set; }
 
             public Vector3 Position { get; set; }
 

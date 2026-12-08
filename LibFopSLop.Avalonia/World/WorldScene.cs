@@ -172,15 +172,49 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Classic mesh skin palettes for attachment objects, keyed by object id and expressed in avatar-local space.</summary>
         public IReadOnlyDictionary<Guid, Matrix4x4[]> AvatarAttachmentSkins { get; init; } = new Dictionary<Guid, Matrix4x4[]>();
+
+        /// <summary>Advances when textures arrive without changing object geometry, so the viewport can coalesce them.</summary>
+        public long TextureRevision { get; init; }
     }
+
+    /// <summary>Change classification for the static scene, used to see what keeps bumping the revision.</summary>
+    public sealed record WorldSceneUpdateDiagnostics(
+        long Updates,
+        long Adds,
+        long Removes,
+        long PositionChanges,
+        long RotationChanges,
+        long ScaleChanges,
+        long ColorChanges,
+        long MaterialListChanges,
+        long MaterialContentChanges,
+        long OtherChanges,
+        long TransformChangesOnAvatars,
+        long TransformChangesOnAttachments,
+        long TransformChangesOnChildren,
+        long TransformChangesOnRoots,
+        long RevisionFromObjects,
+        long RevisionFromRemovals,
+        long RevisionFromFaceMaterials,
+        long RevisionFromTerrain,
+        long RevisionFromWater,
+        long RevisionFromReplace,
+        long RevisionFromClear,
+        long TextureRevisionChanges,
+        long AvatarVersionChanges,
+        string LastStaticUpdateDetail);
 
     public sealed class WorldScene
     {
         private const int MaximumTextureCount = 192;
-        private const long MaximumTextureBytes = 128L * 1024 * 1024;
+        // Mesh bodies, bakes and terrain atlases easily exceed the old 128 MB budget; evicting
+        // textures that active materials still reference leaves permanent holes and forces the
+        // viewport to re-upload them. Keep enough headroom for a busy region.
+        private const long MaximumTextureBytes = 512L * 1024 * 1024;
 
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, WorldSceneObject> _objects = [];
+        private readonly Dictionary<uint, Guid> _objectIdsByLocalId = [];
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
         private readonly Dictionary<Guid, WorldTextureAsset> _textures = [];
         private readonly Dictionary<Guid, long> _textureAccess = [];
@@ -197,6 +231,31 @@ namespace LibFopSLop.Avalonia.World
         private long _textureAccessSequence;
         private long _revision;
         private long _generation;
+        private long _textureRevision;
+        private long _updates;
+        private long _adds;
+        private long _removes;
+        private long _positionChanges;
+        private long _rotationChanges;
+        private long _scaleChanges;
+        private long _colorChanges;
+        private long _materialListChanges;
+        private long _materialContentChanges;
+        private long _otherChanges;
+        private long _transformChangesOnAvatars;
+        private long _transformChangesOnAttachments;
+        private long _transformChangesOnChildren;
+        private long _transformChangesOnRoots;
+        private long _revisionFromObjects;
+        private long _revisionFromRemovals;
+        private long _revisionFromFaceMaterials;
+        private long _revisionFromTerrain;
+        private long _revisionFromWater;
+        private long _revisionFromReplace;
+        private long _revisionFromClear;
+        private long _textureRevisionChanges;
+        private long _avatarVersionChanges;
+        private string _lastStaticUpdateDetail = string.Empty;
 
         public long Revision
         {
@@ -209,11 +268,11 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        public (long Revision, long Generation, long AvatarGeometryVersion) CaptureVersion()
+        public (long Revision, long Generation, long AvatarGeometryVersion, long TextureRevision) CaptureVersion()
         {
             lock (_gate)
             {
-                return (_revision, _generation, _avatarGeometryVersion);
+                return (_revision, _generation, _avatarGeometryVersion, _textureRevision);
             }
         }
 
@@ -251,25 +310,293 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
+                if (existing is null)
+                {
+                    _adds++;
+                }
+                else
+                {
+                    RecordUpdate(existing, worldObject);
+                }
+
+                // Worn attachments and avatars are rebuilt into the avatar overlay, not the static
+                // region mesh. Their updates must not advance the static revision or every animation
+                // tick would rebuild the entire region mesh for geometry that it does not contain.
+                var avatarOnlyUpdate = existing is not null && IsAvatarOverlayUpdate(existing, worldObject);
                 _objects[worldObject.Id] = worldObject;
-                _revision++;
+                _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
+                if (avatarOnlyUpdate)
+                {
+                    _avatarGeometryVersion++;
+                    _avatarVersionChanges++;
+                }
+                else
+                {
+                    _revision++;
+                    _revisionFromObjects++;
+                    if (existing is not null)
+                    {
+                        _lastStaticUpdateDetail = DescribeDifference(existing, worldObject);
+                    }
+                }
             }
+        }
+
+        public WorldSceneUpdateDiagnostics CaptureUpdateDiagnostics()
+        {
+            lock (_gate)
+            {
+                return new WorldSceneUpdateDiagnostics(
+                    _updates,
+                    _adds,
+                    _removes,
+                    _positionChanges,
+                    _rotationChanges,
+                    _scaleChanges,
+                    _colorChanges,
+                    _materialListChanges,
+                    _materialContentChanges,
+                    _otherChanges,
+                    _transformChangesOnAvatars,
+                    _transformChangesOnAttachments,
+                    _transformChangesOnChildren,
+                    _transformChangesOnRoots,
+                    _revisionFromObjects,
+                    _revisionFromRemovals,
+                    _revisionFromFaceMaterials,
+                    _revisionFromTerrain,
+                    _revisionFromWater,
+                    _revisionFromReplace,
+                    _revisionFromClear,
+                    _textureRevisionChanges,
+                    _avatarVersionChanges,
+                    _lastStaticUpdateDetail);
+            }
+        }
+
+        private void RecordUpdate(WorldSceneObject existing, WorldSceneObject updated)
+        {            _updates++;
+            var position = existing.Position != updated.Position;
+            var rotation = existing.Rotation != updated.Rotation;
+            var scale = existing.Scale != updated.Scale;
+            var color = existing.Color != updated.Color;
+            var materialList = ReferenceEquals(existing.FaceMaterials, updated.FaceMaterials) == false;
+            if (position)
+            {
+                _positionChanges++;
+            }
+            if (rotation)
+            {
+                _rotationChanges++;
+            }
+            if (scale)
+            {
+                _scaleChanges++;
+            }
+            if (color)
+            {
+                _colorChanges++;
+            }
+            if (position || rotation || scale)
+            {
+                if (updated.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    _transformChangesOnAvatars++;
+                }
+                else if (updated.AttachmentPoint != 0)
+                {
+                    _transformChangesOnAttachments++;
+                }
+                else if (updated.ParentLocalId != 0)
+                {
+                    _transformChangesOnChildren++;
+                }
+                else
+                {
+                    _transformChangesOnRoots++;
+                }
+            }
+            if (materialList)
+            {
+                _materialListChanges++;
+                if (existing.FaceMaterials.SequenceEqual(updated.FaceMaterials) == false)
+                {
+                    _materialContentChanges++;
+                }
+            }
+
+            if (position == false
+                && rotation == false
+                && scale == false
+                && color == false
+                && materialList == false
+                && (existing.LocalId != updated.LocalId
+                    || existing.ParentLocalId != updated.ParentLocalId
+                    || existing.Shape != updated.Shape
+                    || existing.Variant != updated.Variant
+                    || existing.GeometryAssetId != updated.GeometryAssetId
+                    || existing.GeometryType != updated.GeometryType
+                    || existing.SculptType != updated.SculptType
+                    || existing.GeometryLod != updated.GeometryLod
+                    || ReferenceEquals(existing.Geometry, updated.Geometry) == false
+                    || existing.Parameters != updated.Parameters
+                    || existing.Particles != updated.Particles
+                    || existing.Light != updated.Light
+                    || existing.Avatar != updated.Avatar
+                    || existing.AvatarGeometry != updated.AvatarGeometry
+                    || existing.Flexible != updated.Flexible
+                    || existing.ReflectionProbe != updated.ReflectionProbe
+                    || existing.LightImage != updated.LightImage
+                    || existing.AttachmentPoint != updated.AttachmentPoint))
+            {
+                _otherChanges++;
+            }
+        }
+
+        /// <summary>
+        /// True when an update targets an avatar or a worn attachment. Those objects are rendered by
+        /// the animated avatar overlay, so the change advances the avatar geometry version instead of
+        /// the static revision and does not force a region mesh rebuild. Lights, light images and
+        /// reflection probes are still collected by the static builder even for worn objects, so those
+        /// changes must keep advancing the static revision. Worn particle emitters are rebuilt into the
+        /// avatar overlay instead.
+        /// </summary>
+        private bool IsAvatarOverlayUpdate(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            if (IsAvatarOrAttachmentLocked(updated) == false)
+            {
+                return false;
+            }
+
+            return existing.Light == updated.Light
+                && existing.ReflectionProbe == updated.ReflectionProbe
+                && existing.LightImage == updated.LightImage;
+        }
+
+        private bool IsAvatarOrAttachmentLocked(WorldSceneObject worldObject)
+        {
+            if (worldObject.Shape == WorldPrimitiveShape.Avatar || worldObject.AttachmentPoint != 0)
+            {
+                return true;
+            }
+
+            var parentLocalId = worldObject.ParentLocalId;
+            for (var depth = 0; parentLocalId != 0 && depth < 8; depth++)
+            {
+                if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
+                    || _objects.TryGetValue(parentId, out var parent) == false)
+                {
+                    return false;
+                }
+
+                if (parent.Shape == WorldPrimitiveShape.Avatar || parent.AttachmentPoint != 0)
+                {
+                    return true;
+                }
+
+                parentLocalId = parent.ParentLocalId;
+            }
+
+            return false;
+        }
+
+        /// <summary>Names the record properties that differ, to identify what keeps rebuilding the static mesh.</summary>
+        private static string DescribeDifference(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            var parts = new List<string>();
+            if (existing.Position != updated.Position)
+            {
+                parts.Add("position");
+            }
+            if (existing.Rotation != updated.Rotation)
+            {
+                parts.Add("rotation");
+            }
+            if (existing.Scale != updated.Scale)
+            {
+                parts.Add("scale");
+            }
+            if (existing.Color != updated.Color)
+            {
+                parts.Add("color");
+            }
+            if (existing.LocalId != updated.LocalId || existing.ParentLocalId != updated.ParentLocalId)
+            {
+                parts.Add("hierarchy");
+            }
+            if (existing.Shape != updated.Shape || existing.Variant != updated.Variant)
+            {
+                parts.Add("shape");
+            }
+            if (existing.GeometryAssetId != updated.GeometryAssetId
+                || existing.GeometryType != updated.GeometryType
+                || existing.SculptType != updated.SculptType
+                || existing.GeometryLod != updated.GeometryLod)
+            {
+                parts.Add("geometryKey");
+            }
+            if (ReferenceEquals(existing.Geometry, updated.Geometry) == false)
+            {
+                parts.Add("geometry");
+            }
+            if (ReferenceEquals(existing.FaceMaterials, updated.FaceMaterials) == false
+                && existing.FaceMaterials.SequenceEqual(updated.FaceMaterials) == false)
+            {
+                parts.Add("materials");
+            }
+            if (existing.Parameters != updated.Parameters)
+            {
+                parts.Add("parameters");
+            }
+            if (existing.Particles != updated.Particles)
+            {
+                parts.Add("particles");
+            }
+            if (existing.Light != updated.Light || existing.LightImage != updated.LightImage)
+            {
+                parts.Add("light");
+            }
+            if (existing.Avatar != updated.Avatar || existing.AvatarGeometry != updated.AvatarGeometry)
+            {
+                parts.Add("avatar");
+            }
+            if (existing.Flexible != updated.Flexible)
+            {
+                parts.Add("flexible");
+            }
+            if (existing.ReflectionProbe != updated.ReflectionProbe)
+            {
+                parts.Add("probe");
+            }
+            if (existing.AttachmentPoint != updated.AttachmentPoint)
+            {
+                parts.Add("attachmentPoint");
+            }
+
+            return parts.Count == 0 ? "none" : string.Join(",", parts);
         }
 
         public bool Remove(Guid id)
         {
             lock (_gate)
             {
-                if (_objects.Remove(id) == false)
+                if (_objects.Remove(id, out var removed) == false)
                 {
                     return false;
                 }
 
+                if (_objectIdsByLocalId.TryGetValue(removed.LocalId, out var mappedId) == true && mappedId == id)
+                {
+                    _objectIdsByLocalId.Remove(removed.LocalId);
+                }
+
+                _removes++;
                 _avatarGeometry.Remove(id);
                 _avatarAttachmentTransforms.Remove(id);
                 _avatarAttachmentSkins.Remove(id);
                 _avatarGeometryVersion++;
                 _revision++;
+                _revisionFromRemovals++;
                 return true;
             }
         }
@@ -295,6 +622,7 @@ namespace LibFopSLop.Avalonia.World
 
                 _avatarGeometry[avatarId] = geometry;
                 _avatarGeometryVersion++;
+                _avatarVersionChanges++;
             }
         }
 
@@ -320,6 +648,7 @@ namespace LibFopSLop.Avalonia.World
 
                 _objects[avatarId] = current with { Position = position, Rotation = rotation };
                 _avatarGeometryVersion++;
+                _avatarVersionChanges++;
             }
         }
 
@@ -429,6 +758,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometryVersion++;
+                _avatarVersionChanges++;
             }
         }
 
@@ -463,6 +793,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometryVersion++;
+                _avatarVersionChanges++;
             }
         }
 
@@ -511,6 +842,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 _terrain[(patch.PatchX, patch.PatchY)] = patch;
                 _revision++;
+                _revisionFromTerrain++;
             }
         }
 
@@ -527,6 +859,7 @@ namespace LibFopSLop.Avalonia.World
 
                 _terrainMaterial = material;
                 _revision++;
+                _revisionFromTerrain++;
             }
         }
 
@@ -566,6 +899,7 @@ namespace LibFopSLop.Avalonia.World
 
                 _waterHeight = waterHeight;
                 _revision++;
+                _revisionFromWater++;
             }
         }
 
@@ -633,7 +967,9 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
-                _revision++;
+                // Texture arrivals are coalesced separately; they change materials but not geometry.
+                _textureRevision++;
+                _textureRevisionChanges++;
                 return true;
             }
         }
@@ -696,7 +1032,16 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[objectId] = current with { FaceMaterials = Array.AsReadOnly(materials) };
-                _revision++;
+                if (IsAvatarOrAttachmentLocked(current))
+                {
+                    _avatarGeometryVersion++;
+                    _avatarVersionChanges++;
+                }
+                else
+                {
+                    _revision++;
+                    _revisionFromFaceMaterials++;
+                }
                 return true;
             }
         }
@@ -718,7 +1063,16 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[objectId] = current with { FaceMaterials = materials };
-                _revision++;
+                if (IsAvatarOrAttachmentLocked(current))
+                {
+                    _avatarGeometryVersion++;
+                    _avatarVersionChanges++;
+                }
+                else
+                {
+                    _revision++;
+                    _revisionFromFaceMaterials++;
+                }
                 return true;
             }
         }
@@ -730,12 +1084,15 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _objects.Clear();
+                _objectIdsByLocalId.Clear();
                 foreach (var worldObject in objects)
                 {
                     _objects[worldObject.Id] = worldObject;
+                    _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
                 }
 
                 _revision++;
+                _revisionFromReplace++;
             }
         }
 
@@ -744,6 +1101,7 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _objects.Clear();
+                _objectIdsByLocalId.Clear();
                 _terrain.Clear();
                 _textures.Clear();
                 _textureAccess.Clear();
@@ -757,6 +1115,9 @@ namespace LibFopSLop.Avalonia.World
                 _wind = WorldWindField.Default;
                 _generation++;
                 _revision++;
+                _revisionFromClear++;
+                _textureRevision++;
+                _textureRevisionChanges++;
             }
         }
 
@@ -776,6 +1137,7 @@ namespace LibFopSLop.Avalonia.World
                     Wind = _wind,
                     AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
                     AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
+                    TextureRevision = _textureRevision,
                 };
             }
         }

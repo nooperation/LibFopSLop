@@ -1079,6 +1079,39 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void CoincidentIdenticalBlendedPrimsBuildOnceWithStackedAlpha()
+    {
+        var material = new WorldSurfaceMaterial
+        {
+            Color = new Vector4(1, 0, 0, 0.5f),
+            AlphaMode = WorldAlphaMode.Blend,
+        };
+        var scene = new WorldScene();
+        for (var index = 0; index < 4; index++)
+        {
+            scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+            {
+                LocalId = (uint)(2 + index),
+                FaceMaterials = [material],
+            });
+        }
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), new Vector3(0, 8, 0), 64);
+
+        var batch = Assert.Single(mesh.Batches);
+        Assert.Equal(0.9375f, batch.Material.Color.W, 3);
+
+        var singleScene = new WorldScene();
+        singleScene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 2,
+            FaceMaterials = [material],
+        });
+        var single = WorldMeshBuilder.Build(singleScene.Capture(), new Vector3(0, 8, 0), 64);
+        Assert.Equal(single.Indices.Length, mesh.Indices.Length);
+    }
+
+    [Fact]
     public void RetainedTexturesSurviveEviction()
     {
         var scene = new WorldScene();
