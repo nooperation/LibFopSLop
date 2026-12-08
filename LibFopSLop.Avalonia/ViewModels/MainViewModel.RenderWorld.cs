@@ -54,7 +54,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, AvatarAppliedPose> _avatarAppliedPoses = [];
+        private readonly Dictionary<Guid, long> _avatarGeometryRequestTimestamps = [];
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
+        private readonly Dictionary<Guid, long> _textureRetryTimestamps = [];
+        private long _lastMissingTextureRefresh;
+        private long _avatarAnimationTickCounter;
         private readonly WorldSelfAvatarMotion _selfAvatarMotion = new();
         private long _selfAvatarMotionTimestamp;
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
@@ -964,6 +968,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var now = Stopwatch.GetTimestamp();
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var cameraPosition = RenderCamera.CapturePose().Eye;
+            var animationTick = ++_avatarAnimationTickCounter;
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             // Group worn objects by owner once per tick. The collectors used to scan every scene
             // object for each avatar, which is O(avatars x objects) at 30 Hz in crowded regions.
@@ -1000,6 +1006,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                     || _avatarAppearanceParameters.TryGetValue(avatar.Id, out var parameters) == false)
                 {
                     continue;
+                }
+
+                // Building skeleton poses and skin palettes for every attachment of every avatar is
+                // the tick's dominant cost in a crowd, while the remote overlay itself only rebuilds
+                // every few seconds. Update distant peers on a staggered fraction of ticks; the self
+                // avatar and anyone nearby still update every tick.
+                var isSelfForStride = avatar.Id == _selfId;
+                var distanceSquared = isSelfForStride ? 0f : Vector3.DistanceSquared(avatar.Position, cameraPosition);
+                if (isSelfForStride == false)
+                {
+                    var stride = distanceSquared > 48f * 48f
+                        ? 8
+                        : distanceSquared > 24f * 24f
+                            ? 4
+                            : distanceSquared > 8f * 8f
+                                ? 2
+                                : 1;
+                    if (stride > 1 && (animationTick + (avatar.Id.GetHashCode() & 0x7FFFFFFF)) % stride != 0)
+                    {
+                        continue;
+                    }
                 }
 
                 if (_avatarLocomotion.ContainsKey(avatar.Id) == true
@@ -1137,6 +1164,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
+                // Rebuilding every avatar's base body on every animation tick kept a full build
+                // pipeline running continuously in crowded regions, even though the overlay that
+                // consumes the geometry only refreshes every few seconds. Pace peers by distance;
+                // the local avatar still rebuilds every tick.
+                var geometryIntervalSeconds = isSelfAvatar
+                    ? 0.0
+                    : distanceSquared > 48f * 48f
+                        ? 3.0
+                        : distanceSquared > 24f * 24f
+                            ? 1.0
+                            : distanceSquared > 8f * 8f
+                                ? 0.5
+                                : 0.25;
+                if (geometryIntervalSeconds > 0
+                    && _avatarGeometryRequestTimestamps.TryGetValue(avatar.Id, out var lastGeometryRequest)
+                    && Stopwatch.GetElapsedTime(lastGeometryRequest, now).TotalSeconds < geometryIntervalSeconds)
+                {
+                    continue;
+                }
+
                 var physicsOverrides = _avatarPhysics.TryGetValue(avatar.Id, out var activePhysics) == true && activePhysics.HasDrivenWeights
                     ? activePhysics.DrivenWeights.ToDictionary(pair => pair.Key, pair => pair.Value)
                     : null;
@@ -1150,6 +1197,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     jointOverrides,
                     pose,
                     previousGeometry);
+                _avatarGeometryRequestTimestamps[avatar.Id] = now;
                 if (isSelfAvatar)
                 {
                     geometryRequests.Add(request);
@@ -1181,6 +1229,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (activeAvatars.Contains(avatarId) == false)
                 {
                     _avatarAppliedPoses.Remove(avatarId);
+                }
+            }
+            foreach (var avatarId in _avatarGeometryRequestTimestamps.Keys.ToArray())
+            {
+                if (activeAvatars.Contains(avatarId) == false)
+                {
+                    _avatarGeometryRequestTimestamps.Remove(avatarId);
                 }
             }
 
@@ -1760,7 +1815,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var loaded = RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == worldObject.Id);
+            RenderScene.TryGetObject(worldObject.Id, out var loaded);
             if (loaded?.Geometry is not null
                 && loaded.GeometryAssetId == worldObject.GeometryAssetId
                 && loaded.GeometryType == worldObject.GeometryType
@@ -1775,7 +1830,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var desiredLod = SelectRenderMeshLod(worldObject, RenderCamera.CapturePose().Eye);
                 if (desiredLod != worldObject.GeometryLod)
                 {
-                    var current = RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == worldObject.Id);
+                    RenderScene.TryGetObject(worldObject.Id, out var current);
                     if (current is null || current.GeometryAssetId != worldObject.GeometryAssetId)
                     {
                         return;
@@ -1789,7 +1844,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            var generation = RenderScene.Capture().Generation;
+            var generation = RenderScene.CaptureVersion().Generation;
             _ = LoadRenderGeometryAsync(client, worldObject, generation, _sessionLifetime.Token);
         }
 
@@ -1820,12 +1875,27 @@ namespace LibFopSLop.Avalonia.ViewModels
             WorldSceneSnapshot? scene = null,
             IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null)
         {
-            scene ??= RenderScene.Capture();
-            objectsByLocalId ??= scene.Objects.ToDictionary(item => item.LocalId);
-            var position = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
-                ? Vector3.Transform(Vector3.Zero, posedTransform)
-                : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
-            if (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var ownerAvatar) == true)
+            Vector3 position;
+            WorldSceneObject? ownerAvatar;
+            if (scene is not null)
+            {
+                objectsByLocalId ??= scene.Objects.ToDictionary(item => item.LocalId);
+                position = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
+                    ? Vector3.Transform(Vector3.Zero, posedTransform)
+                    : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+                ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) ? owner : null;
+            }
+            else
+            {
+                // QueueRenderGeometry runs per object as a region streams in; capturing and
+                // indexing the whole scene here made area loading O(objects squared).
+                position = RenderScene.TryGetAvatarAttachmentTransform(worldObject.Id, out var posedTransform)
+                    ? Vector3.Transform(Vector3.Zero, posedTransform)
+                    : Vector3.Transform(Vector3.Zero, ResolveSceneObjectTransform(worldObject));
+                ownerAvatar = TryFindAvatarAncestorInScene(worldObject);
+            }
+
+            if (ownerAvatar is not null)
             {
                 // Every part of one avatar must use the same LOD so fitted clothing stays aligned
                 // with the body. Choose it from the avatar root once instead of each attachment's
@@ -1833,7 +1903,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // otherwise build millions of full-detail avatar triangles per overlay refresh.
                 var avatarPosition = Vector3.Transform(
                     Vector3.Zero,
-                    SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId));
+                    scene is not null
+                        ? SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId!)
+                        : ResolveSceneObjectTransform(ownerAvatar));
                 var avatarDistance = Vector3.Distance(cameraPosition, avatarPosition);
                 if (ownerAvatar.Id == _selfId)
                 {
@@ -1867,6 +1939,59 @@ namespace LibFopSLop.Avalonia.ViewModels
             return WorldMeshBuilder.SelectMeshLod(worldObject with { Position = position }, cameraPosition);
         }
 
+        private WorldSceneObject? TryFindAvatarAncestorInScene(WorldSceneObject worldObject)
+        {
+            var current = worldObject;
+            var hasAttachmentRoot = false;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.AttachmentPoint != 0)
+                {
+                    hasAttachmentRoot = true;
+                }
+
+                if (current.ParentLocalId == 0
+                    || RenderScene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) == false
+                    || parent is null)
+                {
+                    return null;
+                }
+
+                if (parent.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return hasAttachmentRoot ? parent : null;
+                }
+
+                current = parent;
+            }
+
+            return null;
+        }
+
+        private Matrix4x4 ResolveSceneObjectTransform(WorldSceneObject worldObject)
+        {
+            var transform = Matrix4x4.CreateScale(worldObject.Scale)
+                * Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
+                * Matrix4x4.CreateTranslation(worldObject.Position);
+            var parentLocalId = worldObject.ParentLocalId;
+            var visited = new HashSet<uint> { worldObject.LocalId };
+            for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
+            {
+                if (RenderScene.TryGetObjectByLocalId(parentLocalId, out var parent) == false
+                    || parent is null
+                    || visited.Add(parent.LocalId) == false)
+                {
+                    break;
+                }
+
+                transform *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
+                    * Matrix4x4.CreateTranslation(parent.Position);
+                parentLocalId = parent.ParentLocalId;
+            }
+
+            return transform;
+        }
+
         private async Task LoadRenderGeometryAsync(
             SecondLifeClient client,
             WorldSceneObject worldObject,
@@ -1890,7 +2015,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         worldObject.GeometryLod,
                         generation) == true)
                 {
-                    var updated = RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == worldObject.Id);
+                    RenderScene.TryGetObject(worldObject.Id, out var updated);
                     if (updated is not null)
                     {
                         QueueRenderTextures(client, updated.FaceMaterials);
@@ -1938,7 +2063,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var current = RenderScene.Capture().Objects.FirstOrDefault(worldObject => worldObject.Id == objectId);
+            RenderScene.TryGetObject(objectId, out var current);
             if (current is null)
             {
                 return;
@@ -1974,7 +2099,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                var current = RenderScene.Capture().Objects.FirstOrDefault(worldObject => worldObject.Id == objectId);
+                RenderScene.TryGetObject(objectId, out var current);
                 var location = client.Avatar.Location;
                 if (current is null || location is null)
                 {
@@ -2094,6 +2219,58 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     QueueRenderTexture(client, textureId, prioritize: true);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Re-requests material textures that the bounded scene cache evicted (or that failed and
+        /// were dropped). Without this, a texture that lost the cache stayed as the checker until
+        /// some unrelated object update happened to queue it again.
+        /// </summary>
+        private void RefreshMissingTextures(SecondLifeClient client)
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (_lastMissingTextureRefresh != 0
+                && Stopwatch.GetElapsedTime(_lastMissingTextureRefresh, now).TotalSeconds < 5)
+            {
+                return;
+            }
+            _lastMissingTextureRefresh = now;
+
+            var scene = RenderScene.Capture();
+            foreach (var worldObject in scene.Objects)
+            {
+                var materials = worldObject.FaceMaterials;
+                for (var index = 0; index < materials.Count; index++)
+                {
+                    var material = materials[index];
+                    QueueMissing(material.TextureId);
+                    QueueMissing(material.NormalTextureId);
+                    QueueMissing(material.SpecularTextureId);
+                    QueueMissing(material.PbrMetallicRoughnessTextureId);
+                    QueueMissing(material.PbrEmissiveTextureId);
+                    QueueMissing(material.OcclusionTextureId);
+                }
+            }
+
+            if (_textureRetryTimestamps.Count > 16384)
+            {
+                _textureRetryTimestamps.Clear();
+            }
+
+            void QueueMissing(Guid textureId)
+            {
+                if (textureId == Guid.Empty
+                    || SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(textureId, out _)
+                    || scene.Textures.ContainsKey(textureId)
+                    || (_textureRetryTimestamps.TryGetValue(textureId, out var last)
+                        && Stopwatch.GetElapsedTime(last, now).TotalSeconds < 60))
+                {
+                    return;
+                }
+
+                _textureRetryTimestamps[textureId] = now;
+                QueueRenderTexture(client, textureId);
             }
         }
 

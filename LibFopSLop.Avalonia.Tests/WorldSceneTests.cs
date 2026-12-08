@@ -1065,7 +1065,7 @@ public sealed class WorldSceneTests
     {
         var scene = new WorldScene();
         var generation = scene.Capture().Generation;
-        var ids = Enumerable.Range(0, 193).Select(_ => Guid.NewGuid()).ToArray();
+        var ids = Enumerable.Range(0, 4097).Select(_ => Guid.NewGuid()).ToArray();
         foreach (var id in ids)
         {
             Assert.True(scene.ApplyTexture(generation, new WorldTextureAsset(id, 1, 1, [0, 0, 0, 255], false)));
@@ -1073,7 +1073,7 @@ public sealed class WorldSceneTests
 
         var textures = scene.Capture().Textures;
 
-        Assert.Equal(192, textures.Count);
+        Assert.Equal(4096, textures.Count);
         Assert.DoesNotContain(ids[0], textures.Keys);
         Assert.Contains(ids[^1], textures.Keys);
     }
@@ -1121,7 +1121,7 @@ public sealed class WorldSceneTests
         {
             Retain = true,
         });
-        var ids = Enumerable.Range(0, 192).Select(_ => Guid.NewGuid()).ToArray();
+        var ids = Enumerable.Range(0, 4096).Select(_ => Guid.NewGuid()).ToArray();
         foreach (var id in ids)
         {
             scene.ApplyTexture(generation, new WorldTextureAsset(id, 1, 1, [0, 0, 0, 255], false));
@@ -1129,7 +1129,7 @@ public sealed class WorldSceneTests
 
         var textures = scene.Capture().Textures;
 
-        Assert.Equal(192, textures.Count);
+        Assert.Equal(4096, textures.Count);
         Assert.Contains(retainedId, textures.Keys);
         Assert.DoesNotContain(ids[0], textures.Keys);
     }

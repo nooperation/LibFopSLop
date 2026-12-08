@@ -10,6 +10,22 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private void OnClientEvent(object? sender, ClientEvent clientEvent)
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                HandleClientEvent(clientEvent);
+            }
+            finally
+            {
+                var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                Interlocked.Exchange(ref _lastClientEventMilliseconds, elapsed);
+                Interlocked.Add(ref _clientEventMilliseconds, elapsed);
+                Interlocked.Increment(ref _clientEventCount);
+            }
+        }
+
+        private void HandleClientEvent(ClientEvent clientEvent)
+        {
             switch (clientEvent)
             {
                 case ConnectionEvent connection:

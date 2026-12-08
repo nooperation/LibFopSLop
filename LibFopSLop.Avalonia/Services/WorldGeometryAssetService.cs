@@ -7,10 +7,12 @@ namespace LibFopSLop.Avalonia.Services
 {
     public sealed class WorldGeometryAssetService
     {
-        private const int MaximumCacheEntries = 64;
+        private const int MaximumCacheEntries = 256;
+        private static readonly int s_parallelDecodes = Math.Clamp(Environment.ProcessorCount, 4, 8);
         private readonly Lock _gate = new();
         private readonly Dictionary<AssetKey, CacheEntry> _cache = [];
-        private readonly SemaphoreSlim _decoderSlots = new(2, 2);
+        private readonly SemaphoreSlim _decoderSlots = new(s_parallelDecodes, s_parallelDecodes);
+        private readonly SemaphoreSlim _downloadSlots = new(16, 16);
         private long _accessSequence;
 
         public async Task<WorldObjectMesh?> GetAsync(
@@ -29,7 +31,10 @@ namespace LibFopSLop.Avalonia.Services
             Task<WorldObjectMesh?> task;
             lock (_gate)
             {
-                var key = new AssetKey(assetId, sculptType, meshLod);
+                // Sculpt-map decoding does not depend on mesh LOD; keying it by LOD decoded the same
+                // map once per nearby prim LOD. Only mesh/glTF assets need separate LOD entries.
+                var kind = sculptType & 0x3F;
+                var key = new AssetKey(assetId, sculptType, kind is 5 or 6 ? meshLod : 0);
                 if (_cache.TryGetValue(key, out var existing) == true)
                 {
                     existing.LastAccess = ++_accessSequence;
@@ -48,29 +53,36 @@ namespace LibFopSLop.Avalonia.Services
 
         private async Task<WorldObjectMesh?> DownloadAndDecodeAsync(SecondLifeClient client, AssetKey key)
         {
-            await _decoderSlots.WaitAsync().ConfigureAwait(false);
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 var sculptKind = key.SculptType & 0x3F;
                 if (sculptKind == 5)
                 {
-                    var meshAsset = await client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Mesh, timeout.Token).ConfigureAwait(false);
-                    return await Task.Run(() => SecondLifeAssetMeshDecoder.DecodeMesh(meshAsset, key.MeshLod)).ConfigureAwait(false);
+                    var meshAsset = await DownloadAsync(() =>
+                        client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Mesh, timeout.Token)).ConfigureAwait(false);
+                    return await DecodeAsync(() =>
+                        SecondLifeAssetMeshDecoder.DecodeMesh(meshAsset, key.MeshLod)).ConfigureAwait(false);
                 }
 
                 if (sculptKind == 6)
                 {
-                    var gltfAsset = await client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Gltf, timeout.Token).ConfigureAwait(false);
+                    var gltfAsset = await DownloadAsync(() =>
+                        client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Gltf, timeout.Token)).ConfigureAwait(false);
                     var bufferIds = SecondLifeGltfMeshDecoder.ReadBufferAssetIds(gltfAsset);
                     var bufferTasks = bufferIds
-                        .Select(bufferId => client.Inventory.GetAssetAsync(bufferId, ViewerAssetType.GltfBinary, timeout.Token));
+                        .Select(bufferId => DownloadAsync(() =>
+                            client.Inventory.GetAssetAsync(bufferId, ViewerAssetType.GltfBinary, timeout.Token)))
+                        .ToArray();
                     var buffers = await Task.WhenAll(bufferTasks).ConfigureAwait(false);
-                    return await Task.Run(() => SecondLifeGltfMeshDecoder.Decode(gltfAsset, buffers)).ConfigureAwait(false);
+                    return await DecodeAsync(() =>
+                        SecondLifeGltfMeshDecoder.Decode(gltfAsset, buffers)).ConfigureAwait(false);
                 }
 
-                var sculptTexture = await client.Inventory.GetTextureAsync(key.AssetId, timeout.Token).ConfigureAwait(false);
-                var decoded = await Task.Run(() => SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
+                var sculptTexture = await DownloadAsync(() =>
+                    client.Inventory.GetTextureAsync(key.AssetId, timeout.Token)).ConfigureAwait(false);
+                var decoded = await DecodeAsync(() =>
+                    SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
                 DiagnosticsHub.Record("geometry", "Decoded sculpt map.", new
                 {
                     assetId = key.AssetId,
@@ -91,6 +103,29 @@ namespace LibFopSLop.Avalonia.Services
                 });
                 Debug.WriteLine($"World geometry {key.AssetId} could not be loaded: {exception}");
                 return null;
+            }
+        }
+
+        /// <summary>Downloads are I/O-bound and can run well ahead of the CPU decoders.</summary>
+        private async Task<T> DownloadAsync<T>(Func<Task<T>> download)
+        {
+            await _downloadSlots.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await download().ConfigureAwait(false);
+            }
+            finally
+            {
+                _downloadSlots.Release();
+            }
+        }
+
+        private async Task<T> DecodeAsync<T>(Func<T> decode)
+        {
+            await _decoderSlots.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await Task.Run(decode).ConfigureAwait(false);
             }
             finally
             {

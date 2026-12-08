@@ -100,7 +100,7 @@ namespace LibFopSLop.Avalonia.Controls
             // Treat that as a short hold so the control remains keyboard/automation accessible.
             BeginHold();
             _syntheticHoldTimer?.Stop();
-            _syntheticHoldTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            _syntheticHoldTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(700) };
             _syntheticHoldTimer.Tick += (_, _) =>
             {
                 _syntheticHoldTimer?.Stop();

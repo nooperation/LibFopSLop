@@ -259,6 +259,7 @@ namespace LibFopSLop.Avalonia.Services
                     meshBuilds = viewport?.MeshBuildDiagnostics,
                     textureCache = viewport?.TextureCacheDiagnostics,
                     frameTiming = viewport?.FrameTiming,
+                    frameLoop = viewport?.FrameLoopDiagnostics,
                     bounds = viewport is null
                         ? null
                         : new[] { viewport.Bounds.Width, viewport.Bounds.Height },
@@ -294,6 +295,18 @@ namespace LibFopSLop.Avalonia.Services
                         .ToArray() ?? Array.Empty<object>(),
                 },
                 camera = CaptureCameraStatus(_viewModel.RenderCamera),
+                timers = _viewModel.TimerDiagnostics,
+                runtime = new
+                {
+                    allocatedBytes = GC.GetTotalAllocatedBytes(),
+                    gen0 = GC.CollectionCount(0),
+                    gen1 = GC.CollectionCount(1),
+                    gen2 = GC.CollectionCount(2),
+                    heapBytes = GC.GetTotalMemory(forceFullCollection: false),
+                    pauseTimePercent = GC.GetGCMemoryInfo().PauseTimePercentage,
+                    workingSetBytes = Environment.WorkingSet,
+                    threadPoolThreads = ThreadPool.ThreadCount,
+                },
                 renderer,
                 scene = new
                 {

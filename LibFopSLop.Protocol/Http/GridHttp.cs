@@ -6,7 +6,9 @@ namespace LibFopSLop.Protocol.Http
     public sealed partial class GridHttp : IDisposable
     {
         private static readonly Uri s_loginEndpoint = new("https://login.agni.lindenlab.com/cgi-bin/login.cgi");
-        private const int MaxResponseBytes = 4 * 1024 * 1024;
+        // Large mesh and texture assets legitimately exceed 4 MB; the disk cache accepts up to
+        // 64 MB per asset, so the transport buffer must allow the same.
+        private const int MaxResponseBytes = 64 * 1024 * 1024;
         /// <summary>Default per-request deadline; AIS requests pass the viewer's 180 s explicitly.</summary>
         private static readonly TimeSpan s_defaultRequestTimeout = TimeSpan.FromSeconds(40);
 

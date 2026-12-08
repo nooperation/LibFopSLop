@@ -7,8 +7,8 @@ namespace LibFopSLop.Avalonia.Services
 {
     public sealed class WorldTextureAssetService
     {
-        private const int MaximumCacheEntries = 96;
-        private const long MaximumCacheBytes = 96L * 1024 * 1024;
+        private const int MaximumCacheEntries = 256;
+        private const long MaximumCacheBytes = 256L * 1024 * 1024;
         private const int MaximumSourceBytes = 32 * 1024 * 1024;
         private const int MaximumDimension = 4096;
         private const int MaximumAvatarBakedDimension = 512;
@@ -110,7 +110,7 @@ namespace LibFopSLop.Avalonia.Services
 
         private void StartQueuedDownloads()
         {
-            while (_activeDownloads < 4 && _downloads.TryDequeue(out var entry, out _))
+            while (_activeDownloads < 12 && _downloads.TryDequeue(out var entry, out _))
             {
                 if (entry.Started)
                 {

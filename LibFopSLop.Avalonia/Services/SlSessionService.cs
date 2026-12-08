@@ -21,7 +21,9 @@ namespace LibFopSLop.Avalonia.Services
         public SlSessionService()
         {
             // Avatar movement arrives tens of times per second; coalesce it so chat events stay responsive.
-            _avatarDispatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            // Movement updates arrive at tens per second; coalesce them at a priority that keeps
+            // running while the world view is compositing (the DispatcherTimer default is Background).
+            _avatarDispatchTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(300) };
             _avatarDispatchTimer.Tick += (_, _) => FlushAvatarChanges();
         }
 
@@ -73,7 +75,10 @@ namespace LibFopSLop.Avalonia.Services
         {
             await TeardownAsync().ConfigureAwait(false);
 
-            var client = new SecondLifeClient(receiveNearbyChat: true, enableDisplayNames: true)
+            var client = new SecondLifeClient(
+                receiveNearbyChat: true,
+                enableDisplayNames: true,
+                assetCacheOptions: new AssetCacheOptions { MaximumBytes = 5L * 1024 * 1024 * 1024 })
             {
                 AutoAcceptConferenceInvitations = false,
                 AutoFetchConferenceHistory = true,

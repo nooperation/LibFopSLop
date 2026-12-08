@@ -29,6 +29,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         private CancellationTokenSource? _connectCancellation;
         private CancellationTokenSource _sessionLifetime = new();
         private SessionState _state = SessionState.Disconnected;
+        private long _lastWorldTickMilliseconds;
+        private long _lastAnimationTickMilliseconds;
+        private long _worldTickCount;
+        private long _animationTickCount;
+        private long _lastClientEventMilliseconds;
+        private long _clientEventMilliseconds;
+        private long _clientEventCount;
         private bool _keepChatOpenAfterDisconnect;
         private Protocol.Wire.SimParcelProperties? _currentParcel;
 #if DEBUG
@@ -103,22 +110,49 @@ namespace LibFopSLop.Avalonia.ViewModels
             _session.ClientEventReceived += OnClientEvent;
             _session.SubscriptionFaulted += OnSubscriptionFaulted;
 
-            _worldTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            // Avalonia 12's DispatcherTimer defaults to Background, below Input and Render. A
+            // streaming region posts thousands of events, so these timers must outrank that work
+            // or avatar animation, LOD refresh and texture retry sweeps stop entirely.
+            _worldTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromSeconds(1) };
             _worldTimer.Tick += (_, _) =>
             {
-                UpdateWorldState();
-                RefreshRenderObjectLods();
-                if (_session.Client is { } worldClient)
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
                 {
-                    RefreshTerrainTextures(worldClient);
+                    UpdateWorldState();
+                    RefreshRenderObjectLods();
+                    if (_session.Client is { } worldClient)
+                    {
+                        RefreshTerrainTextures(worldClient);
+                        RefreshMissingTextures(worldClient);
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _lastWorldTickMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Increment(ref _worldTickCount);
                 }
             };
 
             // Body posing runs independently; camera tracking is sampled on presentation frames.
-            _avatarAnimationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
-            _avatarAnimationTimer.Tick += (_, _) => AdvanceAvatarAnimations();
+            // Animation runs below render and normal posts but above the Input-priority event
+            // flood, so body posing keeps advancing without stealing frames from the compositor.
+            _avatarAnimationTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(33) };
+            _avatarAnimationTimer.Tick += (_, _) =>
+            {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    AdvanceAvatarAnimations();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _lastAnimationTickMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Increment(ref _animationTickCount);
+                }
+            };
 
-            _radarTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _radarTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(2) };
             _radarTimer.Tick += (_, _) => RefreshRadar();
             InitializeGroupRosterSync();
 
@@ -139,6 +173,17 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Guid SelfId => _selfId;
         public string SelfLegacyName => _selfLegacyName;
+
+        internal object TimerDiagnostics => new
+        {
+            worldTickMs = Interlocked.Read(ref _lastWorldTickMilliseconds),
+            animationTickMs = Interlocked.Read(ref _lastAnimationTickMilliseconds),
+            worldTicks = Interlocked.Read(ref _worldTickCount),
+            animationTicks = Interlocked.Read(ref _animationTickCount),
+            lastEventMs = Interlocked.Read(ref _lastClientEventMilliseconds),
+            eventMs = Interlocked.Read(ref _clientEventMilliseconds),
+            eventCount = Interlocked.Read(ref _clientEventCount),
+        };
 
         public LoginViewModel Login { get; }
 

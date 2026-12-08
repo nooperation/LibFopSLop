@@ -44,6 +44,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint UnsignedByte = 0x1401;
         public const uint Texture0 = 0x84C0;
         public const uint Blend = 0x0BE2;
+        public const uint ScissorTest = 0x0C11;
         public const uint Zero = 0x0000;
         public const uint One = 0x0001;
         public const uint SourceColor = 0x0300;
@@ -62,6 +63,7 @@ namespace LibFopSLop.Avalonia.Controls
             GenBuffers = Load<GlGenBuffers>(gl, "glGenBuffers");
             BindBuffer = Load<GlBindBuffer>(gl, "glBindBuffer");
             BufferData = Load<GlBufferData>(gl, "glBufferData");
+            BufferSubData = Load<GlBufferSubData>(gl, "glBufferSubData");
             DeleteBuffers = Load<GlDeleteBuffers>(gl, "glDeleteBuffers");
             EnableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glEnableVertexAttribArray");
             VertexAttribPointer = Load<GlVertexAttribPointer>(gl, "glVertexAttribPointer");
@@ -87,6 +89,7 @@ namespace LibFopSLop.Avalonia.Controls
             Uniform3f = Load<GlUniform3f>(gl, "glUniform3f");
             Uniform4f = Load<GlUniform4f>(gl, "glUniform4f");
             Viewport = Load<GlViewport>(gl, "glViewport");
+            Scissor = Load<GlScissor>(gl, "glScissor");
             ClearColor = Load<GlClearColor>(gl, "glClearColor");
             Clear = Load<GlClear>(gl, "glClear");
             Enable = Load<GlEnable>(gl, "glEnable");
@@ -119,6 +122,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlGenBuffers GenBuffers { get; }
         public GlBindBuffer BindBuffer { get; }
         public GlBufferData BufferData { get; }
+        public GlBufferSubData BufferSubData { get; }
         public GlDeleteBuffers DeleteBuffers { get; }
         public GlEnableVertexAttribArray EnableVertexAttribArray { get; }
         public GlVertexAttribPointer VertexAttribPointer { get; }
@@ -144,6 +148,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlUniform3f Uniform3f { get; }
         public GlUniform4f Uniform4f { get; }
         public GlViewport Viewport { get; }
+        public GlScissor Scissor { get; }
         public GlClearColor ClearColor { get; }
         public GlClear Clear { get; }
         public GlEnable Enable { get; }
@@ -194,6 +199,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenBuffers(int count, out uint buffers);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindBuffer(uint target, uint buffer);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBufferData(uint target, IntPtr size, IntPtr data, uint usage);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBufferSubData(uint target, IntPtr offset, IntPtr size, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteBuffers(int count, ref uint buffers);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEnableVertexAttribArray(uint index);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlVertexAttribPointer(uint index, int size, uint type, bool normalized, int stride, IntPtr pointer);
@@ -219,6 +225,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlUniform3f(int location, float first, float second, float third);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlUniform4f(int location, float first, float second, float third, float fourth);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlViewport(int x, int y, int width, int height);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlScissor(int x, int y, int width, int height);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlClearColor(float red, float green, float blue, float alpha);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlClear(uint mask);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEnable(uint capability);

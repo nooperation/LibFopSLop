@@ -55,11 +55,21 @@ namespace LibFopSLop.Client
 
         private async Task<byte[]?> ReadAsync(string key, CancellationToken token)
         {
+            // Scan and bookkeeping are serialized, but the file read and SHA-256 check run outside
+            // the lock so a warm cache can service many asset loads in parallel.
             await _diskGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 await ScanAsync(token).ConfigureAwait(false);
-                var path = Path.Combine(_directory, key);
+            }
+            finally
+            {
+                _diskGate.Release();
+            }
+
+            var path = Path.Combine(_directory, key);
+            try
+            {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
                 if (stream.Length <= HeaderSize || stream.Length - HeaderSize > Options.MaximumAssetBytes || stream.Length > Options.MaximumBytes)
                 {
@@ -75,26 +85,40 @@ namespace LibFopSLop.Client
                     throw new InvalidDataException("Cached asset checksum is invalid.");
                 }
 
-                var now = DateTime.UtcNow;
-                var lastTouch = _entries!.TryGetValue(key, out var previous) ? previous.LastTouch : DateTime.MinValue;
-                if (now - lastTouch >= TimeSpan.FromMinutes(1))
+                await _diskGate.WaitAsync(token).ConfigureAwait(false);
+                try
                 {
-                    try
+                    var now = DateTime.UtcNow;
+                    var lastTouch = _entries is not null && _entries.TryGetValue(key, out var previous)
+                        ? previous.LastTouch
+                        : DateTime.MinValue;
+                    if (now - lastTouch >= TimeSpan.FromMinutes(1))
                     {
-                        File.SetLastWriteTimeUtc(path, now);
+                        try
+                        {
+                            File.SetLastWriteTimeUtc(path, now);
+                        }
+                        catch (Exception exception) when (IsStorageFailure(exception))
+                        {
+                            _report(new AssetCacheDiagnosticEvent("touch", exception.Message));
+                        }
+                        lastTouch = now;
                     }
-                    catch (Exception exception) when (IsStorageFailure(exception))
+                    if (_entries is not null)
                     {
-                        _report(new AssetCacheDiagnosticEvent("touch", exception.Message));
+                        SetEntry(key, new Entry(stream.Length, now, lastTouch));
                     }
-                    lastTouch = now;
                 }
-                SetEntry(key, new Entry(stream.Length, now, lastTouch));
+                finally
+                {
+                    _diskGate.Release();
+                }
+
                 return bytes;
             }
             catch (FileNotFoundException)
             {
-                RemoveEntry(key);
+                await RemoveEntryAsync(key).ConfigureAwait(false);
                 return null;
             }
             catch (Exception exception) when (IsStorageFailure(exception))
@@ -104,15 +128,24 @@ namespace LibFopSLop.Client
                 {
                     try
                     {
-                        File.Delete(Path.Combine(_directory, key));
-                        RemoveEntry(key);
+                        File.Delete(path);
                     }
                     catch (Exception deleteException) when (IsStorageFailure(deleteException))
                     {
                         _report(new AssetCacheDiagnosticEvent("remove", deleteException.Message));
                     }
+                    await RemoveEntryAsync(key).ConfigureAwait(false);
                 }
                 return null;
+            }
+        }
+
+        private async Task RemoveEntryAsync(string key)
+        {
+            await _diskGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                RemoveEntry(key);
             }
             finally
             {

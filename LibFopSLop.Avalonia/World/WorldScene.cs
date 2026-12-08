@@ -212,11 +212,11 @@ namespace LibFopSLop.Avalonia.World
 
     public sealed class WorldScene
     {
-        private const int MaximumTextureCount = 192;
+        private const int MaximumTextureCount = 4096;
         // Mesh bodies, bakes and terrain atlases easily exceed the old 128 MB budget; evicting
         // textures that active materials still reference leaves permanent holes and forces the
         // viewport to re-upload them. Keep enough headroom for a busy region.
-        private const long MaximumTextureBytes = 512L * 1024 * 1024;
+        private const long MaximumTextureBytes = 1024L * 1024 * 1024;
 
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, WorldSceneObject> _objects = [];
@@ -288,6 +288,29 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 return _objects.TryGetValue(id, out worldObject);
+            }
+        }
+
+        public bool TryGetObjectByLocalId(uint localId, out WorldSceneObject? worldObject)
+        {
+            lock (_gate)
+            {
+                if (_objectIdsByLocalId.TryGetValue(localId, out var id) == true
+                    && _objects.TryGetValue(id, out worldObject) == true)
+                {
+                    return true;
+                }
+
+                worldObject = null;
+                return false;
+            }
+        }
+
+        public bool TryGetAvatarAttachmentTransform(Guid objectId, out Matrix4x4 transform)
+        {
+            lock (_gate)
+            {
+                return _avatarAttachmentTransforms.TryGetValue(objectId, out transform);
             }
         }
 
@@ -948,6 +971,26 @@ namespace LibFopSLop.Avalonia.World
         public bool ApplyTexture(long generation, WorldTextureAsset texture)
         {
             return ApplyTextureCore(generation, texture);
+        }
+
+        /// <summary>
+        /// Looks up a decoded texture without taking a scene snapshot. Renderer upload queues use this
+        /// so textures that arrive after the last mesh build still upload instead of waiting for the
+        /// next full mesh rebuild.
+        /// </summary>
+        public bool TryGetTexture(Guid textureId, out WorldTextureAsset? texture)
+        {
+            lock (_gate)
+            {
+                if (_textures.TryGetValue(textureId, out texture) == true)
+                {
+                    _textureAccess[textureId] = ++_textureAccessSequence;
+                    return true;
+                }
+            }
+
+            texture = null;
+            return false;
         }
 
         /// <summary>
