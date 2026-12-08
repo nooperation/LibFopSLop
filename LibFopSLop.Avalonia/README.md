@@ -279,7 +279,8 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   scripted particle systems, skinned avatar meshes, classic mesh and sculpt geometry, and static GLTF
   mesh primitives with node transforms. Terrain is assembled from decoded LayerData patches for the
   current and adjacent announced regions, using the viewer's 8+2-bit patch-ID field order, the single
-  `2/patchSize` IDCT normalization, a neutral surface colour, the default 12 m detail-texture scale,
+  `2/patchSize` IDCT normalization, LLBitPack's low-byte-first ordering for DCT coefficient magnitudes
+  wider than a byte, a neutral surface colour, the default 12 m detail-texture scale,
   render-stride normals, and the viewer's four-slot height composition with low-frequency value noise
   and two turbulence octaves blending the four legacy detail layers. The four handshake detail
   textures are fetched as region assets, survive scene-generation changes, and are retried until
@@ -289,7 +290,9 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   profile). Sculpted
   prims are generated from their prim path and profile with the viewer's sculpt topology,
   invert/mirror handling and sculpt-derived mesh resolution, continuous path/profile texture
-  coordinates, and smooth normals. Prim side faces use `LLVolumeFace::createSide`'s per-face
+  coordinates, and smooth normals. The flexible path curve type (0x80) is generated as
+  `LLDynamicPath`'s initial open line, so flexi skirt panels and ponytail strands are not revolved
+  into circular sweeps. Prim side faces use `LLVolumeFace::createSide`'s per-face
   shared normals (with the doubled quad-diagonal contribution and seam wrapping), flat profiles
   keep one hard-edged face per profile side, material slots follow the viewer's face order, cap
   UVs come from the profile points with the bottom cap mirroring v, and profile cuts take
@@ -369,8 +372,9 @@ counts received and filtered avatar-animation broadcasts. When a token is config
   oriented box volumes. PBR terrain material overrides are not rendered; neighbouring-region terrain
   uses the current region's legacy detail layers. Multiple simultaneous mirror probes, continuous
   ribbon strips, complete transparency/material parity, and the viewer's per-section
-  `LLFlexibleObject` simulation remain unsupported; flexible prims use a bounded gravity/wind bend,
-  so a flexi skirt renders rigid instead of draping. Click selection is available.
+  `LLFlexibleObject` simulation remain unsupported; flexible prims use the authored line shape plus
+  a bounded gravity/wind vertex bend, so they drape at rest but do not swing or curl. Click
+  selection is available.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed

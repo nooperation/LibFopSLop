@@ -47,6 +47,28 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void LayerDataReadsWordSizedCoefficientsAsLittleEndianByteChunks()
+        {
+            // LLBitPack::bitUnpack fills the low byte first, so a ten-bit DCT magnitude is
+            // low8 | (high2 << 8). A contiguous big-endian read returns low8 << 2 | high2 instead.
+            const int magnitude = 0x2A5;
+            var body = CreateCoefficientPatchBody(
+                (3 << 5) | 5,
+                coefficientIndex: 17,
+                magnitude: magnitude,
+                quant: 0x18,
+                magnitudeBits: 10);
+
+            Assert.True(SimMessages.TryReadTerrainPatches(body, out var patches));
+            var patch = Assert.Single(patches);
+            var expected = DecodeReference(16, 17, magnitude);
+            for (var index = 0; index < expected.Length; index++)
+            {
+                Assert.InRange(patch.Heights[index], expected[index] - 0.001f, expected[index] + 0.001f);
+            }
+        }
+
+        [Fact]
         public void LayerDataReadsTenBitPatchIdsAsLittleEndianByteChunks()
         {
             var body = CreateConstantPatchBody((10 << 5) | 9);
@@ -56,13 +78,18 @@ namespace LibFopSLop.Tests
             Assert.Equal((10, 9), (patch.PatchX, patch.PatchY));
         }
 
-        private static byte[] CreateCoefficientPatchBody(int patchId, int coefficientIndex, int magnitude)
+        private static byte[] CreateCoefficientPatchBody(
+            int patchId,
+            int coefficientIndex,
+            int magnitude,
+            byte quant = 0x10,
+            int magnitudeBits = 2)
         {
             var bits = new BitWriter();
             bits.WriteUInt16LittleEndian(0x0110);
             bits.Write(16, 8);
             bits.Write(0x4C, 8);
-            bits.Write(0x10, 8);
+            bits.Write(quant, 8);
             foreach (var value in BitConverter.GetBytes(20f))
             {
                 bits.Write(value, 8);
@@ -81,7 +108,16 @@ namespace LibFopSLop.Tests
                 bits.Write(1, 1);
                 bits.Write(1, 1);
                 bits.Write(0, 1);
-                bits.Write((uint)magnitude, 2);
+                if (magnitudeBits <= 8)
+                {
+                    bits.Write((uint)magnitude, magnitudeBits);
+                }
+                else
+                {
+                    // LLBitPack writes a word one byte at a time, low byte first.
+                    bits.Write((uint)(magnitude & 0xFF), 8);
+                    bits.Write((uint)(magnitude >> 8), magnitudeBits - 8);
+                }
             }
 
             bits.Write(97, 8);

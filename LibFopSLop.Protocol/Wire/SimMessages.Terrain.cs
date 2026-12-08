@@ -85,7 +85,7 @@ namespace LibFopSLop.Protocol.Wire
                     }
 
                     if (reader.TryReadBits(1, out var negative) == false
-                        || reader.TryReadBits(magnitudeBits, out var magnitude) == false)
+                        || reader.TryReadPackedLittleEndian(magnitudeBits, out var magnitude) == false)
                     {
                         return false;
                     }
@@ -232,6 +232,33 @@ namespace LibFopSLop.Protocol.Wire
                     var bitIndex = 7 - (_bitOffset & 7);
                     value = (value << 1) | (uint)((_data[byteIndex] >> bitIndex) & 1);
                     _bitOffset++;
+                }
+
+                return true;
+            }
+
+            /// <summary>
+            /// Reads a field the way LLBitPack::bitUnpack lays it out into memory: the first eight bits
+            /// fill the low byte, the next eight the next byte, and any remaining bits the low bits of
+            /// the following byte. A contiguous big-endian read is only correct up to eight bits; word
+            /// sized DCT magnitudes above eight bits must use this byte-chunk order.
+            /// </summary>
+            public bool TryReadPackedLittleEndian(int count, out uint value)
+            {
+                value = 0;
+                var shift = 0;
+                var remaining = count;
+                while (remaining > 0)
+                {
+                    var chunk = Math.Min(8, remaining);
+                    if (TryReadBits(chunk, out var part) == false)
+                    {
+                        return false;
+                    }
+
+                    value |= part << shift;
+                    shift += 8;
+                    remaining -= chunk;
                 }
 
                 return true;

@@ -9,6 +9,9 @@ namespace LibFopSLop.Avalonia.World
         private const byte PathLine = 0x10;
         private const byte PathCircle = 0x20;
         private const byte PathCircle2 = 0x30;
+        // LLDynamicPath replaces this curve with the simulated flexible section chain; before the
+        // simulation the authored shape is a straight line (LLVolume selects LLDynamicPath at 0x80).
+        private const byte PathFlexible = 0x80;
         private const float CutQuantum = 0.00002f;
 
         public static void Add(
@@ -578,7 +581,9 @@ namespace LibFopSLop.Avalonia.World
             var end = Math.Clamp(1 - parameters.PathEnd * CutQuantum, begin + 0.001f, 1);
             var pathType = (byte)(parameters.PathCurve & PathMask);
             var revolutions = 1 + parameters.PathRevolutions * 0.015f;
-            var baseSegments = pathType == PathLine ? 8 : Math.Max(12, (int)MathF.Ceiling(24 * revolutions));
+            var baseSegments = pathType is PathLine or PathFlexible
+                ? 8
+                : Math.Max(12, (int)MathF.Ceiling(24 * revolutions));
             var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
             var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
             var context = CreatePathContext(parameters, pathType, revolutions, begin, end);
@@ -636,7 +641,8 @@ namespace LibFopSLop.Avalonia.World
             }
 
             // LLPath::genNGon opens the path when any of the end shape differs from the start.
-            var isClosed = pathType != PathLine
+            // LLDynamicPath is always an open line before its sections are simulated.
+            var isClosed = pathType is not (PathLine or PathFlexible)
                 && begin <= 0.0001f
                 && end >= 0.9999f
                 && skewMagnitude <= 0.001f
@@ -668,7 +674,7 @@ namespace LibFopSLop.Avalonia.World
 
         private static PathPoint CreatePathPoint(PathContext context, float t)
         {
-            if (context.PathType == PathLine)
+            if (context.PathType is PathLine or PathFlexible)
             {
                 var beginScaleX = context.ScaleX > 1 ? 2 - context.ScaleX : 1f;
                 var endScaleX = context.ScaleX < 1 ? context.ScaleX : 1f;

@@ -670,6 +670,30 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void FlexiblePathCurveIsAnOpenLineBeforeSimulation()
+    {
+        // LLVolume selects LLDynamicPath for curve type 0x80. Until the flexible sections are
+        // simulated, the path is the authored straight line, not a circular sweep (which made
+        // flexi skirts render as balloons and flexi hair strands as spirals).
+        var line = BuildObjectMesh(new WorldPrimitiveParameters
+        {
+            PathCurve = 0x10,
+            ProfileCurve = 0x00,
+            PathScaleX = 25,
+        });
+        var flexible = BuildObjectMesh(new WorldPrimitiveParameters
+        {
+            PathCurve = 0x80,
+            ProfileCurve = 0x00,
+            PathScaleX = 25,
+        });
+
+        Assert.Equal(MeshSignature(line), MeshSignature(flexible));
+        Assert.InRange(flexible.Vertices.Max(vertex => MathF.Abs(vertex.Position.X)), 0.49f, 0.51f);
+        Assert.InRange(flexible.Vertices.Max(vertex => MathF.Abs(vertex.Position.Z)), 0.49f, 0.51f);
+    }
+
+    [Fact]
     public void PrimitiveProfilesMatchViewerBoundingExtents()
     {
         var sphere = BuildObjectMesh(new WorldPrimitiveParameters { PathCurve = 0x20, ProfileCurve = 0x05 });
