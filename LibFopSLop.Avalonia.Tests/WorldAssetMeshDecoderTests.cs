@@ -317,6 +317,42 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
+    public void RetaggingLodKeepsThePreviousGeometryUntilTheNewGeometryArrives()
+    {
+        var objectId = Guid.NewGuid();
+        var assetId = Guid.NewGuid();
+        var scene = new WorldScene();
+        var worldObject = new WorldSceneObject(
+            objectId,
+            1,
+            0,
+            Vector3.Zero,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One)
+        {
+            GeometryAssetId = assetId,
+            GeometryLod = 3,
+        };
+        scene.AddOrUpdate(worldObject);
+        var previous = new WorldObjectMesh([Vector3.Zero], [Vector3.UnitZ], [Vector2.Zero], []);
+        Assert.True(scene.ApplyGeometry(objectId, assetId, previous, 3));
+
+        // The view model retags the requested LOD but keeps the loaded mesh visible while the
+        // replacement downloads; clearing it made worn clothing vanish during every transition.
+        scene.AddOrUpdate(scene.Capture().Objects.Single() with { GeometryLod = 2 });
+
+        var duringDownload = scene.Capture().Objects.Single();
+        Assert.Equal(2, duringDownload.GeometryLod);
+        Assert.Same(previous, duringDownload.Geometry);
+
+        var replacement = new WorldObjectMesh([], [], [], []);
+        Assert.True(scene.ApplyGeometry(objectId, assetId, replacement, 2));
+        Assert.Same(replacement, scene.Capture().Objects.Single().Geometry);
+    }
+
+    [Fact]
     public void ApplyingDecodedGeometryPublishesItsMaterialsToTheSceneObject()
     {
         var objectId = Guid.NewGuid();

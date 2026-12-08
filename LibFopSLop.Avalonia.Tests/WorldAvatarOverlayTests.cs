@@ -79,6 +79,36 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AvatarMotionAndWorldTransformsDoNotAdvanceTheOverlayVersion()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2));
+            var local = Matrix4x4.CreateTranslation(0, 0, 1);
+            scene.SetAvatarAttachmentTransforms(
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = Matrix4x4.CreateTranslation(1, 2, 3) },
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = local });
+            var version = scene.AvatarGeometryVersion;
+
+            // Walking changes the avatar transform and the world-space attachment transform, but
+            // the renderer presents those with its per-frame delta and the local overlay copies.
+            scene.SetAvatarTransform(avatarId, new Vector3(11, 10, 20), Quaternion.Identity);
+            scene.SetAvatarAttachmentTransforms(
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = Matrix4x4.CreateTranslation(2, 2, 3) },
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = local });
+
+            Assert.Equal(version, scene.AvatarGeometryVersion);
+
+            scene.SetAvatarAttachmentTransforms(
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = Matrix4x4.CreateTranslation(2, 2, 3) },
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = Matrix4x4.CreateTranslation(0, 0, 2) });
+
+            Assert.Equal(version + 1, scene.AvatarGeometryVersion);
+        }
+
+        [Fact]
         public void StaticMeshSkipsAttachmentsAndOverlayUsesThePosedTransform()
         {
             var scene = new WorldScene();
@@ -101,6 +131,74 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.InRange(center.X, 9.5f, 10.5f);
             Assert.InRange(center.Y, 24.5f, 25.5f);
             Assert.InRange(center.Z, -10.5f, -9.5f);
+        }
+
+        [Fact]
+        public void OverlayRebasesAttachmentTransformsOntoTheCurrentAvatar()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            var avatar = CreateAvatar(avatarId);
+            scene.AddOrUpdate(avatar);
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 6));
+            var avatarTransform = SecondLifeCoordinates.ResolveObjectTransform(
+                avatar,
+                new Dictionary<uint, WorldSceneObject> { [avatar.LocalId] = avatar });
+            var local = Matrix4x4.CreateTranslation(0, 0, 1);
+            scene.SetAvatarAttachmentTransforms(
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = local * avatarTransform },
+                new Dictionary<Guid, Matrix4x4> { [attachmentId] = local });
+
+            var before = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                avatar.Position,
+                64);
+            Assert.NotEmpty(before.Vertices);
+            var beforeCenter = before.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / before.Vertices.Length;
+
+            scene.SetAvatarTransform(avatarId, avatar.Position + new Vector3(0, 5, 0), Quaternion.Identity);
+            var after = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                avatar.Position,
+                64);
+            var afterCenter = after.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / after.Vertices.Length;
+
+            // The stored local transform is rebased on the avatar's current transform, so moving
+            // the avatar five metres carries the attachment by five metres.
+            Assert.Equal(5f, Vector3.Distance(beforeCenter, afterCenter), 2);
+        }
+
+        [Fact]
+        public void SkinnedMeshBodyAtAvatarCenterHidesTheClassicAvatar()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 40) with
+            {
+                Geometry = CreateSkinnedGeometry(),
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+            });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [attachmentId] = Matrix4x4.CreateTranslation(10, 10, 20),
+            });
+            var snapshot = scene.Capture();
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                snapshot,
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == attachmentId);
         }
 
         [Fact]

@@ -132,6 +132,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _modelLocation;
         private static readonly float[] s_identityColumns = MatrixToOpenGlColumnMajor(Matrix4x4.Identity);
         private float[] _selfModelColumns = MatrixToOpenGlColumnMajor(Matrix4x4.Identity);
+        private Matrix4x4 _selfModelMatrix = Matrix4x4.Identity;
         private int _shadowBaseTextureLocation;
         private int _shadowTextureTransformLocation;
         private int _shadowTextureRotationLocation;
@@ -203,6 +204,7 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _checkerTexture;
         private readonly Dictionary<Guid, WorldGpuTexture> _gpuTextures = [];
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
+        private readonly HashSet<Guid> _queuedTextureUploads = [];
         private WorldMesh? _activeMesh;
         private WorldMesh? _activeAvatarMesh;
         private PreparedMesh? _pendingAvatarMesh;
@@ -215,6 +217,24 @@ namespace LibFopSLop.Avalonia.Controls
         private Guid _preparedSelfAvatarId;
         private int _avatarIndexCount;
         private int _avatarTriangleCount;
+        private uint _remoteAvatarVertexArray;
+        private uint _remoteAvatarVertexBuffer;
+        private uint _remoteAvatarIndexBuffer;
+        private WorldMesh? _activeRemoteAvatarMesh;
+        private PreparedMesh? _pendingRemoteAvatarMesh;
+        private Task? _remoteAvatarMeshBuild;
+        private long _preparedRemoteAvatarGeometryVersion = -1;
+        private long _preparedRemoteAvatarRevision = -1;
+        private long _preparedRemoteAvatarTextureRevision = -1;
+        private long _preparedRemoteAvatarGeneration = -1;
+        private Vector3 _preparedRemoteAvatarCameraPosition = new(float.NaN);
+        private Guid _preparedRemoteSelfAvatarId;
+        private int _remoteAvatarIndexCount;
+        private int _remoteAvatarTriangleCount;
+        private long _lastRemoteAvatarFlexibleRebuildTimestamp;
+        private long _lastRemoteAvatarBuildMilliseconds;
+        private long _lastRemoteAvatarBuildStartTimestamp;
+        private long _remoteAvatarMeshBuilds;
         private long _textureAccessSequence;
         private long _gpuTextureBytes;
         private int _viewProjectionLocation;
@@ -356,6 +376,12 @@ namespace LibFopSLop.Avalonia.Controls
             long TextureRevision,
             long Generation);
 
+        private sealed record RemoteAvatarMeshBuildResult(
+            PreparedMesh Mesh,
+            long Revision,
+            long TextureRevision,
+            long Generation);
+
         public WorldViewport()
         {
             // The viewport owns the WASD/E movement keys while the World tab is selected.
@@ -444,6 +470,12 @@ namespace LibFopSLop.Avalonia.Controls
             lastAvatarReason = _lastAvatarBuildReason,
             activeVertices = _activeMesh?.Vertices.Length ?? 0,
             activeTriangles = _triangleCount,
+            activeAvatarVertices = _activeAvatarMesh?.Vertices.Length ?? 0,
+            activeAvatarTriangles = _avatarTriangleCount,
+            activeRemoteAvatarVertices = _activeRemoteAvatarMesh?.Vertices.Length ?? 0,
+            activeRemoteAvatarTriangles = _remoteAvatarTriangleCount,
+            remoteAvatarBuilds = Interlocked.Read(ref _remoteAvatarMeshBuilds),
+            lastRemoteAvatarMs = Interlocked.Read(ref _lastRemoteAvatarBuildMilliseconds),
             animatedObjects = _activeMesh?.HasAnimatedObjects ?? false,
         };
 
@@ -527,7 +559,7 @@ namespace LibFopSLop.Avalonia.Controls
             EnsureUiThread();
             avatarId = Guid.Empty;
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
-            if (_activeAvatarMesh is null
+            if ((_activeAvatarMesh is null && _activeRemoteAvatarMesh is null)
                 || viewportSize.X <= 0
                 || viewportSize.Y <= 0
                 || _renderedViewProjection is not { } viewProjection)
@@ -540,7 +572,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            return WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out avatarId);
+            if (_activeAvatarMesh is not null && WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out avatarId) == true)
+            {
+                return true;
+            }
+
+            return _activeRemoteAvatarMesh is not null && WorldMeshPicker.TryPick(_activeRemoteAvatarMesh, ray, out avatarId);
         }
 
         /// <summary>Reads the current OpenGL framebuffer. Must be called on the UI thread.</summary>
@@ -579,6 +616,7 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     QueueMeshBuild();
                     QueueAvatarMeshBuild();
+                    QueueRemoteAvatarMeshBuild();
                     RequestNextFrameRendering();
                 });
             }
@@ -690,6 +728,7 @@ namespace LibFopSLop.Avalonia.Controls
                 PostRendererReady($"OpenGL {GlVersion}");
                 QueueMeshBuild();
                 QueueAvatarMeshBuild();
+                QueueRemoteAvatarMeshBuild();
                 RequestNextFrameRendering();
             }
             catch (Exception exception)
@@ -713,6 +752,7 @@ namespace LibFopSLop.Avalonia.Controls
             Camera?.Advance(frameDelta);
             QueueMeshBuild();
             QueueAvatarMeshBuild();
+            QueueRemoteAvatarMeshBuild();
             _shaderTimeSeconds = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds;
             var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
             var pixelWidth = Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
@@ -747,9 +787,14 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 UploadAvatarMesh(api, avatarMesh);
             }
+            var remoteAvatarMesh = Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
+            if (remoteAvatarMesh is not null)
+            {
+                UploadRemoteAvatarMesh(api, remoteAvatarMesh);
+            }
             UploadPendingTextures(api);
             UpdateSelfModelMatrix();
-            if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0)
+            if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0 && _remoteAvatarIndexCount == 0)
             {
                 _visibleBatchCount = 0;
                 CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
@@ -816,7 +861,20 @@ namespace LibFopSLop.Avalonia.Controls
             var delta = _activeAvatarMesh?.SelfAnchor is { } anchor && presentation.Pose is { } pose
                 ? SecondLifeCoordinates.CreateRenderSpaceRigidDelta(anchor, pose)
                 : Matrix4x4.Identity;
+            _selfModelMatrix = delta;
             _selfModelColumns = MatrixToOpenGlColumnMajor(delta);
+        }
+
+        /// <summary>
+        /// Batch centre in the space it is drawn in. Self batches are moved by the per-frame rigid
+        /// model matrix, so culling must follow them; using the baked centre culled clothing and
+        /// held items as the avatar walked away from the anchor of a stale overlay build.
+        /// </summary>
+        private Vector3 BatchCenter(WorldDrawBatch batch)
+        {
+            return batch.FollowsSelf == true
+                ? Vector3.Transform(batch.SortCenter, _selfModelMatrix)
+                : batch.SortCenter;
         }
 
         private void CompleteFrame(
@@ -854,6 +912,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
             _gpuTextures.Clear();
             _textureUploads.Clear();
+            _queuedTextureUploads.Clear();
             _gpuTextureBytes = 0;
             if (_checkerTexture != 0)
             {
@@ -897,6 +956,18 @@ namespace LibFopSLop.Avalonia.Controls
             if (_avatarVertexArray != 0)
             {
                 api.DeleteVertexArrays(1, ref _avatarVertexArray);
+            }
+            if (_remoteAvatarIndexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _remoteAvatarIndexBuffer);
+            }
+            if (_remoteAvatarVertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _remoteAvatarVertexBuffer);
+            }
+            if (_remoteAvatarVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _remoteAvatarVertexArray);
             }
             if (_particleVertexBuffer != 0)
             {
@@ -1037,9 +1108,16 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var rebuildInterval = structureChanged || cameraMoved || flexibleDue
+            var lastBuildSeconds = Interlocked.Read(ref _lastMeshBuildMilliseconds) / 1000.0;
+            var stationaryInterval = Math.Clamp(
+                lastBuildSeconds * 3.0,
+                MinimumStationaryRebuildSeconds,
+                10.0);
+            var rebuildInterval = cameraMoved || flexibleDue
                 ? MinimumStationaryRebuildSeconds
-                : TextureRebuildSeconds;
+                : structureChanged
+                    ? stationaryInterval
+                    : TextureRebuildSeconds;
             if (cameraMoved == false
                 && flexibleDue == false
                 && _preparedRevision >= 0
@@ -1140,7 +1218,15 @@ namespace LibFopSLop.Avalonia.Controls
                 () =>
                 {
                     var started = Stopwatch.GetTimestamp();
-                    var prepared = PrepareMesh(WorldAvatarOverlayBuilder.Build(snapshot, geometries, cameraPosition, drawDistance, flexibleSimulator, flexibleTime, selfAvatarId));
+                    var prepared = PrepareMesh(WorldAvatarOverlayBuilder.Build(
+                        snapshot,
+                        geometries,
+                        cameraPosition,
+                        drawDistance,
+                        flexibleSimulator,
+                        flexibleTime,
+                        selfAvatarId,
+                        AvatarOverlayFilter.SelfOnly));
                     Interlocked.Exchange(ref _lastAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     Interlocked.Increment(ref _avatarMeshBuilds);
                     return new AvatarMeshBuildResult(
@@ -1180,6 +1266,111 @@ namespace LibFopSLop.Avalonia.Controls
                 TaskScheduler.Default);
         }
 
+        /// <summary>
+        /// Rebuilds the remote-avatar overlay separately from the local avatar. Peers can update at
+        /// a lower rate, keeping the self animation smooth in crowded regions.
+        /// </summary>
+        private void QueueRemoteAvatarMeshBuild()
+        {
+            var scene = Scene;
+            var camera = Camera;
+            if (scene is null
+                || camera is null
+                || _remoteAvatarMeshBuild is { IsCompleted: false }
+                || Volatile.Read(ref _pendingRemoteAvatarMesh) is not null)
+            {
+                return;
+            }
+
+            var version = scene.CaptureVersion();
+            var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            var cameraPosition = camera.CapturePose().Eye;
+            var cameraMoved = float.IsFinite(_preparedRemoteAvatarCameraPosition.X) == false
+                || Vector2.DistanceSquared(
+                    new Vector2(cameraPosition.X, cameraPosition.Y),
+                    new Vector2(_preparedRemoteAvatarCameraPosition.X, _preparedRemoteAvatarCameraPosition.Y)) >= 16f;
+            var now = Stopwatch.GetTimestamp();
+            var flexibleDue = _activeRemoteAvatarMesh?.HasAnimatedObjects == true
+                && Stopwatch.GetElapsedTime(_lastRemoteAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
+            if (version.AvatarGeometryVersion == _preparedRemoteAvatarGeometryVersion
+                && version.Revision == _preparedRemoteAvatarRevision
+                && version.TextureRevision == _preparedRemoteAvatarTextureRevision
+                && version.Generation == _preparedRemoteAvatarGeneration
+                && selfAvatarId == _preparedRemoteSelfAvatarId
+                && cameraMoved == false
+                && flexibleDue == false)
+            {
+                return;
+            }
+
+            var minimumInterval = Math.Clamp(Interlocked.Read(ref _lastRemoteAvatarBuildMilliseconds) / 1000.0, 0.15, 2.0);
+            if (_preparedRemoteAvatarGeometryVersion >= 0
+                && cameraMoved == false
+                && flexibleDue == false
+                && Stopwatch.GetElapsedTime(_lastRemoteAvatarBuildStartTimestamp, now).TotalSeconds < minimumInterval)
+            {
+                return;
+            }
+
+            var snapshot = scene.Capture();
+            var geometries = scene.CaptureAvatarGeometry();
+            var token = _meshLifetime.Token;
+            var drawDistance = GetDrawDistance();
+            var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
+            var flexibleSimulator = _flexibleSimulator;
+            _lastRemoteAvatarFlexibleRebuildTimestamp = now;
+            _lastRemoteAvatarBuildStartTimestamp = now;
+            var build = Task.Run(
+                () =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var prepared = PrepareMesh(WorldAvatarOverlayBuilder.Build(
+                        snapshot,
+                        geometries,
+                        cameraPosition,
+                        drawDistance,
+                        flexibleSimulator,
+                        flexibleTime,
+                        selfAvatarId,
+                        AvatarOverlayFilter.RemoteOnly));
+                    Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Increment(ref _remoteAvatarMeshBuilds);
+                    return new RemoteAvatarMeshBuildResult(
+                        prepared,
+                        snapshot.Revision,
+                        snapshot.TextureRevision,
+                        snapshot.Generation);
+                },
+                token);
+            _remoteAvatarMeshBuild = build;
+            _ = build.ContinueWith(
+                task =>
+                {
+                    if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
+                    {
+                        return;
+                    }
+
+                    var result = task.Result;
+                    if (scene.IsCurrentGeneration(result.Generation) != true)
+                    {
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref _pendingRemoteAvatarMesh, result.Mesh);
+                    _preparedRemoteAvatarGeometryVersion = version.AvatarGeometryVersion;
+                    _preparedRemoteAvatarRevision = result.Revision;
+                    _preparedRemoteAvatarTextureRevision = result.TextureRevision;
+                    _preparedRemoteAvatarGeneration = result.Generation;
+                    _preparedRemoteAvatarCameraPosition = cameraPosition;
+                    _preparedRemoteSelfAvatarId = selfAvatarId;
+                    Dispatcher.UIThread.Post(RequestNextFrameRendering);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
         private float GetDrawDistance()
         {
             return QualityLevel switch
@@ -1197,8 +1388,10 @@ namespace LibFopSLop.Avalonia.Controls
             _meshLifetime = new CancellationTokenSource();
             _meshBuild = null;
             _avatarMeshBuild = null;
+            _remoteAvatarMeshBuild = null;
             Interlocked.Exchange(ref _pendingMesh, null);
             Interlocked.Exchange(ref _pendingAvatarMesh, null);
+            Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
             _preparedRevision = -1;
             _preparedTextureRevision = -1;
             _preparedGeneration = -1;
@@ -1208,6 +1401,11 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedAvatarTextureRevision = -1;
             _preparedAvatarGeneration = -1;
             _preparedAvatarCameraPosition = new Vector3(float.NaN);
+            _preparedRemoteAvatarGeometryVersion = -1;
+            _preparedRemoteAvatarRevision = -1;
+            _preparedRemoteAvatarTextureRevision = -1;
+            _preparedRemoteAvatarGeneration = -1;
+            _preparedRemoteAvatarCameraPosition = new Vector3(float.NaN);
             _renderedViewProjection = null;
             _lastFrameTimestamp = 0;
         }
@@ -1230,6 +1428,19 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedAvatarCameraPosition = new Vector3(float.NaN);
             _avatarIndexCount = 0;
             _avatarTriangleCount = 0;
+            _remoteAvatarVertexArray = 0;
+            _remoteAvatarVertexBuffer = 0;
+            _remoteAvatarIndexBuffer = 0;
+            _activeRemoteAvatarMesh = null;
+            _pendingRemoteAvatarMesh = null;
+            _remoteAvatarMeshBuild = null;
+            _preparedRemoteAvatarGeometryVersion = -1;
+            _preparedRemoteAvatarRevision = -1;
+            _preparedRemoteAvatarTextureRevision = -1;
+            _preparedRemoteAvatarGeneration = -1;
+            _preparedRemoteAvatarCameraPosition = new Vector3(float.NaN);
+            _remoteAvatarIndexCount = 0;
+            _remoteAvatarTriangleCount = 0;
             _particleVertexArray = 0;
             _particleVertexBuffer = 0;
             _program = 0;
@@ -1275,6 +1486,7 @@ namespace LibFopSLop.Avalonia.Controls
             _lastAvatarFlexibleRebuildTimestamp = 0;
             _flexibleSimulator.Clear();
             _textureUploads.Clear();
+            _queuedTextureUploads.Clear();
             _gpuTextures.Clear();
             _gpuTextureBytes = 0;
             _indexCount = 0;
@@ -1292,6 +1504,10 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_avatarVertexArray);
             api.GenBuffers(1, out _avatarVertexBuffer);
             api.GenBuffers(1, out _avatarIndexBuffer);
+            api.GenVertexArrays(1, out _remoteAvatarVertexArray);
+            api.BindVertexArray(_remoteAvatarVertexArray);
+            api.GenBuffers(1, out _remoteAvatarVertexBuffer);
+            api.GenBuffers(1, out _remoteAvatarIndexBuffer);
             api.GenVertexArrays(1, out _particleVertexArray);
             api.BindVertexArray(_particleVertexArray);
             api.GenBuffers(1, out _particleVertexBuffer);
@@ -3710,7 +3926,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (batch.Material.AlphaMode == WorldAlphaMode.Blend
                     || (center is { } shadowCenter
-                        && Vector3.Distance(batch.SortCenter, shadowCenter) > radius + batch.BoundingRadius))
+                        && Vector3.Distance(BatchCenter(batch), shadowCenter) > radius + batch.BoundingRadius))
                 {
                     continue;
                 }
@@ -3730,12 +3946,28 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (batch.Material.AlphaMode == WorldAlphaMode.Blend
                     || (center is { } avatarShadowCenter
-                        && Vector3.Distance(batch.SortCenter, avatarShadowCenter) > radius + batch.BoundingRadius))
+                        && Vector3.Distance(BatchCenter(batch), avatarShadowCenter) > radius + batch.BoundingRadius))
                 {
                     continue;
                 }
 
                 DrawShadowBatch(api, batch);
+            }
+
+            if (_remoteAvatarIndexCount > 0 && _activeRemoteAvatarMesh is not null)
+            {
+                api.BindVertexArray(_remoteAvatarVertexArray);
+                foreach (var batch in _activeRemoteAvatarMesh.Batches)
+                {
+                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend
+                        || (center is { } remoteShadowCenter
+                            && Vector3.Distance(BatchCenter(batch), remoteShadowCenter) > radius + batch.BoundingRadius))
+                    {
+                        continue;
+                    }
+
+                    DrawShadowBatch(api, batch);
+                }
             }
 
             api.BindVertexArray(_vertexArray);
@@ -4401,14 +4633,10 @@ namespace LibFopSLop.Avalonia.Controls
                 SetSelectedObject(null);
             }
 
-            _textureUploads.Clear();
-            foreach (var texture in mesh.Textures.Values)
-            {
-                if (_gpuTextures.ContainsKey(texture.Id) == false)
-                {
-                    _textureUploads.Enqueue(texture);
-                }
-            }
+            // Queue only textures the active meshes actually reference. The old loop enqueued the
+            // entire scene dictionary on every static rebuild, pushing worn-clothing textures to
+            // the back of a queue that could be flooded again before they uploaded.
+            EnqueueMissingActiveTextures();
 
             _indexCount = mesh.Indices.Length;
             _triangleCount = mesh.Indices.Length / 3;
@@ -4444,6 +4672,39 @@ namespace LibFopSLop.Avalonia.Controls
             _avatarIndexCount = mesh.Indices.Length;
             _avatarTriangleCount = mesh.Indices.Length / 3;
             SyncParticleEmitters(mesh.Generation);
+            EnqueueMissingActiveTextures();
+        }
+
+        private void UploadRemoteAvatarMesh(OpenGlApi api, PreparedMesh prepared)
+        {
+            const int floatsPerVertex = 18;
+            var mesh = prepared.Mesh;
+            api.BindVertexArray(_remoteAvatarVertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, OpenGlApi.DynamicDraw);
+            api.BindBuffer(OpenGlApi.ElementArrayBuffer, _remoteAvatarIndexBuffer);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+
+            var stride = floatsPerVertex * sizeof(float);
+            api.EnableVertexAttribArray(0);
+            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
+            api.EnableVertexAttribArray(1);
+            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
+            api.EnableVertexAttribArray(2);
+            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
+            api.EnableVertexAttribArray(3);
+            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
+            api.EnableVertexAttribArray(4);
+            api.VertexAttribPointer(4, 2, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
+            api.EnableVertexAttribArray(5);
+            api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
+            api.EnableVertexAttribArray(6);
+            api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
+            _activeRemoteAvatarMesh = mesh;
+            _remoteAvatarIndexCount = mesh.Indices.Length;
+            _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
+            SyncParticleEmitters(mesh.Generation);
+            EnqueueMissingActiveTextures();
         }
 
         /// <summary>
@@ -4454,18 +4715,23 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var staticEmitters = _activeMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
             var avatarEmitters = _activeAvatarMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
-            if (avatarEmitters.Count == 0)
+            var remoteEmitters = _activeRemoteAvatarMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
+            if (avatarEmitters.Count == 0 && remoteEmitters.Count == 0)
             {
                 _particles.SyncEmitters(staticEmitters, generation);
                 return;
             }
 
-            var merged = new Dictionary<Guid, WorldParticleEmitter>(staticEmitters.Count + avatarEmitters.Count);
+            var merged = new Dictionary<Guid, WorldParticleEmitter>(staticEmitters.Count + avatarEmitters.Count + remoteEmitters.Count);
             foreach (var emitter in staticEmitters)
             {
                 merged[emitter.ObjectId] = emitter;
             }
             foreach (var emitter in avatarEmitters)
+            {
+                merged[emitter.ObjectId] = emitter;
+            }
+            foreach (var emitter in remoteEmitters)
             {
                 merged[emitter.ObjectId] = emitter;
             }
@@ -4485,13 +4751,17 @@ namespace LibFopSLop.Avalonia.Controls
             for (var upload = 0; upload < MaximumUploadsPerFrame && _textureUploads.Count > 0; upload++)
             {
                 var texture = _textureUploads.Dequeue();
+                _queuedTextureUploads.Remove(texture.Id);
                 var usedByScene = _activeMesh is not null
                     && _activeMesh.Generation == _preparedGeneration
                     && _activeMesh.Textures.ContainsKey(texture.Id) == true;
                 var usedByAvatars = _activeAvatarMesh is not null
                     && _activeAvatarMesh.Generation == _preparedAvatarGeneration
                     && _activeAvatarMesh.Textures.ContainsKey(texture.Id) == true;
-                if (usedByScene == false && usedByAvatars == false)
+                var usedByRemoteAvatars = _activeRemoteAvatarMesh is not null
+                    && _activeRemoteAvatarMesh.Generation == _preparedRemoteAvatarGeneration
+                    && _activeRemoteAvatarMesh.Textures.ContainsKey(texture.Id) == true;
+                if (usedByScene == false && usedByAvatars == false && usedByRemoteAvatars == false)
                 {
                     continue;
                 }
@@ -4547,10 +4817,23 @@ namespace LibFopSLop.Avalonia.Controls
 
             foreach (var texture in deferred)
             {
-                _textureUploads.Enqueue(texture);
+                EnqueueTextureUpload(texture);
             }
 
             TrimGpuTextures(api);
+        }
+
+        /// <summary>Adds a texture to the upload queue once, skipping textures already resident.</summary>
+        private void EnqueueTextureUpload(WorldTextureAsset texture)
+        {
+            if (texture.Id == Guid.Empty
+                || _gpuTextures.ContainsKey(texture.Id) == true
+                || _queuedTextureUploads.Add(texture.Id) == false)
+            {
+                return;
+            }
+
+            _textureUploads.Enqueue(texture);
         }
 
         /// <summary>
@@ -4582,14 +4865,21 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     texture = avatarTexture;
                 }
+                else if (_activeRemoteAvatarMesh is not null
+                    && _activeRemoteAvatarMesh.Generation == _preparedRemoteAvatarGeneration
+                    && _activeRemoteAvatarMesh.Textures.TryGetValue(textureId, out var remoteTexture) == true)
+                {
+                    texture = remoteTexture;
+                }
 
                 if (texture is null)
                 {
                     continue;
                 }
 
-                _textureUploads.Enqueue(texture);
-                if (++added >= MaximumRefill)
+                var before = _textureUploads.Count;
+                EnqueueTextureUpload(texture);
+                if (_textureUploads.Count > before && ++added >= MaximumRefill)
                 {
                     break;
                 }
@@ -4656,6 +4946,10 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 DrawOpaque(_activeAvatarMesh, _avatarVertexArray);
             }
+            if (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation)
+            {
+                DrawOpaque(_activeRemoteAvatarMesh, _remoteAvatarVertexArray);
+            }
 
             transparent.Sort((left, right) => right.Depth.CompareTo(left.Depth));
             foreach (var entry in transparent)
@@ -4676,9 +4970,10 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(vertexArray);
                 foreach (var batch in mesh.Batches)
                 {
-                    if ((frustum is not null && frustum.IntersectsSphere(batch.SortCenter, batch.BoundingRadius) == false)
+                    var sortCenter = BatchCenter(batch);
+                    if ((frustum is not null && frustum.IntersectsSphere(sortCenter, batch.BoundingRadius) == false)
                         || (batch.Material.IsWater && _waterEnabled == false)
-                        || (excludedMirror is { } mirror && IsInsideMirrorVolume(batch.SortCenter, mirror)))
+                        || (excludedMirror is { } mirror && IsInsideMirrorVolume(sortCenter, mirror)))
                     {
                         continue;
                     }
@@ -4686,7 +4981,7 @@ namespace LibFopSLop.Avalonia.Controls
                     count++;
                     if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
                     {
-                        transparent.Add((batch, vertexArray, Vector3.Dot(batch.SortCenter - eye, forward)));
+                        transparent.Add((batch, vertexArray, Vector3.Dot(sortCenter - eye, forward)));
                     }
                     else
                     {
@@ -5057,7 +5352,12 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (EvictOldestInactiveTexture(api, activeTextures) == false)
                 {
-                    return false;
+                    // Every resident texture is referenced by the active scene or avatar mesh.
+                    // Dropping the upload would leave that material without its texture until an
+                    // unrelated mesh rebuild re-queued it, which made clothing briefly lose
+                    // textures in dense regions. Upload anyway and let TrimGpuTextures reclaim
+                    // space once textures go inactive.
+                    return true;
                 }
             }
 
@@ -5104,6 +5404,14 @@ namespace LibFopSLop.Avalonia.Controls
             if (_activeAvatarMesh is not null)
             {
                 foreach (var batch in _activeAvatarMesh.Batches)
+                {
+                    AddMaterialTextureIds(textures, batch.Material);
+                }
+            }
+
+            if (_activeRemoteAvatarMesh is not null)
+            {
+                foreach (var batch in _activeRemoteAvatarMesh.Batches)
                 {
                     AddMaterialTextureIds(textures, batch.Material);
                 }
@@ -5231,7 +5539,9 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            var totalBatchCount = (_activeMesh?.Batches.Count ?? 0) + (_activeAvatarMesh?.Batches.Count ?? 0);
+            var totalBatchCount = (_activeMesh?.Batches.Count ?? 0)
+                + (_activeAvatarMesh?.Batches.Count ?? 0)
+                + (_activeRemoteAvatarMesh?.Batches.Count ?? 0);
             var batchStatus = _activeMesh is null
                 ? string.Empty
                 : $" · {_visibleBatchCount}/{totalBatchCount} batches visible";
@@ -5466,6 +5776,15 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 nearestDistance = avatarDistance;
                 objectId = avatarObjectId;
+                picked = true;
+            }
+
+            if (_activeRemoteAvatarMesh is not null
+                && WorldMeshPicker.TryPick(_activeRemoteAvatarMesh, ray, out var remoteObjectId, out var remoteDistance) == true
+                && remoteDistance < nearestDistance)
+            {
+                nearestDistance = remoteDistance;
+                objectId = remoteObjectId;
                 picked = true;
             }
 

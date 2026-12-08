@@ -305,6 +305,17 @@ namespace LibFopSLop.Avalonia.Services
                     terrainPatches = scene.Terrain.Count,
                     textures = scene.Textures.Count,
                     waterHeight = scene.WaterHeight,
+                    wornObjects = scene.Objects.Count(worldObject => worldObject.AttachmentPoint != 0),
+                    wornWithoutGeometry = scene.Objects.Count(worldObject =>
+                        worldObject.AttachmentPoint != 0
+                        && worldObject.GeometryAssetId != Guid.Empty
+                        && worldObject.Geometry is null),
+                    meshObjectsWithoutGeometry = scene.Objects.Count(worldObject =>
+                        worldObject.GeometryAssetId != Guid.Empty && worldObject.Geometry is null),
+                    attachmentTransforms = scene.AvatarAttachmentTransforms.Count,
+                    attachmentSkinPalettes = scene.AvatarAttachmentSkins.Count,
+                    selfGeometryUpdates = _viewModel.SelfAvatarGeometryUpdateCount,
+                    remoteGeometryUpdates = _viewModel.RemoteAvatarGeometryUpdateCount,
                     updates = _viewModel.RenderScene.CaptureUpdateDiagnostics(),
                 },
                 movement = new

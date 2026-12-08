@@ -53,6 +53,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, long> _avatarAnimationNextAttempt = new();
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
+        private readonly Dictionary<Guid, AvatarAppliedPose> _avatarAppliedPoses = [];
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
         private readonly WorldSelfAvatarMotion _selfAvatarMotion = new();
         private long _selfAvatarMotionTimestamp;
@@ -62,7 +63,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static readonly IReadOnlyDictionary<int, float> s_emptyPhysicsWeights = new Dictionary<int, float>();
         private bool _attachmentBonesEnabled = true;
         private bool _physicsTestEnabled;
-        private bool _avatarGeometryBuildInFlight;
+        private bool _selfAvatarGeometryBuildInFlight;
+        private bool _remoteAvatarGeometryBuildInFlight;
+        private long _selfAvatarGeometryUpdates;
+        private long _remoteAvatarGeometryUpdates;
         private bool _avatarGeometryRefreshPending;
 
         private sealed record AvatarGeometryRequest(
@@ -73,9 +77,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyDictionary<int, float>? PhysicsWeights,
             IReadOnlyDictionary<int, float>? WearableWeights,
             SecondLifeJointOverrides JointOverrides,
+            SecondLifeSkeletonPose Pose,
             WorldAvatarGeometry PreviousGeometry);
 
         private sealed record AvatarGeometryResult(AvatarGeometryRequest Request, WorldAvatarGeometry? Geometry, Exception? Error);
+
+        /// <summary>The pose whose geometry is actually on screen, used to place rigid attachments with it.</summary>
+        private sealed record AvatarAppliedPose(SecondLifeSkeletonPose Pose, SecondLifeJointOverrides Overrides);
 
         private enum AvatarLocomotion
         {
@@ -957,9 +965,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             var now = Stopwatch.GetTimestamp();
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
+            // Group worn objects by owner once per tick. The collectors used to scan every scene
+            // object for each avatar, which is O(avatars x objects) at 30 Hz in crowded regions.
+            var wornObjectsByAvatar = new Dictionary<Guid, List<WorldSceneObject>>();
+            foreach (var worldObject in scene.Objects)
+            {
+                if (worldObject.ParentLocalId == 0)
+                {
+                    continue;
+                }
+
+                if (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false)
+                {
+                    continue;
+                }
+
+                if (wornObjectsByAvatar.TryGetValue(owner.Id, out var wornList) == false)
+                {
+                    wornList = [];
+                    wornObjectsByAvatar[owner.Id] = wornList;
+                }
+
+                wornList.Add(worldObject);
+            }
             var attachmentTransforms = new Dictionary<Guid, Matrix4x4>();
+            var attachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>();
             var attachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
             var geometryRequests = new List<AvatarGeometryRequest>();
+            var remoteGeometryRequests = new List<AvatarGeometryRequest>();
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
@@ -1015,10 +1048,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
+                IReadOnlyList<WorldSceneObject> avatarWorn = wornObjectsByAvatar.TryGetValue(avatar.Id, out var avatarWornList)
+                    ? avatarWornList
+                    : Array.Empty<WorldSceneObject>();
                 SecondLifeJointOverrides jointOverrides;
                 try
                 {
-                    jointOverrides = CollectAvatarJointOverrides(scene, objectsByLocalId, avatar);
+                    jointOverrides = CollectAvatarJointOverrides(avatarWorn);
                 }
                 catch (Exception exception)
                 {
@@ -1038,8 +1074,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                         blended,
                         baseWeightOverrides: wearableWeights,
                         jointOverrides: jointOverrides);
-                    CollectAttachmentTransforms(scene, objectsByLocalId, avatar, pose, jointOverrides, attachmentTransforms);
-                    CollectAttachmentSkinPalettes(scene, objectsByLocalId, avatar, pose, attachmentSkins);
+                    // Rigid attachments must use the same pose as the body mesh that is currently on
+                    // screen. Using the newest pose here made a held sword lead the hand for as long
+                    // as the asynchronous body rebuild took to catch up.
+                    var hasAppliedPose = _avatarAppliedPoses.TryGetValue(avatar.Id, out var appliedPose);
+                    var attachmentPose = hasAppliedPose ? appliedPose!.Pose : pose;
+                    var attachmentOverrides = hasAppliedPose ? appliedPose!.Overrides : jointOverrides;
+                    CollectAttachmentTransforms(objectsByLocalId, avatar, attachmentPose, attachmentOverrides, attachmentTransforms, attachmentLocalTransforms, avatarWorn);
+                    CollectAttachmentSkinPalettes(attachmentPose, avatarWorn, attachmentSkins);
                 }
                 catch (Exception exception)
                 {
@@ -1084,10 +1126,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var bodyOverridesChanged = _avatarBodyJointOverrides.TryGetValue(avatar.Id, out var bodyOverrides)
                     ? bodyOverrides.Equals(jointOverrides) == false
                     : jointOverrides.IsEmpty == false;
+                var isSelfAvatar = avatar.Id == _selfId;
                 _avatarGeometryRefreshPending |= physicsChanged || bodyOverridesChanged;
-                if (avatar.AvatarGeometry is not { VertexCount: > 0 }
+                if (pose is null
+                    || avatar.AvatarGeometry is not { VertexCount: > 0 }
                     || _avatarAppearanceGeometry.TryGetValue(avatar.Id, out var previousGeometry) == false
-                    || _avatarGeometryBuildInFlight
+                    || (isSelfAvatar ? _selfAvatarGeometryBuildInFlight : _remoteAvatarGeometryBuildInFlight)
                     || (blended is null && _avatarGeometryRefreshPending == false))
                 {
                     continue;
@@ -1096,7 +1140,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var physicsOverrides = _avatarPhysics.TryGetValue(avatar.Id, out var activePhysics) == true && activePhysics.HasDrivenWeights
                     ? activePhysics.DrivenWeights.ToDictionary(pair => pair.Key, pair => pair.Value)
                     : null;
-                geometryRequests.Add(new AvatarGeometryRequest(
+                var request = new AvatarGeometryRequest(
                     avatar.Id,
                     parameters,
                     options,
@@ -1104,41 +1148,65 @@ namespace LibFopSLop.Avalonia.ViewModels
                     physicsOverrides,
                     wearableWeights?.ToDictionary(pair => pair.Key, pair => pair.Value),
                     jointOverrides,
-                    previousGeometry));
+                    pose,
+                    previousGeometry);
+                if (isSelfAvatar)
+                {
+                    geometryRequests.Add(request);
+                }
+                else
+                {
+                    remoteGeometryRequests.Add(request);
+                }
             }
 
-            if (_avatarPhysics.Count > 0)
+            var activeAvatars = new HashSet<Guid>();
+            foreach (var worldObject in scene.Objects)
             {
-                var activeAvatars = new HashSet<Guid>();
-                foreach (var worldObject in scene.Objects)
+                if (worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {
-                    if (worldObject.Shape == WorldPrimitiveShape.Avatar)
-                    {
-                        activeAvatars.Add(worldObject.Id);
-                    }
-                }
-
-                foreach (var avatarId in _avatarPhysics.Keys.ToArray())
-                {
-                    if (activeAvatars.Contains(avatarId) == false)
-                    {
-                        _avatarPhysics.Remove(avatarId);
-                    }
+                    activeAvatars.Add(worldObject.Id);
                 }
             }
 
-            ResolveAttachmentChildren(scene.Objects, objectsByLocalId, attachmentTransforms);
-            RenderScene.SetAvatarAttachmentTransforms(_attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms);
+            foreach (var avatarId in _avatarPhysics.Keys.ToArray())
+            {
+                if (activeAvatars.Contains(avatarId) == false)
+                {
+                    _avatarPhysics.Remove(avatarId);
+                }
+            }
+            foreach (var avatarId in _avatarAppliedPoses.Keys.ToArray())
+            {
+                if (activeAvatars.Contains(avatarId) == false)
+                {
+                    _avatarAppliedPoses.Remove(avatarId);
+                }
+            }
+
+            ResolveAttachmentChildren(scene.Objects, objectsByLocalId, attachmentTransforms, attachmentLocalTransforms);
+            RenderScene.SetAvatarAttachmentTransforms(
+                _attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms,
+                _attachmentBonesEnabled == true ? attachmentLocalTransforms : s_emptyAttachmentTransforms);
             RenderScene.SetAvatarAttachmentSkins(_attachmentBonesEnabled == true ? attachmentSkins : s_emptyAttachmentSkins);
             if (geometryRequests.Count > 0)
             {
                 _avatarGeometryRefreshPending = false;
-                _avatarGeometryBuildInFlight = true;
-                _ = RebuildAvatarGeometryAsync(geometryRequests, scene.Generation);
+                _selfAvatarGeometryBuildInFlight = true;
+                _ = RebuildAvatarGeometryAsync(geometryRequests, scene.Generation, isSelf: true);
+            }
+            if (remoteGeometryRequests.Count > 0)
+            {
+                _avatarGeometryRefreshPending = false;
+                _remoteAvatarGeometryBuildInFlight = true;
+                _ = RebuildAvatarGeometryAsync(remoteGeometryRequests, scene.Generation, isSelf: false);
             }
         }
 
-        private async Task RebuildAvatarGeometryAsync(IReadOnlyList<AvatarGeometryRequest> requests, long generation)
+        private async Task RebuildAvatarGeometryAsync(
+            IReadOnlyList<AvatarGeometryRequest> requests,
+            long generation,
+            bool isSelf)
         {
             try
             {
@@ -1165,6 +1233,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                WorldSceneSnapshot? publishSnapshot = null;
                 foreach (var result in results)
                 {
                     var request = result.Request;
@@ -1188,13 +1257,85 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     _avatarAppearanceGeometry[request.AvatarId] = geometry;
                     _avatarBodyJointOverrides[request.AvatarId] = request.JointOverrides;
+                    _avatarAppliedPoses[request.AvatarId] = new AvatarAppliedPose(request.Pose, request.JointOverrides);
                     RenderScene.SetAvatarGeometry(request.AvatarId, geometry);
+                    if (isSelf)
+                    {
+                        Interlocked.Increment(ref _selfAvatarGeometryUpdates);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref _remoteAvatarGeometryUpdates);
+                    }
+                    publishSnapshot ??= RenderScene.Capture();
+                    if (publishSnapshot.Objects.FirstOrDefault(item => item.Id == request.AvatarId) is { } avatarObject)
+                    {
+                        PublishAvatarAttachmentPose(publishSnapshot, avatarObject, request.Pose, request.JointOverrides);
+                    }
                 }
             }
             finally
             {
-                _avatarGeometryBuildInFlight = false;
+                if (isSelf)
+                {
+                    _selfAvatarGeometryBuildInFlight = false;
+                }
+                else
+                {
+                    _remoteAvatarGeometryBuildInFlight = false;
+                }
             }
+        }
+
+        /// <summary>
+        /// Places this avatar's rigid attachments and skinned palettes with the pose that just
+        /// produced its body geometry, so held items and the hand move as one unit.
+        /// </summary>
+        private void PublishAvatarAttachmentPose(
+            WorldSceneSnapshot scene,
+            WorldSceneObject avatar,
+            SecondLifeSkeletonPose pose,
+            SecondLifeJointOverrides overrides)
+        {
+            var objectsByLocalId = scene.Objects.ToDictionary(item => item.LocalId);
+            var wornObjects = new List<WorldSceneObject>();
+            foreach (var worldObject in scene.Objects)
+            {
+                if (worldObject.ParentLocalId != 0
+                    && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == true
+                    && owner.Id == avatar.Id)
+                {
+                    wornObjects.Add(worldObject);
+                }
+            }
+            var transforms = RenderScene.CaptureAvatarAttachmentTransforms()
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+            var localTransforms = RenderScene.CaptureAvatarAttachmentLocalTransforms()
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+            var skins = RenderScene.CaptureAvatarAttachmentSkins()
+                .ToDictionary(pair => pair.Key, pair => pair.Value);
+            var freshTransforms = new Dictionary<Guid, Matrix4x4>();
+            var freshLocalTransforms = new Dictionary<Guid, Matrix4x4>();
+            var freshSkins = new Dictionary<Guid, Matrix4x4[]>();
+            CollectAttachmentTransforms(objectsByLocalId, avatar, pose, overrides, freshTransforms, freshLocalTransforms, wornObjects);
+            CollectAttachmentSkinPalettes(pose, wornObjects, freshSkins);
+            foreach (var pair in freshTransforms)
+            {
+                transforms[pair.Key] = pair.Value;
+            }
+            foreach (var pair in freshLocalTransforms)
+            {
+                localTransforms[pair.Key] = pair.Value;
+            }
+            foreach (var pair in freshSkins)
+            {
+                skins[pair.Key] = pair.Value;
+            }
+
+            RenderScene.SetAvatarAttachmentTransforms(
+                _attachmentBonesEnabled == true ? transforms : s_emptyAttachmentTransforms,
+                _attachmentBonesEnabled == true ? localTransforms : s_emptyAttachmentTransforms);
+            RenderScene.SetAvatarAttachmentSkins(_attachmentBonesEnabled == true ? skins : s_emptyAttachmentSkins);
         }
 
         /// <summary>Enables or disables pose-following for worn attachments; used by diagnostics A/B captures.</summary>
@@ -1260,6 +1401,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             return _avatarAppearanceParameters.TryGetValue(avatarId, out var parameters) ? parameters.Length : 0;
         }
 
+        public long SelfAvatarGeometryUpdateCount => Interlocked.Read(ref _selfAvatarGeometryUpdates);
+
+        public long RemoteAvatarGeometryUpdateCount => Interlocked.Read(ref _remoteAvatarGeometryUpdates);
+
         /// <summary>Driven physics morph weights for one avatar, for live diagnostics.</summary>
         public IReadOnlyDictionary<int, float> GetAvatarPhysicsDrivenWeights(Guid avatarId)
         {
@@ -1269,15 +1414,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private static void CollectAttachmentTransforms(
-            WorldSceneSnapshot scene,
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
             WorldSceneObject avatar,
             SecondLifeSkeletonPose pose,
             SecondLifeJointOverrides jointOverrides,
-            Dictionary<Guid, Matrix4x4> transforms)
+            Dictionary<Guid, Matrix4x4> transforms,
+            Dictionary<Guid, Matrix4x4>? localTransforms,
+            IReadOnlyList<WorldSceneObject> wornObjects)
         {
             var avatarTransform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
-            foreach (var worldObject in scene.Objects)
+            foreach (var worldObject in wornObjects)
             {
                 if (worldObject.AttachmentPoint == 0 || worldObject.ParentLocalId != avatar.LocalId)
                 {
@@ -1290,7 +1436,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                transforms[worldObject.Id] = WorldAttachmentTransforms.Compose(worldObject, attachmentPoint, pose, avatarTransform, jointOverrides);
+                var local = WorldAttachmentTransforms.Compose(worldObject, attachmentPoint, pose, Matrix4x4.Identity, jointOverrides);
+                transforms[worldObject.Id] = local * avatarTransform;
+                if (localTransforms is not null)
+                {
+                    localTransforms[worldObject.Id] = local;
+                }
             }
         }
 
@@ -1298,18 +1449,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Gathers the joint overrides of every loaded rigged mesh in the avatar's worn linksets, like
         /// LLVOAvatar::rebuildAttachmentOverrides. Meshes still loading contribute nothing until their skin arrives.
         /// </summary>
-        private static SecondLifeJointOverrides CollectAvatarJointOverrides(
-            WorldSceneSnapshot scene,
-            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
-            WorldSceneObject avatar)
+        private static SecondLifeJointOverrides CollectAvatarJointOverrides(IReadOnlyList<WorldSceneObject> wornObjects)
         {
             var meshes = new List<(Guid MeshId, WorldMeshSkin Skin)>();
-            foreach (var worldObject in scene.Objects)
+            foreach (var worldObject in wornObjects)
             {
                 if (worldObject.Geometry?.Skin is not { } skin
-                    || worldObject.GeometryAssetId == Guid.Empty
-                    || WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false
-                    || owner.Id != avatar.Id)
+                    || worldObject.GeometryAssetId == Guid.Empty)
                 {
                     continue;
                 }
@@ -1321,20 +1467,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private static void CollectAttachmentSkinPalettes(
-            WorldSceneSnapshot scene,
-            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
-            WorldSceneObject avatar,
             SecondLifeSkeletonPose pose,
+            IReadOnlyList<WorldSceneObject> wornObjects,
             Dictionary<Guid, Matrix4x4[]> palettes)
         {
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
-            foreach (var worldObject in scene.Objects)
+            foreach (var worldObject in wornObjects)
             {
                 var geometry = worldObject.Geometry;
-                if (geometry?.Skin is not { } skin
-                    || geometry.SkinWeights is null
-                    || WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false
-                    || owner.Id != avatar.Id)
+                if (geometry?.Skin is not { } skin || geometry.SkinWeights is null)
                 {
                     continue;
                 }
@@ -1346,7 +1487,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static void ResolveAttachmentChildren(
             IReadOnlyList<WorldSceneObject> objects,
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
-            Dictionary<Guid, Matrix4x4> transforms)
+            Dictionary<Guid, Matrix4x4> transforms,
+            Dictionary<Guid, Matrix4x4>? localTransforms = null)
         {
             bool changed;
             do
@@ -1363,6 +1505,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     transforms[worldObject.Id] = WorldAttachmentTransforms.ComposeChild(worldObject, parentTransform);
+                    changed = true;
+                }
+            }
+            while (changed == true);
+
+            if (localTransforms is null)
+            {
+                return;
+            }
+
+            do
+            {
+                changed = false;
+                foreach (var worldObject in objects)
+                {
+                    if (localTransforms.ContainsKey(worldObject.Id) == true
+                        || worldObject.ParentLocalId == 0
+                        || objectsByLocalId.TryGetValue(worldObject.ParentLocalId, out var parent) == false
+                        || localTransforms.TryGetValue(parent.Id, out var parentTransform) == false)
+                    {
+                        continue;
+                    }
+
+                    localTransforms[worldObject.Id] = WorldAttachmentTransforms.ComposeChild(worldObject, parentTransform);
                     changed = true;
                 }
             }
@@ -1616,7 +1782,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     worldObject = current with { GeometryLod = desiredLod, Geometry = null };
-                    RenderScene.AddOrUpdate(worldObject);
+                    // Keep the previous LOD's geometry on screen while the new asset downloads;
+                    // clearing it made worn hair and clothing vanish for each LOD transition while
+                    // walking. ApplyGeometry accepts the new mesh once its LOD matches the request.
+                    RenderScene.AddOrUpdate(current with { GeometryLod = desiredLod });
                 }
             }
 
@@ -1656,6 +1825,45 @@ namespace LibFopSLop.Avalonia.ViewModels
             var position = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
                 ? Vector3.Transform(Vector3.Zero, posedTransform)
                 : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+            if (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var ownerAvatar) == true)
+            {
+                // Every part of one avatar must use the same LOD so fitted clothing stays aligned
+                // with the body. Choose it from the avatar root once instead of each attachment's
+                // arbitrary prim scale, and drop distant avatars quickly: a crowded region can
+                // otherwise build millions of full-detail avatar triangles per overlay refresh.
+                var avatarPosition = Vector3.Transform(
+                    Vector3.Zero,
+                    SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId));
+                var avatarDistance = Vector3.Distance(cameraPosition, avatarPosition);
+                if (ownerAvatar.Id == _selfId)
+                {
+                    // The local avatar is the outfit the user inspects; keep it detailed unless the
+                    // camera is far away.
+                    if (avatarDistance <= 24f)
+                    {
+                        return 3;
+                    }
+                }
+                else if (avatarDistance <= 2f)
+                {
+                    return 3;
+                }
+                else if (avatarDistance <= 5f)
+                {
+                    return 2;
+                }
+                else if (avatarDistance <= 10f)
+                {
+                    return 1;
+                }
+                else
+                {
+                    // Remote avatars are tiny beyond this range; their attachments dominated the
+                    // overlay rebuild cost in crowded regions.
+                    return 0;
+                }
+            }
+
             return WorldMeshBuilder.SelectMeshLod(worldObject with { Position = position }, cameraPosition);
         }
 

@@ -170,6 +170,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Bone-following transforms for attachment objects, keyed by object id and expressed in region coordinates.</summary>
         public IReadOnlyDictionary<Guid, Matrix4x4> AvatarAttachmentTransforms { get; init; } = new Dictionary<Guid, Matrix4x4>();
 
+        /// <summary>
+        /// The same attachment transforms without the avatar root transform. The overlay composes them
+        /// with the avatar's current transform so held items track the body exactly.
+        /// </summary>
+        public IReadOnlyDictionary<Guid, Matrix4x4> AvatarAttachmentLocalTransforms { get; init; } = new Dictionary<Guid, Matrix4x4>();
+
         /// <summary>Classic mesh skin palettes for attachment objects, keyed by object id and expressed in avatar-local space.</summary>
         public IReadOnlyDictionary<Guid, Matrix4x4[]> AvatarAttachmentSkins { get; init; } = new Dictionary<Guid, Matrix4x4[]>();
 
@@ -220,6 +226,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, long> _textureAccess = [];
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarGeometry = [];
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
+        private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
         private Guid _selfAvatarId;
@@ -647,8 +654,8 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[avatarId] = current with { Position = position, Rotation = rotation };
-                _avatarGeometryVersion++;
-                _avatarVersionChanges++;
+                // The renderer presents the self overlay by a per-frame rigid delta from the baked
+                // anchor, so moving the avatar must not rebuild the animated overlay.
             }
         }
 
@@ -740,25 +747,52 @@ namespace LibFopSLop.Avalonia.World
         /// Replaces the bone-following transforms for worn attachments. Like avatar geometry, this advances the
         /// avatar version instead of the scene revision so animation frames do not rebuild the static mesh.
         /// </summary>
-        public void SetAvatarAttachmentTransforms(IReadOnlyDictionary<Guid, Matrix4x4> transforms)
+        public void SetAvatarAttachmentTransforms(
+            IReadOnlyDictionary<Guid, Matrix4x4> transforms,
+            IReadOnlyDictionary<Guid, Matrix4x4>? localTransforms = null)
         {
             ArgumentNullException.ThrowIfNull(transforms);
             lock (_gate)
             {
-                if (_avatarAttachmentTransforms.Count == transforms.Count
-                    && transforms.All(pair => _avatarAttachmentTransforms.TryGetValue(pair.Key, out var current) && current == pair.Value))
+                var changed = _avatarAttachmentTransforms.Count != transforms.Count
+                    || transforms.Any(pair => _avatarAttachmentTransforms.TryGetValue(pair.Key, out var current) == false
+                        || current != pair.Value);
+                var localChanged = localTransforms is not null
+                    && (_avatarAttachmentLocalTransforms.Count != localTransforms.Count
+                        || localTransforms.Any(pair => _avatarAttachmentLocalTransforms.TryGetValue(pair.Key, out var current) == false
+                            || current != pair.Value));
+                if (changed == false && localChanged == false)
                 {
                     return;
                 }
 
-                _avatarAttachmentTransforms.Clear();
-                foreach (var pair in transforms)
+                if (changed == true)
                 {
-                    _avatarAttachmentTransforms[pair.Key] = pair.Value;
+                    _avatarAttachmentTransforms.Clear();
+                    foreach (var pair in transforms)
+                    {
+                        _avatarAttachmentTransforms[pair.Key] = pair.Value;
+                    }
                 }
 
-                _avatarGeometryVersion++;
-                _avatarVersionChanges++;
+                if (localChanged == true)
+                {
+                    _avatarAttachmentLocalTransforms.Clear();
+                    foreach (var pair in localTransforms!)
+                    {
+                        _avatarAttachmentLocalTransforms[pair.Key] = pair.Value;
+                    }
+                }
+
+                // World transforms change with every step because they include the avatar root
+                // transform, but the overlay composes its own local copies at build time and moves
+                // the self batches by the presentation delta. Only a changed local pose or mount
+                // needs a new animated overlay.
+                if (localChanged == true || (localTransforms is null && changed == true))
+                {
+                    _avatarGeometryVersion++;
+                    _avatarVersionChanges++;
+                }
             }
         }
 
@@ -767,6 +801,14 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 return new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms);
+            }
+        }
+
+        public IReadOnlyDictionary<Guid, Matrix4x4> CaptureAvatarAttachmentLocalTransforms()
+        {
+            lock (_gate)
+            {
+                return new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms);
             }
         }
 
@@ -1107,6 +1149,7 @@ namespace LibFopSLop.Avalonia.World
                 _textureAccess.Clear();
                 _avatarGeometry.Clear();
                 _avatarAttachmentTransforms.Clear();
+                _avatarAttachmentLocalTransforms.Clear();
                 _avatarAttachmentSkins.Clear();
                 _avatarGeometryVersion++;
                 _textureBytes = 0;
@@ -1136,6 +1179,7 @@ namespace LibFopSLop.Avalonia.World
                     WaterHeight = _waterHeight,
                     Wind = _wind,
                     AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
+                    AvatarAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms),
                     AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
                     TextureRevision = _textureRevision,
                 };

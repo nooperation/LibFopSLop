@@ -3,6 +3,14 @@ using LibFopSLop.Avalonia.Character;
 
 namespace LibFopSLop.Avalonia.World
 {
+    /// <summary>Which avatars an overlay build should include.</summary>
+    public enum AvatarOverlayFilter
+    {
+        All,
+        SelfOnly,
+        RemoteOnly,
+    }
+
     /// <summary>
     /// Builds the animated avatar layer separately from the static scene mesh. Avatar geometry changes every
     /// hundred milliseconds, while region geometry changes only as objects arrive; keeping them in separate
@@ -10,6 +18,9 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public static class WorldAvatarOverlayBuilder
     {
+        /// <summary>ATTACH_AVATAR_CENTER; a rigged mesh here is a mesh body or full-body outfit.</summary>
+        private const byte AvatarCenterAttachmentPoint = 40;
+
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
             IReadOnlyDictionary<Guid, WorldAvatarGeometry> geometries,
@@ -17,7 +28,8 @@ namespace LibFopSLop.Avalonia.World
             float drawDistance,
             WorldFlexibleSimulator? flexibleSimulator = null,
             float timeSeconds = 0,
-            Guid selfAvatarId = default)
+            Guid selfAvatarId = default,
+            AvatarOverlayFilter filter = AvatarOverlayFilter.All)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -26,6 +38,19 @@ namespace LibFopSLop.Avalonia.World
             var groups = new List<AvatarBatchGroup>();
             var emitters = new List<WorldParticleEmitter>();
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
+            // A rigged mesh attached at Avatar Center is a mesh body/outfit. The official viewer
+            // hides the default avatar beneath it with an alpha layer; without that layer the two
+            // bodies z-fight and classic skin speckles through the mesh clothing.
+            var meshBodyAvatars = new HashSet<Guid>();
+            foreach (var worldObject in scene.Objects)
+            {
+                if (worldObject.AttachmentPoint == AvatarCenterAttachmentPoint
+                    && worldObject.Geometry?.Skin is not null
+                    && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == true)
+                {
+                    meshBodyAvatars.Add(owner.Id);
+                }
+            }
             var maximumDistanceSquared = drawDistance * drawDistance;
             var flexibleFrame = flexibleSimulator is null
                 ? null
@@ -37,6 +62,18 @@ namespace LibFopSLop.Avalonia.World
                 if (avatar.Shape == WorldPrimitiveShape.Avatar && avatar.Id == selfAvatarId && selfAvatarId != Guid.Empty && avatar.ParentLocalId == 0)
                 {
                     selfAnchor = new WorldRigidPose(avatar.Position, avatar.Rotation);
+                }
+
+                var isSelfAvatar = selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId;
+                if (filter != AvatarOverlayFilter.All
+                    && (filter == AvatarOverlayFilter.SelfOnly) != isSelfAvatar)
+                {
+                    continue;
+                }
+
+                if (meshBodyAvatars.Contains(avatar.Id) == true)
+                {
+                    continue;
                 }
 
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
@@ -135,10 +172,28 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                var ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(attachment, objectsByLocalId, out var owner)
+                    ? owner
+                    : null;
+                var ownerIsSelf = selfAvatarId != Guid.Empty && ownerAvatar?.Id == selfAvatarId;
+                if (filter != AvatarOverlayFilter.All
+                    && (filter == AvatarOverlayFilter.SelfOnly) != ownerIsSelf)
+                {
+                    continue;
+                }
+
+                Matrix4x4 localTransform = default;
+                var hasLocalTransform = ownerAvatar is not null
+                    && scene.AvatarAttachmentLocalTransforms.TryGetValue(attachment.Id, out localTransform);
                 var hasPosedTransform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform);
-                var transform = hasPosedTransform
-                    ? posedTransform
-                    : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
+                // Rebase the authored pose onto the avatar transform from this snapshot. Using the
+                // pre-composed world transform made rigid attachments lead or trail the body by a
+                // frame whenever the avatar transform advanced between the pose tick and this build.
+                var transform = hasLocalTransform
+                    ? localTransform * SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar!, objectsByLocalId)
+                    : hasPosedTransform
+                        ? posedTransform
+                        : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
                 if (attachment.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
                 {
                     // Worn particle sources follow the posed attachment transform; the viewport merges
@@ -154,9 +209,6 @@ namespace LibFopSLop.Avalonia.World
                         particles,
                         attachmentPosition));
                 }
-                var ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(attachment, objectsByLocalId, out var owner)
-                    ? owner
-                    : null;
                 AddAttachment(
                     vertices,
                     groups,
