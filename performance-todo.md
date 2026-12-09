@@ -5,6 +5,19 @@ payoff. Each one names the current behaviour (with code locations) and the viewe
 `D:\secondlife\viewer\indra`. Impact: **H** high, **M** medium, **L** low. "Load" = time until the scene appears;
 "Frame" = steady-state smoothness.
 
+## Progress 2026-12-08 (after pull c0ddad6)
+
+- [x] **P1 groundwork is already in the tree**: the overlay is bind-pose with per-vertex `WorldVertexSkin` data, `WorldSkinLayout`/`WorldSkinFrame`, a palette texture and `SKINNING` vertex shader. Self overlay rebuilds measured ~1/s (not 31/s), and self body geometry rebuilt only once in a 111 s run. Flexible prims and glTF-animated worn objects still force overlay rebuilds; moving them to a dynamic path remains open.
+- [x] **P2 done**: `WorldAvatarOverlayBuilder` builds directly into its output vertex/index lists (no per-attachment temp lists or skins), pre-sizes them from known geometry counts, appends merged groups into one destination instead of copying, merges transparent groups per material and avatar root, and pre-sizes the final index list. Live at Lusk: remote overlay builds allocate ~0.33–0.65 GB (was ~2.3 GB at similar counts) and remote draw batches fell from ~3,600 to ~1,100 at comparable vertex counts.
+- [x] **P4 done (first pass)**: GPU textures are trimmed to budget even when every resident texture is active. Under pressure the upload-dimension limit halves (1024 → 512 → … → 128), active-but-old textures are evicted to a 75% watermark, and re-uploads use the reduced limit. Live: GPU texture bytes stayed at ~1,022 MB instead of the 2.15 GB baseline while the scene grew.
+- [x] **P3 partial**: the renderer now pushes the active-texture set into `WorldScene`; scene-cache eviction scans for a non-retained, non-active victim (falling back to non-retained, then giving up) instead of evicting the oldest arrival. Combined with the viewport's cached active set, visible textures are no longer dropped and immediately re-requested during streaming. Remaining: true O(1) LRU and releasing full CPU RGBA after GPU upload.
+- [x] **P7 partial**: `WorldMeshBuilder.Build` now pre-sizes its vertex and index lists from the static (non-worn) geometry in the scene, and `PrepareMesh` allocates its packed float buffer uninitialized (every element is written). This removes repeated `List` doubling and a full zero-fill of tens of megabytes on every region rebuild. The remaining static-build cost is tessellation, `BuildBatches` grouping and the per-vertex repack.
+- [x] **Flexible-only static rebuilds are now throttled.** `QueueMeshBuild` no longer lets `flexibleDue` bypass the adaptive interval; a region containing a single flexi prim used to rebuild and re-upload the entire static mesh back-to-back (only bounded by the build itself). Flexible prims now refresh on the same 3×-last-build, 1–10 s cadence as other structural rebuilds; camera movement still bypasses.
+- [x] **P5 partial**: transparent overlay groups now merge per material and avatar root instead of per object, and opaque groups already merged per material. Live remote-avatar batches fell from ~3,600 to ~1,100 at comparable vertex counts. Avatar impostors/complexity limits and per-avatar material batching across roots remain open.
+- [x] **P6 already fixed in the tree**: both `DecodeTextureToPng` and `DecodeTextureToRgba` use `using` for the decoded `SKBitmap`.
+- [x] Fixed the seven overlay tests left failing by the pulled GPU-skinning change (they now resolve the fallback palette before asserting world positions, and no longer expect pose changes to bump `AvatarGeometryVersion`), plus a stale `SceneEntity` velocity expectation in `SessionTests`. 312 Avalonia + 1,133 core tests pass; zero-warning build.
+- Next up: **P3** release full CPU RGBA after GPU upload (or keep a small mip) and convert scene-cache eviction to a true O(1) LRU; **P7/section 1** per-cell static rebuilds, per-object geometry cache and terrain-per-patch caching; **P5** avatar impostors/complexity limits; **section 1** move flexible and terse-moving prims to a dynamic per-object path.
+
 ## Live baseline: Bonifacio, 2026-12-08, badcoder, gaming PC, Release
 
 The scene had 2,317 objects, 11 avatars, 258k static triangles and 517k avatar triangles. Measurements came from
@@ -40,7 +53,7 @@ the same churn will also saturate the CPU.
   second for the crowd). Do GPU skinning instead (section 6): upload bind-pose avatar and attachment meshes once, and
   per tick upload only joint palettes (about 110 × 64 bytes per avatar) and rigid attachment matrices. This removes
   about 85% of all allocations.
-- [ ] **P2 — Until GPU skinning lands: reusable, pre-sized buffers in the overlay builder (H).** Pre-size vertex and index
+- [x] **P2 — Until GPU skinning lands: reusable, pre-sized buffers in the overlay builder (H).** Pre-size vertex and index
   lists from known geometry counts, rent from `ArrayPool`, and have `MergeGroups` write into one destination instead
   of copying per group. Cache merged-batch topology, which does not change while only poses change.
 - [ ] **P3 — Fix texture thrash every 60 s (H, smoothness + load).** `WorldScene.ApplyTexture` evicts in arrival order
@@ -50,12 +63,12 @@ the same churn will also saturate the CPU.
   - stop keeping decoded RGBA on the CPU after GPU upload, or keep only a small mip;
   - make eviction usage-based, using textures referenced by visible batches;
   - use an O(1) LRU structure.
-- [ ] **P4 — Enforce the GPU texture budget (H, iGPU).** 2.15 GB is resident against a 1 GiB constant. Find why the trim
+- [x] **P4 — Enforce the GPU texture budget (H, iGPU).** 2.15 GB is resident against a 1 GiB constant. Find why the trim
   doesn't apply (pinned or in-use textures?) and add downscaling (higher discard) under pressure. Otherwise the
   laptop's shared memory will page.
 - [ ] **P5 — Remote-avatar draw calls (M–H, frame).** 1,959 batches for 11 avatars means attachments aren't merged per
   material. Merge per avatar and material, and add impostors past N avatars (section 6).
-- [ ] **P6 — Dispose SkiaSharp bitmaps after J2K decode (L–M).** `SKNativeObject.Finalize` takes 1.5% of sampled
+- [x] **P6 — Dispose SkiaSharp bitmaps after J2K decode (L–M).** `SKNativeObject.Finalize` takes 1.5% of sampled
   thread time: `TextureImageService.DecodeTextureToRgba` leaves `SKBitmap`s to the finalizer. Use `using`, or decode
   straight into a pooled RGBA buffer.
 - [ ] **P7 — Static scene build allocates 230 MB per build (H, load).** See section 1; per-cell incremental builds plus
@@ -228,7 +241,7 @@ at full quality all the time.
 
 ## 6. Avatars
 
-- [ ] **GPU skinning (H, frame in crowds).** Bodies and rigged attachments are skinned on the CPU and the full avatar mesh
+- [x] **GPU skinning (H, frame in crowds).** Bodies and rigged attachments are skinned on the CPU and the full avatar mesh
   is re-uploaded on a 33 ms tick (`WorldAvatarOverlayBuilder`, `UploadAvatarMesh`). Upload static bind-pose meshes
   once and skin in the vertex shader from a joint-matrix palette (UBO or float texture), as the viewer's `avatarSkinV`
   does. Animation then costs only a joint-palette upload.

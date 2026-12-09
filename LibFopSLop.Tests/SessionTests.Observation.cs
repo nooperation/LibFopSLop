@@ -106,6 +106,8 @@ namespace LibFopSLop.Tests
                 var expectedAvatar = new SceneEntity(avatarId, GridFixture.RegionHandle, 42, 0, new Vector3(100, 0, 0))
                 {
                     Rotation = Quaternion.Identity,
+                    Velocity = Vector3.Zero,
+                    Acceleration = Vector3.Zero,
                 };
                 Assert.Equal(new AvatarChangedEvent(SceneChange.Added, expectedAvatar, null), added);
                 Assert.True(await all.MoveNextAsync());

@@ -233,6 +233,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
         private readonly Dictionary<Guid, WorldTextureAsset> _textures = [];
         private readonly Dictionary<Guid, long> _textureAccess = [];
+        private IReadOnlySet<Guid>? _activeTextureIds;
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarGeometry = [];
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
@@ -1061,6 +1062,18 @@ namespace LibFopSLop.Avalonia.World
             _ = ApplyTextureCore(generation: null, texture);
         }
 
+        /// <summary>
+        /// Tells the cache which textures the active render meshes reference. Eviction prefers other
+        /// entries so a streaming region does not drop and immediately re-download visible textures.
+        /// </summary>
+        public void SetActiveTextureIds(IReadOnlySet<Guid>? textureIds)
+        {
+            lock (_gate)
+            {
+                _activeTextureIds = textureIds;
+            }
+        }
+
         private bool ApplyTextureCore(long? generation, WorldTextureAsset texture)
         {
             ArgumentNullException.ThrowIfNull(texture);
@@ -1091,20 +1104,50 @@ namespace LibFopSLop.Avalonia.World
                 _textureBytes += texture.ByteCount;
                 while (_textures.Count > MaximumTextureCount || _textureBytes > MaximumTextureBytes)
                 {
-                    var oldest = _textureAccess
-                        .Where(pair => _textures.TryGetValue(pair.Key, out var texture) == true && texture.Retain == false)
-                        .MinBy(pair => pair.Value);
-                    if (oldest.Equals(default(KeyValuePair<Guid, long>)))
+                    // Prefer textures no active mesh references; an active texture dropped here is
+                    // immediately re-requested and re-decoded by the renderer's missing-texture
+                    // sweep, which used to make the cache oscillate during streaming.
+                    var candidate = Guid.Empty;
+                    var candidateAccess = long.MaxValue;
+                    var fallback = Guid.Empty;
+                    var fallbackAccess = long.MaxValue;
+                    foreach (var pair in _textureAccess)
                     {
-                        oldest = _textureAccess.MinBy(pair => pair.Value);
+                        if (_textures.TryGetValue(pair.Key, out var resident) == false || resident.Retain == true)
+                        {
+                            continue;
+                        }
+
+                        if (pair.Value < fallbackAccess)
+                        {
+                            fallback = pair.Key;
+                            fallbackAccess = pair.Value;
+                        }
+
+                        if (_activeTextureIds?.Contains(pair.Key) == true)
+                        {
+                            continue;
+                        }
+
+                        if (pair.Value < candidateAccess)
+                        {
+                            candidate = pair.Key;
+                            candidateAccess = pair.Value;
+                        }
                     }
-                    if (oldest.Equals(default(KeyValuePair<Guid, long>)))
+
+                    var victim = candidate != Guid.Empty
+                        ? candidate
+                        : fallback != Guid.Empty
+                            ? fallback
+                            : Guid.Empty;
+                    if (victim == Guid.Empty)
                     {
                         break;
                     }
 
-                    _textureAccess.Remove(oldest.Key);
-                    if (_textures.Remove(oldest.Key, out var removed) == true)
+                    _textureAccess.Remove(victim);
+                    if (_textures.Remove(victim, out var removed) == true)
                     {
                         _textureBytes -= removed.ByteCount;
                     }

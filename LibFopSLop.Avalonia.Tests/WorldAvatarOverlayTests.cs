@@ -73,7 +73,9 @@ namespace LibFopSLop.Avalonia.Tests
 
             var snapshot = scene.Capture();
             Assert.Equal(revision, snapshot.Revision);
-            Assert.Equal(version + 1, scene.AvatarGeometryVersion);
+            // The renderer reads attachment placement from the skin frame, so a pose change never
+            // needs to rebuild or re-upload the overlay.
+            Assert.Equal(version, scene.AvatarGeometryVersion);
             Assert.Equal(transform, snapshot.AvatarAttachmentTransforms[attachmentId]);
             Assert.Equal((byte)2, snapshot.Objects.Single(worldObject => worldObject.Id == attachmentId).AttachmentPoint);
         }
@@ -105,7 +107,12 @@ namespace LibFopSLop.Avalonia.Tests
                 new Dictionary<Guid, Matrix4x4> { [attachmentId] = Matrix4x4.CreateTranslation(2, 2, 3) },
                 new Dictionary<Guid, Matrix4x4> { [attachmentId] = Matrix4x4.CreateTranslation(0, 0, 2) });
 
-            Assert.Equal(version + 1, scene.AvatarGeometryVersion);
+            // Local mounts are read from the skin frame as well; only geometry/appearance changes
+            // advance the overlay version now.
+            Assert.Equal(version, scene.AvatarGeometryVersion);
+            Assert.Equal(
+                Matrix4x4.CreateTranslation(0, 0, 2),
+                scene.CaptureAvatarAttachmentLocalTransforms()[attachmentId]);
         }
 
         [Fact]
@@ -126,8 +133,9 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == attachmentId);
             Assert.NotEmpty(overlay.Vertices);
             Assert.All(overlay.Vertices, vertex => Assert.Equal(attachmentId, vertex.ObjectId));
-            Assert.NotEmpty(overlay.Batches);
-            var center = overlay.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / overlay.Vertices.Length;
+            var resolved = ResolveOverlay(overlay);
+            Assert.NotEmpty(resolved.Batches);
+            var center = resolved.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / resolved.Vertices.Length;
             Assert.InRange(center.X, 9.5f, 10.5f);
             Assert.InRange(center.Y, 24.5f, 25.5f);
             Assert.InRange(center.Z, -10.5f, -9.5f);
@@ -156,7 +164,8 @@ namespace LibFopSLop.Avalonia.Tests
                 avatar.Position,
                 64);
             Assert.NotEmpty(before.Vertices);
-            var beforeCenter = before.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / before.Vertices.Length;
+            var beforeResolved = ResolveOverlay(before);
+            var beforeCenter = beforeResolved.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / beforeResolved.Vertices.Length;
 
             scene.SetAvatarTransform(avatarId, avatar.Position + new Vector3(0, 5, 0), Quaternion.Identity);
             var after = WorldAvatarOverlayBuilder.Build(
@@ -164,7 +173,8 @@ namespace LibFopSLop.Avalonia.Tests
                 scene.CaptureAvatarGeometry(),
                 avatar.Position,
                 64);
-            var afterCenter = after.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / after.Vertices.Length;
+            var afterResolved = ResolveOverlay(after);
+            var afterCenter = afterResolved.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / afterResolved.Vertices.Length;
 
             // The stored local transform is rebased on the avatar's current transform, so moving
             // the avatar five metres carries the attachment by five metres.
@@ -252,11 +262,12 @@ namespace LibFopSLop.Avalonia.Tests
                 new Vector3(10, 10, 20),
                 64);
 
-            Assert.Equal(3, overlay.Vertices.Length);
-            Assert.Equal(new Vector3(16, 20, -10), overlay.Vertices[0].Position);
-            Assert.Equal(new Vector3(17, 20, -10), overlay.Vertices[1].Position);
-            Assert.Equal(new Vector3(16, 20, -11), overlay.Vertices[2].Position);
-            Assert.All(overlay.Vertices, vertex => Assert.Equal(attachmentId, vertex.ObjectId));
+            var resolved = ResolveOverlay(overlay);
+            Assert.Equal(3, resolved.Vertices.Length);
+            Assert.Equal(new Vector3(16, 20, -10), resolved.Vertices[0].Position);
+            Assert.Equal(new Vector3(17, 20, -10), resolved.Vertices[1].Position);
+            Assert.Equal(new Vector3(16, 20, -11), resolved.Vertices[2].Position);
+            Assert.All(resolved.Vertices, vertex => Assert.Equal(attachmentId, vertex.ObjectId));
         }
 
         [Fact]
@@ -285,7 +296,8 @@ namespace LibFopSLop.Avalonia.Tests
             var overlay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), new Vector3(10, 10, 25), 64);
 
             Assert.DoesNotContain(staticMesh.Vertices, vertex => vertex.ObjectId == rootId || vertex.ObjectId == childId);
-            var childVertices = overlay.Vertices.Where(vertex => vertex.ObjectId == childId).ToArray();
+            var resolved = ResolveOverlay(overlay);
+            var childVertices = resolved.Vertices.Where(vertex => vertex.ObjectId == childId).ToArray();
             Assert.NotEmpty(childVertices);
             var center = childVertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / childVertices.Length;
             Assert.InRange(center.X, 10.5f, 11.5f);
@@ -320,7 +332,8 @@ namespace LibFopSLop.Avalonia.Tests
                 new Vector3(10, 10, 20),
                 64);
 
-            var childVertices = overlay.Vertices.Where(vertex => vertex.ObjectId == childId).ToArray();
+            var resolved = ResolveOverlay(overlay);
+            var childVertices = resolved.Vertices.Where(vertex => vertex.ObjectId == childId).ToArray();
             Assert.Equal(3, childVertices.Length);
             Assert.Equal(new Vector3(16, 20, -10), childVertices[0].Position);
             Assert.Equal(new Vector3(17, 20, -10), childVertices[1].Position);
@@ -381,6 +394,18 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Empty(overlay.Vertices);
             Assert.Empty(overlay.Indices);
             Assert.Empty(overlay.Batches);
+        }
+
+        /// <summary>
+        /// Applies the overlay's build-time palette (avatar root plus fallback slot matrices) so tests
+        /// can assert on world positions. The runtime skips this CPU pass and skins in the vertex
+        /// shader from the per-tick palette instead.
+        /// </summary>
+        private static WorldMesh ResolveOverlay(WorldMesh overlay)
+        {
+            return overlay.SkinLayout is { } layout
+                ? WorldSkinPalette.Resolve(overlay, WorldSkinPalette.CreateFallbackPalette(layout))
+                : overlay;
         }
 
         private static WorldSceneObject CreateAttachment(Guid attachmentId, byte attachmentPoint)

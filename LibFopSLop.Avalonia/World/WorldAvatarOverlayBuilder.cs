@@ -76,6 +76,51 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            // Pre-size the output buffers from the geometry we already know about. Growing large
+            // List<WorldVertex>/List<uint> buffers by doubling was the overlay builder's dominant
+            // allocation source in crowded regions.
+            long estimatedVertices = 0;
+            foreach (var avatar in scene.Objects)
+            {
+                if (avatar.Shape != WorldPrimitiveShape.Avatar)
+                {
+                    continue;
+                }
+
+                var isSelf = selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId;
+                if (filter != AvatarOverlayFilter.All && (filter == AvatarOverlayFilter.SelfOnly) != isSelf)
+                {
+                    continue;
+                }
+
+                if (meshBodyAvatars.Contains(avatar.Id) == false
+                    && geometries.TryGetValue(avatar.Id, out var estimatedBody) == true)
+                {
+                    estimatedVertices += estimatedBody.VertexCount;
+                }
+
+                if (wornByAvatar.TryGetValue(avatar.Id, out var estimatedWorn) == true)
+                {
+                    foreach (var attachment in estimatedWorn)
+                    {
+                        estimatedVertices += attachment.Geometry is { Positions.Length: > 0 } attachmentGeometry ? attachmentGeometry.Positions.Length : 1024;
+                    }
+                }
+            }
+
+            if (filter != AvatarOverlayFilter.SelfOnly)
+            {
+                foreach (var attachment in ownerless)
+                {
+                    estimatedVertices += attachment.Geometry is { Positions.Length: > 0 } attachmentGeometry ? attachmentGeometry.Positions.Length : 1024;
+                }
+            }
+
+            var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_500_000);
+            build.Vertices.Capacity = vertexCapacity;
+            build.Skins.Capacity = vertexCapacity;
+            build.Indices.Capacity = Math.Min(vertexCapacity * 4, 16_000_000);
+
             var maximumDistanceSquared = (drawDistance + DrawDistanceMargin) * (drawDistance + DrawDistanceMargin);
             foreach (var avatar in scene.Objects)
             {
@@ -250,9 +295,6 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var faceMaterials = ResolveFaceMaterials(attachment, ownerAvatar);
-            var tempVertices = new List<WorldVertex>();
-            var tempIndices = new List<uint>();
-            var tempSkins = new List<WorldVertexSkin>();
             var geometry = attachment.Geometry;
             var isRigged = ownerAvatar is not null
                 && geometry?.Skin is { } skin
@@ -263,25 +305,28 @@ namespace LibFopSLop.Avalonia.World
             var isAnimated = WorldVolumeMeshBuilder.IsFlexible(attachment) || geometry?.GltfAnimation is not null;
             build.HasAnimatedObjects |= isAnimated;
 
+            var startVertex = build.Vertices.Count;
+            var startIndex = build.Indices.Count;
+            var startSkin = build.Skins.Count;
+            var startSlot = build.Slots.Count;
             if (isRigged == true)
             {
                 // The viewer's rigged meshes ignore the attachment matrix: vertices are skinned in avatar space by the
                 // joint palette, then placed by the avatar root. An identity palette leaves the bind-shape positions.
-                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, attachment, Matrix4x4.Identity, 0, faceMaterials.Count, [Matrix4x4.Identity], null);
-                AddRiggedSkins(build, context, attachment, tempVertices.Count, tempSkins);
+                WorldMeshBuilder.AddObjectMesh(build.Vertices, build.Indices, attachment, Matrix4x4.Identity, 0, faceMaterials.Count, [Matrix4x4.Identity], null);
+                AddRiggedSkins(build, context, attachment, build.Vertices.Count - startVertex);
             }
             else if (isAnimated == true)
             {
                 // Flexible and animated GLTF prims are simulated in region space when the overlay is built; carry them
                 // into avatar space so the presented root keeps them on the avatar until the next rebuild.
-                var worldTransform = Matrix4x4.CreateScale(attachment.Scale) * rigidWorld;
-                AddPrimitive(build, attachment, worldTransform, faceMaterials, tempVertices, tempIndices);
-                for (var index = 0; index < tempVertices.Count; index++)
+                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale) * rigidWorld, faceMaterials, startVertex);
+                for (var index = startVertex; index < build.Vertices.Count; index++)
                 {
-                    var vertex = tempVertices[index];
+                    var vertex = build.Vertices[index];
                     var local = Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), inverseRoot);
                     var localNormal = Vector3.TransformNormal(WorldSkinPalette.ToSecondLife(vertex.Normal), inverseRoot);
-                    tempVertices[index] = vertex with
+                    build.Vertices[index] = vertex with
                     {
                         Position = SecondLifeCoordinates.ToRenderPosition(local),
                         Normal = localNormal.LengthSquared() > 0.000001f ? Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(localNormal)) : vertex.Normal,
@@ -290,46 +335,54 @@ namespace LibFopSLop.Avalonia.World
 
                 var slot = build.Slots.Count;
                 build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Fixed, context.AvatarId, attachment.Id, 0, Matrix4x4.Identity));
-                tempSkins.AddRange(Enumerable.Repeat(WorldVertexSkin.Single(slot - context.SlotBase), tempVertices.Count));
+                for (var index = startVertex; index < build.Vertices.Count; index++)
+                {
+                    build.Skins.Add(WorldVertexSkin.Single(slot - context.SlotBase));
+                }
             }
             else
             {
                 // Rigid prims keep their own scale in the vertices; the slot carries the rigid joint placement, which SL
                 // does not scale by the linkset root.
-                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale), faceMaterials, tempVertices, tempIndices);
+                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale), faceMaterials, startVertex);
                 var slot = build.Slots.Count;
                 build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigid, context.AvatarId, attachment.Id, 0, rigidLocal));
-                tempSkins.AddRange(Enumerable.Repeat(WorldVertexSkin.Single(slot - context.SlotBase), tempVertices.Count));
+                for (var index = startVertex; index < build.Vertices.Count; index++)
+                {
+                    build.Skins.Add(WorldVertexSkin.Single(slot - context.SlotBase));
+                }
             }
 
-            if (tempVertices.Count == 0 || tempIndices.Count < 3)
+            if (build.Vertices.Count == startVertex || build.Indices.Count - startIndex < 3)
             {
+                build.Vertices.RemoveRange(startVertex, build.Vertices.Count - startVertex);
+                build.Skins.RemoveRange(startSkin, build.Skins.Count - startSkin);
+                build.Indices.RemoveRange(startIndex, build.Indices.Count - startIndex);
+                build.Slots.RemoveRange(startSlot, build.Slots.Count - startSlot);
                 return;
             }
 
-            var firstVertex = checked((uint)build.Vertices.Count);
             var radius = 0f;
-            for (var index = 0; index < tempVertices.Count; index++)
+            for (var index = startVertex; index < build.Vertices.Count; index++)
             {
-                var vertex = tempVertices[index];
+                var vertex = build.Vertices[index];
                 var avatarLocal = isRigged || isAnimated
                     ? WorldSkinPalette.ToSecondLife(vertex.Position)
                     : Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), rigidLocal);
                 radius = MathF.Max(radius, avatarLocal.Length());
-                build.Vertices.Add(vertex with { ObjectId = attachment.Id });
-                build.Skins.Add(tempSkins[index]);
+                build.Vertices[index] = vertex with { ObjectId = attachment.Id };
             }
 
             var faceIndexes = new Dictionary<int, List<uint>>();
-            for (var index = 0; index + 2 < tempIndices.Count; index += 3)
+            for (var index = startIndex; index + 2 < build.Indices.Count; index += 3)
             {
-                var first = tempIndices[index];
-                if (first >= tempVertices.Count)
+                var first = build.Indices[index];
+                if (first < startVertex || first >= build.Vertices.Count)
                 {
                     continue;
                 }
 
-                var face = Math.Clamp(tempVertices[checked((int)first)].MaterialSlot, 0, faceMaterials.Count - 1);
+                var face = Math.Clamp(build.Vertices[checked((int)first)].MaterialSlot, 0, faceMaterials.Count - 1);
                 if (faceIndexes.TryGetValue(face, out var faceList) == false)
                 {
                     faceList = [];
@@ -338,10 +391,10 @@ namespace LibFopSLop.Avalonia.World
 
                 for (var corner = 0; corner < 3; corner++)
                 {
-                    var vertex = tempIndices[index + corner];
-                    if (vertex < tempVertices.Count)
+                    var vertex = build.Indices[index + corner];
+                    if (vertex >= startVertex && vertex < build.Vertices.Count)
                     {
-                        faceList.Add(firstVertex + vertex);
+                        faceList.Add(vertex);
                     }
                 }
             }
@@ -357,7 +410,11 @@ namespace LibFopSLop.Avalonia.World
         /// Gives a rigged attachment one palette slot per joint its weights actually use, and remaps each vertex's
         /// influences onto them; LLSkinningUtil clamps out-of-range joints to the last palette entry the same way.
         /// </summary>
-        private static void AddRiggedSkins(OverlayBuild build, AvatarContext context, WorldSceneObject attachment, int vertexCount, List<WorldVertexSkin> skins)
+        private static void AddRiggedSkins(
+            OverlayBuild build,
+            AvatarContext context,
+            WorldSceneObject attachment,
+            int vertexCount)
         {
             var geometry = attachment.Geometry!;
             var skinWeights = geometry.SkinWeights!;
@@ -387,7 +444,7 @@ namespace LibFopSLop.Avalonia.World
                     joints[influence] = slot - context.SlotBase;
                 }
 
-                skins.Add(new WorldVertexSkin(joints, weights));
+                build.Skins.Add(new WorldVertexSkin(joints, weights));
             }
         }
 
@@ -396,9 +453,10 @@ namespace LibFopSLop.Avalonia.World
             WorldSceneObject worldObject,
             Matrix4x4 transform,
             IReadOnlyList<WorldSurfaceMaterial> faceMaterials,
-            List<WorldVertex> vertices,
-            List<uint> indices)
+            int firstVertex)
         {
+            var vertices = build.Vertices;
+            var indices = build.Indices;
             if (worldObject.Geometry is { SculptMap: { } sculptMap })
             {
                 WorldVolumeMeshBuilder.AddSculpt(vertices, indices, worldObject, sculptMap, transform, 0, faceMaterials.Count);
@@ -416,9 +474,9 @@ namespace LibFopSLop.Avalonia.World
                 WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, 0, faceMaterials.Count, build.FlexibleFrame);
             }
 
-            if (vertices.Count > 0)
+            if (vertices.Count > firstVertex)
             {
-                WorldMeshBuilder.ApplyPlanarMapping(vertices, 0, worldObject, transform, faceMaterials, 0);
+                WorldMeshBuilder.ApplyPlanarMapping(vertices, firstVertex, worldObject, transform, faceMaterials, 0);
             }
         }
 
@@ -475,9 +533,11 @@ namespace LibFopSLop.Avalonia.World
             foreach (var group in groups)
             {
                 // Each batch is drawn with one avatar root, so geometry of different avatars never merges.
+                // Transparent geometry merges per material within a root; the root is already part of the
+                // key, so per-object identity only multiplied batches.
                 var key = (
                     group.Material,
-                    group.Material.AlphaMode == WorldAlphaMode.Blend ? group.ObjectId : Guid.Empty,
+                    Guid.Empty,
                     group.RootIndex);
                 if (byKey.TryGetValue(key, out var index) == false)
                 {
@@ -486,12 +546,12 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                // Append into the existing destination instead of copying it into a new list for every
+                // merge. Crowded regions previously allocated gigabytes per build in these copies.
                 var existing = merged[index];
-                var indexes = new List<uint>(existing.Indexes);
-                indexes.AddRange(group.Indexes);
+                existing.Indexes.AddRange(group.Indexes);
                 merged[index] = existing with
                 {
-                    Indexes = indexes,
                     BoundingRadius = MathF.Max(existing.BoundingRadius, group.BoundingRadius),
                 };
             }
@@ -533,6 +593,8 @@ namespace LibFopSLop.Avalonia.World
             public float TimeSeconds { get; } = timeSeconds;
 
             public List<WorldVertex> Vertices { get; } = [];
+
+            public List<uint> Indices { get; } = [];
 
             public List<WorldVertexSkin> Skins { get; } = [];
 
@@ -582,7 +644,7 @@ namespace LibFopSLop.Avalonia.World
                     .OrderBy(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
                     .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? Vector3.DistanceSquared(group.Center, cameraRenderPosition) : 0)
                     .ToArray();
-                var indexes = new List<uint>();
+                var indexes = new List<uint>(ordered.Sum(group => group.Indexes.Count));
                 var batches = new List<WorldDrawBatch>(ordered.Length);
                 foreach (var group in ordered)
                 {

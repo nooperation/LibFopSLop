@@ -338,6 +338,25 @@ namespace LibFopSLop.Avalonia.World
             var maximumDistanceSquared = drawDistance * drawDistance;
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
             var objectsById = scene.Objects.ToDictionary(worldObject => worldObject.Id);
+            // Pre-size the build buffers from the static geometry we are about to tessellate.
+            // Repeated List growth for hundreds of thousands of vertices was a large share of the
+            // ~230 MB allocated by every region rebuild.
+            long estimatedVertices = 0;
+            foreach (var worldObject in scene.Objects)
+            {
+                if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == true)
+                {
+                    continue;
+                }
+
+                estimatedVertices += worldObject.Geometry is { Positions.Length: > 0 } geometry
+                    ? geometry.Positions.Length
+                    : 128;
+            }
+
+            var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_000_000);
+            vertices.Capacity = vertexCapacity;
+            indices.Capacity = Math.Min(vertexCapacity * 4, 8_000_000);
             var emitters = new List<WorldParticleEmitter>();
             var lights = new List<WorldPointLightCandidate>();
             var spotLights = new List<WorldSpotLightCandidate>();
