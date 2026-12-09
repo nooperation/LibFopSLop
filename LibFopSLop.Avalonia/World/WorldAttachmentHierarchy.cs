@@ -52,5 +52,36 @@ namespace LibFopSLop.Avalonia.World
         {
             return TryFindAvatarAncestor(worldObject, objectsByLocalId, out _);
         }
+
+        /// <summary>
+        /// True when the object belongs to a linkset worn on a HUD point (31–38). The simulator sends HUDs only to their
+        /// owner, and the viewer draws them in the HUD pass (LLViewerJointAttachment::setupDrawable marks them HUD_RENDER),
+        /// never at the avatar's bones in the world.
+        /// </summary>
+        public static bool IsHudAttachment(
+            WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            ArgumentNullException.ThrowIfNull(objectsByLocalId);
+
+            var current = worldObject;
+            for (var depth = 0; depth < MaximumDepth; depth++)
+            {
+                if (current.AttachmentPoint != 0)
+                {
+                    return current.AttachmentPoint is >= 31 and <= 38;
+                }
+
+                if (current.ParentLocalId == 0 || objectsByLocalId.TryGetValue(current.ParentLocalId, out var parent) == false)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
     }
 }

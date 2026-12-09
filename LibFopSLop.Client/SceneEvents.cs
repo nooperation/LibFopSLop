@@ -12,6 +12,12 @@ namespace LibFopSLop.Client
         /// <summary>Region-local for unparented entities, parent-relative otherwise; null when not decoded.</summary>
         public Quaternion? Rotation { get; init; }
 
+        /// <summary>Region-frame velocity in metres per second from the last update that carried it; renderers dead-reckon with it.</summary>
+        public Vector3? Velocity { get; init; }
+
+        /// <summary>Region-frame acceleration from the last update that carried it.</summary>
+        public Vector3? Acceleration { get; init; }
+
         /// <summary>Script name-value pairs from NameValuePair or a full ObjectUpdate; avatars use the same store.</summary>
         public IReadOnlyDictionary<string, string>? NameValues { get; init; }
         public IReadOnlyCollection<string>? ReadOnlyNameValues { get; init; }
@@ -72,6 +78,8 @@ namespace LibFopSLop.Client
                                 {
                                     Position = delta.Position,
                                     Rotation = delta.Rotation ?? prior.Entity.Rotation,
+                                    Velocity = delta.Velocity ?? prior.Entity.Velocity,
+                                    Acceleration = delta.Acceleration ?? prior.Entity.Acceleration,
                                 }, delta.IsAvatar, packet.Sequence, full: false);
                             }
                         }
@@ -123,6 +131,8 @@ namespace LibFopSLop.Client
             Apply(previous, new SceneEntity(entry.Id, region, entry.LocalId, entry.ParentId, position)
             {
                 Rotation = rotation,
+                Velocity = entry.Velocity ?? previous?.Entity.Velocity,
+                Acceleration = entry.Acceleration ?? previous?.Entity.Acceleration,
             }, entry.IsAvatar, sequence, full: true);
         }
 
@@ -145,6 +155,7 @@ namespace LibFopSLop.Client
 
             if (previous.Entity.Position != entity.Position
                 || previous.Entity.Rotation != entity.Rotation
+                || previous.Entity.Velocity != entity.Velocity
                 || previous.Entity.ParentLocalId != entity.ParentLocalId)
             {
                 Publish(SceneChange.Moved, entity, previous.Entity, avatar);

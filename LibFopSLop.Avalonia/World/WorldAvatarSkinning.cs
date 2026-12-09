@@ -1,0 +1,325 @@
+using System.Numerics;
+
+namespace LibFopSLop.Avalonia.World
+{
+    /// <summary>
+    /// Up to four skin influences for one avatar overlay vertex. <see cref="Joints"/> index the palette range that starts at the
+    /// owning batch's <see cref="WorldDrawBatch.SkinBase"/>; <see cref="Weights"/> are normalized by their sum, as LLSkinningUtil does.
+    /// </summary>
+    public readonly record struct WorldVertexSkin(Vector4 Joints, Vector4 Weights)
+    {
+        public static WorldVertexSkin Single(int joint)
+        {
+            return new WorldVertexSkin(new Vector4(joint, 0, 0, 0), new Vector4(1, 0, 0, 0));
+        }
+    }
+
+    public enum WorldSkinSlotKind
+    {
+        /// <summary>A constant matrix, used for geometry that is already placed relative to its avatar.</summary>
+        Fixed,
+
+        /// <summary>One entry of an avatar body palette (LLViewerJointMesh skin joints).</summary>
+        Body,
+
+        /// <summary>A rigid attachment prim placed by its attachment joint.</summary>
+        Rigid,
+
+        /// <summary>One joint of a rigged mesh attachment palette.</summary>
+        Rigged,
+    }
+
+    /// <summary>
+    /// One avatar-local palette matrix. The overlay assigns slots when it is built; each animation tick only refreshes the
+    /// matrices, so animation never rebuilds or re-uploads geometry. <see cref="Fallback"/> is used until a pose arrives.
+    /// </summary>
+    public readonly record struct WorldSkinSlot(WorldSkinSlotKind Kind, Guid AvatarId, Guid ObjectId, int Index, Matrix4x4 Fallback);
+
+    /// <summary>
+    /// Where one avatar stands in region space, with the simulator motion that dead-reckons it between updates. Seated
+    /// avatars carry their composed seat transform and no motion.
+    /// </summary>
+    public readonly record struct WorldAvatarRoot(
+        Vector3 Position,
+        Quaternion Rotation,
+        Vector3 Scale,
+        Vector3 Velocity,
+        Vector3 Acceleration,
+        long MotionTimestamp,
+        bool Parented)
+    {
+        public static WorldAvatarRoot Identity { get; } = new(Vector3.Zero, Quaternion.Identity, Vector3.One, Vector3.Zero, Vector3.Zero, 0, false);
+
+        public Matrix4x4 ToMatrix()
+        {
+            return CreateMatrix(Position, Rotation, Scale);
+        }
+
+        public static Matrix4x4 CreateMatrix(Vector3 position, Quaternion rotation, Vector3 scale)
+        {
+            return Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation)) * Matrix4x4.CreateTranslation(position);
+        }
+
+        public static WorldAvatarRoot FromObject(WorldSceneObject avatar, IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            ArgumentNullException.ThrowIfNull(avatar);
+            ArgumentNullException.ThrowIfNull(objectsByLocalId);
+
+            if (avatar.ParentLocalId == 0 || objectsByLocalId.ContainsKey(avatar.ParentLocalId) == false)
+            {
+                return new WorldAvatarRoot(avatar.Position, avatar.Rotation, avatar.Scale, avatar.Velocity, avatar.Acceleration, avatar.MotionTimestamp, false);
+            }
+
+            var transform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
+            if (Matrix4x4.Decompose(transform, out var scale, out var rotation, out var translation) == false)
+            {
+                return new WorldAvatarRoot(transform.Translation, avatar.Rotation, avatar.Scale, Vector3.Zero, Vector3.Zero, 0, true);
+            }
+
+            return new WorldAvatarRoot(translation, rotation, scale, Vector3.Zero, Vector3.Zero, 0, true);
+        }
+    }
+
+    /// <summary>
+    /// The palette layout of a skinned overlay mesh. Matrices 0..Roots.Count-1 are avatar root transforms (matrix 0 is an
+    /// identity root for geometry already in region space) and are refreshed every frame; the slots follow them and are
+    /// refreshed every animation tick.
+    /// </summary>
+    public sealed record WorldSkinLayout(IReadOnlyList<Guid> Roots, IReadOnlyList<WorldAvatarRoot> RootFallbacks, IReadOnlyList<WorldSkinSlot> Slots)
+    {
+        /// <summary>Worn particle sources and the root they ride on, so emitters follow the presented avatar every frame.</summary>
+        public IReadOnlyDictionary<Guid, int> EmitterRoots { get; init; } = new Dictionary<Guid, int>();
+
+        public int FirstSlot => Roots.Count;
+
+        public int MatrixCount => Roots.Count + Slots.Count;
+    }
+
+    /// <summary>
+    /// One animation tick of avatar placement: avatar roots, and avatar-local body palettes, attachment transforms and
+    /// rigged-mesh palettes. The viewport refreshes the palette texture whenever <see cref="Version"/> changes.
+    /// </summary>
+    public sealed record WorldAvatarSkinFrame(
+        IReadOnlyDictionary<Guid, WorldAvatarRoot> Roots,
+        IReadOnlyDictionary<Guid, Matrix4x4[]> BodyPalettes,
+        IReadOnlyDictionary<Guid, Matrix4x4> AttachmentTransforms,
+        IReadOnlyDictionary<Guid, Matrix4x4[]> AttachmentSkins,
+        long Version)
+    {
+        public static WorldAvatarSkinFrame Empty { get; } = new(
+            new Dictionary<Guid, WorldAvatarRoot>(),
+            new Dictionary<Guid, Matrix4x4[]>(),
+            new Dictionary<Guid, Matrix4x4>(),
+            new Dictionary<Guid, Matrix4x4[]>(),
+            0);
+    }
+
+    /// <summary>
+    /// Packs palette matrices into the RGBA32F texture the vertex shader reads. Each matrix takes three texels holding the
+    /// columns of a row-vector affine matrix, and a texture row holds a whole number of matrices so none straddles two rows.
+    /// </summary>
+    public static class WorldSkinPalette
+    {
+        public const int MatricesPerRow = 340;
+        public const int TexelsPerRow = MatricesPerRow * 3;
+        public const int FloatsPerMatrix = 12;
+
+        public static int RowsFor(int matrixCount)
+        {
+            return Math.Max(1, (matrixCount + MatricesPerRow - 1) / MatricesPerRow);
+        }
+
+        public static int FloatCountFor(int matrixCount)
+        {
+            return RowsFor(matrixCount) * TexelsPerRow * 4;
+        }
+
+        /// <summary>
+        /// Packs one vertex as the viewer's rigged weight attribute does: the integer part is the joint and the fraction its
+        /// weight, kept inside (0, 1) so it survives floor/fract. A zero entry is an unused influence.
+        /// </summary>
+        public static Vector4 Pack(in WorldVertexSkin skin)
+        {
+            return new Vector4(
+                PackInfluence(skin.Joints.X, skin.Weights.X),
+                PackInfluence(skin.Joints.Y, skin.Weights.Y),
+                PackInfluence(skin.Joints.Z, skin.Weights.Z),
+                PackInfluence(skin.Joints.W, skin.Weights.W));
+        }
+
+        private static float PackInfluence(float joint, float weight)
+        {
+            if (weight <= 0 || float.IsFinite(weight) == false || joint < 0)
+            {
+                return 0;
+            }
+
+            return MathF.Floor(joint) + Math.Clamp(weight, 0.001f, 0.999f);
+        }
+
+        public static void Write(Span<float> data, int matrixIndex, in Matrix4x4 matrix)
+        {
+            var offset = matrixIndex * FloatsPerMatrix;
+            data[offset] = matrix.M11;
+            data[offset + 1] = matrix.M21;
+            data[offset + 2] = matrix.M31;
+            data[offset + 3] = matrix.M41;
+            data[offset + 4] = matrix.M12;
+            data[offset + 5] = matrix.M22;
+            data[offset + 6] = matrix.M32;
+            data[offset + 7] = matrix.M42;
+            data[offset + 8] = matrix.M13;
+            data[offset + 9] = matrix.M23;
+            data[offset + 10] = matrix.M33;
+            data[offset + 11] = matrix.M43;
+        }
+
+        public static Matrix4x4 Read(ReadOnlySpan<float> data, int matrixIndex)
+        {
+            var offset = matrixIndex * FloatsPerMatrix;
+            if (matrixIndex < 0 || offset + FloatsPerMatrix > data.Length)
+            {
+                return Matrix4x4.Identity;
+            }
+
+            return new Matrix4x4(
+                data[offset], data[offset + 4], data[offset + 8], 0,
+                data[offset + 1], data[offset + 5], data[offset + 9], 0,
+                data[offset + 2], data[offset + 6], data[offset + 10], 0,
+                data[offset + 3], data[offset + 7], data[offset + 11], 1);
+        }
+
+        /// <summary>Fills the slot matrices (everything after the roots) from one animation tick.</summary>
+        public static void WriteSlots(Span<float> data, WorldSkinLayout layout, WorldAvatarSkinFrame frame)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+            ArgumentNullException.ThrowIfNull(frame);
+
+            var first = layout.FirstSlot;
+            for (var index = 0; index < layout.Slots.Count; index++)
+            {
+                var slot = layout.Slots[index];
+                var matrix = slot.Kind switch
+                {
+                    WorldSkinSlotKind.Body when frame.BodyPalettes.TryGetValue(slot.AvatarId, out var body) && slot.Index < body.Length => body[slot.Index],
+                    WorldSkinSlotKind.Rigid when frame.AttachmentTransforms.TryGetValue(slot.ObjectId, out var rigid) => rigid,
+                    WorldSkinSlotKind.Rigged when frame.AttachmentSkins.TryGetValue(slot.ObjectId, out var rigged) && rigged.Length > 0
+                        => rigged[Math.Min(slot.Index, rigged.Length - 1)],
+                    _ => slot.Fallback,
+                };
+                Write(data, first + index, matrix);
+            }
+        }
+
+        /// <summary>The palette as the overlay was built: fallback roots and slots, before any frame or presentation.</summary>
+        public static float[] CreateFallbackPalette(WorldSkinLayout layout)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+
+            var data = new float[FloatCountFor(layout.MatrixCount)];
+            for (var index = 0; index < layout.Roots.Count; index++)
+            {
+                Write(data, index, layout.RootFallbacks[index].ToMatrix());
+            }
+
+            for (var index = 0; index < layout.Slots.Count; index++)
+            {
+                Write(data, layout.FirstSlot + index, layout.Slots[index].Fallback);
+            }
+
+            return data;
+        }
+
+        /// <summary>
+        /// Skins a GPU-skinned overlay on the CPU with the same math as the vertex shader, returning a mesh with region-space
+        /// render vertices. Picking uses it with the palette currently on screen.
+        /// </summary>
+        public static WorldMesh Resolve(WorldMesh mesh, ReadOnlySpan<float> palette)
+        {
+            ArgumentNullException.ThrowIfNull(mesh);
+            if (mesh.Skinning is not { } skins || skins.Length != mesh.Vertices.Length)
+            {
+                return mesh;
+            }
+
+            var vertices = (WorldVertex[])mesh.Vertices.Clone();
+            var resolved = new bool[vertices.Length];
+            foreach (var batch in mesh.Batches)
+            {
+                if (batch.SkinRoot < 0)
+                {
+                    continue;
+                }
+
+                var root = Read(palette, batch.SkinRoot);
+                var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
+                for (var position = batch.StartIndex; position < end; position++)
+                {
+                    var vertexIndex = (int)mesh.Indices[position];
+                    if (vertexIndex >= vertices.Length || resolved[vertexIndex] == true)
+                    {
+                        continue;
+                    }
+
+                    resolved[vertexIndex] = true;
+                    var vertex = vertices[vertexIndex];
+                    var (skinnedPosition, skinnedNormal) = SkinVertex(palette, batch.SkinBase, root, vertex.Position, vertex.Normal, skins[vertexIndex]);
+                    vertices[vertexIndex] = vertex with { Position = skinnedPosition, Normal = skinnedNormal };
+                }
+            }
+
+            return mesh with { Vertices = vertices, Skinning = null };
+        }
+
+        /// <summary>Skins one overlay vertex on the CPU with the same math as the vertex shader.</summary>
+        public static (Vector3 Position, Vector3 Normal) SkinVertex(
+            ReadOnlySpan<float> palette,
+            int skinBase,
+            in Matrix4x4 root,
+            Vector3 renderPosition,
+            Vector3 renderNormal,
+            in WorldVertexSkin skin)
+        {
+            var blended = new Matrix4x4();
+            var total = 0f;
+            Accumulate(palette, skinBase, skin.Joints.X, skin.Weights.X, ref blended, ref total);
+            Accumulate(palette, skinBase, skin.Joints.Y, skin.Weights.Y, ref blended, ref total);
+            Accumulate(palette, skinBase, skin.Joints.Z, skin.Weights.Z, ref blended, ref total);
+            Accumulate(palette, skinBase, skin.Joints.W, skin.Weights.W, ref blended, ref total);
+            var position = ToSecondLife(renderPosition);
+            var normal = ToSecondLife(renderNormal);
+            if (total > 0.000001f)
+            {
+                blended *= 1f / total;
+                position = Vector3.Transform(position, blended);
+                normal = Vector3.TransformNormal(normal, blended);
+            }
+
+            position = Vector3.Transform(position, root);
+            normal = Vector3.TransformNormal(normal, root);
+            if (normal.LengthSquared() > 0.000001f)
+            {
+                normal = Vector3.Normalize(normal);
+            }
+
+            return (SecondLifeCoordinates.ToRenderPosition(position), SecondLifeCoordinates.ToRenderDirection(normal));
+        }
+
+        private static void Accumulate(ReadOnlySpan<float> palette, int skinBase, float joint, float weight, ref Matrix4x4 blended, ref float total)
+        {
+            if (weight <= 0)
+            {
+                return;
+            }
+
+            blended += Read(palette, skinBase + (int)joint) * weight;
+            total += weight;
+        }
+
+        /// <summary>The inverse of <see cref="SecondLifeCoordinates.ToRenderPosition"/>: render (x, y, z) is Second Life (x, -z, y).</summary>
+        public static Vector3 ToSecondLife(Vector3 render)
+        {
+            return new Vector3(render.X, -render.Z, render.Y);
+        }
+    }
+}

@@ -27,10 +27,44 @@ namespace LibFopSLop.Client
             private long _teleportSuppressedUpdates;
 
             public bool Flying => _flying;
-            public Vector3 Heading => new(
-                MathF.Cos(_pitch) * MathF.Cos(_yaw),
-                MathF.Cos(_pitch) * MathF.Sin(_yaw),
-                MathF.Sin(_pitch));
+            public Vector3 Heading => CreateHeading(_yaw, _pitch);
+
+            // LLAgent turns at YAW_RATE (90°/s) every rendered frame, while this controller only integrates the held turn
+            // keys on its 100 ms tick. Publishing the turn state lets readers on other threads extrapolate the heading to
+            // the current instant, so the body and camera rotate continuously instead of stepping ten times a second.
+            private HeadingState _headingState = new(0, 0, 0, 0, TimeSpan.Zero, null);
+
+            private sealed record HeadingState(float Yaw, float Pitch, int YawAxis, int PitchAxis, TimeSpan UpdatedAt, TimeSpan? ExpiresAt);
+
+            private static Vector3 CreateHeading(float yaw, float pitch)
+            {
+                return new Vector3(MathF.Cos(pitch) * MathF.Cos(yaw), MathF.Cos(pitch) * MathF.Sin(yaw), MathF.Sin(pitch));
+            }
+
+            /// <summary>The heading extrapolated from the last tick by the turn keys still held, as of <paramref name="now"/>.</summary>
+            public Vector3 PredictHeading(TimeSpan now)
+            {
+                var state = Volatile.Read(ref _headingState);
+                var end = state.ExpiresAt is { } expires && now > expires ? expires : now;
+
+                // Never run further ahead than a few missed ticks; a stalled session must not spin the avatar.
+                var seconds = (float)Math.Clamp((end - state.UpdatedAt).TotalSeconds, 0, 0.5);
+                var angle = seconds * (MathF.PI / 2);
+                var pitch = Math.Clamp(state.Pitch + angle * state.PitchAxis, -1.5f, 1.5f);
+                return CreateHeading(state.Yaw + angle * state.YawAxis, pitch);
+            }
+
+            private void PublishHeading()
+            {
+                var state = new HeadingState(
+                    _yaw,
+                    _pitch,
+                    Axis(MovementControls.TurnLeft, MovementControls.TurnRight),
+                    Axis(MovementControls.LookUp, MovementControls.LookDown),
+                    _headingUpdated,
+                    _controlsExpire);
+                Volatile.Write(ref _headingState, state);
+            }
 
             /// <summary>RenderFarClip equivalent sent as AgentUpdate.Far; the viewer default is 256 m.</summary>
             public float DrawDistance => _drawDistance;
@@ -293,14 +327,14 @@ namespace LibFopSLop.Client
 
                 var elapsed = end - _headingUpdated;
                 _headingUpdated = now;
-                if (elapsed <= TimeSpan.Zero || _heldControls == MovementControls.None)
+                if (elapsed > TimeSpan.Zero && _heldControls != MovementControls.None)
                 {
-                    return;
+                    var angle = (float)elapsed.TotalSeconds * (MathF.PI / 2);
+                    _yaw = MathF.IEEERemainder(_yaw + angle * Axis(MovementControls.TurnLeft, MovementControls.TurnRight), 2 * MathF.PI);
+                    _pitch = Math.Clamp(_pitch + angle * Axis(MovementControls.LookUp, MovementControls.LookDown), -1.5f, 1.5f);
                 }
 
-                var angle = (float)elapsed.TotalSeconds * (MathF.PI / 2);
-                _yaw = MathF.IEEERemainder(_yaw + angle * Axis(MovementControls.TurnLeft, MovementControls.TurnRight), 2 * MathF.PI);
-                _pitch = Math.Clamp(_pitch + angle * Axis(MovementControls.LookUp, MovementControls.LookDown), -1.5f, 1.5f);
+                PublishHeading();
             }
 
             /// <summary>Viewer parity: every sit response clears flying, including unsolicited script approvals.</summary>
@@ -342,6 +376,8 @@ namespace LibFopSLop.Client
 
             private void SendAgentUpdate(LoginData login, Movement movement, bool reliable, uint pulse = 0)
             {
+                PublishHeading();
+
                 // The viewer suppresses AgentUpdate while a teleport is MOVING; the next update after arrival
                 // re-asserts the real position and controls.
                 if (Volatile.Read(ref session._teleportPending) != 0 || session._teleportMoving == true)

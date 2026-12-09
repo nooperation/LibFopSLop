@@ -1,0 +1,152 @@
+using System.Numerics;
+
+namespace LibFopSLop.Avalonia.World
+{
+    /// <summary>
+    /// The CPU copy of one skinned overlay's palette texture. Slots are refreshed whenever a new animation tick arrives;
+    /// avatar roots are refreshed every rendered frame. Remote roots are dead-reckoned from their last simulator update and
+    /// damped like the local avatar (LLViewerObject::interpolateLinearMotion and LLDrawable::updateXform), and every root's
+    /// rotation eases toward its target with the same 0.06 s damping instead of snapping on each terse update.
+    /// </summary>
+    public sealed class WorldSkinPaletteState
+    {
+        private const float RotationHalfLifeSeconds = 0.06f;
+
+        private readonly Dictionary<Guid, RootPresenter> _presenters = [];
+        private float[] _data = [];
+        private Vector3[] _rootPositions = [];
+        private long _frameVersion = -1;
+
+        public WorldSkinLayout? Layout { get; private set; }
+
+        public float[] Data => _data;
+
+        /// <summary>True when slot matrices changed since the last full upload.</summary>
+        public bool SlotsDirty { get; private set; }
+
+        /// <summary>Starts presenting a newly uploaded overlay; presenters of avatars that are still present carry over.</summary>
+        public void Attach(WorldSkinLayout? layout)
+        {
+            Layout = layout;
+            _frameVersion = -1;
+            SlotsDirty = true;
+            if (layout is null)
+            {
+                _data = [];
+                _rootPositions = [];
+                _presenters.Clear();
+                return;
+            }
+
+            _data = WorldSkinPalette.CreateFallbackPalette(layout);
+            _rootPositions = layout.RootFallbacks.Select(root => SecondLifeCoordinates.ToRenderPosition(root.Position)).ToArray();
+            var roots = new HashSet<Guid>(layout.Roots);
+            foreach (var id in _presenters.Keys.ToArray())
+            {
+                if (roots.Contains(id) == false)
+                {
+                    _presenters.Remove(id);
+                }
+            }
+        }
+
+        public void MarkUploaded()
+        {
+            SlotsDirty = false;
+        }
+
+        /// <summary>The root's presented position in render space, used for culling and sorting skinned batches.</summary>
+        public Vector3 GetRootRenderPosition(int rootIndex)
+        {
+            return rootIndex >= 0 && rootIndex < _rootPositions.Length ? _rootPositions[rootIndex] : Vector3.Zero;
+        }
+
+        /// <summary>The root matrix currently in the palette (Second Life region space).</summary>
+        public Matrix4x4 GetRootMatrix(int rootIndex)
+        {
+            return WorldSkinPalette.Read(_data, rootIndex);
+        }
+
+        /// <summary>
+        /// Advances one rendered frame. <paramref name="selfPose"/> is the local avatar's presented pose, which already
+        /// includes its own prediction; the other roots are predicted here.
+        /// </summary>
+        public void Advance(WorldAvatarSkinFrame frame, Guid selfId, WorldRigidPose? selfPose, long timestamp, double frameSeconds)
+        {
+            ArgumentNullException.ThrowIfNull(frame);
+            if (Layout is not { } layout)
+            {
+                return;
+            }
+
+            if (frame.Version != _frameVersion)
+            {
+                _frameVersion = frame.Version;
+                WorldSkinPalette.WriteSlots(_data, layout, frame);
+                SlotsDirty = true;
+            }
+
+            var interpolant = Math.Clamp(1f - MathF.Pow(2f, -(float)Math.Max(0, frameSeconds) / RotationHalfLifeSeconds), 0f, 1f);
+            for (var index = 0; index < layout.Roots.Count; index++)
+            {
+                var id = layout.Roots[index];
+                if (id == Guid.Empty)
+                {
+                    continue;
+                }
+
+                var root = frame.Roots.TryGetValue(id, out var current) == true ? current : layout.RootFallbacks[index];
+                if (_presenters.TryGetValue(id, out var presenter) == false)
+                {
+                    presenter = new RootPresenter();
+                    _presenters[id] = presenter;
+                }
+
+                Vector3 position;
+                Quaternion targetRotation;
+                if (id == selfId && selfPose is { } pose)
+                {
+                    position = pose.Position;
+                    targetRotation = pose.Rotation;
+                    presenter.Motion.Reset();
+                }
+                else if (root.Parented == true || root.MotionTimestamp == 0)
+                {
+                    position = root.Position;
+                    targetRotation = root.Rotation;
+                    presenter.Motion.Reset();
+                }
+                else
+                {
+                    var since = Math.Max(0, (timestamp - root.MotionTimestamp) / (double)System.Diagnostics.Stopwatch.Frequency);
+                    var sample = new WorldMotionSample(0, root.Position, root.Velocity, root.Acceleration, 1f, since, since, root.MotionTimestamp);
+                    position = presenter.Motion.Advance(sample, frameSeconds, 0f);
+                    targetRotation = root.Rotation;
+                }
+
+                targetRotation = Quaternion.Normalize(targetRotation);
+                if (presenter.HasRotation == false || root.Parented == true)
+                {
+                    presenter.Rotation = targetRotation;
+                    presenter.HasRotation = true;
+                }
+                else
+                {
+                    presenter.Rotation = Quaternion.Normalize(Quaternion.Slerp(presenter.Rotation, targetRotation, interpolant));
+                }
+
+                WorldSkinPalette.Write(_data, index, WorldAvatarRoot.CreateMatrix(position, presenter.Rotation, root.Scale));
+                _rootPositions[index] = SecondLifeCoordinates.ToRenderPosition(position);
+            }
+        }
+
+        private sealed class RootPresenter
+        {
+            public WorldSelfAvatarMotion Motion { get; } = new();
+
+            public Quaternion Rotation { get; set; } = Quaternion.Identity;
+
+            public bool HasRotation { get; set; }
+        }
+    }
+}

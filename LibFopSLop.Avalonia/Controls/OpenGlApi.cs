@@ -41,6 +41,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const int Linear = 0x2601;
         public const int LinearMipmapLinear = 0x2703;
         public const int Rgba = 0x1908;
+        public const int Rgba32F = 0x8814;
         public const uint UnsignedByte = 0x1401;
         public const uint Texture0 = 0x84C0;
         public const uint Blend = 0x0BE2;
@@ -109,6 +110,7 @@ namespace LibFopSLop.Avalonia.Controls
             BindTexture = Load<GlBindTexture>(gl, "glBindTexture");
             TexParameteri = Load<GlTexParameteri>(gl, "glTexParameteri");
             TexImage2D = Load<GlTexImage2D>(gl, "glTexImage2D");
+            TexSubImage2D = Load<GlTexSubImage2D>(gl, "glTexSubImage2D");
             GenerateMipmap = TryLoad<GlGenerateMipmap>(gl, "glGenerateMipmap");
             ActiveTexture = Load<GlActiveTexture>(gl, "glActiveTexture");
             DeleteTextures = Load<GlDeleteTextures>(gl, "glDeleteTextures");
@@ -170,6 +172,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlBindTexture BindTexture { get; }
         public GlTexParameteri TexParameteri { get; }
         public GlTexImage2D TexImage2D { get; }
+        public GlTexSubImage2D TexSubImage2D { get; }
         public GlGenerateMipmap? GenerateMipmap { get; }
         public GlActiveTexture ActiveTexture { get; }
         public GlDeleteTextures DeleteTextures { get; }
@@ -245,6 +248,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindTexture(uint target, uint texture);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexParameteri(uint target, uint parameter, int value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexImage2D(uint target, int level, int internalFormat, int width, int height, int border, uint format, uint type, IntPtr data);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexSubImage2D(uint target, int level, int xOffset, int yOffset, int width, int height, uint format, uint type, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenerateMipmap(uint target);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlActiveTexture(uint texture);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteTextures(int count, ref uint textures);

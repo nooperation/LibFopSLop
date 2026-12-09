@@ -831,6 +831,22 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(200, new { ok = true, action = "stand" });
             }
 
+            if (string.Equals(action, "login", StringComparison.Ordinal) == true)
+            {
+                var started = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var command = _viewModel.Login.ConnectCommand;
+                    if (_viewModel.IsConnected == true || command.CanExecute(null) == false)
+                    {
+                        return false;
+                    }
+
+                    command.Execute(null);
+                    return true;
+                });
+                return JsonResponse(200, new { ok = started, action = "login" });
+            }
+
             if (string.Equals(action, "physicsTest", StringComparison.Ordinal) == true)
             {
                 var physicsTestEnabled = root.TryGetProperty("enabled", out var physicsTestProperty) == true

@@ -20,6 +20,12 @@ namespace LibFopSLop.Avalonia.Character
 
         public bool IncludeEyelashes { get; init; }
 
+        /// <summary>
+        /// Leave the morphed vertices unposed and return the skin weights and palette recipe instead, so the renderer can
+        /// skin the body on the GPU every frame without rebuilding it.
+        /// </summary>
+        public bool BindPose { get; init; }
+
         public static SecondLifeAvatarGeometryOptions Default { get; } = new();
     }
 
@@ -220,48 +226,38 @@ namespace LibFopSLop.Avalonia.Character
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
             var pose = definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
 
-            var positions = new List<Vector3>();
-            var normals = new List<Vector3>();
-            var textureCoordinates = new List<Vector2>();
-            var materialSlots = new List<int>();
-            var indexes = new List<uint>();
-
+            var parts = new PartAccumulator(options.BindPose);
             if (options.IncludeHead == true)
             {
-                AddPart(definition, pose, weights, sex, "headMesh", HeadMaterialFace, parentJointName: null, positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "headMesh", HeadMaterialFace, parentJointName: null);
             }
             if (options.IncludeUpperBody == true)
             {
-                AddPart(definition, pose, weights, sex, "upperBodyMesh", UpperBodyMaterialFace, parentJointName: null, positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "upperBodyMesh", UpperBodyMaterialFace, parentJointName: null);
             }
             if (options.IncludeLowerBody == true)
             {
-                AddPart(definition, pose, weights, sex, "lowerBodyMesh", LowerBodyMaterialFace, parentJointName: null, positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "lowerBodyMesh", LowerBodyMaterialFace, parentJointName: null);
             }
             if (options.IncludeSkirt == true)
             {
-                AddPart(definition, pose, weights, sex, "skirtMesh", SkirtMaterialFace, parentJointName: null, positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "skirtMesh", SkirtMaterialFace, parentJointName: null);
             }
             if (options.IncludeHair == true)
             {
-                AddPart(definition, pose, weights, sex, "hairMesh", HairMaterialFace, parentJointName: null, positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "hairMesh", HairMaterialFace, parentJointName: null);
             }
             if (options.IncludeEyes == true)
             {
-                AddPart(definition, pose, weights, sex, "eyeBallLeftMesh", EyesMaterialFace, "mEyeLeft", positions, normals, textureCoordinates, materialSlots, indexes);
-                AddPart(definition, pose, weights, sex, "eyeBallRightMesh", EyesMaterialFace, "mEyeRight", positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "eyeBallLeftMesh", EyesMaterialFace, "mEyeLeft");
+                AddPart(definition, pose, weights, sex, parts, "eyeBallRightMesh", EyesMaterialFace, "mEyeRight");
             }
             if (options.IncludeEyelashes == true)
             {
-                AddPart(definition, pose, weights, sex, "eyelashMesh", HeadMaterialFace, parentJointName: null, positions, normals, textureCoordinates, materialSlots, indexes);
+                AddPart(definition, pose, weights, sex, parts, "eyelashMesh", HeadMaterialFace, parentJointName: null);
             }
 
-            return new WorldAvatarGeometry(
-                positions.ToArray(),
-                normals.ToArray(),
-                textureCoordinates.ToArray(),
-                indexes.ToArray(),
-                materialSlots.ToArray());
+            return parts.ToGeometry();
         }
 
         public static SecondLifePolyMesh LoadMesh(string fileName)
@@ -445,14 +441,10 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeSkeletonPose pose,
             IReadOnlyDictionary<int, float> weights,
             SecondLifeVisualParamSex sex,
+            PartAccumulator parts,
             string meshType,
             int materialFace,
-            string? parentJointName,
-            List<Vector3> positions,
-            List<Vector3> normals,
-            List<Vector2> textureCoordinates,
-            List<int> materialSlots,
-            List<uint> indexes)
+            string? parentJointName)
         {
             var meshDefinition = definition.GetBaseMesh(meshType);
             if (meshDefinition is null)
@@ -472,9 +464,16 @@ namespace LibFopSLop.Avalonia.Character
             var partTextureCoordinates = (Vector2[])mesh.TextureCoordinates.Clone();
 
             ApplyMorphs(definition, mesh, meshDefinition, weights, sex, partPositions, partNormals, scaledNormals, partTextureCoordinates);
-            ApplySkinning(definition, pose, mesh, partPositions, partNormals, parentJointName);
+            if (parts.BindPose == true)
+            {
+                AddBindPoseSkin(definition, mesh, parentJointName, parts);
+            }
+            else
+            {
+                ApplySkinning(definition, pose, mesh, partPositions, partNormals, parentJointName);
+            }
 
-            var firstVertex = checked((uint)positions.Count);
+            var firstVertex = checked((uint)parts.Positions.Count);
             for (var index = 0; index < partPositions.Length; index++)
             {
                 var normal = partNormals[index];
@@ -483,15 +482,162 @@ namespace LibFopSLop.Avalonia.Character
                     normal = Vector3.UnitZ;
                 }
 
-                positions.Add(partPositions[index]);
-                normals.Add(Vector3.Normalize(normal));
-                textureCoordinates.Add(partTextureCoordinates[index]);
-                materialSlots.Add(materialFace);
+                parts.Positions.Add(partPositions[index]);
+                parts.Normals.Add(Vector3.Normalize(normal));
+                parts.TextureCoordinates.Add(partTextureCoordinates[index]);
+                parts.MaterialSlots.Add(materialFace);
             }
 
             foreach (var index in mesh.Indices)
             {
-                indexes.Add(firstVertex + index);
+                parts.Indexes.Add(firstVertex + index);
+            }
+        }
+
+        /// <summary>
+        /// Records the palette entries one body part needs and each vertex's two palette influences, matching the blend
+        /// <see cref="ApplySkinning"/> performs on the CPU (floor(weight) and the next entry, lerped by the fraction).
+        /// </summary>
+        private static void AddBindPoseSkin(SecondLifeAvatarDefinition definition, SecondLifePolyMesh mesh, string? parentJointName, PartAccumulator parts)
+        {
+            var paletteStart = parts.Palette.Count;
+            if (mesh.HasWeights == true && mesh.Weights.Length == mesh.VertexCount && mesh.JointNames.Count > 0)
+            {
+                var entries = BuildSkinPaletteRecipe(definition, mesh.JointNames);
+                if (entries.Count > 0)
+                {
+                    parts.Palette.AddRange(entries);
+                    for (var index = 0; index < mesh.VertexCount; index++)
+                    {
+                        var weight = mesh.Weights[index];
+                        if (float.IsFinite(weight) == false)
+                        {
+                            weight = 0;
+                        }
+
+                        var paletteIndex = Math.Clamp((int)MathF.Floor(weight), 0, entries.Count - 1);
+                        var fraction = Math.Clamp(weight - paletteIndex, 0, 1);
+                        var nextIndex = Math.Min(paletteIndex + 1, entries.Count - 1);
+                        parts.SkinJoints.Add(new Vector4(paletteStart + paletteIndex, paletteStart + nextIndex, 0, 0));
+                        parts.SkinWeights.Add(new Vector4(1 - fraction, fraction, 0, 0));
+                    }
+
+                    return;
+                }
+            }
+
+            var parentJointIndex = parentJointName is null ? -1 : definition.Skeleton.IndexOf(parentJointName);
+            if (parentJointIndex >= 0)
+            {
+                var meshLocal = Matrix4x4.CreateScale(mesh.Scale)
+                    * SecondLifeSkeleton.CreateRotation(mesh.RotationDegrees)
+                    * Matrix4x4.CreateTranslation(mesh.Position);
+                parts.Palette.Add(new WorldAvatarPaletteEntry(parentJointIndex, meshLocal));
+            }
+            else
+            {
+                parts.Palette.Add(new WorldAvatarPaletteEntry(-1, null));
+            }
+
+            for (var index = 0; index < mesh.VertexCount; index++)
+            {
+                parts.SkinJoints.Add(new Vector4(paletteStart, 0, 0, 0));
+                parts.SkinWeights.Add(new Vector4(1, 0, 0, 0));
+            }
+        }
+
+        /// <summary>Evaluates a bind-pose palette recipe for one skeleton pose (avatar-local Second Life space).</summary>
+        public static Matrix4x4[] EvaluatePalette(IReadOnlyList<WorldAvatarPaletteEntry> recipe, SecondLifeSkeletonPose pose)
+        {
+            ArgumentNullException.ThrowIfNull(recipe);
+            ArgumentNullException.ThrowIfNull(pose);
+
+            var definition = s_defaultDefinition.Value;
+            var palette = new Matrix4x4[recipe.Count];
+            for (var index = 0; index < palette.Length; index++)
+            {
+                var entry = recipe[index];
+                if (entry.BoneIndex < 0 || entry.BoneIndex >= pose.WorldMatrices.Length)
+                {
+                    palette[index] = entry.Local ?? Matrix4x4.Identity;
+                }
+                else if (entry.Local is { } local)
+                {
+                    palette[index] = local * pose.WorldMatrices[entry.BoneIndex];
+                }
+                else
+                {
+                    palette[index] = CreatePaletteEntry(definition, pose, entry.BoneIndex, isJoint: true).Matrix;
+                }
+            }
+
+            return palette;
+        }
+
+        /// <summary>The pose-independent form of <see cref="BuildSkinPalette"/>: which bone each palette entry comes from.</summary>
+        private static List<WorldAvatarPaletteEntry> BuildSkinPaletteRecipe(SecondLifeAvatarDefinition definition, IReadOnlyList<string> jointNames)
+        {
+            var requested = new HashSet<string>(jointNames, StringComparer.Ordinal);
+            var entries = new List<(int BoneIndex, bool IsJoint)>();
+            foreach (var bone in definition.Skeleton.Bones)
+            {
+                if (requested.Contains(bone.Name) == false)
+                {
+                    continue;
+                }
+
+                var ancestorIndex = definition.Skeleton.GetBaseSkeletonAncestor(bone.Index);
+                var ancestorAlreadyPresent = entries.Count > 0 && entries[^1].IsJoint == true && entries[^1].BoneIndex == ancestorIndex;
+                if (ancestorAlreadyPresent == false)
+                {
+                    entries.Add((ancestorIndex, false));
+                }
+
+                entries.Add((bone.Index, true));
+            }
+
+            return entries.Take(15).Select(entry => new WorldAvatarPaletteEntry(entry.BoneIndex, null)).ToList();
+        }
+
+        private sealed class PartAccumulator(bool bindPose)
+        {
+            public bool BindPose { get; } = bindPose;
+
+            public List<Vector3> Positions { get; } = [];
+
+            public List<Vector3> Normals { get; } = [];
+
+            public List<Vector2> TextureCoordinates { get; } = [];
+
+            public List<int> MaterialSlots { get; } = [];
+
+            public List<uint> Indexes { get; } = [];
+
+            public List<Vector4> SkinJoints { get; } = [];
+
+            public List<Vector4> SkinWeights { get; } = [];
+
+            public List<WorldAvatarPaletteEntry> Palette { get; } = [];
+
+            public WorldAvatarGeometry ToGeometry()
+            {
+                var geometry = new WorldAvatarGeometry(
+                    Positions.ToArray(),
+                    Normals.ToArray(),
+                    TextureCoordinates.ToArray(),
+                    Indexes.ToArray(),
+                    MaterialSlots.ToArray());
+                if (BindPose == false)
+                {
+                    return geometry;
+                }
+
+                return geometry with
+                {
+                    SkinJoints = SkinJoints.ToArray(),
+                    SkinWeights = SkinWeights.ToArray(),
+                    Palette = Palette.ToArray(),
+                };
             }
         }
 

@@ -33,8 +33,11 @@ namespace LibFopSLop.Avalonia.World
 
         public IReadOnlyList<WorldSpotLight> SpotLights { get; init; } = Array.Empty<WorldSpotLight>();
 
-        /// <summary>The local avatar root pose that batches flagged <see cref="WorldDrawBatch.FollowsSelf"/> were baked at.</summary>
-        public WorldRigidPose? SelfAnchor { get; init; }
+        /// <summary>Per-vertex skinning for a GPU-skinned avatar overlay, parallel to <see cref="Vertices"/>.</summary>
+        public WorldVertexSkin[]? Skinning { get; init; }
+
+        /// <summary>The palette layout that <see cref="Skinning"/> indexes.</summary>
+        public WorldSkinLayout? SkinLayout { get; init; }
     }
 
     /// <summary>A Second Life region-space position and rotation without scale.</summary>

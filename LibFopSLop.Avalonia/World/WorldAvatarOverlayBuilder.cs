@@ -12,14 +12,21 @@ namespace LibFopSLop.Avalonia.World
     }
 
     /// <summary>
-    /// Builds the animated avatar layer separately from the static scene mesh. Avatar geometry changes every
-    /// hundred milliseconds, while region geometry changes only as objects arrive; keeping them in separate
-    /// vertex buffers avoids rebuilding hundreds of thousands of static triangles for every animation frame.
+    /// Builds the avatar layer separately from the static scene mesh, as GPU-skinned geometry. Like LLViewerJointMesh and
+    /// rigged LLFace geometry drawn through avatarSkinV.glsl, vertices stay in their bind pose and carry joint influences
+    /// into a palette; animation ticks only refresh palette matrices and frames only refresh avatar roots, so the overlay
+    /// is rebuilt only when an avatar's appearance, attachments, materials or textures change.
     /// </summary>
     public static class WorldAvatarOverlayBuilder
     {
         /// <summary>ATTACH_AVATAR_CENTER; a rigged mesh here is a mesh body or full-body outfit.</summary>
         private const byte AvatarCenterAttachmentPoint = 40;
+
+        /// <summary>Avatars walk between rebuilds, so the build keeps everyone a little beyond the draw distance.</summary>
+        private const float DrawDistanceMargin = 32f;
+
+        /// <summary>Room for limbs and held items to swing beyond their bind-pose extent when culling against the root.</summary>
+        private const float AnimationMargin = 0.75f;
 
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
@@ -34,303 +41,265 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
 
-            var vertices = new List<WorldVertex>();
-            var groups = new List<AvatarBatchGroup>();
-            var emitters = new List<WorldParticleEmitter>();
             var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
-            // A rigged mesh attached at Avatar Center is a mesh body/outfit. The official viewer
-            // hides the default avatar beneath it with an alpha layer; without that layer the two
-            // bodies z-fight and classic skin speckles through the mesh clothing.
+            var build = new OverlayBuild(scene, objectsByLocalId, flexibleSimulator is null ? null : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds), timeSeconds);
+
+            // A rigged mesh attached at Avatar Center is a mesh body or outfit. The official viewer hides the default avatar
+            // beneath it with an alpha layer; without that layer the two bodies z-fight and classic skin shows through.
             var meshBodyAvatars = new HashSet<Guid>();
+            var wornByAvatar = new Dictionary<Guid, List<WorldSceneObject>>();
+            var ownerless = new List<WorldSceneObject>();
             foreach (var worldObject in scene.Objects)
             {
-                if (worldObject.AttachmentPoint == AvatarCenterAttachmentPoint
-                    && worldObject.Geometry?.Skin is not null
-                    && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == true)
+                if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == false
+                    || WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == true)
+                {
+                    continue;
+                }
+
+                if (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false)
+                {
+                    ownerless.Add(worldObject);
+                    continue;
+                }
+
+                if (wornByAvatar.TryGetValue(owner.Id, out var worn) == false)
+                {
+                    worn = [];
+                    wornByAvatar[owner.Id] = worn;
+                }
+
+                worn.Add(worldObject);
+                if (worldObject.AttachmentPoint == AvatarCenterAttachmentPoint && worldObject.Geometry?.Skin is not null)
                 {
                     meshBodyAvatars.Add(owner.Id);
                 }
             }
-            var maximumDistanceSquared = drawDistance * drawDistance;
-            var flexibleFrame = flexibleSimulator is null
-                ? null
-                : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds);
-            var hasAnimatedObjects = false;
-            WorldRigidPose? selfAnchor = null;
+
+            var maximumDistanceSquared = (drawDistance + DrawDistanceMargin) * (drawDistance + DrawDistanceMargin);
             foreach (var avatar in scene.Objects)
             {
-                if (avatar.Shape == WorldPrimitiveShape.Avatar && avatar.Id == selfAvatarId && selfAvatarId != Guid.Empty && avatar.ParentLocalId == 0)
+                if (avatar.Shape != WorldPrimitiveShape.Avatar)
                 {
-                    selfAnchor = new WorldRigidPose(avatar.Position, avatar.Rotation);
+                    continue;
                 }
 
                 var isSelfAvatar = selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId;
-                if (filter != AvatarOverlayFilter.All
-                    && (filter == AvatarOverlayFilter.SelfOnly) != isSelfAvatar)
+                if (filter != AvatarOverlayFilter.All && (filter == AvatarOverlayFilter.SelfOnly) != isSelfAvatar)
                 {
                     continue;
                 }
 
-                if (meshBodyAvatars.Contains(avatar.Id) == true)
+                var root = WorldAvatarRoot.FromObject(avatar, objectsByLocalId);
+                if (HorizontalDistanceSquared(cameraPosition, root.Position) > maximumDistanceSquared)
                 {
                     continue;
                 }
 
-                if (avatar.Shape != WorldPrimitiveShape.Avatar
-                    || geometries.TryGetValue(avatar.Id, out var geometry) == false
-                    || geometry.VertexCount == 0
-                    || geometry.Indices.Length == 0)
+                var context = build.BeginAvatar(avatar, root);
+                if (meshBodyAvatars.Contains(avatar.Id) == false
+                    && geometries.TryGetValue(avatar.Id, out var geometry) == true
+                    && geometry.VertexCount > 0
+                    && geometry.Indices.Length > 0)
                 {
-                    continue;
+                    AddBody(build, context, avatar, geometry);
                 }
 
-                var worldPosition = Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId));
-                if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+                if (wornByAvatar.TryGetValue(avatar.Id, out var worn) == true)
                 {
-                    continue;
-                }
-
-                var transform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
-                var faceMaterials = avatar.FaceMaterials.Count == 0
-                    ? new[] { new WorldSurfaceMaterial { Color = avatar.Color } }
-                    : avatar.FaceMaterials;
-                Matrix4x4.Invert(transform, out var inverse);
-                var normalTransform = Matrix4x4.Transpose(inverse);
-                var renderCenter = SecondLifeCoordinates.ToRenderPosition(worldPosition);
-                var localRadius = geometry.Positions.Max(position => position.Length());
-                var scale = Matrix4x4.Decompose(transform, out var decomposedScale, out _, out _) == true
-                    ? MathF.Max(MathF.Abs(decomposedScale.X), MathF.Max(MathF.Abs(decomposedScale.Y), MathF.Abs(decomposedScale.Z)))
-                    : 1;
-                var boundingRadius = MathF.Max(1.5f, localRadius * scale + 0.5f);
-
-                var firstVertex = checked((uint)vertices.Count);
-                for (var index = 0; index < geometry.VertexCount; index++)
-                {
-                    var position = geometry.Positions[index];
-                    var normal = geometry.Normals[index];
-                    var world = Vector3.Transform(position, transform);
-                    var worldNormal = Vector3.TransformNormal(normal, normalTransform);
-                    if (worldNormal.LengthSquared() < 0.000001f)
+                    foreach (var attachment in worn)
                     {
-                        worldNormal = Vector3.UnitZ;
+                        AddAttachment(build, context, attachment);
                     }
-
-                    var face = Math.Clamp(geometry.MaterialSlots[index], 0, Math.Max(0, faceMaterials.Count - 1));
-                    vertices.Add(new WorldVertex(
-                        SecondLifeCoordinates.ToRenderPosition(world),
-                        Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(worldNormal)),
-                        geometry.TextureCoordinates[index],
-                        Vector4.One)
-                    {
-                        MaterialSlot = face,
-                        ObjectId = avatar.Id,
-                    });
-                }
-
-                var faceIndexes = new Dictionary<int, List<uint>>();
-                for (var index = 0; index + 2 < geometry.Indices.Length; index += 3)
-                {
-                    var first = geometry.Indices[index];
-                    if (first >= geometry.VertexCount)
-                    {
-                        continue;
-                    }
-
-                    var face = Math.Clamp(geometry.MaterialSlots[first], 0, Math.Max(0, faceMaterials.Count - 1));
-                    if (faceIndexes.TryGetValue(face, out var faceList) == false)
-                    {
-                        faceList = [];
-                        faceIndexes[face] = faceList;
-                    }
-
-                    for (var corner = 0; corner < 3; corner++)
-                    {
-                        var vertex = geometry.Indices[index + corner];
-                        if (vertex < geometry.VertexCount)
-                        {
-                            faceList.Add(firstVertex + vertex);
-                        }
-                    }
-                }
-
-                foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
-                {
-                    groups.Add(new AvatarBatchGroup(
-                        faceMaterials[pair.Key].ResolveTextureAlpha(scene.Textures),
-                        pair.Value,
-                        renderCenter,
-                        boundingRadius,
-                        avatar.Id,
-                        selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId));
                 }
             }
 
-            foreach (var attachment in scene.Objects)
+            if (ownerless.Count > 0 && filter != AvatarOverlayFilter.SelfOnly)
             {
-                if (WorldAttachmentHierarchy.IsWorn(attachment, objectsByLocalId) == false)
+                var context = build.BeginRegionSpace();
+                foreach (var attachment in ownerless)
                 {
-                    continue;
+                    AddAttachment(build, context, attachment);
                 }
-
-                var ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(attachment, objectsByLocalId, out var owner)
-                    ? owner
-                    : null;
-                var ownerIsSelf = selfAvatarId != Guid.Empty && ownerAvatar?.Id == selfAvatarId;
-                if (filter != AvatarOverlayFilter.All
-                    && (filter == AvatarOverlayFilter.SelfOnly) != ownerIsSelf)
-                {
-                    continue;
-                }
-
-                Matrix4x4 localTransform = default;
-                var hasLocalTransform = ownerAvatar is not null
-                    && scene.AvatarAttachmentLocalTransforms.TryGetValue(attachment.Id, out localTransform);
-                var hasPosedTransform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform);
-                // Rebase the authored pose onto the avatar transform from this snapshot. Using the
-                // pre-composed world transform made rigid attachments lead or trail the body by a
-                // frame whenever the avatar transform advanced between the pose tick and this build.
-                var transform = hasLocalTransform
-                    ? localTransform * SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar!, objectsByLocalId)
-                    : hasPosedTransform
-                        ? posedTransform
-                        : SecondLifeCoordinates.ResolveObjectTransform(attachment, objectsByLocalId);
-                if (attachment.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
-                {
-                    // Worn particle sources follow the posed attachment transform; the viewport merges
-                    // these into the particle simulator so they do not require a static mesh rebuild.
-                    var attachmentPosition = Vector3.Transform(Vector3.Zero, transform);
-                    var attachmentRotation = Matrix4x4.Decompose(transform, out _, out var attachmentQuaternion, out _) == true
-                        ? attachmentQuaternion
-                        : Quaternion.Identity;
-                    emitters.Add(new WorldParticleEmitter(
-                        attachment.Id,
-                        attachmentPosition,
-                        attachmentRotation,
-                        particles,
-                        attachmentPosition));
-                }
-                AddAttachment(
-                    vertices,
-                    groups,
-                    attachment,
-                    transform,
-                    hasPosedTransform,
-                    scene.Textures,
-                    cameraPosition,
-                    maximumDistanceSquared,
-                    scene.AvatarAttachmentSkins,
-                    objectsByLocalId,
-                    ownerAvatar,
-                    flexibleFrame,
-                    timeSeconds,
-                    selfAvatarId != Guid.Empty && ownerAvatar?.Id == selfAvatarId);
-                hasAnimatedObjects |= WorldVolumeMeshBuilder.IsFlexible(attachment) || attachment.Geometry?.GltfAnimation is not null;
             }
 
-            var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
-            var ordered = MergeGroups(groups)
-                .OrderBy(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
-                .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend
-                    ? Vector3.DistanceSquared(group.Center, cameraRenderPosition)
-                    : 0)
-                .ToArray();
-            var indexes = new List<uint>();
-            var batches = new List<WorldDrawBatch>(ordered.Length);
-            foreach (var group in ordered)
-            {
-                var start = indexes.Count;
-                indexes.AddRange(group.Indexes);
-                batches.Add(new WorldDrawBatch(
-                    start,
-                    group.Indexes.Count,
-                    group.Material,
-                    group.Center,
-                    false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>())
-                {
-                    BoundingRadius = group.BoundingRadius,
-                    FollowsSelf = group.FollowsSelf,
-                });
-            }
-
-            return new WorldMesh(
-                vertices.ToArray(),
-                indexes.ToArray(),
-                batches,
-                scene.Textures,
-                scene.Generation)
-            {
-                HasAnimatedObjects = hasAnimatedObjects,
-                SelfAnchor = selfAnchor,
-                ParticleEmitters = emitters,
-            };
+            return build.ToMesh(cameraPosition);
         }
 
-        private static void AddAttachment(
-            List<WorldVertex> vertices,
-            List<AvatarBatchGroup> groups,
-            WorldSceneObject worldObject,
-            Matrix4x4 transform,
-            bool transformIsRigid,
-            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
-            Vector3 cameraPosition,
-            float maximumDistanceSquared,
-            IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins,
-            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
-            WorldSceneObject? ownerAvatar,
-            WorldFlexibleFrame? flexibleFrame,
-            float timeSeconds,
-            bool followsSelf)
+        private static void AddBody(OverlayBuild build, AvatarContext context, WorldSceneObject avatar, WorldAvatarGeometry geometry)
         {
-            IReadOnlyList<Matrix4x4>? skinPalette = null;
-            if (worldObject.Geometry?.Skin is not null
-                && attachmentSkins.TryGetValue(worldObject.Id, out var palette) == true
-                && ownerAvatar is not null)
-            {
-                // The viewer's rigged meshes ignore the attachment model matrix: vertices are
-                // skinned in avatar space and then placed by the avatar's root transform.
-                skinPalette = palette;
-                transform = SecondLifeCoordinates.ResolveObjectTransform(ownerAvatar, objectsByLocalId);
-            }
-            else if (transformIsRigid)
-            {
-                // Attachment transforms are rigid; SL does not inherit linkset root scale.
-                transform = Matrix4x4.CreateScale(worldObject.Scale) * transform;
-            }
+            var faceMaterials = avatar.FaceMaterials.Count == 0
+                ? new[] { new WorldSurfaceMaterial { Color = avatar.Color } }
+                : avatar.FaceMaterials;
 
-            var worldPosition = Vector3.Transform(Vector3.Zero, transform);
-            if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+            // Bind-pose bodies index their own palette; geometry posed on the CPU (tests, legacy callers) is already
+            // avatar-local and needs only the root.
+            var bodySlotStart = build.Slots.Count;
+            var palette = geometry.IsBindPose ? geometry.Palette! : null;
+            if (palette is not null)
             {
-                return;
-            }
-
-            var faceMaterials = ResolveFaceMaterials(worldObject, ownerAvatar);
-            var tempVertices = new List<WorldVertex>();
-            var tempIndices = new List<uint>();
-            if (worldObject.Geometry is { SculptMap: { } sculptMap })
-            {
-                WorldVolumeMeshBuilder.AddSculpt(
-                    tempVertices,
-                    tempIndices,
-                    worldObject,
-                    sculptMap,
-                    transform,
-                    0,
-                    faceMaterials.Count);
-            }
-            else if (worldObject.Geometry is not null)
-            {
-                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count, skinPalette, timeSeconds);
-            }
-            else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
-            {
-                WorldFoliageMeshBuilder.Add(tempVertices, tempIndices, worldObject, transform);
+                for (var index = 0; index < palette.Count; index++)
+                {
+                    build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Body, avatar.Id, Guid.Empty, index, Matrix4x4.Identity));
+                }
             }
             else
             {
-                WorldVolumeMeshBuilder.Add(tempVertices, tempIndices, worldObject, transform, 0, faceMaterials.Count, flexibleFrame);
+                build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Fixed, avatar.Id, Guid.Empty, 0, Matrix4x4.Identity));
+            }
+
+            var jointOffset = bodySlotStart - context.SlotBase;
+            var firstVertex = checked((uint)build.Vertices.Count);
+            var radius = 0f;
+            for (var index = 0; index < geometry.VertexCount; index++)
+            {
+                var position = geometry.Positions[index];
+                var normal = geometry.Normals[index];
+                if (normal.LengthSquared() < 0.000001f)
+                {
+                    normal = Vector3.UnitZ;
+                }
+
+                radius = MathF.Max(radius, position.Length());
+                var face = Math.Clamp(geometry.MaterialSlots[index], 0, Math.Max(0, faceMaterials.Count - 1));
+                build.Vertices.Add(new WorldVertex(
+                    SecondLifeCoordinates.ToRenderPosition(position),
+                    Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
+                    geometry.TextureCoordinates[index],
+                    Vector4.One)
+                {
+                    MaterialSlot = face,
+                    ObjectId = avatar.Id,
+                });
+                build.Skins.Add(palette is null
+                    ? WorldVertexSkin.Single(jointOffset)
+                    : new WorldVertexSkin(geometry.SkinJoints![index] + new Vector4(jointOffset), geometry.SkinWeights![index]));
+            }
+
+            var faceIndexes = new Dictionary<int, List<uint>>();
+            for (var index = 0; index + 2 < geometry.Indices.Length; index += 3)
+            {
+                var first = geometry.Indices[index];
+                if (first >= geometry.VertexCount)
+                {
+                    continue;
+                }
+
+                var face = Math.Clamp(geometry.MaterialSlots[first], 0, Math.Max(0, faceMaterials.Count - 1));
+                if (faceIndexes.TryGetValue(face, out var faceList) == false)
+                {
+                    faceList = [];
+                    faceIndexes[face] = faceList;
+                }
+
+                for (var corner = 0; corner < 3; corner++)
+                {
+                    var vertex = geometry.Indices[index + corner];
+                    if (vertex < geometry.VertexCount)
+                    {
+                        faceList.Add(firstVertex + vertex);
+                    }
+                }
+            }
+
+            var scale = MathF.Max(MathF.Abs(context.Root.Scale.X), MathF.Max(MathF.Abs(context.Root.Scale.Y), MathF.Abs(context.Root.Scale.Z)));
+            var boundingRadius = MathF.Max(1.5f, radius * scale + AnimationMargin);
+            foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
+            {
+                build.AddGroup(context, faceMaterials[pair.Key].ResolveTextureAlpha(build.Scene.Textures), pair.Value, boundingRadius, avatar.Id);
+            }
+        }
+
+        private static void AddAttachment(OverlayBuild build, AvatarContext context, WorldSceneObject attachment)
+        {
+            var scene = build.Scene;
+            var rootMatrix = context.Root.ToMatrix();
+            Matrix4x4.Invert(rootMatrix, out var inverseRoot);
+            var ownerAvatar = context.Avatar;
+            var localTransform = Matrix4x4.Identity;
+            var hasLocalTransform = ownerAvatar is not null && scene.AvatarAttachmentLocalTransforms.TryGetValue(attachment.Id, out localTransform);
+            var hasPosedTransform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform);
+
+            // The rigid avatar-local placement this build starts from; every tick replaces it with the posed joint.
+            Matrix4x4 rigidLocal;
+            if (hasLocalTransform == true)
+            {
+                rigidLocal = localTransform;
+            }
+            else if (hasPosedTransform == true)
+            {
+                rigidLocal = posedTransform * inverseRoot;
+            }
+            else
+            {
+                var resolved = SecondLifeCoordinates.ResolveObjectTransform(attachment, build.ObjectsByLocalId);
+                rigidLocal = Matrix4x4.CreateScale(SafeReciprocal(attachment.Scale)) * resolved * inverseRoot;
+            }
+
+            var rigidWorld = rigidLocal * rootMatrix;
+            if (attachment.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
+            {
+                // Worn particle sources ride on the presented root; the viewport moves them every frame.
+                var emitterPosition = Vector3.Transform(Vector3.Zero, rigidWorld);
+                var emitterRotation = Matrix4x4.Decompose(rigidWorld, out _, out var emitterQuaternion, out _) == true ? emitterQuaternion : Quaternion.Identity;
+                build.Emitters.Add(new WorldParticleEmitter(attachment.Id, emitterPosition, emitterRotation, particles, emitterPosition));
+                if (context.RootIndex > 0)
+                {
+                    build.EmitterRoots[attachment.Id] = context.RootIndex;
+                }
+            }
+
+            var faceMaterials = ResolveFaceMaterials(attachment, ownerAvatar);
+            var tempVertices = new List<WorldVertex>();
+            var tempIndices = new List<uint>();
+            var tempSkins = new List<WorldVertexSkin>();
+            var geometry = attachment.Geometry;
+            var isRigged = ownerAvatar is not null
+                && geometry?.Skin is { } skin
+                && geometry.SkinWeights is { } skinWeights
+                && skinWeights.JointIndices.Length == geometry.Positions.Length * 4
+                && skinWeights.Weights.Length == geometry.Positions.Length
+                && skin.JointNames.Length > 0;
+            var isAnimated = WorldVolumeMeshBuilder.IsFlexible(attachment) || geometry?.GltfAnimation is not null;
+            build.HasAnimatedObjects |= isAnimated;
+
+            if (isRigged == true)
+            {
+                // The viewer's rigged meshes ignore the attachment matrix: vertices are skinned in avatar space by the
+                // joint palette, then placed by the avatar root. An identity palette leaves the bind-shape positions.
+                WorldMeshBuilder.AddObjectMesh(tempVertices, tempIndices, attachment, Matrix4x4.Identity, 0, faceMaterials.Count, [Matrix4x4.Identity], null);
+                AddRiggedSkins(build, context, attachment, tempVertices.Count, tempSkins);
+            }
+            else if (isAnimated == true)
+            {
+                // Flexible and animated GLTF prims are simulated in region space when the overlay is built; carry them
+                // into avatar space so the presented root keeps them on the avatar until the next rebuild.
+                var worldTransform = Matrix4x4.CreateScale(attachment.Scale) * rigidWorld;
+                AddPrimitive(build, attachment, worldTransform, faceMaterials, tempVertices, tempIndices);
+                for (var index = 0; index < tempVertices.Count; index++)
+                {
+                    var vertex = tempVertices[index];
+                    var local = Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), inverseRoot);
+                    var localNormal = Vector3.TransformNormal(WorldSkinPalette.ToSecondLife(vertex.Normal), inverseRoot);
+                    tempVertices[index] = vertex with
+                    {
+                        Position = SecondLifeCoordinates.ToRenderPosition(local),
+                        Normal = localNormal.LengthSquared() > 0.000001f ? Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(localNormal)) : vertex.Normal,
+                    };
+                }
+
+                var slot = build.Slots.Count;
+                build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Fixed, context.AvatarId, attachment.Id, 0, Matrix4x4.Identity));
+                tempSkins.AddRange(Enumerable.Repeat(WorldVertexSkin.Single(slot - context.SlotBase), tempVertices.Count));
+            }
+            else
+            {
+                // Rigid prims keep their own scale in the vertices; the slot carries the rigid joint placement, which SL
+                // does not scale by the linkset root.
+                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale), faceMaterials, tempVertices, tempIndices);
+                var slot = build.Slots.Count;
+                build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigid, context.AvatarId, attachment.Id, 0, rigidLocal));
+                tempSkins.AddRange(Enumerable.Repeat(WorldVertexSkin.Single(slot - context.SlotBase), tempVertices.Count));
             }
 
             if (tempVertices.Count == 0 || tempIndices.Count < 3)
@@ -338,19 +307,17 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            WorldMeshBuilder.ApplyPlanarMapping(tempVertices, 0, worldObject, transform, faceMaterials, 0);
-            var firstVertex = checked((uint)vertices.Count);
-            var center = Vector3.Zero;
-            var maximumDistanceFromCenter = 0f;
-            foreach (var vertex in tempVertices)
+            var firstVertex = checked((uint)build.Vertices.Count);
+            var radius = 0f;
+            for (var index = 0; index < tempVertices.Count; index++)
             {
-                center += vertex.Position;
-            }
-            center /= tempVertices.Count;
-            foreach (var vertex in tempVertices)
-            {
-                maximumDistanceFromCenter = MathF.Max(maximumDistanceFromCenter, Vector3.DistanceSquared(vertex.Position, center));
-                vertices.Add(vertex with { ObjectId = worldObject.Id });
+                var vertex = tempVertices[index];
+                var avatarLocal = isRigged || isAnimated
+                    ? WorldSkinPalette.ToSecondLife(vertex.Position)
+                    : Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), rigidLocal);
+                radius = MathF.Max(radius, avatarLocal.Length());
+                build.Vertices.Add(vertex with { ObjectId = attachment.Id });
+                build.Skins.Add(tempSkins[index]);
             }
 
             var faceIndexes = new Dictionary<int, List<uint>>();
@@ -379,17 +346,88 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
-            var boundingRadius = MathF.Max(0.5f, MathF.Sqrt(maximumDistanceFromCenter) + 0.25f);
+            var boundingRadius = MathF.Max(0.5f, radius + AnimationMargin);
             foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
             {
-                groups.Add(new AvatarBatchGroup(
-                    faceMaterials[pair.Key].ResolveTextureAlpha(textures),
-                    pair.Value,
-                    center,
-                    boundingRadius,
-                    worldObject.Id,
-                    followsSelf));
+                build.AddGroup(context, faceMaterials[pair.Key].ResolveTextureAlpha(build.Scene.Textures), pair.Value, boundingRadius, attachment.Id);
             }
+        }
+
+        /// <summary>
+        /// Gives a rigged attachment one palette slot per joint its weights actually use, and remaps each vertex's
+        /// influences onto them; LLSkinningUtil clamps out-of-range joints to the last palette entry the same way.
+        /// </summary>
+        private static void AddRiggedSkins(OverlayBuild build, AvatarContext context, WorldSceneObject attachment, int vertexCount, List<WorldVertexSkin> skins)
+        {
+            var geometry = attachment.Geometry!;
+            var skinWeights = geometry.SkinWeights!;
+            var lastJoint = geometry.Skin!.JointNames.Length - 1;
+            build.Scene.AvatarAttachmentSkins.TryGetValue(attachment.Id, out var buildPalette);
+            var slotsByJoint = new Dictionary<int, int>();
+            for (var index = 0; index < vertexCount; index++)
+            {
+                var weights = skinWeights.Weights[index];
+                var joints = new Vector4();
+                for (var influence = 0; influence < 4; influence++)
+                {
+                    if (weights[influence] <= 0)
+                    {
+                        continue;
+                    }
+
+                    var joint = Math.Clamp(skinWeights.JointIndices[index * 4 + influence], 0, lastJoint);
+                    if (slotsByJoint.TryGetValue(joint, out var slot) == false)
+                    {
+                        slot = build.Slots.Count;
+                        var fallback = buildPalette is { Length: > 0 } ? buildPalette[Math.Min(joint, buildPalette.Length - 1)] : Matrix4x4.Identity;
+                        build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigged, context.AvatarId, attachment.Id, joint, fallback));
+                        slotsByJoint[joint] = slot;
+                    }
+
+                    joints[influence] = slot - context.SlotBase;
+                }
+
+                skins.Add(new WorldVertexSkin(joints, weights));
+            }
+        }
+
+        private static void AddPrimitive(
+            OverlayBuild build,
+            WorldSceneObject worldObject,
+            Matrix4x4 transform,
+            IReadOnlyList<WorldSurfaceMaterial> faceMaterials,
+            List<WorldVertex> vertices,
+            List<uint> indices)
+        {
+            if (worldObject.Geometry is { SculptMap: { } sculptMap })
+            {
+                WorldVolumeMeshBuilder.AddSculpt(vertices, indices, worldObject, sculptMap, transform, 0, faceMaterials.Count);
+            }
+            else if (worldObject.Geometry is not null)
+            {
+                WorldMeshBuilder.AddObjectMesh(vertices, indices, worldObject, transform, 0, faceMaterials.Count, null, build.TimeSeconds);
+            }
+            else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+            {
+                WorldFoliageMeshBuilder.Add(vertices, indices, worldObject, transform);
+            }
+            else
+            {
+                WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, 0, faceMaterials.Count, build.FlexibleFrame);
+            }
+
+            if (vertices.Count > 0)
+            {
+                WorldMeshBuilder.ApplyPlanarMapping(vertices, 0, worldObject, transform, faceMaterials, 0);
+            }
+        }
+
+        private static Vector3 SafeReciprocal(Vector3 scale)
+        {
+            return new Vector3(
+                MathF.Abs(scale.X) > 0.000001f ? 1f / scale.X : 1f,
+                MathF.Abs(scale.Y) > 0.000001f ? 1f / scale.Y : 1f,
+                MathF.Abs(scale.Z) > 0.000001f ? 1f / scale.Z : 1f);
         }
 
         /// <summary>
@@ -432,15 +470,15 @@ namespace LibFopSLop.Avalonia.World
 
         private static List<AvatarBatchGroup> MergeGroups(List<AvatarBatchGroup> groups)
         {
-            var byKey = new Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity, bool FollowsSelf), int>();
+            var byKey = new Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity, int RootIndex), int>();
             var merged = new List<AvatarBatchGroup>(groups.Count);
             foreach (var group in groups)
             {
-                // Self batches move by a per-frame model matrix, so they never merge with other avatars' geometry.
+                // Each batch is drawn with one avatar root, so geometry of different avatars never merges.
                 var key = (
                     group.Material,
                     group.Material.AlphaMode == WorldAlphaMode.Blend ? group.ObjectId : Guid.Empty,
-                    group.FollowsSelf);
+                    group.RootIndex);
                 if (byKey.TryGetValue(key, out var index) == false)
                 {
                     byKey[key] = merged.Count;
@@ -449,24 +487,23 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var existing = merged[index];
-                var indexCount = existing.Indexes.Count + group.Indexes.Count;
-                var center = indexCount == 0
-                    ? existing.Center
-                    : (existing.Center * existing.Indexes.Count + group.Center * group.Indexes.Count) / indexCount;
-                var radius = MathF.Max(
-                    existing.BoundingRadius + Vector3.Distance(existing.Center, center),
-                    group.BoundingRadius + Vector3.Distance(group.Center, center));
                 var indexes = new List<uint>(existing.Indexes);
                 indexes.AddRange(group.Indexes);
                 merged[index] = existing with
                 {
                     Indexes = indexes,
-                    Center = center,
-                    BoundingRadius = radius,
+                    BoundingRadius = MathF.Max(existing.BoundingRadius, group.BoundingRadius),
                 };
             }
 
             return merged;
+        }
+
+        private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
+        {
+            var x = left.X - right.X;
+            var y = left.Y - right.Y;
+            return x * x + y * y;
         }
 
         private sealed record AvatarBatchGroup(
@@ -475,13 +512,98 @@ namespace LibFopSLop.Avalonia.World
             Vector3 Center,
             float BoundingRadius,
             Guid ObjectId,
-            bool FollowsSelf);
+            int RootIndex,
+            int SlotBase);
 
-        private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
+        /// <summary>The root and palette range one avatar's body and attachments are built against.</summary>
+        private sealed record AvatarContext(WorldSceneObject? Avatar, Guid AvatarId, WorldAvatarRoot Root, int RootIndex, int SlotBase);
+
+        private sealed class OverlayBuild(
+            WorldSceneSnapshot scene,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldFlexibleFrame? flexibleFrame,
+            float timeSeconds)
         {
-            var x = left.X - right.X;
-            var y = left.Y - right.Y;
-            return x * x + y * y;
+            public WorldSceneSnapshot Scene { get; } = scene;
+
+            public IReadOnlyDictionary<uint, WorldSceneObject> ObjectsByLocalId { get; } = objectsByLocalId;
+
+            public WorldFlexibleFrame? FlexibleFrame { get; } = flexibleFrame;
+
+            public float TimeSeconds { get; } = timeSeconds;
+
+            public List<WorldVertex> Vertices { get; } = [];
+
+            public List<WorldVertexSkin> Skins { get; } = [];
+
+            public List<WorldSkinSlot> Slots { get; } = [];
+
+            public List<Guid> Roots { get; } = [Guid.Empty];
+
+            public List<WorldAvatarRoot> RootFallbacks { get; } = [WorldAvatarRoot.Identity];
+
+            public List<AvatarBatchGroup> Groups { get; } = [];
+
+            public List<WorldParticleEmitter> Emitters { get; } = [];
+
+            public Dictionary<Guid, int> EmitterRoots { get; } = [];
+
+            public bool HasAnimatedObjects { get; set; }
+
+            public AvatarContext BeginAvatar(WorldSceneObject avatar, WorldAvatarRoot root)
+            {
+                Roots.Add(avatar.Id);
+                RootFallbacks.Add(root);
+                return new AvatarContext(avatar, avatar.Id, root, Roots.Count - 1, Slots.Count);
+            }
+
+            /// <summary>Worn objects whose avatar is unknown are drawn where the simulator put them, on the identity root.</summary>
+            public AvatarContext BeginRegionSpace()
+            {
+                return new AvatarContext(null, Guid.Empty, WorldAvatarRoot.Identity, 0, Slots.Count);
+            }
+
+            public void AddGroup(AvatarContext context, WorldSurfaceMaterial material, List<uint> indexes, float boundingRadius, Guid objectId)
+            {
+                Groups.Add(new AvatarBatchGroup(
+                    material,
+                    indexes,
+                    SecondLifeCoordinates.ToRenderPosition(context.Root.Position),
+                    boundingRadius,
+                    objectId,
+                    context.RootIndex,
+                    context.SlotBase));
+            }
+
+            public WorldMesh ToMesh(Vector3 cameraPosition)
+            {
+                var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
+                var ordered = MergeGroups(Groups)
+                    .OrderBy(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
+                    .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? Vector3.DistanceSquared(group.Center, cameraRenderPosition) : 0)
+                    .ToArray();
+                var indexes = new List<uint>();
+                var batches = new List<WorldDrawBatch>(ordered.Length);
+                foreach (var group in ordered)
+                {
+                    var start = indexes.Count;
+                    indexes.AddRange(group.Indexes);
+                    batches.Add(new WorldDrawBatch(start, group.Indexes.Count, group.Material, group.Center, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
+                    {
+                        BoundingRadius = group.BoundingRadius,
+                        SkinRoot = group.RootIndex,
+                        SkinBase = Roots.Count + group.SlotBase,
+                    });
+                }
+
+                return new WorldMesh(Vertices.ToArray(), indexes.ToArray(), batches, Scene.Textures, Scene.Generation)
+                {
+                    HasAnimatedObjects = HasAnimatedObjects,
+                    ParticleEmitters = Emitters,
+                    Skinning = Skins.ToArray(),
+                    SkinLayout = new WorldSkinLayout(Roots.ToArray(), RootFallbacks.ToArray(), Slots.ToArray()) { EmitterRoots = EmitterRoots },
+                };
+            }
         }
     }
 }

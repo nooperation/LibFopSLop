@@ -146,11 +146,11 @@ namespace LibFopSLop.Avalonia.Controls
         private int _shadowFrameCounter;
         private int _shadowNextCascade;
         private int _shadowViewProjectionLocation;
-        private int _shadowModelLocation;
-        private int _modelLocation;
-        private static readonly float[] s_identityColumns = MatrixToOpenGlColumnMajor(Matrix4x4.Identity);
-        private float[] _selfModelColumns = MatrixToOpenGlColumnMajor(Matrix4x4.Identity);
-        private Matrix4x4 _selfModelMatrix = Matrix4x4.Identity;
+        private readonly SkinLocations _skinLocations = new();
+        private readonly SkinLocations _shadowSkinLocations = new();
+        private readonly SkinPaletteBinding _selfSkin = new();
+        private readonly SkinPaletteBinding _remoteSkin = new();
+        private long _lastSkinTimestamp;
         private int _shadowBaseTextureLocation;
         private int _shadowTextureTransformLocation;
         private int _shadowTextureRotationLocation;
@@ -1644,9 +1644,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _viewProjectionLocation = api.GetUniformLocation(_program, "uViewProjection");
-            _modelLocation = api.GetUniformLocation(_program, "uModel");
             api.UseProgram(_program);
-            api.UniformMatrix4fv(_modelLocation, 1, false, MatrixToOpenGlColumnMajor(Matrix4x4.Identity));
+            _skinLocations.Load(api, _program);
             _cameraPositionLocation = api.GetUniformLocation(_program, "uCameraPosition");
             _timeLocation = api.GetUniformLocation(_program, "uTime");
             _fogColorLocation = api.GetUniformLocation(_program, "uFogColor");
@@ -1767,6 +1766,79 @@ namespace LibFopSLop.Avalonia.Controls
             api.SetCullFace(OpenGlApi.Back);
         }
 
+        /// <summary>Vertex attribute carrying four packed skin influences (joint + weight fraction), like the viewer's weight4.</summary>
+        private const uint SkinWeightAttribute = 7;
+
+        /// <summary>Texture unit of the avatar palette; units 0-4 and 8-12 hold material, shadow and probe textures.</summary>
+        private const int SkinPaletteTextureUnit = 15;
+
+        /// <summary>
+        /// GPU skinning shared by the main and shadow vertex shaders, in the spirit of avatarSkinV.glsl: up to four palette
+        /// matrices are blended by weight in avatar space, then the avatar root places the result in the region. Palette
+        /// matrices are three RGBA32F texels each. The source avoids the words the GLSL 1.x conversions rewrite.
+        /// </summary>
+        private const string SkinningShaderSource = """
+            #ifdef GL_ES
+            #define SKIN_PRECISION highp
+            #else
+            #define SKIN_PRECISION
+            #endif
+            uniform SKIN_PRECISION sampler2D uSkinPalette;
+            uniform vec2 uSkinPaletteSize;
+            uniform float uSkinEnabled;
+            uniform float uSkinBase;
+            uniform float uSkinRoot;
+            vec3 skinNormalResult;
+            vec4 paletteTexel(float matrixIndex, float column)
+            {
+                float row = floor((matrixIndex + 0.5) / 340.0);
+                float x = (matrixIndex - row * 340.0) * 3.0 + column;
+                return texture(uSkinPalette, vec2((x + 0.5) / uSkinPaletteSize.x, (row + 0.5) / uSkinPaletteSize.y));
+            }
+            vec3 skinPosition(vec3 position, vec3 normal)
+            {
+                skinNormalResult = normal;
+                if (uSkinEnabled < 0.5)
+                {
+                    return position;
+                }
+                vec4 slPosition = vec4(position.x, -position.z, position.y, 1.0);
+                vec4 slNormal = vec4(normal.x, -normal.z, normal.y, 0.0);
+                vec4 column0 = vec4(0.0);
+                vec4 column1 = vec4(0.0);
+                vec4 column2 = vec4(0.0);
+                float total = 0.0;
+                for (int influence = 0; influence < 4; influence++)
+                {
+                    float packedWeight = aSkinWeight[influence];
+                    float weight = fract(packedWeight);
+                    if (weight > 0.0)
+                    {
+                        float joint = floor(packedWeight) + uSkinBase;
+                        column0 += weight * paletteTexel(joint, 0.0);
+                        column1 += weight * paletteTexel(joint, 1.0);
+                        column2 += weight * paletteTexel(joint, 2.0);
+                        total += weight;
+                    }
+                }
+                if (total > 0.000001)
+                {
+                    column0 /= total;
+                    column1 /= total;
+                    column2 /= total;
+                    slPosition = vec4(dot(column0, slPosition), dot(column1, slPosition), dot(column2, slPosition), 1.0);
+                    slNormal = vec4(dot(column0, slNormal), dot(column1, slNormal), dot(column2, slNormal), 0.0);
+                }
+                vec4 root0 = paletteTexel(uSkinRoot, 0.0);
+                vec4 root1 = paletteTexel(uSkinRoot, 1.0);
+                vec4 root2 = paletteTexel(uSkinRoot, 2.0);
+                vec3 placed = vec3(dot(root0, slPosition), dot(root1, slPosition), dot(root2, slPosition));
+                vec3 placedNormal = vec3(dot(root0, slNormal), dot(root1, slNormal), dot(root2, slNormal));
+                skinNormalResult = vec3(placedNormal.x, placedNormal.z, -placedNormal.y);
+                return vec3(placed.x, placed.z, -placed.y);
+            }
+            """;
+
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetShaderSources(GlProfileType profileType)
         {
             var modernVertex = """
@@ -1777,8 +1849,9 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aTextureCoordinate2;
                 in vec2 aTextureCoordinate3;
                 in vec4 aColor;
+                in vec4 aSkinWeight;
                 uniform mat4 uViewProjection;
-                uniform mat4 uModel;
+                SKINNING
                 out vec3 vNormal;
                 out vec3 vPosition;
                 out vec2 vTextureCoordinate;
@@ -1789,9 +1862,9 @@ namespace LibFopSLop.Avalonia.Controls
                 out float vHeight;
                 void main()
                 {
-                    vec4 worldPosition = uModel * vec4(aPosition, 1.0);
+                    vec4 worldPosition = vec4(skinPosition(aPosition, aNormal), 1.0);
                     gl_Position = uViewProjection * worldPosition;
-                    vNormal = (uModel * vec4(aNormal, 0.0)).xyz;
+                    vNormal = skinNormalResult;
                     vPosition = worldPosition.xyz;
                     vTextureCoordinate = aTextureCoordinate;
                     vTextureCoordinate1 = aTextureCoordinate1;
@@ -2837,6 +2910,7 @@ namespace LibFopSLop.Avalonia.Controls
                     OUTPUT = vec4(linearToSrgb(rgb), baseColor.a);
                 }
                 """;
+            modernVertex = modernVertex.Replace("SKINNING", SkinningShaderSource, StringComparison.Ordinal);
             var modernFragment = fragmentBody
                 .Replace("VARYING", "in", StringComparison.Ordinal)
                 .Replace("TEX", "texture", StringComparison.Ordinal)
@@ -2850,7 +2924,8 @@ namespace LibFopSLop.Avalonia.Controls
                 .Replace("out vec3", "varying vec3", StringComparison.Ordinal)
                 .Replace("out vec2", "varying vec2", StringComparison.Ordinal)
                 .Replace("out vec4", "varying vec4", StringComparison.Ordinal)
-                .Replace("out float", "varying float", StringComparison.Ordinal);
+                .Replace("out float", "varying float", StringComparison.Ordinal)
+                .Replace("texture(", "texture2D(", StringComparison.Ordinal);
             var compatibilityFragment = fragmentBody
                 .Replace("VARYING", "varying", StringComparison.Ordinal)
                 .Replace("TEX", "texture2D", StringComparison.Ordinal)
@@ -3162,14 +3237,15 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aTextureCoordinate2;
                 in vec2 aTextureCoordinate3;
                 in vec4 aColor;
+                in vec4 aSkinWeight;
                 uniform mat4 uViewProjection;
-                uniform mat4 uModel;
+                SKINNING
                 uniform int uTextureCoordinateSet;
                 out vec2 vUv;
                 out float vAlpha;
                 void main()
                 {
-                    gl_Position = uViewProjection * (uModel * vec4(aPosition, 1.0));
+                    gl_Position = uViewProjection * vec4(skinPosition(aPosition, vec3(0.0, 1.0, 0.0)), 1.0);
                     vUv = uTextureCoordinateSet == 1 ? aTextureCoordinate1
                         : uTextureCoordinateSet == 2 ? aTextureCoordinate2
                         : uTextureCoordinateSet == 3 ? aTextureCoordinate3 : aTextureCoordinate;
@@ -3208,7 +3284,11 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                 }
                 """;
-            var compatibilityVertex = modernVertex.Replace("in ", "attribute ", StringComparison.Ordinal).Replace("out ", "varying ", StringComparison.Ordinal);
+            modernVertex = modernVertex.Replace("SKINNING", SkinningShaderSource, StringComparison.Ordinal);
+            var compatibilityVertex = modernVertex
+                .Replace("in ", "attribute ", StringComparison.Ordinal)
+                .Replace("out ", "varying ", StringComparison.Ordinal)
+                .Replace("texture(", "texture2D(", StringComparison.Ordinal);
             var compatibilityFragment = modernFragment.Replace("in ", "varying ", StringComparison.Ordinal).Replace("texture(", "texture2D(", StringComparison.Ordinal);
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
@@ -3629,9 +3709,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _shadowViewProjectionLocation = api.GetUniformLocation(_shadowProgram, "uViewProjection");
-            _shadowModelLocation = api.GetUniformLocation(_shadowProgram, "uModel");
             api.UseProgram(_shadowProgram);
-            api.UniformMatrix4fv(_shadowModelLocation, 1, false, MatrixToOpenGlColumnMajor(Matrix4x4.Identity));
+            _shadowSkinLocations.Load(api, _shadowProgram);
             _shadowBaseTextureLocation = api.GetUniformLocation(_shadowProgram, "uBaseTexture");
             _shadowTextureTransformLocation = api.GetUniformLocation(_shadowProgram, "uTextureTransform");
             _shadowTextureRotationLocation = api.GetUniformLocation(_shadowProgram, "uTextureRotation");
@@ -4622,6 +4701,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindAttribLocation(program, 4, "aTextureCoordinate1");
                 api.BindAttribLocation(program, 5, "aTextureCoordinate2");
                 api.BindAttribLocation(program, 6, "aTextureCoordinate3");
+                api.BindAttribLocation(program, SkinWeightAttribute, "aSkinWeight");
                 api.LinkProgram(program);
                 api.GetProgramiv(program, OpenGlApi.LinkStatus, out var linked);
                 if (linked == 0)

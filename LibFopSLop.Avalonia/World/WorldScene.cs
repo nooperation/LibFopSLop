@@ -143,6 +143,15 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Viewer attachment point for a worn object, or zero when the object is not an attachment.</summary>
         public byte AttachmentPoint { get; init; }
+
+        /// <summary>The simulator's last reported velocity, used to dead-reckon avatars between updates.</summary>
+        public Vector3 Velocity { get; init; }
+
+        /// <summary>The simulator's last reported acceleration.</summary>
+        public Vector3 Acceleration { get; init; }
+
+        /// <summary>The <see cref="System.Diagnostics.Stopwatch"/> timestamp of the update that carried the motion above.</summary>
+        public long MotionTimestamp { get; init; }
     }
 
     public sealed record WorldTerrainPatch(int PatchX, int PatchY, int Size, float[] Heights)
@@ -229,6 +238,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
+        private WorldAvatarSkinFrame _avatarSkinFrame = WorldAvatarSkinFrame.Empty;
         private Guid _selfAvatarId;
         private WorldRigidPose? _selfAvatarPose;
         private WorldTerrainMaterial _terrainMaterial = WorldTerrainMaterial.Default;
@@ -364,13 +374,18 @@ namespace LibFopSLop.Avalonia.World
                 // Worn attachments and avatars are rebuilt into the avatar overlay, not the static
                 // region mesh. Their updates must not advance the static revision or every animation
                 // tick would rebuild the entire region mesh for geometry that it does not contain.
+                // Motion alone does not rebuild the overlay either: the renderer places avatars and
+                // their attachments from the per-tick skin frame and the per-frame presented roots.
                 var avatarOnlyUpdate = existing is not null && IsAvatarOverlayUpdate(existing, worldObject);
                 _objects[worldObject.Id] = worldObject;
                 _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
                 if (avatarOnlyUpdate)
                 {
-                    _avatarGeometryVersion++;
-                    _avatarVersionChanges++;
+                    if (IsMotionOnlyUpdate(existing!, worldObject) == false)
+                    {
+                        _avatarGeometryVersion++;
+                        _avatarVersionChanges++;
+                    }
                 }
                 else
                 {
@@ -379,6 +394,11 @@ namespace LibFopSLop.Avalonia.World
                     if (existing is not null)
                     {
                         _lastStaticUpdateDetail = DescribeDifference(existing, worldObject);
+                    }
+                    else if (IsAvatarOrAttachmentLocked(worldObject) == true)
+                    {
+                        _avatarGeometryVersion++;
+                        _avatarVersionChanges++;
                     }
                 }
             }
@@ -513,6 +533,22 @@ namespace LibFopSLop.Avalonia.World
             return existing.Light == updated.Light
                 && existing.ReflectionProbe == updated.ReflectionProbe
                 && existing.LightImage == updated.LightImage;
+        }
+
+        /// <summary>
+        /// True when only the transform or simulator motion changed. Rigid attachments are composed from their position and
+        /// rotation every animation tick, and avatar roots every frame, so these never need a new overlay.
+        /// </summary>
+        private static bool IsMotionOnlyUpdate(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            return existing with
+            {
+                Position = updated.Position,
+                Rotation = updated.Rotation,
+                Velocity = updated.Velocity,
+                Acceleration = updated.Acceleration,
+                MotionTimestamp = updated.MotionTimestamp,
+            } == updated;
         }
 
         private bool IsAvatarOrAttachmentLocked(WorldSceneObject worldObject)
@@ -689,8 +725,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[avatarId] = current with { Position = position, Rotation = rotation };
-                // The renderer presents the self overlay by a per-frame rigid delta from the baked
-                // anchor, so moving the avatar must not rebuild the animated overlay.
+                // The renderer places avatars from per-frame roots, so moving one never rebuilds the overlay.
             }
         }
 
@@ -707,8 +742,8 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// Names the local avatar and the dead-reckoned pose it is presented at this frame. The scene object keeps the
-        /// simulator transform so the overlay rebuilds only on real updates; the renderer moves the self batches rigidly
-        /// from that baked pose to this one. A null pose presents the avatar exactly where the scene object is.
+        /// simulator transform; the renderer roots the self avatar's skinned overlay at this pose instead. A null pose
+        /// presents the avatar from the skin frame like any other avatar.
         /// </summary>
         public void SetSelfAvatarPresentation(Guid avatarId, WorldRigidPose? pose)
         {
@@ -819,15 +854,8 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
-                // World transforms change with every step because they include the avatar root
-                // transform, but the overlay composes its own local copies at build time and moves
-                // the self batches by the presentation delta. Only a changed local pose or mount
-                // needs a new animated overlay.
-                if (localChanged == true || (localTransforms is null && changed == true))
-                {
-                    _avatarGeometryVersion++;
-                    _avatarVersionChanges++;
-                }
+                // World transforms change with every step and local transforms with every animation tick; the renderer
+                // reads both from the skin frame, so neither needs a new overlay.
             }
         }
 
@@ -868,10 +896,22 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _avatarAttachmentSkins[pair.Key] = pair.Value;
                 }
-
-                _avatarGeometryVersion++;
-                _avatarVersionChanges++;
             }
+        }
+
+        /// <summary>
+        /// Publishes one animation tick of avatar placement. The renderer reads it every frame without copying the scene, so
+        /// animation and movement never rebuild avatar geometry.
+        /// </summary>
+        public void SetAvatarSkinFrame(WorldAvatarSkinFrame frame)
+        {
+            ArgumentNullException.ThrowIfNull(frame);
+            Volatile.Write(ref _avatarSkinFrame, frame);
+        }
+
+        public WorldAvatarSkinFrame CaptureAvatarSkinFrame()
+        {
+            return Volatile.Read(ref _avatarSkinFrame);
         }
 
         public IReadOnlyDictionary<Guid, Matrix4x4[]> CaptureAvatarAttachmentSkins()
@@ -903,6 +943,12 @@ namespace LibFopSLop.Avalonia.World
                 }
                 _objects[objectId] = current with { Geometry = geometry, FaceMaterials = materials };
                 _revision++;
+                if (IsAvatarOrAttachmentLocked(current) == true)
+                {
+                    _avatarGeometryVersion++;
+                    _avatarVersionChanges++;
+                }
+
                 return true;
             }
         }
@@ -1206,6 +1252,7 @@ namespace LibFopSLop.Avalonia.World
                 _avatarAttachmentTransforms.Clear();
                 _avatarAttachmentLocalTransforms.Clear();
                 _avatarAttachmentSkins.Clear();
+                Volatile.Write(ref _avatarSkinFrame, WorldAvatarSkinFrame.Empty);
                 _avatarGeometryVersion++;
                 _textureBytes = 0;
                 _terrainMaterial = WorldTerrainMaterial.Default;

@@ -398,10 +398,13 @@ namespace LibFopSLop.Avalonia.World
         public float BoundingRadius { get; init; }
 
         /// <summary>
-        /// Set for the local avatar's body and worn attachments. Their vertices are baked at the simulator transform
-        /// recorded in <see cref="WorldMesh.SelfAnchor"/>; the renderer moves them rigidly to the dead-reckoned pose each frame.
+        /// For a GPU-skinned overlay batch, the palette index of the avatar root that places it; -1 otherwise. The renderer
+        /// culls and sorts the batch around that root's current position, with <see cref="BoundingRadius"/> measured from it.
         /// </summary>
-        public bool FollowsSelf { get; init; }
+        public int SkinRoot { get; init; } = -1;
+
+        /// <summary>The palette index that this batch's per-vertex joints are relative to (<see cref="WorldVertexSkin"/>).</summary>
+        public int SkinBase { get; init; }
 
         /// <summary>Set when the terrain batch renders PBR swatches; TerrainTextureIds then hold the channel atlases.</summary>
         public WorldTerrainPbrLayers? TerrainPbr { get; init; }
