@@ -5208,6 +5208,11 @@ namespace LibFopSLop.Avalonia.Controls
         private int DrawSceneBatches(OpenGlApi api, Vector3 eye, Vector3 forward, WorldFrustum? frustum = null, WorldReflectionProbe? excludedMirror = null)
         {
             InvalidateMaterialTextureBindings();
+            api.Uniform1i(_textureLocation, 0);
+            api.Uniform1i(_normalTextureLocation, 1);
+            api.Uniform1i(_specularTextureLocation, 2);
+            api.Uniform1i(_emissiveTextureLocation, 3);
+            api.Uniform1i(_occlusionTextureLocation, 4);
             var focalPixels = MathF.Max(1f, (float)Bounds.Height) / (2f * MathF.Tan(MathF.PI / 6f));
             var transparent = new List<(WorldDrawBatch Batch, uint VertexArray, float Depth)>();
             var count = 0;
@@ -5272,7 +5277,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DrawBatch(OpenGlApi api, WorldDrawBatch batch)
         {
-            api.UniformMatrix4fv(_modelLocation, 1, false, batch.FollowsSelf == true ? _selfModelColumns : s_identityColumns);
+            SetMaterialUniformMatrix(
+                api,
+                MaterialUniformSlot.ModelMatrix,
+                _modelLocation,
+                batch.FollowsSelf == true ? _selfModelColumns : s_identityColumns);
             var material = batch.Material;
             var baseTexture = BindTexture(api, 0, material.TextureId);
             var normalTexture = BindTexture(api, 1, material.NormalTextureId);
@@ -5282,11 +5291,6 @@ namespace LibFopSLop.Avalonia.Controls
             var specularTexture = BindTexture(api, 2, specularTextureId);
             var emissiveTexture = BindTexture(api, 3, material.PbrEmissiveTextureId);
             var occlusionTexture = BindTexture(api, 4, material.OcclusionTextureId);
-            api.Uniform1i(_textureLocation, 0);
-            api.Uniform1i(_normalTextureLocation, 1);
-            api.Uniform1i(_specularTextureLocation, 2);
-            api.Uniform1i(_emissiveTextureLocation, 3);
-            api.Uniform1i(_occlusionTextureLocation, 4);
             if (batch.IsTerrain == true)
             {
                 for (var index = 0; index < _terrainTextureLocations.Length; index++)
@@ -5298,57 +5302,61 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var baseTransform = material.GetShaderTextureTransform(_shaderTimeSeconds);
-            api.Uniform2f(_textureScaleLocation, baseTransform.Scale.X, baseTransform.Scale.Y);
-            api.Uniform2f(_textureOffsetLocation, baseTransform.Offset.X, baseTransform.Offset.Y);
-            api.Uniform1f(_textureRotationLocation, baseTransform.Rotation);
-            api.Uniform1i(_legacyTextureTransformsLocation, material.UsesCenteredTextureTransform ? 1 : 0);
-            api.Uniform1i(_linearColorFactorsLocation, material.ColorFactorsAreLinear ? 1 : 0);
-            api.Uniform1i(_alphaModeLocation, (int)material.AlphaMode);
-            api.Uniform1f(_flipTextureVLocation, material.FlipTextureV ? 1 : 0);
-            api.Uniform1i(_flipTextureInputVLocation, material.FlipTextureInputV ? 1 : 0);
-            api.Uniform1i(_textureCoordinateSetLocation, material.TextureCoordinateSet);
-            api.Uniform1i(_normalTextureCoordinateSetLocation, material.NormalTextureCoordinateSet);
-            api.Uniform1i(_pbrTextureCoordinateSetLocation, material.PbrMetallicRoughnessTextureCoordinateSet);
-            api.Uniform1i(_emissiveTextureCoordinateSetLocation, material.PbrEmissiveTextureCoordinateSet);
-            api.Uniform1i(_occlusionTextureCoordinateSetLocation, material.OcclusionTextureCoordinateSet);
+            SetMaterialUniform2f(api, MaterialUniformSlot.TextureScale, _textureScaleLocation, baseTransform.Scale.X, baseTransform.Scale.Y);
+            SetMaterialUniform2f(api, MaterialUniformSlot.TextureOffset, _textureOffsetLocation, baseTransform.Offset.X, baseTransform.Offset.Y);
+            SetMaterialUniform1f(api, MaterialUniformSlot.TextureRotation, _textureRotationLocation, baseTransform.Rotation);
+            SetMaterialUniform1i(api, MaterialUniformSlot.LegacyTextureTransforms, _legacyTextureTransformsLocation, material.UsesCenteredTextureTransform ? 1 : 0);
+            SetMaterialUniform1i(api, MaterialUniformSlot.LinearColorFactors, _linearColorFactorsLocation, material.ColorFactorsAreLinear ? 1 : 0);
+            SetMaterialUniform1i(api, MaterialUniformSlot.AlphaMode, _alphaModeLocation, (int)material.AlphaMode);
+            SetMaterialUniform1f(api, MaterialUniformSlot.FlipTextureV, _flipTextureVLocation, material.FlipTextureV ? 1 : 0);
+            SetMaterialUniform1i(api, MaterialUniformSlot.FlipTextureInputV, _flipTextureInputVLocation, material.FlipTextureInputV ? 1 : 0);
+            SetMaterialUniform1i(api, MaterialUniformSlot.TextureCoordinateSet, _textureCoordinateSetLocation, material.TextureCoordinateSet);
+            SetMaterialUniform1i(api, MaterialUniformSlot.NormalTextureCoordinateSet, _normalTextureCoordinateSetLocation, material.NormalTextureCoordinateSet);
+            SetMaterialUniform1i(api, MaterialUniformSlot.PbrTextureCoordinateSet, _pbrTextureCoordinateSetLocation, material.PbrMetallicRoughnessTextureCoordinateSet);
+            SetMaterialUniform1i(api, MaterialUniformSlot.EmissiveTextureCoordinateSet, _emissiveTextureCoordinateSetLocation, material.PbrEmissiveTextureCoordinateSet);
+            SetMaterialUniform1i(api, MaterialUniformSlot.OcclusionTextureCoordinateSet, _occlusionTextureCoordinateSetLocation, material.OcclusionTextureCoordinateSet);
             var normalTransform = material.NormalTextureTransform ?? baseTransform;
             var pbrTransform = material.PbrMetallicRoughnessTextureTransform ?? baseTransform;
             var emissiveTransform = material.PbrEmissiveTextureTransform ?? baseTransform;
             var occlusionTransform = material.OcclusionTextureTransform ?? baseTransform;
-            api.Uniform4f(_normalTextureTransformLocation, normalTransform.Scale.X, normalTransform.Scale.Y, normalTransform.Offset.X, normalTransform.Offset.Y);
-            api.Uniform1f(_normalTextureRotationLocation, normalTransform.Rotation);
-            api.Uniform1f(_normalScaleLocation, material.NormalScale);
-            api.Uniform4f(_pbrTextureTransformLocation, pbrTransform.Scale.X, pbrTransform.Scale.Y, pbrTransform.Offset.X, pbrTransform.Offset.Y);
-            api.Uniform1f(_pbrTextureRotationLocation, pbrTransform.Rotation);
-            api.Uniform4f(_emissiveTextureTransformLocation, emissiveTransform.Scale.X, emissiveTransform.Scale.Y, emissiveTransform.Offset.X, emissiveTransform.Offset.Y);
-            api.Uniform1f(_emissiveTextureRotationLocation, emissiveTransform.Rotation);
-            api.Uniform4f(_occlusionTextureTransformLocation, occlusionTransform.Scale.X, occlusionTransform.Scale.Y, occlusionTransform.Offset.X, occlusionTransform.Offset.Y);
-            api.Uniform1f(_occlusionTextureRotationLocation, occlusionTransform.Rotation);
-            api.Uniform1f(_occlusionTextureEnabledLocation, occlusionTexture ? 1 : 0);
-            api.Uniform1f(_occlusionStrengthLocation, material.OcclusionStrength);
-            api.Uniform3f(
+            SetMaterialUniform4f(api, MaterialUniformSlot.NormalTextureTransform, _normalTextureTransformLocation, normalTransform.Scale.X, normalTransform.Scale.Y, normalTransform.Offset.X, normalTransform.Offset.Y);
+            SetMaterialUniform1f(api, MaterialUniformSlot.NormalTextureRotation, _normalTextureRotationLocation, normalTransform.Rotation);
+            SetMaterialUniform1f(api, MaterialUniformSlot.NormalScale, _normalScaleLocation, material.NormalScale);
+            SetMaterialUniform4f(api, MaterialUniformSlot.PbrTextureTransform, _pbrTextureTransformLocation, pbrTransform.Scale.X, pbrTransform.Scale.Y, pbrTransform.Offset.X, pbrTransform.Offset.Y);
+            SetMaterialUniform1f(api, MaterialUniformSlot.PbrTextureRotation, _pbrTextureRotationLocation, pbrTransform.Rotation);
+            SetMaterialUniform4f(api, MaterialUniformSlot.EmissiveTextureTransform, _emissiveTextureTransformLocation, emissiveTransform.Scale.X, emissiveTransform.Scale.Y, emissiveTransform.Offset.X, emissiveTransform.Offset.Y);
+            SetMaterialUniform1f(api, MaterialUniformSlot.EmissiveTextureRotation, _emissiveTextureRotationLocation, emissiveTransform.Rotation);
+            SetMaterialUniform4f(api, MaterialUniformSlot.OcclusionTextureTransform, _occlusionTextureTransformLocation, occlusionTransform.Scale.X, occlusionTransform.Scale.Y, occlusionTransform.Offset.X, occlusionTransform.Offset.Y);
+            SetMaterialUniform1f(api, MaterialUniformSlot.OcclusionTextureRotation, _occlusionTextureRotationLocation, occlusionTransform.Rotation);
+            SetMaterialUniform1f(api, MaterialUniformSlot.OcclusionTextureEnabled, _occlusionTextureEnabledLocation, occlusionTexture ? 1 : 0);
+            SetMaterialUniform1f(api, MaterialUniformSlot.OcclusionStrength, _occlusionStrengthLocation, material.OcclusionStrength);
+            SetMaterialUniform3f(
+                api,
+                MaterialUniformSlot.PbrFactors,
                 _pbrFactorsLocation,
                 material.Metallic,
                 material.Roughness,
                 material.SpecularTextureId == Guid.Empty && material.PbrMetallicRoughnessTextureId != Guid.Empty && specularTexture ? 1 : 0);
-            api.Uniform1f(_emissiveTextureEnabledLocation, emissiveTexture ? 1 : 0);
-            api.Uniform4f(_materialColorLocation, material.Color.X, material.Color.Y, material.Color.Z, material.Color.W);
-            api.Uniform4f(_materialFlagsLocation, baseTexture ? 1 : 0, normalTexture ? 1 : 0, specularTexture ? 1 : 0, material.Fullbright ? 1 : 0);
-            api.Uniform1i(_unlitLocation, material.IsUnlit ? 1 : 0);
-            api.Uniform1f(_glowLocation, material.Glow);
+            SetMaterialUniform1f(api, MaterialUniformSlot.EmissiveTextureEnabled, _emissiveTextureEnabledLocation, emissiveTexture ? 1 : 0);
+            SetMaterialUniform4f(api, MaterialUniformSlot.MaterialColor, _materialColorLocation, material.Color.X, material.Color.Y, material.Color.Z, material.Color.W);
+            SetMaterialUniform4f(api, MaterialUniformSlot.MaterialFlags, _materialFlagsLocation, baseTexture ? 1 : 0, normalTexture ? 1 : 0, specularTexture ? 1 : 0, material.Fullbright ? 1 : 0);
+            SetMaterialUniform1i(api, MaterialUniformSlot.Unlit, _unlitLocation, material.IsUnlit ? 1 : 0);
+            SetMaterialUniform1f(api, MaterialUniformSlot.Glow, _glowLocation, material.Glow);
             var pbrSpecular = material.Metallic * (1 - material.Roughness * 0.75f);
             var placeholderSpecular = Math.Max(Math.Max(material.SpecularStrength, pbrSpecular), material.Shiny / 3f * 0.35f);
-            api.Uniform4f(_specularLocation, material.SpecularColor.X, material.SpecularColor.Y, material.SpecularColor.Z, placeholderSpecular);
-            api.Uniform3f(_emissiveLocation, material.EmissiveColor.X, material.EmissiveColor.Y, material.EmissiveColor.Z);
-            api.Uniform1f(_alphaCutoffLocation, material.AlphaMode == WorldAlphaMode.Mask ? material.AlphaCutoff : 0);
-            api.Uniform1i(
+            SetMaterialUniform4f(api, MaterialUniformSlot.Specular, _specularLocation, material.SpecularColor.X, material.SpecularColor.Y, material.SpecularColor.Z, placeholderSpecular);
+            SetMaterialUniform3f(api, MaterialUniformSlot.Emissive, _emissiveLocation, material.EmissiveColor.X, material.EmissiveColor.Y, material.EmissiveColor.Z);
+            SetMaterialUniform1f(api, MaterialUniformSlot.AlphaCutoff, _alphaCutoffLocation, material.AlphaMode == WorldAlphaMode.Mask ? material.AlphaCutoff : 0);
+            SetMaterialUniform1i(
+                api,
+                MaterialUniformSlot.RenderMode,
                 _renderModeLocation,
                 material.IsWater == true ? 2 : batch.IsTerrain == true ? 1 : 0);
-            api.Uniform1i(_terrainDebugLocation, batch.IsTerrain == true && _terrainDebugEnabled == true ? 1 : 0);
+            SetMaterialUniform1i(api, MaterialUniformSlot.TerrainDebug, _terrainDebugLocation, batch.IsTerrain == true && _terrainDebugEnabled == true ? 1 : 0);
             var starts = TerrainValues(batch.TerrainHeightStarts, 0);
             var ranges = TerrainValues(batch.TerrainHeightRanges, 1);
-            api.Uniform4f(_terrainHeightStartsLocation, starts.X, starts.Y, starts.Z, starts.W);
-            api.Uniform4f(_terrainHeightRangesLocation, ranges.X, ranges.Y, ranges.Z, ranges.W);
+            SetMaterialUniform4f(api, MaterialUniformSlot.TerrainHeightStarts, _terrainHeightStartsLocation, starts.X, starts.Y, starts.Z, starts.W);
+            SetMaterialUniform4f(api, MaterialUniformSlot.TerrainHeightRanges, _terrainHeightRangesLocation, ranges.X, ranges.Y, ranges.Z, ranges.W);
             SetTerrainPbrUniforms(api, batch.IsTerrain == true ? batch.TerrainPbr : null);
 
             if (material.DoubleSided == true)
@@ -5614,6 +5622,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             Array.Clear(_boundMaterialTextureHandles);
             _activeMaterialTextureUnit = -1;
+            InvalidateMaterialUniformCache();
         }
 
         private bool BindTexture(OpenGlApi api, int unit, Guid textureId)
@@ -5653,8 +5662,190 @@ namespace LibFopSLop.Avalonia.Controls
             return found;
         }
 
-        private bool EnsureGpuCapacity(OpenGlApi api, long requiredBytes)
+        private enum MaterialUniformSlot
         {
+            TextureScale = 0,
+            TextureOffset,
+            TextureRotation,
+            LegacyTextureTransforms,
+            LinearColorFactors,
+            AlphaMode,
+            FlipTextureV,
+            FlipTextureInputV,
+            TextureCoordinateSet,
+            NormalTextureCoordinateSet,
+            PbrTextureCoordinateSet,
+            EmissiveTextureCoordinateSet,
+            OcclusionTextureCoordinateSet,
+            NormalTextureTransform,
+            NormalTextureRotation,
+            NormalScale,
+            PbrTextureTransform,
+            PbrTextureRotation,
+            EmissiveTextureTransform,
+            EmissiveTextureRotation,
+            OcclusionTextureTransform,
+            OcclusionTextureRotation,
+            OcclusionTextureEnabled,
+            OcclusionStrength,
+            PbrFactors,
+            EmissiveTextureEnabled,
+            MaterialColor,
+            MaterialFlags,
+            Unlit,
+            Glow,
+            Specular,
+            Emissive,
+            AlphaCutoff,
+            RenderMode,
+            TerrainDebug,
+            TerrainHeightStarts,
+            TerrainHeightRanges,
+            ModelMatrix,
+            Count,
+        }
+
+        private const int MaterialUniformSlotCount = (int)MaterialUniformSlot.Count;
+        private readonly int[] _uniformCacheLocations = new int[MaterialUniformSlotCount];
+        private readonly int[] _uniformCacheCounts = new int[MaterialUniformSlotCount];
+        private readonly float[] _uniformCacheValues = new float[MaterialUniformSlotCount * 16];
+
+        /// <summary>
+        /// Reduces the draw thread's uniform submission. Most material uniforms (coordinate sets,
+        /// flags, default transforms, terrain values) are identical from batch to batch; the old
+        /// path issued about 45 glUniform calls for every one of the 1,500-2,000 visible batches.
+        /// </summary>
+        private void SetMaterialUniform1i(OpenGlApi api, MaterialUniformSlot slot, int location, int value)
+        {
+            var index = (int)slot;
+            var offset = index * 16;
+            if (_uniformCacheLocations[index] == location
+                && _uniformCacheCounts[index] == 1
+                && _uniformCacheValues[offset] == value)
+            {
+                return;
+            }
+
+            api.Uniform1i(location, value);
+            _uniformCacheLocations[index] = location;
+            _uniformCacheCounts[index] = 1;
+            _uniformCacheValues[offset] = value;
+        }
+
+        private void SetMaterialUniform1f(OpenGlApi api, MaterialUniformSlot slot, int location, float value)
+        {
+            var index = (int)slot;
+            var offset = index * 16;
+            if (_uniformCacheLocations[index] == location
+                && _uniformCacheCounts[index] == 1
+                && _uniformCacheValues[offset] == value)
+            {
+                return;
+            }
+
+            api.Uniform1f(location, value);
+            _uniformCacheLocations[index] = location;
+            _uniformCacheCounts[index] = 1;
+            _uniformCacheValues[offset] = value;
+        }
+
+        private void SetMaterialUniform2f(OpenGlApi api, MaterialUniformSlot slot, int location, float x, float y)
+        {
+            var index = (int)slot;
+            var offset = index * 16;
+            if (_uniformCacheLocations[index] == location
+                && _uniformCacheCounts[index] == 2
+                && _uniformCacheValues[offset] == x
+                && _uniformCacheValues[offset + 1] == y)
+            {
+                return;
+            }
+
+            api.Uniform2f(location, x, y);
+            _uniformCacheLocations[index] = location;
+            _uniformCacheCounts[index] = 2;
+            _uniformCacheValues[offset] = x;
+            _uniformCacheValues[offset + 1] = y;
+        }
+
+        private void SetMaterialUniform3f(OpenGlApi api, MaterialUniformSlot slot, int location, float x, float y, float z)
+        {
+            var index = (int)slot;
+            var offset = index * 16;
+            if (_uniformCacheLocations[index] == location
+                && _uniformCacheCounts[index] == 3
+                && _uniformCacheValues[offset] == x
+                && _uniformCacheValues[offset + 1] == y
+                && _uniformCacheValues[offset + 2] == z)
+            {
+                return;
+            }
+
+            api.Uniform3f(location, x, y, z);
+            _uniformCacheLocations[index] = location;
+            _uniformCacheCounts[index] = 3;
+            _uniformCacheValues[offset] = x;
+            _uniformCacheValues[offset + 1] = y;
+            _uniformCacheValues[offset + 2] = z;
+        }
+
+        private void SetMaterialUniform4f(OpenGlApi api, MaterialUniformSlot slot, int location, float x, float y, float z, float w)
+        {
+            var index = (int)slot;
+            var offset = index * 16;
+            if (_uniformCacheLocations[index] == location
+                && _uniformCacheCounts[index] == 4
+                && _uniformCacheValues[offset] == x
+                && _uniformCacheValues[offset + 1] == y
+                && _uniformCacheValues[offset + 2] == z
+                && _uniformCacheValues[offset + 3] == w)
+            {
+                return;
+            }
+
+            api.Uniform4f(location, x, y, z, w);
+            _uniformCacheLocations[index] = location;
+            _uniformCacheCounts[index] = 4;
+            _uniformCacheValues[offset] = x;
+            _uniformCacheValues[offset + 1] = y;
+            _uniformCacheValues[offset + 2] = z;
+            _uniformCacheValues[offset + 3] = w;
+        }
+
+        private void SetMaterialUniformMatrix(OpenGlApi api, MaterialUniformSlot slot, int location, float[] values)
+        {
+            var index = (int)slot;
+            var offset = index * 16;
+            if (_uniformCacheLocations[index] == location && _uniformCacheCounts[index] == 16)
+            {
+                var matches = true;
+                for (var component = 0; component < 16; component++)
+                {
+                    if (_uniformCacheValues[offset + component] != values[component])
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+
+                if (matches == true)
+                {
+                    return;
+                }
+            }
+
+            api.UniformMatrix4fv(location, 1, false, values);
+            _uniformCacheLocations[index] = location;
+            _uniformCacheCounts[index] = 16;
+            Array.Copy(values, 0, _uniformCacheValues, offset, 16);
+        }
+
+        private void InvalidateMaterialUniformCache()
+        {
+            Array.Clear(_uniformCacheCounts);
+        }
+
+        private bool EnsureGpuCapacity(OpenGlApi api, long requiredBytes)        {
             var activeTextures = ActiveTextureIds();
             while (_gpuTextures.Count >= MaximumGpuTextureCount
                 || _gpuTextureBytes + requiredBytes > MaximumGpuTextureBytes)

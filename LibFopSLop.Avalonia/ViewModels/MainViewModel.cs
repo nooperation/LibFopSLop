@@ -185,6 +185,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             worldTickMs = Interlocked.Read(ref _lastWorldTickMilliseconds),
             animationTickMs = Interlocked.Read(ref _lastAnimationTickMilliseconds),
+            animationPrepMs = Interlocked.Read(ref _animationPrepMilliseconds),
+            animationAvatarMs = Interlocked.Read(ref _animationAvatarMilliseconds),
+            animationPublishMs = Interlocked.Read(ref _animationPublishMilliseconds),
             worldTicks = Interlocked.Read(ref _worldTickCount),
             animationTicks = Interlocked.Read(ref _animationTickCount),
             lastEventMs = Interlocked.Read(ref _lastClientEventMilliseconds),

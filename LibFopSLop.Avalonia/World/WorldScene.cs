@@ -1241,6 +1241,18 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Shallow snapshot of the object list and generation for avatar animation. The animation
+        /// tick does not need the textures, terrain, water or wind that <see cref="Capture"/> copies.
+        /// </summary>
+        public (WorldSceneObject[] Objects, long Generation) CaptureObjectList()
+        {
+            lock (_gate)
+            {
+                return (_objects.Values.ToArray(), _generation);
+            }
+        }
+
         public bool IsCurrent(long revision, long generation)
         {
             lock (_gate)

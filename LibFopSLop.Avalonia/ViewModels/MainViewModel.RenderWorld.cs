@@ -59,6 +59,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, long> _textureRetryTimestamps = [];
         private long _lastMissingTextureRefresh;
         private long _avatarAnimationTickCounter;
+        private long _animationPrepMilliseconds;
+        private long _animationAvatarMilliseconds;
+        private long _animationPublishMilliseconds;
         private readonly WorldSelfAvatarMotion _selfAvatarMotion = new();
         private long _selfAvatarMotionTimestamp;
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
@@ -960,8 +963,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SyncSelfAvatarRenderTransform(selfClient, selfLocation);
             }
 
-            var scene = RenderScene.Capture();
-            if (scene.Objects.Count == 0)
+            var stageStarted = Stopwatch.GetTimestamp();
+            var (objects, generation) = RenderScene.CaptureObjectList();
+            if (objects.Length == 0)
             {
                 return;
             }
@@ -970,11 +974,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
             var cameraPosition = RenderCamera.CapturePose().Eye;
             var animationTick = ++_avatarAnimationTickCounter;
-            var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
+            var objectsByLocalId = objects.ToDictionary(worldObject => worldObject.LocalId);
             // Group worn objects by owner once per tick. The collectors used to scan every scene
             // object for each avatar, which is O(avatars x objects) at 30 Hz in crowded regions.
             var wornObjectsByAvatar = new Dictionary<Guid, List<WorldSceneObject>>();
-            foreach (var worldObject in scene.Objects)
+            foreach (var worldObject in objects)
             {
                 if (worldObject.ParentLocalId == 0)
                 {
@@ -999,7 +1003,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             var attachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
             var geometryRequests = new List<AvatarGeometryRequest>();
             var remoteGeometryRequests = new List<AvatarGeometryRequest>();
-            foreach (var avatar in scene.Objects)
+            Interlocked.Exchange(ref _animationPrepMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
+            stageStarted = Stopwatch.GetTimestamp();
+            foreach (var avatar in objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar
                     || _avatarAppearanceOptions.TryGetValue(avatar.Id, out var options) == false
@@ -1209,13 +1215,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var activeAvatars = new HashSet<Guid>();
-            foreach (var worldObject in scene.Objects)
+            foreach (var worldObject in objects)
             {
                 if (worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {
                     activeAvatars.Add(worldObject.Id);
                 }
             }
+
+            Interlocked.Exchange(ref _animationAvatarMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
+            stageStarted = Stopwatch.GetTimestamp();
 
             foreach (var avatarId in _avatarPhysics.Keys.ToArray())
             {
@@ -1239,7 +1248,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            ResolveAttachmentChildren(scene.Objects, objectsByLocalId, attachmentTransforms, attachmentLocalTransforms);
+            ResolveAttachmentChildren(objects, objectsByLocalId, attachmentTransforms, attachmentLocalTransforms);
             RenderScene.SetAvatarAttachmentTransforms(
                 _attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms,
                 _attachmentBonesEnabled == true ? attachmentLocalTransforms : s_emptyAttachmentTransforms);
@@ -1248,14 +1257,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _avatarGeometryRefreshPending = false;
                 _selfAvatarGeometryBuildInFlight = true;
-                _ = RebuildAvatarGeometryAsync(geometryRequests, scene.Generation, isSelf: true);
+                _ = RebuildAvatarGeometryAsync(geometryRequests, generation, isSelf: true);
             }
             if (remoteGeometryRequests.Count > 0)
             {
                 _avatarGeometryRefreshPending = false;
                 _remoteAvatarGeometryBuildInFlight = true;
-                _ = RebuildAvatarGeometryAsync(remoteGeometryRequests, scene.Generation, isSelf: false);
+                _ = RebuildAvatarGeometryAsync(remoteGeometryRequests, generation, isSelf: false);
             }
+
+            Interlocked.Exchange(ref _animationPublishMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
         }
 
         private async Task RebuildAvatarGeometryAsync(
