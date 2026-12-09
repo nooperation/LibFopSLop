@@ -67,6 +67,7 @@ namespace LibFopSLop.Avalonia.Controls
             BufferSubData = Load<GlBufferSubData>(gl, "glBufferSubData");
             DeleteBuffers = Load<GlDeleteBuffers>(gl, "glDeleteBuffers");
             EnableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glEnableVertexAttribArray");
+            DisableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glDisableVertexAttribArray");
             VertexAttribPointer = Load<GlVertexAttribPointer>(gl, "glVertexAttribPointer");
             CreateShader = Load<GlCreateShader>(gl, "glCreateShader");
             ShaderSource = Load<GlShaderSource>(gl, "glShaderSource");
@@ -127,6 +128,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlBufferSubData BufferSubData { get; }
         public GlDeleteBuffers DeleteBuffers { get; }
         public GlEnableVertexAttribArray EnableVertexAttribArray { get; }
+        public GlEnableVertexAttribArray DisableVertexAttribArray { get; }
         public GlVertexAttribPointer VertexAttribPointer { get; }
         public GlCreateShader CreateShader { get; }
         public GlShaderSource ShaderSource { get; }

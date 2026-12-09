@@ -191,6 +191,16 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>Moves a live source without touching its particles; worn sources follow their avatar every frame.</summary>
+        public void MoveEmitter(Guid objectId, Vector3 position, Quaternion rotation)
+        {
+            if (_emitters.TryGetValue(objectId, out var state) == true)
+            {
+                state.Position = position;
+                state.ObjectRotation = rotation;
+            }
+        }
+
         private static bool SystemsEqualIgnoringStartAge(WorldParticleSystem left, WorldParticleSystem right)
         {
             return (left with { StartAge = 0 }) == (right with { StartAge = 0 });

@@ -623,12 +623,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            if (_activeAvatarMesh is not null && WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out avatarId) == true)
+            if (_activeAvatarMesh is not null && WorldMeshPicker.TryPick(ResolveSkinned(_activeAvatarMesh, _selfSkin), ray, out avatarId) == true)
             {
                 return true;
             }
 
-            return _activeRemoteAvatarMesh is not null && WorldMeshPicker.TryPick(_activeRemoteAvatarMesh, ray, out avatarId);
+            return _activeRemoteAvatarMesh is not null && WorldMeshPicker.TryPick(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out avatarId);
         }
 
         /// <summary>Reads the current OpenGL framebuffer. Must be called on the UI thread.</summary>
@@ -846,7 +846,7 @@ namespace LibFopSLop.Avalonia.Controls
                 UploadRemoteAvatarMesh(api, remoteAvatarMesh);
             }
             UploadPendingTextures(api);
-            UpdateSelfModelMatrix();
+            AdvanceSkinPalettes(api);
             if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0 && _remoteAvatarIndexCount == 0)
             {
                 _visibleBatchCount = 0;
@@ -921,26 +921,113 @@ namespace LibFopSLop.Avalonia.Controls
             _frameTimer.Record(frameDelta * 1000.0, Stopwatch.GetElapsedTime(frameTimestamp).TotalMilliseconds);
         }
 
-        private void UpdateSelfModelMatrix()
+        /// <summary>
+        /// Refreshes both avatar palettes for this frame: slot matrices when a new animation tick arrived, and every avatar
+        /// root from its presented (dead-reckoned and damped) placement. Worn particle sources follow their roots too.
+        /// </summary>
+        private void AdvanceSkinPalettes(OpenGlApi api)
         {
+            var now = Stopwatch.GetTimestamp();
+            var frameSeconds = _lastSkinTimestamp == 0 ? 0 : Stopwatch.GetElapsedTime(_lastSkinTimestamp, now).TotalSeconds;
+            _lastSkinTimestamp = now;
+            var frame = Scene?.CaptureAvatarSkinFrame() ?? WorldAvatarSkinFrame.Empty;
             var presentation = Scene?.CaptureSelfAvatarPresentation() ?? default;
-            var delta = _activeAvatarMesh?.SelfAnchor is { } anchor && presentation.Pose is { } pose
-                ? SecondLifeCoordinates.CreateRenderSpaceRigidDelta(anchor, pose)
-                : Matrix4x4.Identity;
-            _selfModelMatrix = delta;
-            _selfModelColumns = MatrixToOpenGlColumnMajor(delta);
+            foreach (var binding in new[] { _selfSkin, _remoteSkin })
+            {
+                if (binding.State.Layout is not { } layout)
+                {
+                    continue;
+                }
+
+                binding.State.Advance(frame, presentation.AvatarId, presentation.Pose, now, frameSeconds);
+                UploadSkinPalette(api, binding);
+                foreach (var pair in layout.EmitterRoots)
+                {
+                    if (frame.AttachmentTransforms.TryGetValue(pair.Key, out var local) == false)
+                    {
+                        continue;
+                    }
+
+                    var world = local * binding.State.GetRootMatrix(pair.Value);
+                    var rotation = Matrix4x4.Decompose(world, out _, out var decomposed, out _) == true ? decomposed : Quaternion.Identity;
+                    _particles.MoveEmitter(pair.Key, world.Translation, rotation);
+                }
+            }
+        }
+
+        private static void UploadSkinPalette(OpenGlApi api, SkinPaletteBinding binding)
+        {
+            if (binding.State.Layout is not { } layout || binding.State.Data.Length == 0)
+            {
+                return;
+            }
+
+            var rows = WorldSkinPalette.RowsFor(layout.MatrixCount);
+            var data = System.Runtime.InteropServices.GCHandle.Alloc(binding.State.Data, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                api.ActiveTexture(OpenGlApi.Texture0 + (uint)SkinPaletteTextureUnit);
+                if (binding.Texture == 0)
+                {
+                    api.GenTextures(1, out var handle);
+                    binding.Texture = handle;
+                    binding.Rows = 0;
+                }
+
+                api.BindTexture(OpenGlApi.Texture2D, binding.Texture);
+                if (binding.Rows != rows)
+                {
+                    api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+                    api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+                    api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+                    api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+                    api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba32F, WorldSkinPalette.TexelsPerRow, rows, 0, OpenGlApi.Rgba, OpenGlApi.Float, data.AddrOfPinnedObject());
+                    binding.Rows = rows;
+                }
+                else
+                {
+                    // Slots change once per animation tick; between ticks only the root rows are re-sent.
+                    var uploadRows = binding.State.SlotsDirty ? rows : Math.Min(rows, WorldSkinPalette.RowsFor(layout.Roots.Count));
+                    api.TexSubImage2D(OpenGlApi.Texture2D, 0, 0, 0, WorldSkinPalette.TexelsPerRow, uploadRows, OpenGlApi.Rgba, OpenGlApi.Float, data.AddrOfPinnedObject());
+                }
+
+                binding.State.MarkUploaded();
+            }
+            finally
+            {
+                data.Free();
+                api.ActiveTexture(OpenGlApi.Texture0);
+            }
         }
 
         /// <summary>
-        /// Batch centre in the space it is drawn in. Self batches are moved by the per-frame rigid
-        /// model matrix, so culling must follow them; using the baked centre culled clothing and
-        /// held items as the avatar walked away from the anchor of a stale overlay build.
+        /// Batch centre in the space it is drawn in. Skinned batches are culled around their avatar's presented root, so held
+        /// items and clothing are not culled while the avatar walks away from where the overlay was built.
         /// </summary>
-        private Vector3 BatchCenter(WorldDrawBatch batch)
+        private static Vector3 BatchCenter(WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
-            return batch.FollowsSelf == true
-                ? Vector3.Transform(batch.SortCenter, _selfModelMatrix)
+            return skin is not null && batch.SkinRoot > 0
+                ? skin.State.GetRootRenderPosition(batch.SkinRoot)
                 : batch.SortCenter;
+        }
+
+        /// <summary>Points the active program's skinning uniforms at a batch's palette range, or disables skinning.</summary>
+        private void SetSkinUniforms(OpenGlApi api, SkinLocations locations, WorldDrawBatch batch, SkinPaletteBinding? skin)
+        {
+            if (skin is null || batch.SkinRoot < 0 || skin.Texture == 0)
+            {
+                api.Uniform1f(locations.Enabled, 0);
+                return;
+            }
+
+            api.ActiveTexture(OpenGlApi.Texture0 + (uint)SkinPaletteTextureUnit);
+            api.BindTexture(OpenGlApi.Texture2D, skin.Texture);
+            _activeMaterialTextureUnit = -1;
+            api.Uniform1i(locations.Palette, SkinPaletteTextureUnit);
+            api.Uniform2f(locations.PaletteSize, WorldSkinPalette.TexelsPerRow, Math.Max(1, skin.Rows));
+            api.Uniform1f(locations.Enabled, 1);
+            api.Uniform1f(locations.Base, batch.SkinBase);
+            api.Uniform1f(locations.Root, batch.SkinRoot);
         }
 
         private void CompleteFrame(
@@ -1034,6 +1121,16 @@ namespace LibFopSLop.Avalonia.Controls
             if (_remoteAvatarVertexArray != 0)
             {
                 api.DeleteVertexArrays(1, ref _remoteAvatarVertexArray);
+            }
+            foreach (var skin in new[] { _selfSkin, _remoteSkin })
+            {
+                if (skin.Texture != 0)
+                {
+                    var texture = skin.Texture;
+                    api.DeleteTextures(1, ref texture);
+                }
+
+                skin.Reset();
             }
             if (_particleVertexBuffer != 0)
             {
@@ -1282,7 +1379,6 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleDue = _activeAvatarMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
             if (geometryVersion == _preparedAvatarGeometryVersion
-                && version.Revision == _preparedAvatarRevision
                 && version.TextureRevision == _preparedAvatarTextureRevision
                 && version.Generation == _preparedAvatarGeneration
                 && selfAvatarId == _preparedSelfAvatarId
@@ -1299,7 +1395,7 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
             var flexibleSimulator = _flexibleSimulator;
             _lastAvatarFlexibleRebuildTimestamp = now;
-            _lastAvatarBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : version.Revision != _preparedAvatarRevision ? "revision" : "texture";
+            _lastAvatarBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : geometryVersion != _preparedAvatarGeometryVersion ? "structure" : "texture";
             var build = Task.Run(
                 () =>
                 {
@@ -1381,7 +1477,6 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleDue = _activeRemoteAvatarMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastRemoteAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
             if (version.AvatarGeometryVersion == _preparedRemoteAvatarGeometryVersion
-                && version.Revision == _preparedRemoteAvatarRevision
                 && version.TextureRevision == _preparedRemoteAvatarTextureRevision
                 && version.Generation == _preparedRemoteAvatarGeneration
                 && selfAvatarId == _preparedRemoteSelfAvatarId
@@ -1549,6 +1644,9 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedRemoteAvatarCameraPosition = new Vector3(float.NaN);
             _remoteAvatarIndexCount = 0;
             _remoteAvatarTriangleCount = 0;
+            _selfSkin.Reset();
+            _remoteSkin.Reset();
+            _lastSkinTimestamp = 0;
             _particleVertexArray = 0;
             _particleVertexBuffer = 0;
             _program = 0;
@@ -1778,12 +1876,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// matrices are three RGBA32F texels each. The source avoids the words the GLSL 1.x conversions rewrite.
         /// </summary>
         private const string SkinningShaderSource = """
-            #ifdef GL_ES
-            #define SKIN_PRECISION highp
-            #else
-            #define SKIN_PRECISION
-            #endif
-            uniform SKIN_PRECISION sampler2D uSkinPalette;
+            uniform highp sampler2D uSkinPalette;
             uniform vec2 uSkinPaletteSize;
             uniform float uSkinEnabled;
             uniform float uSkinBase;
@@ -4132,12 +4225,12 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (batch.Material.AlphaMode == WorldAlphaMode.Blend
                     || (center is { } shadowCenter
-                        && Vector3.Distance(BatchCenter(batch), shadowCenter) > radius + batch.BoundingRadius))
+                        && Vector3.Distance(BatchCenter(batch, null), shadowCenter) > radius + batch.BoundingRadius))
                 {
                     continue;
                 }
 
-                DrawShadowBatch(api, batch);
+                DrawShadowBatch(api, batch, null);
             }
 
             if (_avatarIndexCount == 0
@@ -4152,12 +4245,12 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (batch.Material.AlphaMode == WorldAlphaMode.Blend
                     || (center is { } avatarShadowCenter
-                        && Vector3.Distance(BatchCenter(batch), avatarShadowCenter) > radius + batch.BoundingRadius))
+                        && Vector3.Distance(BatchCenter(batch, _selfSkin), avatarShadowCenter) > radius + batch.BoundingRadius))
                 {
                     continue;
                 }
 
-                DrawShadowBatch(api, batch);
+                DrawShadowBatch(api, batch, _selfSkin);
             }
 
             if (_remoteAvatarIndexCount > 0 && _activeRemoteAvatarMesh is not null)
@@ -4167,21 +4260,21 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     if (batch.Material.AlphaMode == WorldAlphaMode.Blend
                         || (center is { } remoteShadowCenter
-                            && Vector3.Distance(BatchCenter(batch), remoteShadowCenter) > radius + batch.BoundingRadius))
+                            && Vector3.Distance(BatchCenter(batch, _remoteSkin), remoteShadowCenter) > radius + batch.BoundingRadius))
                     {
                         continue;
                     }
 
-                    DrawShadowBatch(api, batch);
+                    DrawShadowBatch(api, batch, _remoteSkin);
                 }
             }
 
             api.BindVertexArray(_vertexArray);
         }
 
-        private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch)
+        private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
-            api.UniformMatrix4fv(_shadowModelLocation, 1, false, batch.FollowsSelf == true ? _selfModelColumns : s_identityColumns);
+            SetSkinUniforms(api, _shadowSkinLocations, batch, skin);
             var material = batch.Material;
             var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
             var texture = material.AlphaMode == WorldAlphaMode.Mask && BindTexture(api, 0, material.TextureId);
@@ -4778,7 +4871,8 @@ namespace LibFopSLop.Avalonia.Controls
 
         private static PreparedMesh PrepareMesh(WorldMesh mesh)
         {
-            const int floatsPerVertex = 18;
+            var skins = mesh.Skinning is { } skinning && skinning.Length == mesh.Vertices.Length ? skinning : null;
+            var floatsPerVertex = skins is null ? 18 : 22;
             var vertexData = new float[mesh.Vertices.Length * floatsPerVertex];
             for (var index = 0; index < mesh.Vertices.Length; index++)
             {
@@ -4802,6 +4896,14 @@ namespace LibFopSLop.Avalonia.Controls
                 vertexData[offset + 15] = vertex.Color.Y;
                 vertexData[offset + 16] = vertex.Color.Z;
                 vertexData[offset + 17] = vertex.Color.W;
+                if (skins is not null)
+                {
+                    var packedSkin = WorldSkinPalette.Pack(skins[index]);
+                    vertexData[offset + 18] = packedSkin.X;
+                    vertexData[offset + 19] = packedSkin.Y;
+                    vertexData[offset + 20] = packedSkin.Z;
+                    vertexData[offset + 21] = packedSkin.W;
+                }
             }
 
             return new PreparedMesh(mesh, vertexData);
@@ -4987,7 +5089,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void UploadAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
-            const int floatsPerVertex = 18;
+            var floatsPerVertex = prepared.Mesh.Skinning is null ? 18 : 22;
             var mesh = prepared.Mesh;
             api.BindVertexArray(_avatarVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _avatarVertexBuffer);
@@ -5010,6 +5112,17 @@ namespace LibFopSLop.Avalonia.Controls
             api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
             api.EnableVertexAttribArray(6);
             api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
+            if (floatsPerVertex > 18)
+            {
+                api.EnableVertexAttribArray(SkinWeightAttribute);
+                api.VertexAttribPointer(SkinWeightAttribute, 4, OpenGlApi.Float, false, stride, new IntPtr(18 * sizeof(float)));
+            }
+            else
+            {
+                api.DisableVertexAttribArray(SkinWeightAttribute);
+            }
+
+            _selfSkin.State.Attach(mesh.SkinLayout);
             _activeAvatarMesh = mesh;
             _avatarIndexCount = mesh.Indices.Length;
             _avatarTriangleCount = mesh.Indices.Length / 3;
@@ -5019,7 +5132,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void UploadRemoteAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
-            const int floatsPerVertex = 18;
+            var floatsPerVertex = prepared.Mesh.Skinning is null ? 18 : 22;
             var mesh = prepared.Mesh;
             api.BindVertexArray(_remoteAvatarVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
@@ -5042,6 +5155,17 @@ namespace LibFopSLop.Avalonia.Controls
             api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
             api.EnableVertexAttribArray(6);
             api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
+            if (floatsPerVertex > 18)
+            {
+                api.EnableVertexAttribArray(SkinWeightAttribute);
+                api.VertexAttribPointer(SkinWeightAttribute, 4, OpenGlApi.Float, false, stride, new IntPtr(18 * sizeof(float)));
+            }
+            else
+            {
+                api.DisableVertexAttribArray(SkinWeightAttribute);
+            }
+
+            _remoteSkin.State.Attach(mesh.SkinLayout);
             _activeRemoteAvatarMesh = mesh;
             _remoteAvatarIndexCount = mesh.Indices.Length;
             _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
@@ -5294,28 +5418,29 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(_emissiveTextureLocation, 3);
             api.Uniform1i(_occlusionTextureLocation, 4);
             var focalPixels = MathF.Max(1f, (float)Bounds.Height) / (2f * MathF.Tan(MathF.PI / 6f));
-            var transparent = new List<(WorldDrawBatch Batch, uint VertexArray, float Depth)>();
+            var transparent = new List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth)>();
             var count = 0;
-            DrawOpaque(_activeMesh, _vertexArray);
+            DrawOpaque(_activeMesh, _vertexArray, null);
             if (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation)
             {
-                DrawOpaque(_activeAvatarMesh, _avatarVertexArray);
+                DrawOpaque(_activeAvatarMesh, _avatarVertexArray, _selfSkin);
             }
             if (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation)
             {
-                DrawOpaque(_activeRemoteAvatarMesh, _remoteAvatarVertexArray);
+                DrawOpaque(_activeRemoteAvatarMesh, _remoteAvatarVertexArray, _remoteSkin);
             }
 
             transparent.Sort((left, right) => right.Depth.CompareTo(left.Depth));
             foreach (var entry in transparent)
             {
                 api.BindVertexArray(entry.VertexArray);
-                DrawBatch(api, entry.Batch);
+                DrawBatch(api, entry.Batch, entry.Skin);
             }
 
+            api.Uniform1f(_skinLocations.Enabled, 0);
             return count;
 
-            void DrawOpaque(WorldMesh? mesh, uint vertexArray)
+            void DrawOpaque(WorldMesh? mesh, uint vertexArray, SkinPaletteBinding? skin)
             {
                 if (mesh is null)
                 {
@@ -5325,7 +5450,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(vertexArray);
                 foreach (var batch in mesh.Batches)
                 {
-                    var sortCenter = BatchCenter(batch);
+                    var sortCenter = BatchCenter(batch, skin);
                     if ((frustum is not null && frustum.IntersectsSphere(sortCenter, batch.BoundingRadius) == false)
                         || (batch.Material.IsWater && _waterEnabled == false)
                         || (excludedMirror is { } mirror && IsInsideMirrorVolume(sortCenter, mirror)))
@@ -5345,23 +5470,19 @@ namespace LibFopSLop.Avalonia.Controls
                     count++;
                     if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
                     {
-                        transparent.Add((batch, vertexArray, Vector3.Dot(sortCenter - eye, forward)));
+                        transparent.Add((batch, vertexArray, skin, Vector3.Dot(sortCenter - eye, forward)));
                     }
                     else
                     {
-                        DrawBatch(api, batch);
+                        DrawBatch(api, batch, skin);
                     }
                 }
             }
         }
 
-        private void DrawBatch(OpenGlApi api, WorldDrawBatch batch)
+        private void DrawBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin = null)
         {
-            SetMaterialUniformMatrix(
-                api,
-                MaterialUniformSlot.ModelMatrix,
-                _modelLocation,
-                batch.FollowsSelf == true ? _selfModelColumns : s_identityColumns);
+            SetSkinUniforms(api, _skinLocations, batch, skin);
             var material = batch.Material;
             var baseTexture = BindTexture(api, 0, material.TextureId);
             var normalTexture = BindTexture(api, 1, material.NormalTextureId);
@@ -6351,7 +6472,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if (_activeAvatarMesh is not null
-                && WorldMeshPicker.TryPick(_activeAvatarMesh, ray, out var avatarObjectId, out var avatarDistance) == true
+                && WorldMeshPicker.TryPick(ResolveSkinned(_activeAvatarMesh, _selfSkin), ray, out var avatarObjectId, out var avatarDistance) == true
                 && avatarDistance < nearestDistance)
             {
                 nearestDistance = avatarDistance;
@@ -6360,7 +6481,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if (_activeRemoteAvatarMesh is not null
-                && WorldMeshPicker.TryPick(_activeRemoteAvatarMesh, ray, out var remoteObjectId, out var remoteDistance) == true
+                && WorldMeshPicker.TryPick(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out var remoteObjectId, out var remoteDistance) == true
                 && remoteDistance < nearestDistance)
             {
                 nearestDistance = remoteDistance;
@@ -6395,6 +6516,56 @@ namespace LibFopSLop.Avalonia.Controls
             var view = Matrix4x4.CreateLookAt(eye, target, Vector3.UnitY);
             var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspectRatio, 0.1f, farPlane);
             return view * projection;
+        }
+
+        /// <summary>Skins an overlay on the CPU with the palette currently on screen, for picking.</summary>
+        private static WorldMesh ResolveSkinned(WorldMesh mesh, SkinPaletteBinding skin)
+        {
+            return mesh.Skinning is not null && ReferenceEquals(skin.State.Layout, mesh.SkinLayout)
+                ? WorldSkinPalette.Resolve(mesh, skin.State.Data)
+                : mesh;
+        }
+
+        /// <summary>Uniform locations of the shared skinning block in one shader program.</summary>
+        private sealed class SkinLocations
+        {
+            public int Palette { get; private set; } = -1;
+
+            public int PaletteSize { get; private set; } = -1;
+
+            public int Enabled { get; private set; } = -1;
+
+            public int Base { get; private set; } = -1;
+
+            public int Root { get; private set; } = -1;
+
+            public void Load(OpenGlApi api, uint program)
+            {
+                Palette = api.GetUniformLocation(program, "uSkinPalette");
+                PaletteSize = api.GetUniformLocation(program, "uSkinPaletteSize");
+                Enabled = api.GetUniformLocation(program, "uSkinEnabled");
+                Base = api.GetUniformLocation(program, "uSkinBase");
+                Root = api.GetUniformLocation(program, "uSkinRoot");
+                api.Uniform1i(Palette, SkinPaletteTextureUnit);
+                api.Uniform1f(Enabled, 0);
+            }
+        }
+
+        /// <summary>One avatar overlay's palette texture and the CPU state that feeds it.</summary>
+        private sealed class SkinPaletteBinding
+        {
+            public WorldSkinPaletteState State { get; } = new();
+
+            public uint Texture { get; set; }
+
+            public int Rows { get; set; }
+
+            public void Reset()
+            {
+                Texture = 0;
+                Rows = 0;
+                State.Attach(null);
+            }
         }
 
         private static float[] MatrixToOpenGlColumnMajor(Matrix4x4 rowVectorMatrix)
