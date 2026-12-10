@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using Avalonia.Threading;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
@@ -15,11 +16,9 @@ namespace LibFopSLop.Avalonia.Services
         private readonly Lock _gate = new();
         private readonly List<IDisposable> _subscriptions = [];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AvatarChangedEvent> _pendingAvatarChanges = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, ObjectChangedEvent> _pendingObjectChanges = new();
-
-        // Worn linksets feed this queue as their updates arrive, so the flush can apply them first
-        // without scanning the (much larger) static pending dictionary twice every tick.
-        private readonly System.Collections.Concurrent.ConcurrentQueue<Guid> _pendingWornObjectIds = new();
+        private readonly PendingObjectUpdates _pendingObjectChanges = new();
+        private sealed record ObjectView(ulong RegionHandle, Vector3 Eye, float Distance);
+        private volatile ObjectView? _objectView;
         private readonly DispatcherTimer _avatarDispatchTimer;
         private readonly DispatcherTimer _objectDispatchTimer;
         private long _coalescedObjectUpdates;
@@ -84,51 +83,51 @@ namespace LibFopSLop.Avalonia.Services
         private void FlushObjectChanges()
         {
             var started = Stopwatch.GetTimestamp();
-
-            // An avatar's body, head and clothing are separate worn objects. During a busy region's
-            // object flood the static stream can defer them for a minute or more, leaving the avatar
-            // headless or undressed while the scenery fills in. Apply worn linksets first, then the
-            // region's static updates. Checking the budget while draining each queue keeps both work
-            // proportional to what is actually applied instead of rescanning the whole pending set.
-            while (_pendingWornObjectIds.TryDequeue(out var wornId))
+            while (Stopwatch.GetElapsedTime(started) < s_objectFlushBudget)
             {
-                if (DeferRemainingObjectChanges(started) == true)
+                if (_pendingObjectChanges.Dequeue() is not { } change)
                 {
                     return;
                 }
 
-                if (_pendingObjectChanges.TryRemove(wornId, out var worn))
-                {
-                    DispatchObjectChange(worn);
-                }
+                DispatchObjectChange(change);
             }
 
-            foreach (var key in _pendingObjectChanges.Keys)
+            var remaining = _pendingObjectChanges.Count;
+            if (remaining > 0)
             {
-                if (DeferRemainingObjectChanges(started) == true)
-                {
-                    return;
-                }
-
-                if (_pendingObjectChanges.TryRemove(key, out var change))
-                {
-                    DispatchObjectChange(change);
-                }
+                Interlocked.Increment(ref _objectFlushBudgetHits);
+                Interlocked.Add(ref _deferredObjectUpdates, remaining);
             }
         }
 
-        private bool DeferRemainingObjectChanges(long started)
+        internal void UpdateObjectView(ulong regionHandle, Vector3 eye, float distance)
         {
-            if (Stopwatch.GetElapsedTime(started) < s_objectFlushBudget)
+            if (_objectView is not { } view || view.RegionHandle != regionHandle || view.Eye != eye || view.Distance != distance)
             {
-                return false;
+                _objectView = new ObjectView(regionHandle, eye, distance);
+            }
+        }
+
+        private ObjectUpdatePriority GetObjectPriority(SecondLifeClient client, WorldObjectSnapshot snapshot)
+        {
+            if (snapshot.AttachmentState is { } state && AttachmentStateCodec.IsAttachment(state))
+            {
+                return ObjectUpdatePriority.Attachment;
             }
 
-            // The snapshot's remaining updates stay queued; the next tick picks them up. Newest
-            // updates are not starved because coalescing keeps one entry per object.
-            Interlocked.Increment(ref _objectFlushBudgetHits);
-            Interlocked.Add(ref _deferredObjectUpdates, _pendingObjectChanges.Count);
-            return true;
+            var view = _objectView;
+            if (view is null || snapshot.RegionHandle != view.RegionHandle)
+            {
+                return ObjectUpdatePriority.Background;
+            }
+
+            var position = snapshot.ParentLocalId == 0 ? snapshot.Position
+                : client.Objects.TryGetObservedPosition(snapshot.Id, out var resolved) ? resolved : (Vector3?)null;
+            // Include large surfaces that intersect the draw radius even if their origin is outside it.
+            var radius = view.Distance + (snapshot.Scale?.Length() ?? 0) * 0.5f;
+            return position is { } center && Vector3.DistanceSquared(view.Eye, center) <= radius * radius
+                ? ObjectUpdatePriority.Nearby : ObjectUpdatePriority.Background;
         }
 
         private void DispatchObjectChange(ObjectChangedEvent change)
@@ -183,7 +182,7 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken, int throttleBandwidthKbps = SimMessages.DefaultThrottleKbps)
+        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken, int throttleBandwidthKbps = SimMessages.DefaultThrottleKbps, float initialDrawDistance = 256f)
         {
             await TeardownAsync().ConfigureAwait(false);
 
@@ -214,6 +213,7 @@ namespace LibFopSLop.Avalonia.Services
                 AutoFetchConferenceHistory = true,
                 MaximumNeighborRegions = maximumNeighborRegions,
                 ThrottleBandwidthKbps = throttleBandwidthKbps,
+                InitialDrawDistance = initialDrawDistance,
             };
 
             var pumpCancellation = new CancellationTokenSource();
@@ -287,7 +287,7 @@ namespace LibFopSLop.Avalonia.Services
 
             _pendingAvatarChanges.Clear();
             _pendingObjectChanges.Clear();
-            _pendingWornObjectIds.Clear();
+            _objectView = null;
             if (Dispatcher.UIThread.CheckAccess())
             {
                 _avatarDispatchTimer.Stop();
@@ -452,10 +452,10 @@ namespace LibFopSLop.Avalonia.Services
         {
             var subscription = client.Subscribe<T>(capacity);
             _subscriptions.Add(subscription);
-            _ = Task.Run(() => PumpAsync(subscription, token), CancellationToken.None);
+            _ = Task.Run(() => PumpAsync(client, subscription, token), CancellationToken.None);
         }
 
-        private async Task PumpAsync<T>(EventSubscription<T> subscription, CancellationToken token)
+        private async Task PumpAsync<T>(SecondLifeClient client, EventSubscription<T> subscription, CancellationToken token)
             where T : ClientEvent
         {
             try
@@ -471,16 +471,9 @@ namespace LibFopSLop.Avalonia.Services
                     if (clientEvent is ObjectChangedEvent objectChanged)
                     {
                         // Last-wins per object: intermediate terse states are not needed for rendering.
-                        if (_pendingObjectChanges.ContainsKey(objectChanged.Object.Id) == true)
+                        if (_pendingObjectChanges.Enqueue(objectChanged, GetObjectPriority(client, objectChanged.Object)))
                         {
                             Interlocked.Increment(ref _coalescedObjectUpdates);
-                        }
-
-                        _pendingObjectChanges[objectChanged.Object.Id] = objectChanged;
-                        if (objectChanged.Object.AttachmentState is { } attachmentState
-                            && AttachmentStateCodec.IsAttachment(attachmentState))
-                        {
-                            _pendingWornObjectIds.Enqueue(objectChanged.Object.Id);
                         }
 
                         continue;
@@ -490,7 +483,6 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         _pendingAvatarChanges.Clear();
                         _pendingObjectChanges.Clear();
-                        _pendingWornObjectIds.Clear();
                     }
 
                     Dispatcher.UIThread.Post(

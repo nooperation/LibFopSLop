@@ -55,7 +55,8 @@ namespace LibFopSLop.Avalonia.Controls
         long lastAccess,
         bool compressed = false,
         int assetWidth = 0,
-        int assetHeight = 0)
+        int assetHeight = 0,
+        int uploadedDimension = 0)
     {
         public uint Handle { get; } = handle;
 
@@ -69,14 +70,16 @@ namespace LibFopSLop.Avalonia.Controls
         public int AssetWidth { get; } = assetWidth;
 
         public int AssetHeight { get; } = assetHeight;
+
+        public int UploadedDimension { get; } = uploadedDimension;
     }
 
     public sealed class WorldViewport : OpenGlControlBase
     {
-        private const int MaximumGpuTextureCount = 1024;
         private const long MaximumGpuTextureBytes = 1024L * 1024 * 1024;
-        private const long MinimumGpuTextureBytes = 256L * 1024 * 1024;
         private const long LowQualityGpuTextureBytes = 512L * 1024 * 1024;
+        private const long HighQualityGpuTextureBytes = 2 * MaximumGpuTextureBytes;
+        private const int MinimumGpuTextureDimension = 128;
         // Texture uploads are also bounded by bytes and wall time, not just count: sixteen 1024² RGBA
         // uploads in one frame can stall a frame for tens of milliseconds on an iGPU.
         private const long MaximumTextureUploadBytesPerFrame = 32L * 1024 * 1024;
@@ -213,13 +216,12 @@ namespace LibFopSLop.Avalonia.Controls
         private const int UltraGpuTextureDimension = 2048;
         private int _maximumGpuTextureDimension = MaximumGpuTextureDimension;
         private int _gpuTextureDimensionLimit = MaximumGpuTextureDimension;
-        // Adaptive VRAM budget: trimmed when evictions or sustained pressure show the current limit is
-        // too high, raised again after a quiet period below half the budget.
+        // Keep a fixed per-tier budget; pressure reduces texture resolution, not this budget.
         private long _gpuTextureByteLimit = MaximumGpuTextureBytes;
         private long _gpuTextureEvictions;
-        private long _lastBudgetEvictionCount;
-        private long _budgetEvaluationTimestamp;
-        private int _gpuTextureBudgetReductions;
+        private int _gpuTextureResolutionReductions;
+        private long _gpuTextureUploadFailures;
+        private uint _lastGpuTextureUploadError;
         private OpenGlApi? _api;
         private uint _vertexArray;
         private uint _vertexBuffer;
@@ -376,6 +378,7 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _checkerTexture;
         private readonly Dictionary<Guid, WorldGpuTexture> _gpuTextures = [];
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
+        private readonly Dictionary<Guid, long> _textureUploadRetryAfter = new();
         private readonly HashSet<Guid> _queuedTextureUploads = [];
         private WorldMesh? _activeMesh;
         private readonly List<GpuStaticCell> _gpuStaticCells = [];
@@ -1035,7 +1038,12 @@ namespace LibFopSLop.Avalonia.Controls
             gpuTextureBytes = _gpuTextureBytes,
             gpuTextureByteLimit = _gpuTextureByteLimit,
             gpuTextureEvictions = _gpuTextureEvictions,
-            gpuTextureBudgetReductions = _gpuTextureBudgetReductions,
+            gpuTextureResolutionReductions = _gpuTextureResolutionReductions,
+            gpuTextureUploadFailures = _gpuTextureUploadFailures,
+            lastGpuTextureUploadError = _lastGpuTextureUploadError,
+            deferredUploads = _textureUploadRetryAfter.Keys.Count(ActiveTextureIds().Contains),
+            activeTextures = ActiveTextureIds().Count,
+            activeTexturesResident = ActiveTextureIds().Count(_gpuTextures.ContainsKey),
             compressedTextures = _gpuTextures.Values.Count(texture => texture.Compressed),
             compressedTextureBytes = _gpuTextures.Values.Where(texture => texture.Compressed).Sum(texture => texture.ByteCount),
             compressedTexturesSupported = WorldTextureCompressionSupport.BcAvailable,
@@ -1223,13 +1231,7 @@ namespace LibFopSLop.Avalonia.Controls
             base.OnPropertyChanged(change);
             if (change.Property == QualityLevelProperty)
             {
-                // The Low tier keeps a smaller resident texture set; AdaptiveGpuTextureBudget trims further
-                // from observed pressure. Ultra may upload 2048 px textures and decode at that size.
-                _maximumGpuTextureDimension = QualityLevel >= 3 ? UltraGpuTextureDimension : MaximumGpuTextureDimension;
-                _gpuTextureDimensionLimit = _maximumGpuTextureDimension;
-                _gpuTextureByteLimit = QualityLevel == 0 ? LowQualityGpuTextureBytes : MaximumGpuTextureBytes;
-                _budgetEvaluationTimestamp = 0;
-                _lastBudgetEvictionCount = _gpuTextureEvictions;
+                ResetGpuTextureBudget();
             }
             if (change.Property == AutoQualityProperty
                 && AutoQuality == true
@@ -2936,13 +2938,11 @@ namespace LibFopSLop.Avalonia.Controls
             _activeFlexibleTextureIds.Clear();
             _activeHudTextureIds.Clear();
             _activeTextureIdCache = null;
-            _maximumGpuTextureDimension = QualityLevel >= 3 ? UltraGpuTextureDimension : MaximumGpuTextureDimension;
-            _gpuTextureDimensionLimit = _maximumGpuTextureDimension;
-            _gpuTextureByteLimit = QualityLevel == 0 ? LowQualityGpuTextureBytes : MaximumGpuTextureBytes;
+            ResetGpuTextureBudget();
             _gpuTextureEvictions = 0;
-            _lastBudgetEvictionCount = 0;
-            _budgetEvaluationTimestamp = 0;
-            _gpuTextureBudgetReductions = 0;
+            _gpuTextureResolutionReductions = 0;
+            _gpuTextureUploadFailures = 0;
+            _lastGpuTextureUploadError = 0;
             _avatarVertexArray = 0;
             _avatarVertexBuffer = 0;
             _avatarIndexBuffer = 0;
@@ -6805,7 +6805,7 @@ namespace LibFopSLop.Avalonia.Controls
             // Queue only textures the active meshes actually reference. The old loop enqueued the
             // entire scene dictionary on every static rebuild, pushing worn-clothing textures to
             // the back of a queue that could be flooded again before they uploaded.
-            EnqueueMissingActiveTextures(api);
+            EnqueueMissingActiveTextures();
 
             _indexCount = mesh.EffectiveIndexCount;
             _triangleCount = mesh.EffectiveIndexCount / 3;
@@ -6854,7 +6854,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _activeStaticTextureIds = CollectTextureIds(mesh);
             _activeTextureIdCache = null;
-            EnqueueMissingActiveTextures(api);
+            EnqueueMissingActiveTextures();
             _indexCount = mesh.EffectiveIndexCount;
             _triangleCount = mesh.EffectiveIndexCount / 3;
             Interlocked.Increment(ref _meshUploads);
@@ -7280,10 +7280,18 @@ namespace LibFopSLop.Avalonia.Controls
                 return texture;
             }
 
-            var divisor = 2;
-            while ((longestSide + divisor - 1) / divisor > maximumDimension)
+            var divisor = GetTextureDownscaleDivisor(longestSide, maximumDimension);
+            var mipOffset = BitOperations.Log2((uint)divisor);
+            if (texture.MipLevels is { } mips && mips.Count >= mipOffset && IsPowerOfTwo(texture.Width) && IsPowerOfTwo(texture.Height))
             {
-                divisor *= 2;
+                return texture with
+                {
+                    Width = Math.Max(1, texture.Width / divisor),
+                    Height = Math.Max(1, texture.Height / divisor),
+                    Rgba = mips[mipOffset - 1],
+                    MipLevels = mips.Skip(mipOffset).ToArray(),
+                    Compressed = null,
+                };
             }
 
             var width = Math.Max(1, texture.Width / divisor);
@@ -7342,6 +7350,17 @@ namespace LibFopSLop.Avalonia.Controls
             };
         }
 
+        private static int GetTextureDownscaleDivisor(int longestSide, int maximumDimension)
+        {
+            var divisor = 1;
+            while ((longestSide + divisor - 1) / divisor > maximumDimension)
+            {
+                divisor *= 2;
+            }
+
+            return divisor;
+        }
+
         private void UploadAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
             var mesh = prepared.Mesh;
@@ -7361,7 +7380,7 @@ namespace LibFopSLop.Avalonia.Controls
             _avatarIndexCount = mesh.Indices.Length;
             _avatarTriangleCount = mesh.Indices.Length / 3;
             SyncParticleEmitters(mesh.Generation);
-            EnqueueMissingActiveTextures(api);
+            EnqueueMissingActiveTextures();
         }
 
         private void UploadRemoteAvatarMesh(OpenGlApi api, PreparedMesh prepared)
@@ -7383,7 +7402,7 @@ namespace LibFopSLop.Avalonia.Controls
             _remoteAvatarIndexCount = mesh.Indices.Length;
             _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
             SyncParticleEmitters(mesh.Generation);
-            EnqueueMissingActiveTextures(api);
+            EnqueueMissingActiveTextures();
         }
 
         /// <summary>Uploads the flexible-prim mesh rebuilt on the flexible simulation cadence.</summary>
@@ -7404,7 +7423,7 @@ namespace LibFopSLop.Avalonia.Controls
             _activeTextureIdCache = null;
             _flexibleIndexCount = mesh.Indices.Length;
             _flexibleTriangleCount = mesh.Indices.Length / 3;
-            EnqueueMissingActiveTextures(api);
+            EnqueueMissingActiveTextures();
         }
 
         /// <summary>
@@ -7557,7 +7576,7 @@ namespace LibFopSLop.Avalonia.Controls
             // and leaving every HUD face on the white fallback texture.
             _activeHudTextureIds = CollectTextureIds(mesh);
             _activeTextureIdCache = null;
-            EnqueueMissingActiveTextures(api);
+            EnqueueMissingActiveTextures();
         }
 
         /// <summary>
@@ -7610,72 +7629,50 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void UploadPendingTextures(OpenGlApi api)
         {
+            TrimInactiveGpuTextures(api, requiredBytes: 0);
             // Drain bursts quickly while an area streams in; steady-state scenes still upload a
             // couple per frame. The old fixed limit of two per frame made a 500-texture backlog
             // take minutes at loading frame rates.
-            var maximumUploads = _textureUploads.Count >= 128 ? 16 : _textureUploads.Count >= 24 ? 8 : 2;
             if (_textureUploads.Count == 0)
             {
-                EnqueueMissingActiveTextures(api);
-            }
+                if (_gpuTextureBytes > _gpuTextureByteLimit && TryReduceGpuTextureResolution())
+                {
+                    return;
+                }
 
-            var deferred = new List<WorldTextureAsset>();
+                EnqueueMissingActiveTextures();
+            }
+            var maximumUploads = _textureUploads.Count >= 128 ? 16 : _textureUploads.Count >= 24 ? 8 : 2;
+
             var uploadStarted = Stopwatch.GetTimestamp();
             long uploadedBytes = 0;
             for (var upload = 0; upload < maximumUploads && _textureUploads.Count > 0; upload++)
             {
                 var texture = _textureUploads.Dequeue();
                 _queuedTextureUploads.Remove(texture.Id);
-                // A demand upgrade may have replaced the asset while this copy waited in the queue.
-                if (Scene?.TryGetTexture(texture.Id, out var liveTexture) == true
-                    && liveTexture is not null
-                    && (liveTexture.Width != texture.Width || liveTexture.Height != texture.Height))
-                {
-                    texture = liveTexture;
-                    if (_gpuTextures.ContainsKey(texture.Id) == true)
-                    {
-                        continue;
-                    }
-                }
-
-                var usedByScene = _activeMesh is not null && _activeStaticTextureIds.Contains(texture.Id);
-                var usedByAvatars = _activeAvatarMesh is not null && _activeAvatarTextureIds.Contains(texture.Id);
-                var usedByRemoteAvatars = _activeRemoteAvatarMesh is not null && _activeRemoteAvatarTextureIds.Contains(texture.Id);
-                var usedByFlexible = _activeFlexibleMesh is not null && _activeFlexibleTextureIds.Contains(texture.Id);
-                var usedByHud = _activeHudMesh is not null && _activeHudTextureIds.Contains(texture.Id);
-                if (usedByScene == false
-                    && usedByAvatars == false
-                    && usedByRemoteAvatars == false
-                    && usedByFlexible == false
-                    && usedByHud == false)
-                {
-                    continue;
-                }
-                if (_gpuTextures.ContainsKey(texture.Id) == true)
+                if (!ActiveTextureIds().Contains(texture.Id))
                 {
                     continue;
                 }
 
-                // Compressed payloads are already several times smaller than RGBA, so they bypass the
-                // dimension-limit downscale and keep their full decode resolution.
-                var compressed = WorldTextureCompressionSupport.BcAvailable && api.CompressedTexImage2D is not null
-                    ? texture.Compressed
-                    : null;
-                if (compressed is null
-                    && texture.Rgba.LongLength < (long)texture.Width * texture.Height * 4)
+                // A demand upgrade or CPU pixel release may have replaced the queued copy.
+                texture = ResolveActiveTexture(texture.Id) ?? texture;
+                _gpuTextures.TryGetValue(texture.Id, out var resident);
+                if (!NeedsTextureUpload(texture, resident))
                 {
-                    // The scene released these pixels after an earlier compressed upload, and this context
-                    // cannot use the BC payload now. Leave the previous texture in place.
                     continue;
                 }
-                // Under VRAM pressure, upload a box-filtered copy instead of the full-resolution
-                // RGBA. The discard bias is raised by TrimGpuTextures when every resident texture
-                // is active and the cache exceeds its budget.
+
+                var compressed = WorldTextureCompressionSupport.BcAvailable ? texture.Compressed : null;
+                var firstCompressedLevel = compressed?.SelectFirstLevel(_gpuTextureDimensionLimit) ?? 0;
                 var uploadTexture = compressed is not null
-                    || (texture.Width <= _gpuTextureDimensionLimit && texture.Height <= _gpuTextureDimensionLimit)
                     ? texture
                     : DownscaleTexture(texture, _gpuTextureDimensionLimit);
-                var gpuBytes = compressed?.ByteCount ?? uploadTexture.ByteCount;
+                var powerOfTwo = IsPowerOfTwo(uploadTexture.Width) && IsPowerOfTwo(uploadTexture.Height);
+                var explicitMips = compressed is null && powerOfTwo && uploadTexture.MipLevels is { Count: > 0 };
+                var generatedMips = compressed is null && powerOfTwo && !explicitMips && api.GenerateMipmap is not null;
+                var gpuBytes = compressed?.GetByteCount(firstCompressedLevel)
+                    ?? (explicitMips ? uploadTexture.ByteCount : RgbaGpuByteCount(uploadTexture.Width, uploadTexture.Height, generatedMips));
                 if (uploadedBytes > 0
                     && (uploadedBytes + gpuBytes > MaximumTextureUploadBytesPerFrame
                         || Stopwatch.GetElapsedTime(uploadStarted).TotalMilliseconds >= MaximumTextureUploadMillisecondsPerFrame))
@@ -7685,64 +7682,55 @@ namespace LibFopSLop.Avalonia.Controls
                     break;
                 }
 
-                if (EnsureGpuCapacity(api, gpuBytes) == false)
+                var requiredBytes = gpuBytes - (resident?.ByteCount ?? 0);
+                if (requiredBytes > 0 && !TrimInactiveGpuTextures(api, requiredBytes))
                 {
-                    // The cache is full of textures the active meshes still reference. Retry this
-                    // texture on a later frame instead of dropping it, which used to leave clothing
-                    // and attachments untextured until an unrelated mesh rebuild re-queued them.
-                    deferred.Add(texture);
+                    // An optional upgrade must not force every other texture down a mip level.
+                    if (resident is null && TryReduceGpuTextureResolution())
+                    {
+                        return;
+                    }
+
+                    DeferTextureUpload(texture.Id);
                     continue;
                 }
 
+                // Read the GL error state before uploading so an unrelated pass cannot reject this swap.
+                var getError = api.GetError;
+                if (getError is not null)
+                {
+                    for (var i = 0; i < 16 && getError() != 0; i++) { }
+                }
+
+                uint handle;
+                var uploadedDimension = Math.Max(uploadTexture.Width, uploadTexture.Height);
                 if (compressed is not null)
                 {
-                    var handle = UploadCompressedTexture(api, compressed);
-                    _gpuTextures[texture.Id] = new WorldGpuTexture(
-                        handle,
-                        gpuBytes,
-                        ++_textureAccessSequence,
-                        compressed: true,
-                        texture.Width,
-                        texture.Height);
-                    // The BC levels are now on the GPU and remain in the asset for a later re-upload, so the
-                    // full-resolution CPU RGBA and mip chain no longer need to stay in the scene cache.
-                    Scene?.ReleaseTexturePixels(texture.Id);
+                    handle = UploadCompressedTexture(api, compressed, firstCompressedLevel);
+                    uploadedDimension = Math.Max(1, Math.Max(compressed.Width, compressed.Height) >> firstCompressedLevel);
                 }
                 else
                 {
                     var pixels = System.Runtime.InteropServices.GCHandle.Alloc(uploadTexture.Rgba, System.Runtime.InteropServices.GCHandleType.Pinned);
                     try
                     {
-                        var explicitMips = uploadTexture.MipLevels is { Count: > 0 }
-                            && IsPowerOfTwo(uploadTexture.Width)
-                            && IsPowerOfTwo(uploadTexture.Height);
-                        var mipmapped = explicitMips
-                            || (api.GenerateMipmap is not null
-                                && IsPowerOfTwo(uploadTexture.Width)
-                                && IsPowerOfTwo(uploadTexture.Height));
-                        api.GenTextures(1, out var handle);
+                        api.GenTextures(1, out handle);
                         api.BindTexture(OpenGlApi.Texture2D, handle);
                         api.TexParameteri(
                             OpenGlApi.Texture2D,
                             OpenGlApi.TextureMinFilter,
-                            mipmapped == true ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
+                            explicitMips || generatedMips ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
                         api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
                         api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, uploadTexture.Width, uploadTexture.Height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, pixels.AddrOfPinnedObject());
                         if (explicitMips == true)
                         {
+                            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMaxLevel, uploadTexture.MipLevels!.Count);
                             UploadMipLevels(api, uploadTexture);
                         }
-                        else if (mipmapped == true)
+                        else if (generatedMips == true)
                         {
                             api.GenerateMipmap!(OpenGlApi.Texture2D);
                         }
-
-                        _gpuTextures[texture.Id] = new WorldGpuTexture(
-                            handle,
-                            gpuBytes,
-                            ++_textureAccessSequence,
-                            assetWidth: texture.Width,
-                            assetHeight: texture.Height);
                     }
                     finally
                     {
@@ -7750,24 +7738,75 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                 }
 
-                _gpuTextureBytes += gpuBytes;
+                var error = getError?.Invoke() ?? 0;
+                if (handle == 0 || error != 0)
+                {
+                    _gpuTextureUploadFailures++;
+                    _lastGpuTextureUploadError = error;
+                    if (handle != 0)
+                    {
+                        api.DeleteTextures(1, ref handle);
+                    }
+
+                    if (error == OpenGlApi.OutOfMemory && resident is null && TryReduceGpuTextureResolution())
+                    {
+                        return;
+                    }
+
+                    DeferTextureUpload(texture.Id);
+                    continue;
+                }
+
+                _gpuTextures[texture.Id] = new WorldGpuTexture(
+                    handle, gpuBytes, ++_textureAccessSequence, compressed is not null,
+                    texture.Width, texture.Height, uploadedDimension);
+                if (resident is not null)
+                {
+                    var oldHandle = resident.Handle;
+                    api.DeleteTextures(1, ref oldHandle);
+                }
+
+                if (compressed is not null)
+                {
+                    Scene?.ReleaseTexturePixels(texture.Id);
+                }
+
+                _gpuTextureBytes += requiredBytes;
                 uploadedBytes += gpuBytes;
                 Scene?.NoteTextureUpload();
             }
-
-            foreach (var texture in deferred)
-            {
-                EnqueueTextureUpload(texture);
-            }
-
-            TrimGpuTextures(api);
         }
 
-        /// <summary>Adds a texture to the upload queue once, skipping textures already resident.</summary>
+        private void DeferTextureUpload(Guid id)
+        {
+            _textureUploadRetryAfter[id] = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
+        }
+
+        private bool NeedsTextureUpload(WorldTextureAsset texture, WorldGpuTexture? resident)
+        {
+            var compressed = WorldTextureCompressionSupport.BcAvailable ? texture.Compressed : null;
+            if (compressed is null && texture.Rgba.LongLength < (long)texture.Width * texture.Height * 4)
+            {
+                return false;
+            }
+
+            if (resident is null)
+            {
+                return true;
+            }
+
+            var longestSide = Math.Max(texture.Width, texture.Height);
+            var targetDimension = compressed is not null
+                ? Math.Max(1, longestSide >> compressed.SelectFirstLevel(_gpuTextureDimensionLimit))
+                : Math.Max(1, longestSide / GetTextureDownscaleDivisor(longestSide, _gpuTextureDimensionLimit));
+            return targetDimension != resident.UploadedDimension
+                || (longestSide <= _gpuTextureDimensionLimit
+                    && (resident.AssetWidth != texture.Width || resident.AssetHeight != texture.Height));
+        }
+
         private void EnqueueTextureUpload(WorldTextureAsset texture)
         {
             if (texture.Id == Guid.Empty
-                || _gpuTextures.ContainsKey(texture.Id) == true
                 || _queuedTextureUploads.Add(texture.Id) == false)
             {
                 return;
@@ -7776,36 +7815,33 @@ namespace LibFopSLop.Avalonia.Controls
             _textureUploads.Enqueue(texture);
         }
 
-        /// <summary>
-        /// Re-queues textures the active meshes reference that have no GPU copy, covering textures
-        /// evicted after they were first uploaded. Only referenced textures are considered so the
-        /// whole scene texture dictionary cannot force endless cache churn.
-        /// </summary>
-        private void EnqueueMissingActiveTextures(OpenGlApi api)
+        private void EnqueueMissingActiveTextures()
         {
             const int MaximumRefill = 32;
             var added = 0;
+            var now = Stopwatch.GetTimestamp();
             foreach (var textureId in ActiveTextureIds())
             {
+                if (_textureUploadRetryAfter.TryGetValue(textureId, out var retryAfter))
+                {
+                    if (now < retryAfter)
+                    {
+                        continue;
+                    }
+
+                    _textureUploadRetryAfter.Remove(textureId);
+                }
+
                 var texture = ResolveActiveTexture(textureId);
                 if (texture is null)
                 {
                     continue;
                 }
 
-                if (_gpuTextures.TryGetValue(textureId, out var resident) == true)
+                _gpuTextures.TryGetValue(textureId, out var resident);
+                if (!NeedsTextureUpload(texture, resident))
                 {
-                    if (resident.AssetWidth == texture.Width && resident.AssetHeight == texture.Height)
-                    {
-                        continue;
-                    }
-
-                    // A demand upgrade re-decoded this texture at a higher resolution. Delete the stale
-                    // upload; the replacement is enqueued below and uploaded in a later frame.
-                    var handle = resident.Handle;
-                    api.DeleteTextures(1, ref handle);
-                    _gpuTextureBytes -= resident.ByteCount;
-                    _gpuTextures.Remove(textureId);
+                    continue;
                 }
 
                 var before = _textureUploads.Count;
@@ -7820,57 +7856,32 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Resolves the scene asset currently referenced by one active mesh.</summary>
         private WorldTextureAsset? ResolveActiveTexture(Guid textureId)
         {
-            if (_activeMesh is not null && _activeStaticTextureIds.Contains(textureId))
+            if (Scene?.TryGetTexture(textureId, out var current) == true)
             {
-                if (_activeMesh.Textures.TryGetValue(textureId, out var sceneTexture) == true)
-                {
-                    return sceneTexture;
-                }
-
-                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+                return current;
             }
 
-            if (_activeAvatarMesh is not null && _activeAvatarTextureIds.Contains(textureId))
+            if (_activeMesh?.Textures.TryGetValue(textureId, out var sceneTexture) == true)
             {
-                if (_activeAvatarMesh.Textures.TryGetValue(textureId, out var avatarTexture) == true)
-                {
-                    return avatarTexture;
-                }
-
-                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+                return sceneTexture;
             }
 
-            if (_activeRemoteAvatarMesh is not null && _activeRemoteAvatarTextureIds.Contains(textureId))
+            if (_activeAvatarMesh?.Textures.TryGetValue(textureId, out var avatarTexture) == true)
             {
-                if (_activeRemoteAvatarMesh.Textures.TryGetValue(textureId, out var remoteTexture) == true)
-                {
-                    return remoteTexture;
-                }
-
-                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+                return avatarTexture;
             }
 
-            if (_activeFlexibleMesh is not null && _activeFlexibleTextureIds.Contains(textureId))
+            if (_activeRemoteAvatarMesh?.Textures.TryGetValue(textureId, out var remoteTexture) == true)
             {
-                if (_activeFlexibleMesh.Textures.TryGetValue(textureId, out var flexibleTexture) == true)
-                {
-                    return flexibleTexture;
-                }
-
-                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+                return remoteTexture;
             }
 
-            if (_activeHudMesh is not null && _activeHudTextureIds.Contains(textureId))
+            if (_activeFlexibleMesh?.Textures.TryGetValue(textureId, out var flexibleTexture) == true)
             {
-                if (_activeHudMesh.Textures.TryGetValue(textureId, out var hudTexture) == true)
-                {
-                    return hudTexture;
-                }
-
-                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+                return flexibleTexture;
             }
 
-            return null;
+            return _activeHudMesh?.Textures.TryGetValue(textureId, out var hudTexture) == true ? hudTexture : null;
         }
 
         private void SetTerrainPbrUniforms(OpenGlApi api, WorldTerrainPbrLayers? terrain)
@@ -7928,7 +7939,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// Uploads a BC1/BC3 chain. Every level, including the base, arrives pre-compressed from the decode
         /// worker, so the render thread only issues the texture calls.
         /// </summary>
-        private static uint UploadCompressedTexture(OpenGlApi api, WorldCompressedTexture compressed)
+        private static uint UploadCompressedTexture(OpenGlApi api, WorldCompressedTexture compressed, int firstLevel)
         {
             var compressedUpload = api.CompressedTexImage2D
                 ?? throw new NotSupportedException("The OpenGL context does not provide glCompressedTexImage2D.");
@@ -7940,9 +7951,10 @@ namespace LibFopSLop.Avalonia.Controls
             api.TexParameteri(
                 OpenGlApi.Texture2D,
                 OpenGlApi.TextureMinFilter,
-                compressed.LevelCount > 1 ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
+                compressed.LevelCount - firstLevel > 1 ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
-            for (var level = 0; level < compressed.Levels.Count; level++)
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMaxLevel, compressed.LevelCount - firstLevel - 1);
+            for (var level = firstLevel; level < compressed.Levels.Count; level++)
             {
                 var width = Math.Max(1, compressed.Width >> level);
                 var height = Math.Max(1, compressed.Height >> level);
@@ -7952,7 +7964,7 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     compressedUpload(
                         OpenGlApi.Texture2D,
-                        level,
+                        level - firstLevel,
                         internalFormat,
                         width,
                         height,
@@ -8671,94 +8683,71 @@ namespace LibFopSLop.Avalonia.Controls
             Array.Clear(_uniformCacheCounts);
         }
 
-        private bool EnsureGpuCapacity(OpenGlApi api, long requiredBytes)
+        private void ResetGpuTextureBudget()
         {
-            var activeTextures = ActiveTextureIds();
-            while (_gpuTextures.Count >= MaximumGpuTextureCount
-                || _gpuTextureBytes + requiredBytes > _gpuTextureByteLimit)
+            _textureUploadRetryAfter.Clear();
+            _maximumGpuTextureDimension = QualityLevel >= 3 ? UltraGpuTextureDimension : MaximumGpuTextureDimension;
+            _gpuTextureDimensionLimit = _maximumGpuTextureDimension;
+            _gpuTextureByteLimit = QualityLevel switch
             {
-                if (EvictOldestInactiveTexture(api, activeTextures) == false)
+                <= 0 => LowQualityGpuTextureBytes,
+                1 => MaximumGpuTextureBytes,
+                _ => HighQualityGpuTextureBytes,
+            };
+        }
+
+        private bool TrimInactiveGpuTextures(OpenGlApi api, long requiredBytes)
+        {
+            while (_gpuTextureBytes + requiredBytes > _gpuTextureByteLimit)
+            {
+                if (!EvictOldestInactiveTexture(api, ActiveTextureIds()))
                 {
-                    // Every resident texture is referenced by the active scene or avatar mesh.
-                    // Let TrimGpuTextures raise the discard bias and reclaim space once uploads
-                    // settle; dropping the upload would leave the material untextured until an
-                    // unrelated mesh rebuild re-queued it.
-                    return true;
+                    return false;
                 }
             }
 
             return true;
         }
 
-        private void TrimGpuTextures(OpenGlApi api)
+        private bool TryReduceGpuTextureResolution()
         {
-            var activeTextures = ActiveTextureIds();
-            if (_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > _gpuTextureByteLimit)
+            if (_gpuTextureDimensionLimit <= MinimumGpuTextureDimension)
             {
-                while ((_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > _gpuTextureByteLimit)
-                       && EvictOldestInactiveTexture(api, activeTextures))
-                {
-                }
+                return false;
+            }
 
-                if (_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > _gpuTextureByteLimit)
+            _gpuTextureDimensionLimit /= 2;
+            _gpuTextureResolutionReductions++;
+            _textureUploadRetryAfter.Clear();
+
+            // Reclaim space before trying new uploads at this dimension. The refill picks up
+            // discarded queue entries once these replacements have been processed.
+            _textureUploads.Clear();
+            _queuedTextureUploads.Clear();
+            foreach (var id in ActiveTextureIds())
+            {
+                if (_gpuTextures.TryGetValue(id, out var resident)
+                    && resident.UploadedDimension > _gpuTextureDimensionLimit
+                    && ResolveActiveTexture(id) is { } texture)
                 {
-                    // The whole resident set is referenced by active meshes. Halve the upload
-                    // dimension limit once and trim with headroom, so re-uploads at the smaller
-                    // size fit instead of the cache sitting pinned at the budget.
-                    _gpuTextureDimensionLimit = Math.Max(128, _gpuTextureDimensionLimit / 2);
-                    var targetBytes = _gpuTextureByteLimit * 3 / 4;
-                    var targetCount = MaximumGpuTextureCount * 3 / 4;
-                    while ((_gpuTextures.Count > targetCount || _gpuTextureBytes > targetBytes)
-                           && EvictOldestTexture(api, activeTextures, includeActive: true))
-                    {
-                    }
+                    EnqueueTextureUpload(texture);
                 }
             }
 
-            if (_gpuTextureDimensionLimit < _maximumGpuTextureDimension
-                && _gpuTextureBytes < _gpuTextureByteLimit / 2)
-            {
-                _gpuTextureDimensionLimit = Math.Min(_maximumGpuTextureDimension, _gpuTextureDimensionLimit * 2);
-            }
-
-            AdaptGpuTextureBudget();
+            return true;
         }
 
-        /// <summary>
-        /// Discard-bias feedback loop: sustained evictions or a near-full cache lower the byte budget by
-        /// 12.5% (down to a 256 MB floor); a quiet period under half the budget raises it again. This keeps
-        /// the resident set within what the GPU can actually hold instead of pinning a fixed 1 GiB ceiling.
-        /// </summary>
-        private void AdaptGpuTextureBudget()
+        private static long RgbaGpuByteCount(int width, int height, bool mipmapped)
         {
-            var now = Stopwatch.GetTimestamp();
-            if (_budgetEvaluationTimestamp == 0)
+            var bytes = (long)width * height * 4;
+            while (mipmapped && (width > 1 || height > 1))
             {
-                _budgetEvaluationTimestamp = now;
-                _lastBudgetEvictionCount = _gpuTextureEvictions;
-                return;
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
+                bytes += (long)width * height * 4;
             }
 
-            if (Stopwatch.GetElapsedTime(_budgetEvaluationTimestamp, now).TotalSeconds < 8)
-            {
-                return;
-            }
-
-            var evictions = _gpuTextureEvictions - _lastBudgetEvictionCount;
-            _lastBudgetEvictionCount = _gpuTextureEvictions;
-            _budgetEvaluationTimestamp = now;
-            if ((evictions >= 8 || _gpuTextureBytes >= _gpuTextureByteLimit * 95 / 100)
-                && _gpuTextureByteLimit > MinimumGpuTextureBytes)
-            {
-                _gpuTextureByteLimit = Math.Max(MinimumGpuTextureBytes, _gpuTextureByteLimit * 7 / 8);
-                _gpuTextureBudgetReductions++;
-            }
-            else if (evictions == 0
-                && _gpuTextureBytes < _gpuTextureByteLimit / 2
-                && _gpuTextureByteLimit < MaximumGpuTextureBytes)
-            {
-                _gpuTextureByteLimit = Math.Min(MaximumGpuTextureBytes, _gpuTextureByteLimit * 9 / 8);
-            }
+            return bytes;
         }
 
         private HashSet<Guid> ActiveTextureIds()
@@ -8768,11 +8757,11 @@ namespace LibFopSLop.Avalonia.Controls
                 return cached;
             }
 
-            var textures = new HashSet<Guid>(_activeStaticTextureIds);
+            var textures = new HashSet<Guid>(_activeHudTextureIds);
             textures.UnionWith(_activeAvatarTextureIds);
+            textures.UnionWith(_activeStaticTextureIds);
             textures.UnionWith(_activeRemoteAvatarTextureIds);
             textures.UnionWith(_activeFlexibleTextureIds);
-            textures.UnionWith(_activeHudTextureIds);
             textures.Remove(Guid.Empty);
             _activeTextureIdCache = textures;
             Scene?.SetActiveTextureIds(textures);
@@ -8791,16 +8780,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         private bool EvictOldestInactiveTexture(OpenGlApi api, IReadOnlySet<Guid> activeTextures)
         {
-            return EvictOldestTexture(api, activeTextures, includeActive: false);
-        }
-
-        private bool EvictOldestTexture(OpenGlApi api, IReadOnlySet<Guid> activeTextures, bool includeActive)
-        {
             var oldest = default(KeyValuePair<Guid, WorldGpuTexture>);
             var found = false;
             foreach (var pair in _gpuTextures)
             {
-                if (includeActive == false && activeTextures.Contains(pair.Key) == true)
+                if (activeTextures.Contains(pair.Key))
                 {
                     continue;
                 }

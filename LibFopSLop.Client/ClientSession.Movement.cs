@@ -68,7 +68,7 @@ namespace LibFopSLop.Client
 
             /// <summary>RenderFarClip equivalent sent as AgentUpdate.Far; the viewer default is 256 m.</summary>
             public float DrawDistance => _drawDistance;
-            private float _drawDistance = 256f;
+            private float _drawDistance = session._services.InitialDrawDistance;
             private bool _repeatNeutral;
             private TimeSpan? _controlsExpire;
             private TimeSpan _headingUpdated;

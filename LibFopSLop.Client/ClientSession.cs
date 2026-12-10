@@ -224,12 +224,7 @@ namespace LibFopSLop.Client
 
         internal Task SetDrawDistanceAsync(float meters, CancellationToken token)
         {
-            if (float.IsFinite(meters) == false || meters <= 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(meters), meters, "A positive draw distance is required.");
-            }
-
-            return _motion.SetDrawDistanceAsync(meters, token);
+            return _motion.SetDrawDistanceAsync(SecondLifeClient.ValidateDrawDistance(meters), token);
         }
 
         /// <summary>Re-sends AgentThrottle with caller-supplied per-channel rates in Kbps.</summary>

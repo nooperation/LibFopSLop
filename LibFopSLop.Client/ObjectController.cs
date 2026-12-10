@@ -2837,7 +2837,7 @@ namespace LibFopSLop.Client
         /// Composes a part's parent-relative Position and Rotation through its ancestors, matching the viewer's
         /// getPositionAgent/getRotation for linked parts.
         /// </summary>
-        internal bool TryGetWorldTransform(Guid id, out Vector3 position, out Quaternion rotation)
+        internal bool TryGetWorldTransform(Guid id, out Vector3 position, out Quaternion rotation, bool requireCompleteHierarchy = false)
         {
             position = default;
             rotation = Quaternion.Identity;
@@ -2850,14 +2850,15 @@ namespace LibFopSLop.Client
 
                 position = partPosition;
                 rotation = current.Rotation ?? Quaternion.Identity;
-                var visited = new HashSet<Guid>();
-                while (current.ParentLocalId != 0 && visited.Add(current.Id) == true)
+                HashSet<Guid>? visited = null;
+                while (current.ParentLocalId != 0)
                 {
-                    if (_localIds.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parentId) == false
+                    if ((visited ??= []).Add(current.Id) == false
+                        || _localIds.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parentId) == false
                         || _objects.TryGetValue(parentId, out var parent) == false
                         || parent.Position is not { } parentPosition)
                     {
-                        break;
+                        return requireCompleteHierarchy == false;
                     }
 
                     var parentRotation = parent.Rotation ?? Quaternion.Identity;

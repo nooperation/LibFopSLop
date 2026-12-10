@@ -108,19 +108,27 @@ namespace LibFopSLop.Tests
             }
         }
 
-        [Fact]
-        public async Task AgentUpdateFarDefaultsToViewerDrawDistanceAndIsConfigurable()
+        [Theory]
+        [InlineData(null, 256f)]
+        [InlineData(64f, 64f)]
+        public async Task AgentUpdateFarUsesInitialDrawDistanceAndCanChangeWhileConnected(float? configuredDistance, float expectedDistance)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             await using var client = grid.CreateClient(enableDisplayNames: false);
+            if (configuredDistance is { } distance)
+            {
+                client.InitialDrawDistance = distance;
+            }
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => { client.InitialDrawDistance = float.PositiveInfinity; });
             try
             {
                 await grid.ConnectAsync(client, token);
                 var initial = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
-                Assert.Equal(256f, BinaryPrimitives.ReadSingleLittleEndian(initial.Body.AsSpan(105)));
-                Assert.Equal(256f, client.Movement.DrawDistance);
+                Assert.Equal(expectedDistance, BinaryPrimitives.ReadSingleLittleEndian(initial.Body.AsSpan(105)));
+                Assert.Equal(expectedDistance, client.Movement.DrawDistance);
 
                 await client.Movement.SetDrawDistanceAsync(128, token);
                 var changed = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);

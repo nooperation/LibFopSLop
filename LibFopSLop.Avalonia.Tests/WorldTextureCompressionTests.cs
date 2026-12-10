@@ -87,6 +87,19 @@ public sealed class WorldTextureCompressionTests
     }
 
     [Fact]
+    public void ResolutionCapKeepsOnlyTheFittingMipSuffix()
+    {
+        var compressed = new WorldCompressedTexture(WorldTextureCompression.Bc3, 1024, 256,
+            [new byte[262144], new byte[65536], new byte[16384], new byte[4096]]);
+
+        Assert.Equal(0, compressed.SelectFirstLevel(1024));
+        Assert.Equal(2, compressed.SelectFirstLevel(256));
+        Assert.Equal(20480, compressed.GetByteCount(compressed.SelectFirstLevel(256)));
+        Assert.Equal(3, compressed.SelectFirstLevel(64)); // A partial chain can only discard up to its last mip.
+        Assert.Equal(4096, compressed.GetByteCount(compressed.SelectFirstLevel(64)));
+    }
+
+    [Fact]
     public void CompressionRejectsMismatchedPixelBuffers()
     {
         Assert.Null(WorldTextureCompressor.Compress(4, 4, new byte[4 * 4 * 2], hasAlpha: false, mipLevels: null));

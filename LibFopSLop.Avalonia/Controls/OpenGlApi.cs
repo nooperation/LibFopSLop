@@ -39,6 +39,8 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint TextureWrapT = 0x2803;
         public const uint TextureMinFilter = 0x2801;
         public const uint TextureMagFilter = 0x2800;
+        public const uint TextureMaxLevel = 0x813D;
+        public const uint OutOfMemory = 0x0505;
         public const int Nearest = 0x2600;
         public const int Linear = 0x2601;
         public const int LinearMipmapLinear = 0x2703;

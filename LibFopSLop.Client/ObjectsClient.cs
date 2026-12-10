@@ -486,6 +486,14 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.GetObserved();
         }
 
+        /// <summary>Tries to resolve an observed object's position in region coordinates, including its linkset parents.</summary>
+        public bool TryGetObservedPosition(Guid objectId, out Vector3 position)
+        {
+            position = default;
+            return _client.GetConnectedSessionOrNull() is { } session
+                && session.Objects.TryGetWorldTransform(objectId, out position, out _, requireCompleteHierarchy: true);
+        }
+
         /// <summary>ObjectUpdateCached probes restored from the persistent object cache.</summary>
         public long ObjectCacheHits => _client.GetConnectedSession().ObjectCacheHits;
 

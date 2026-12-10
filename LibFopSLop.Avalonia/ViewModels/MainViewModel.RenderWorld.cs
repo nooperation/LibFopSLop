@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Character;
+using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
@@ -379,6 +380,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings.WorldQualityLevel = quality;
                 _settings.Save();
                 ApplyTextureDecodeBudget();
+                if (WorldDrawDistance == 0)
+                {
+                    _ = UpdateSimulatorDrawDistanceAsync();
+                }
                 OnPropertyChanged();
             }
         }
@@ -560,8 +565,30 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _settings.WorldDrawDistance = distance;
                 _settings.Save();
+                _ = UpdateSimulatorDrawDistanceAsync();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(WorldDrawDistanceIndex));
+            }
+        }
+
+        private float EffectiveWorldDrawDistance => WorldDrawDistance > 0
+            ? WorldDrawDistance : WorldViewport.SelectQualityDrawDistance(WorldQualityLevel);
+
+        private async Task UpdateSimulatorDrawDistanceAsync()
+        {
+            if (State != SessionState.Connected || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            var distance = EffectiveWorldDrawDistance;
+            try
+            {
+                await client.Movement.SetDrawDistanceAsync(distance);
+            }
+            catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or GridException)
+            {
+                DiagnosticsHub.Record("renderer", "Could not update the simulator draw distance.", new { distance, error.Message });
             }
         }
 
@@ -660,6 +687,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var presented = PresentSelfAvatar(client, location);
                 RenderCamera.Update(presented ?? location.Position, client.Avatar.Heading);
+                var distance = EffectiveWorldDrawDistance;
+                _session.UpdateObjectView(location.RegionHandle, RenderCamera.CapturePose().Eye, distance);
                 SyncSelfAvatarRenderTransform(client, location, presented);
                 if (presented is null)
                 {

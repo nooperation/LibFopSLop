@@ -16,6 +16,9 @@
     is stationary. Exercises the per-cell geometry cache; the reported lastStaticMs is then a warm
     rebuild rather than the initial camera build.
 
+.PARAMETER UniqueTextures
+    Gives each prim its own texture ID so a dense fixture tests texture residency, not just geometry.
+
 .PARAMETER WarmupSeconds
     Seconds to let mesh builds and texture uploads settle before sampling.
 
@@ -30,6 +33,7 @@
 #>
 param(
     [int]$Density = 0,
+    [switch]$UniqueTextures,
     [switch]$Edit,
     [int]$WarmupSeconds = 10,
     [int]$SampleSeconds = 4,
@@ -50,6 +54,9 @@ $base = "http://127.0.0.1:$Port"
 $env:LIBFOPSLOP_WORLD_FIXTURE = '1'
 $env:LIBFOPSLOP_WORLD_FIXTURE_DENSITY = [string]$Density
 $env:LIBFOPSLOP_DIAGNOSTICS_PORT = [string]$Port
+if ($UniqueTextures) {
+    $env:LIBFOPSLOP_WORLD_FIXTURE_UNIQUE_TEXTURES = '1'
+}
 if ($Edit) {
     $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = '1'
 }
@@ -62,7 +69,8 @@ try {
 }
 finally {
     Remove-Item Env:LIBFOPSLOP_WORLD_FIXTURE, Env:LIBFOPSLOP_WORLD_FIXTURE_DENSITY,
-        Env:LIBFOPSLOP_WORLD_FIXTURE_EDIT, Env:LIBFOPSLOP_GPU_TIMING, Env:LIBFOPSLOP_DIAGNOSTICS_PORT -ErrorAction SilentlyContinue
+        Env:LIBFOPSLOP_WORLD_FIXTURE_UNIQUE_TEXTURES, Env:LIBFOPSLOP_WORLD_FIXTURE_EDIT,
+        Env:LIBFOPSLOP_GPU_TIMING, Env:LIBFOPSLOP_DIAGNOSTICS_PORT -ErrorAction SilentlyContinue
 }
 
 try {

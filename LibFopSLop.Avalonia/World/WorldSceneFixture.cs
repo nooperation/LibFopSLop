@@ -5,6 +5,7 @@ namespace LibFopSLop.Avalonia.World
     public static class WorldSceneFixture
     {
         public const string DensityEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_DENSITY";
+        public const string UniqueTexturesEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_UNIQUE_TEXTURES";
 
         /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
         public static readonly Guid SelfAvatarId = new("10101010-2020-3030-4040-505050505050");
@@ -312,6 +313,9 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var shapes = new[] { WorldPrimitiveShape.Box, WorldPrimitiveShape.Cylinder, WorldPrimitiveShape.Sphere };
+            var uniqueTextures = Environment.GetEnvironmentVariable(UniqueTexturesEnvironmentVariable) == "1";
+            var sharedTexture = uniqueTextures ? CreatePbrTextures().First() : null;
+            var generation = scene.CaptureVersion().Generation;
             var spacing = 240f / density;
             var localId = 1000u;
             for (var row = 0; row < density; row++)
@@ -323,6 +327,17 @@ namespace LibFopSLop.Avalonia.World
                     var height = 20f + MathF.Sin(x * 0.08f) * 0.8f + MathF.Cos(y * 0.07f) * 0.6f;
                     var index = row * density + column;
                     var rootId = localId++;
+                    var childId = localId++;
+                    var rootTexture = s_pbrBaseTexture;
+                    var childTexture = s_pbrBaseTexture;
+                    if (sharedTexture is not null)
+                    {
+                        rootTexture = CreateFixtureId(rootId);
+                        childTexture = CreateFixtureId(childId);
+                        scene.ApplyTexture(generation, sharedTexture with { Id = rootTexture });
+                        scene.ApplyTexture(generation, sharedTexture with { Id = childTexture });
+                    }
+
                     var tint = new Vector4(0.3f + 0.6f * ((index * 37) % 11) / 10f, 0.3f + 0.6f * ((index * 53) % 7) / 6f, 0.4f, 1);
                     scene.AddOrUpdate(new WorldSceneObject(
                         CreateFixtureId(rootId),
@@ -334,9 +349,8 @@ namespace LibFopSLop.Avalonia.World
                         shapes[index % shapes.Length],
                         tint)
                     {
-                        FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_pbrBaseTexture, Color = tint }],
+                        FaceMaterials = [new WorldSurfaceMaterial { TextureId = rootTexture, Color = tint }],
                     });
-                    var childId = localId++;
                     scene.AddOrUpdate(new WorldSceneObject(
                         CreateFixtureId(childId),
                         childId,
@@ -347,7 +361,7 @@ namespace LibFopSLop.Avalonia.World
                         shapes[(index + 1) % shapes.Length],
                         Vector4.One)
                     {
-                        FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_pbrBaseTexture, NormalTextureId = s_pbrNormalTexture }],
+                        FaceMaterials = [new WorldSurfaceMaterial { TextureId = childTexture, NormalTextureId = s_pbrNormalTexture }],
                     });
                 }
             }

@@ -114,6 +114,25 @@ namespace LibFopSLop.Client
             set => _throttleBandwidthKbps = Math.Clamp(value, 50, 10000);
         }
 
+        /// <summary>Draw distance in metres sent in the first AgentUpdate on the next connect.</summary>
+        public float InitialDrawDistance
+        {
+            get => _initialDrawDistance;
+            set => _initialDrawDistance = ValidateDrawDistance(value);
+        }
+
+        private float _initialDrawDistance = 256f;
+
+        internal static float ValidateDrawDistance(float meters)
+        {
+            if (!float.IsFinite(meters) || meters <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(meters), meters, "A positive draw distance is required.");
+            }
+
+            return meters;
+        }
+
         /// <summary>
         /// When enabled, a text-conference invitation from a non-muted sender is accepted automatically, matching
         /// LLViewerChatterBoxInvitation's accept POST (llimview.cpp:4358-4440). Off by default so callers can keep
@@ -158,6 +177,16 @@ namespace LibFopSLop.Client
                 }
 
                 return _session;
+            }
+        }
+
+        internal ClientSession? GetConnectedSessionOrNull()
+        {
+            lock (_gate)
+            {
+                return _disposal is null && _session is { } session
+                    && session.Connected.IsCompletedSuccessfully && session.Finished.IsCompleted == false
+                    ? session : null;
             }
         }
 
@@ -276,6 +305,7 @@ namespace LibFopSLop.Client
                         AutoFetchConferenceHistory = _autoFetchConferenceHistory ?? _services.AutoFetchConferenceHistory,
                         MaximumNeighborRegions = _maximumNeighborRegions,
                         ThrottleBandwidthKbps = _throttleBandwidthKbps,
+                        InitialDrawDistance = _initialDrawDistance,
                     },
                     _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 return _session.Connected;
@@ -369,5 +399,6 @@ namespace LibFopSLop.Client
         IAgentPreferencesStore? AgentPreferencesStore = null,
         AssetCacheOptions? AssetCacheOptions = null,
         AssetDiskCache? AssetCache = null,
-        IObjectCacheStore? ObjectCache = null);
+        IObjectCacheStore? ObjectCache = null,
+        float InitialDrawDistance = 256f);
 }

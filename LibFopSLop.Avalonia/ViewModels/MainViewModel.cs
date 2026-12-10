@@ -718,13 +718,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             _sessionLifetime = new CancellationTokenSource();
             try
             {
+                var initialDrawDistance = EffectiveWorldDrawDistance;
                 await _session.ConnectAsync(
                     accountName,
                     credential,
                     startLocation,
                     _settings.NeighborRegionLimit,
                     _connectCancellation.Token,
-                    _settings.NetworkBandwidthKbps).ConfigureAwait(true);
+                    _settings.NetworkBandwidthKbps,
+                    initialDrawDistance).ConfigureAwait(true);
 
                 _selfId = _session.SelfId;
                 SelfUsername = accountName;
@@ -734,6 +736,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _selfDisplayName = string.Empty;
                 UpdateSelfName();
                 State = SessionState.Connected;
+                if (initialDrawDistance != EffectiveWorldDrawDistance)
+                {
+                    _ = UpdateSimulatorDrawDistanceAsync();
+                }
                 ConnectionStatus = "Connected";
                 StatusDetail = "Signed in.";
                 BeginGroupRosterSync();

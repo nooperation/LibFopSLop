@@ -433,12 +433,22 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   GPUs Balanced, NVIDIA/AMD discrete parts High), and exposes a 0.5×–2× volume-detail bias (the viewer's
   `RenderVolumeLODFactor`) that changes prim tessellation without moving the draw distance. `renderer.loadTimeline`
   records region-entry milestones (first terrain, objects, 90% of the settled object count, texture decode, texture
-  upload) and live pending/decoded/uploaded counts. World textures decode at the JPEG2000 discard level matching the 1024 px (512 px on Low) cap,
+  upload) and live pending/decoded/uploaded counts. The viewer sends the effective world draw distance in the
+  first `AgentUpdate` and updates it when the setting changes, so the simulator can prioritize that range
+  instead of using the library's 256 m default. During region streaming, the viewer coalesces object updates
+  by ID and applies attachments and objects within the camera's draw distance ahead of distant scenery, while
+  reserving time for the distant backlog. This lets nearby meshes and textures start loading sooner without
+  increasing the UI dispatch budget. World textures decode at the JPEG2000 discard level matching the 1024 px (512 px on Low) cap,
   are BC1/BC3-compressed on the decode workers, and upload with `glCompressedTexImage2D` when the context
   exposes S3TC; otherwise the renderer uses RGBA.
   `renderer.textureCache.compressedTexturesSupported` reports the capability and
-  `compressedTextures`/`compressedTextureBytes` the resident compressed set; the resident byte budget adapts to
-  eviction pressure (`gpuTextureByteLimit`/`gpuTextureEvictions`/`gpuTextureBudgetReductions`). Static geometry is split into
+  `compressedTextures`/`compressedTextureBytes` the resident compressed set. GPU world textures use a fixed
+  per-tier byte budget (512 MiB Low, 1 GiB Medium, 2 GiB High/Ultra), not a texture count ceiling. The
+  renderer evicts unreferenced entries first, then reduces upload resolution for both BC and RGBA if
+  the referenced set needs more room. Resident textures remain drawable while replacements upload.
+  Watch `activeTexturesResident` versus `activeTextures`, `gpuTextureEvictions`,
+  `gpuTextureResolutionReductions`, `deferredUploads` and `gpuTextureUploadFailures` in `/status`.
+  Static geometry is split into
   32 m region cells with per-cell VAO/VBO/IBO buffers; a static object edit re-tessellates and re-uploads only
   its cell while the rest keep drawing (`renderer.meshBuilds.activeStaticCells`/`staticCellsReused`).
   Setting `LIBFOPSLOP_WORLD_FIXTURE_DENSITY=N` with the fixture fills all 256 terrain patches and

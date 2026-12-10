@@ -18,6 +18,29 @@ namespace LibFopSLop.Avalonia.World
         public long ByteCount => Levels.Sum(level => (long)level.Length);
 
         public int LevelCount => Levels.Count;
+
+        public int SelectFirstLevel(int maximumDimension)
+        {
+            var level = 0;
+            var longestSide = Math.Max(Width, Height);
+            while (level + 1 < LevelCount && (longestSide >> level) > maximumDimension)
+            {
+                level++;
+            }
+
+            return level;
+        }
+
+        public long GetByteCount(int firstLevel)
+        {
+            long bytes = 0;
+            for (var level = firstLevel; level < LevelCount; level++)
+            {
+                bytes += Levels[level].LongLength;
+            }
+
+            return bytes;
+        }
     }
 
     /// <summary>
